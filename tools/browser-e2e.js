@@ -1405,6 +1405,7 @@ function buildCourseEndHtml() {
   var locked = '<span class="catalog_points_sa prevTips"><span class="prevHoverTips">' +
     '需完成之前闯关任务点，该章节才可解锁<i></i></span></span>';
   return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<style>.prevHoverTips{display:none}</style>' +
     '<title>课程学习 - 学习通</title></head><body>' +
     '<input type="hidden" id="curCourseId" name="courseId" value="900000001">' +
     '<input type="hidden" id="curChapterId" name="chapterId" value="9000049302">' +
@@ -25231,6 +25232,22 @@ SCENARIOS.push({
       sh.kinds['catalog_points_sa prevTips'] === 1 &&
       sh.activeUnfinish === '1' && sh.courseId === '900000001' &&
       sh.iframe === 0 && sh.attach === 0 && sh.prevTitle === true, JSON.stringify(sh));
+
+    // ①-b P0（2026-11-29 现场）：先秦诸子 76 个叶里 75 个是
+    // `catalog_points_sa > prevHoverTips` 的「需完成之前闯关任务点，该章节才可解锁」；
+    // 旧索引只从 `.catalog_points_er/.tipTime` 读锁定原话，于是这 75 个全被报成 unreadable。
+    // 这条把现场那三种标记各钉一格：完成 / 进行中 / 锁定，锁定的不许再塌进 unreadable。
+    var idx = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var rows=document.querySelectorAll(".posCatalog_select:not(.firstLayer)");' +
+      'var ix=app._catalogLeafStates(rows, app._getCurrentChapterId());' +
+      'return JSON.stringify({total:ix.total,counts:ix.counts,states:ix.rows.map(function(r){return r.state;})});})()'
+    ));
+    check('目录七态索引把「需完成之前闯关任务点」的 sa 叶读成 locked，不是 unreadable；' +
+      '完成叶 / 进行中叶 / 锁定叶各归各态（现场 75/76 节就是这种 sa 形状）',
+      idx.total === 3 && idx.counts.completed === 1 && idx.counts['has-work'] === 1 &&
+      idx.counts.locked === 1 && idx.counts.unreadable === 0,
+      JSON.stringify(idx));
 
     // ① 还没到尽头 —— 这一条是整个功能最危险的反面：读错一次就把用户正在学的课跳走
     var s2 = JSON.parse(await ctx.client.evaluate(

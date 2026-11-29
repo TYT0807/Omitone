@@ -249,10 +249,11 @@
           var click = null;
           try { click = item.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]'); } catch (eClick) { click = null; }
           // 锁定原话藏在 hover 提示里，`innerText` 读不到（现场 `catalog_points_er prepTips tipTime`
-          // 是隐藏的），所以单独用 `textContent` 读一回；这是「暂未开放/已关闭」唯一的真源。
+          // 与 `catalog_points_sa > prevHoverTips` 都是隐藏的），所以单独用 `textContent` 读一回；
+          // 后者是先秦诸子这类「需完成之前闯关任务点才解锁」的目录叶（现场 75/76 节）。
           var tipText = '';
           try {
-            var tipEl = item.querySelector('.catalog_points_er, .tipTime');
+            var tipEl = item.querySelector('.catalog_points_er, .tipTime, .catalog_points_sa');
             if (tipEl) tipText = String(tipEl.textContent || tipEl.text || '').replace(/\s+/g, ' ').trim();
           } catch (eTip) { tipText = ''; }
           var pendingText = false;
