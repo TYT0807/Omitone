@@ -19,6 +19,10 @@ function harness(transformWorker) {
   const session = {};
   const tabs = new Map([[1, { id: 1, active: true, url: 'https://mooc1.chaoxing.com/course' }],
     [2, { id: 2, active: true, url: 'https://captcha.test/check?token=1' }]]);
+  const alarmCalls = [];
+  const reloadCalls = [];
+  let alarmListener = null;
+  let pingResponder = null;
   let listener, updated, removed, created, fetchImpl = () => { throw new Error('unexpected fetch'); };
   const calls = [];
   function area(store) {
@@ -32,7 +36,20 @@ function harness(transformWorker) {
     runtime: { id: 'test-extension', getURL: value => 'chrome-extension://test-extension/' + value,
       onMessage: { addListener: fn => { listener = fn; } } },
     storage: { local: area(local), session: area(session) },
+    alarms: {
+      create(name, info) { alarmCalls.push({ name, info }); },
+      clear(name, cb) { alarmCalls.push({ name, clear: true }); if (cb) queueMicrotask(cb); },
+      onAlarm: { addListener: fn => { alarmListener = fn; } }
+    },
     tabs: { get(id, cb) { queueMicrotask(() => cb(copy(tabs.get(id)))); },
+      sendMessage(id, message, cb) {
+        queueMicrotask(() => {
+          if (typeof pingResponder !== 'function') return;
+          const answer = pingResponder(id, message);
+          if (answer !== undefined) cb(answer);
+        });
+      },
+      reload(id, props, cb) { reloadCalls.push({ id, props }); if (cb) queueMicrotask(cb); },
       onCreated: { addListener: fn => { created = fn; } },
       onUpdated: { addListener: fn => { updated = fn; } }, onRemoved: { addListener: fn => { removed = fn; } } }
   };
@@ -44,9 +61,11 @@ function harness(transformWorker) {
   let worker = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   if (transformWorker) worker = transformWorker(worker);
   vm.runInContext(worker, context, { filename: 'background.js' });
-  return { local, session, tabs, context, calls,
+  return { local, session, tabs, context, calls, alarmCalls, reloadCalls,
     fetch(fn) { fetchImpl = fn; }, update(id, url) { tabs.get(id).url = url; updated(id, { url }); },
     remove(id) { tabs.delete(id); removed(id); },
+    setPingResponder(fn) { pingResponder = fn; },
+    triggerAlarm(name) { if (alarmListener) alarmListener({ name: name || 'omitone:quiz-submit-watch' }); },
     send(type, sender, payload) { return new Promise(resolve => listener({ type, payload }, sender, value => resolve(copy(value)))); } };
 }
 const popup = { id: 'test-extension', url: 'chrome-extension://test-extension/popup/popup.html', frameId: 0 };
@@ -270,6 +289,57 @@ async function main() {
       (await hs.send('get_page_scope', liveSender(2, 'https://captcha.test/check?token=0', captcha.url))).scope === 'none');
     check('captcha grant still honored on exact URL',
       (await hs.send('get_page_scope', captcha)).scope === 'captcha');
+  }
+  // B1：提交卡死看门狗的预算用夹具逐格验，不靠等 45 秒。
+  // 生产超时 5s 在这里换成 80ms —— 只换测试台的那把尺，不改生产判据。
+  {
+    const hb = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'));
+    hb.setPingResponder(() => ({ ok: true }));
+    const g1 = await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1' });
+    check('B1 学习页提交前能登记 guard，并真的排上 alarm',
+      g1.success === true && hb.session.quizSubmitGuards['1'].key === 'quiz-1' &&
+      hb.alarmCalls.some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+    hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 120));
+    check('B1 到点 ping 得到回应 → 清账、一次都不重载',
+      !hb.session.quizSubmitGuards['1'] && hb.reloadCalls.length === 0);
+    hb.setPingResponder(null);
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-2', leaf: 'cur2' });
+    hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 220));
+    check('B1 ping 不应答 → 只重载 1 次，guard 保留且 reloads=1',
+      hb.reloadCalls.length === 1 && hb.session.quizSubmitGuards['1'] &&
+      hb.session.quizSubmitGuards['1'].reloads === 1);
+    hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 220));
+    check('B1 第二次仍不应答 → 第 2 次重载，reloads=2',
+      hb.reloadCalls.length === 2 && hb.session.quizSubmitGuards['1'] &&
+      hb.session.quizSubmitGuards['1'].reloads === 2);
+    hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 260));
+    check('B1 第三次 → 记 24h 放弃账、清 guard、最后一次重载交页（总 3 次，不再多）',
+      hb.reloadCalls.length === 3 && !hb.session.quizSubmitGuards['1'] &&
+      hb.session.quizSubmitHung['quiz-2'] && hb.session.quizSubmitHung['quiz-2'].leaf === 'cur2');
+    const hungState = await hb.send('quiz_submit_hung_state', study);
+    check('B1 页面重载后能读回 hung 账（key + leaf）',
+      hungState.success === true && hungState.entries.some(e => e.key === 'quiz-2' && e.leaf === 'cur2'));
+    const seen = await hb.send('quiz_submit_hung_seen', study, { key: 'quiz-2' });
+    check('B1 页面接手后清掉 hung 账（本地放弃名单接管 24h）',
+      seen.success === true && !hb.session.quizSubmitHung['quiz-2']);
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-3', leaf: 'cur3' });
+    hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb.remove(1);
+    hb.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 120));
+    check('B1 标签页没了 → 清账、不重载外站、不再多一次 reload',
+      !hb.session.quizSubmitGuards['1'] && hb.reloadCalls.length === 3);
+    const badGuard = await hb.send('quiz_submit_guard', captcha, { key: 'x' });
+    check('B1 非学习页不能登记提交看门狗',
+      badGuard.success === false && !hb.session.quizSubmitGuards['2']);
   }
   // 负控：把放宽整条撤掉，换章节那一问必须重新变回 'none'（否则上面几条是假绿）。
   const noSwitch = harness(source => mutation(source,

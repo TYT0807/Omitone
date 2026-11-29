@@ -2754,6 +2754,18 @@
           emitRuntimeLog('warn', 'submit confirm key mismatch, continue because quiz is ready', { readyKey: this._quizReadyWorkKey, key: currentKey });
         }
         this._markQuizSubmitPending(confDoc, 'confirm-dialog');
+        // B1：点最终提交之前先向 SW 登记「这一卷要交了」。真卡死时 SW 到点 ping 不到这一页，
+        // 才会有界重载；页面不等回执，点提交这一拍不被桥拖住。
+        try {
+          if (currentKey) {
+            var guardLeaf = String(this._lastJumpLeafId || '');
+            if (!guardLeaf) {
+              var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
+              if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+            }
+            Promise.resolve(bridgeSend('quiz_submit_guard', { key: currentKey, leaf: guardLeaf }, 5000)).catch(function () {});
+          }
+        } catch (eGuard) {}
       }
       try { submitBtn.click(); } catch (e) {}
       return true;

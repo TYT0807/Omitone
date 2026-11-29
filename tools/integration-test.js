@@ -13150,13 +13150,136 @@ async function testClosedQuizNotPending() {
     JSON.stringify({ deep: fn.call(deepApp, { body: { text: '1. 单选题 题干' } }) }));
   var docHas = flow.slice(flow.indexOf('_documentHasQuiz: function'), flow.indexOf('_detectQuiz: function'));
   var pending = flow.slice(flow.indexOf('_isQuizLearningPending: function'), flow.indexOf('_handleQuiz: async function'));
-  var handle = flow.slice(flow.indexOf('_handleQuiz: async function'), flow.indexOf('_handleQuiz: async function') + 4000);
+  var handle = flow.slice(flow.indexOf('_handleQuiz: async function'), flow.indexOf('_handleQuiz: async function') + 9000);
   check('58-C 检测入口、待答判定、交卷入口都接上同一把尺，交卷入口还要把已截止叶记进索引（少一处就会继续抠题/提交或来回蹦）',
     docHas.indexOf('this._isQuizClosedInDoc(doc)') >= 0 && pending.indexOf('this._isQuizClosedInDoc(') >= 0 &&
     handle.indexOf('this._isQuizClosedInDoc(') >= 0 && handle.indexOf('quiz closed, skip answering') >= 0 &&
     handle.indexOf('_closedQuizLeafIds') >= 0 &&
     handle.indexOf('omitone:closed-quiz-leaves:') >= 0 && handle.indexOf('sessionStorage.setItem(closedStoreKey') >= 0,
     JSON.stringify({ docHas: docHas.indexOf('this._isQuizClosedInDoc(doc)'), pending: pending.indexOf('this._isQuizClosedInDoc('), handle: handle.indexOf('this._isQuizClosedInDoc('), persist: handle.indexOf('omitone:closed-quiz-leaves:') }));
+}
+
+async function testQuizSubmitRecoveryWiring() {
+  console.log('\n[59] B1/B2：提交卡死看门狗与页面脚本自愈的接线（重载预算由 background-test 夹具逐格验）');
+
+  var flow = fs.readFileSync(path.join(ROOT, 'src/page/70-quiz-flow.js'), 'utf8').replace(/\r\n/g, '\n');
+  function method(src, name, inj) {
+    var at = src.indexOf(name + ': function');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    if (start < 0 || end <= start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(start, end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  }
+
+  var noteFn = method(flow, '_noteQuizSubmitHung');
+  var noteApp = {};
+  var now = Date.now();
+  if (typeof noteFn === 'function') {
+    noteFn.call(noteApp, [
+      { key: 'k1', leaf: 'cur1', at: now },
+      { key: 'old', leaf: 'cur9', at: now - 25 * 60 * 60 * 1000 },
+      { key: '' }
+    ]);
+  }
+  check('59-A 页面能记下 hung 账（key + leaf），并丢掉超过 24 小时的那条',
+    typeof noteFn === 'function' && !!noteApp._quizSubmitHung && noteApp._quizSubmitHung.k1 &&
+    noteApp._quizSubmitHung.k1.leaf === 'cur1' && !noteApp._quizSubmitHung.old,
+    JSON.stringify(noteApp._quizSubmitHung));
+
+  var bridgeCalls = 0;
+  var loadFn = method(flow, '_loadQuizSubmitHung', {
+    bridgeSend: function () {
+      bridgeCalls++;
+      return Promise.resolve({ success: true, entries: [{ key: 'k2', leaf: 'cur2', at: Date.now() }] });
+    }
+  });
+  var loadApp = { _noteQuizSubmitHung: noteFn };
+  var p1 = typeof loadFn === 'function' ? loadFn.call(loadApp) : Promise.resolve();
+  var p2 = typeof loadFn === 'function' ? loadFn.call(loadApp) : Promise.resolve();
+  await p1;
+  await p2;
+  check('59-B 页面只问一次 hung 账；读回后并进内存，重复调用不再发桥',
+    typeof loadFn === 'function' && bridgeCalls === 1 && loadApp._quizSubmitHungLoaded === true &&
+    !!loadApp._quizSubmitHung && loadApp._quizSubmitHung.k2 && loadApp._quizSubmitHung.k2.leaf === 'cur2',
+    JSON.stringify({ calls: bridgeCalls, loaded: loadApp._quizSubmitHungLoaded, map: loadApp._quizSubmitHung }));
+
+  var handle = flow.slice(flow.indexOf('_handleQuiz: async function'), flow.indexOf('_handleQuiz: async function') + 7000);
+  check('59-C 交卷最终闸先认 hung 账：标记 submit-hung、跳过这一卷、把 seen 回执发给 SW',
+    handle.indexOf('_loadQuizSubmitHung') >= 0 && handle.indexOf('quiz submit hung, skip this quiz') >= 0 &&
+    handle.indexOf("reason: 'submit-hung'") >= 0 && handle.indexOf('quiz_submit_hung_seen') >= 0,
+    JSON.stringify({ load: handle.indexOf('_loadQuizSubmitHung'), log: handle.indexOf('quiz submit hung, skip this quiz'), seen: handle.indexOf('quiz_submit_hung_seen') }));
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var confirm = dom.slice(dom.indexOf('_handleSubmitConfirmDialog: function (dialog)'), dom.indexOf('_handleSubmitConfirmDialog: function') + 6000);
+  check('59-D 点最终提交前登记 quiz_submit_guard（带 currentKey 与 leaf）',
+    confirm.indexOf('quiz_submit_guard') >= 0 && confirm.indexOf('currentKey') >= 0 && confirm.indexOf('guardLeaf') >= 0,
+    JSON.stringify({ guard: confirm.indexOf('quiz_submit_guard'), key: confirm.indexOf('currentKey') }));
+
+  var content = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+  check('59-E 内容脚本接上 ping / guard / hung / seen 四条桥，且 ping 能被 SW 问到',
+    content.indexOf("message.type === 'quiz_submit_ping'") >= 0 &&
+    content.indexOf("msg.type === 'quiz_submit_guard'") >= 0 &&
+    content.indexOf("msg.type === 'quiz_submit_hung'") >= 0 &&
+    content.indexOf("msg.type === 'quiz_submit_hung_seen'") >= 0,
+    JSON.stringify({
+      ping: content.indexOf("message.type === 'quiz_submit_ping'"),
+      guard: content.indexOf("msg.type === 'quiz_submit_guard'"),
+      hung: content.indexOf("msg.type === 'quiz_submit_hung'"),
+      seen: content.indexOf("msg.type === 'quiz_submit_hung_seen'")
+    }));
+
+  var dogAt = content.indexOf('function scheduleInjectionWatchdog(');
+  var dog = dogAt >= 0 ? content.slice(dogAt, dogAt + 4200) : '';
+  check('59-F B2 自愈接线：首次失败重注入一次，仍失败才整页重载，且只对学习页做',
+    dog.indexOf('page script no response, reinject once') >= 0 &&
+    dog.indexOf('page script no response, reload page') >= 0 &&
+    dog.indexOf('pageInjectReloadAllowed') >= 0 && dog.indexOf("scopeIsCurrent('study')") >= 0,
+    JSON.stringify({ reinject: dog.indexOf('page script no response, reinject once'), reload: dog.indexOf('page script no response, reload page'), scope: dog.indexOf("scopeIsCurrent('study')") }));
+
+  function bodyOf(signature) {
+    var at = content.indexOf('function ' + signature);
+    if (at < 0) return '';
+    var end = content.indexOf('\n  }', at);
+    return end < 0 ? '' : content.slice(at, end + 4);
+  }
+  var allowedBody = bodyOf('pageInjectReloadAllowed(now) {');
+  var budget = null;
+  try {
+    budget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
+      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000);
+  } catch (eBudget) { budget = null; }
+  var store = { v: null };
+  var budgetWithStore = null;
+  try {
+    budgetWithStore = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
+      'return (' + allowedBody + ')'])({ getItem: function () { return store.v; } }, 'k', 10 * 60 * 1000);
+  } catch (eBudget2) { budgetWithStore = null; }
+  var old = Date.now() - 11 * 60 * 1000;
+  check('59-G B2 重载预算：没记过 → 允许；刚重载过 → 拒绝；超过 10 分钟 → 再允许',
+    typeof budget === 'function' && budget(Date.now()) === true &&
+    (function () { store.v = String(Date.now()); return budgetWithStore(Date.now()) === false; })() &&
+    (function () { store.v = String(old); return budgetWithStore(Date.now()) === true; })(),
+    JSON.stringify({ fn: typeof budget, recent: !!budgetWithStore }));
+  var throwing = null;
+  try {
+    throwing = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
+      'return (' + allowedBody + ')'])({ getItem: function () { throw new Error('denied'); } }, 'k', 10 * 60 * 1000);
+  } catch (eBudget3) { throwing = null; }
+  check('59-H B2 重载预算读不出 → 不许重载（读不出单独占一格）',
+    typeof throwing === 'function' && throwing(Date.now()) === false);
+
+  var markBody = bodyOf('markPageInjectReload(now) {');
+  var marked = {};
+  var mark = null;
+  try {
+    mark = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY',
+      'return (' + markBody + ')'])({ setItem: function (k, v) { marked[k] = v; } }, 'k');
+  } catch (eMark) { mark = null; }
+  if (typeof mark === 'function') mark(123456);
+  check('59-I B2 重载前把时间戳写进 sessionStorage（刷新后预算还在）',
+    typeof mark === 'function' && marked.k === '123456');
 }
 
 async function main() {
@@ -13234,6 +13357,7 @@ async function main() {
   await testOcsRunnerFlagReleased();
   await testGivenUpMediaPaused();
   await testClosedQuizNotPending();
+  await testQuizSubmitRecoveryWiring();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

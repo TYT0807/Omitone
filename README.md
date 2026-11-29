@@ -6,8 +6,8 @@
 
 ![Edge / Chrome 扩展](https://img.shields.io/badge/扩展-Edge%20%2F%20Chrome-0078d4?logo=microsoftedge&logoColor=white)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-orange)
-![版本](https://img.shields.io/badge/版本-1.3.4-orange)
-![通道](https://img.shields.io/badge/通道-实验版%20·%201.3.4-yellow)
+![版本](https://img.shields.io/badge/版本-1.3.3-orange)
+![通道](https://img.shields.io/badge/通道-实验版%20·%201.3.3-yellow)
 ![许可](https://img.shields.io/badge/License-GPL--3.0-green)
 ![公益](https://img.shields.io/badge/公益-免费%20·%20不盈利%20·%20不引流-brightgreen)
 
@@ -61,7 +61,7 @@
 </div>
 
 <details>
-<summary><strong>1.3.4 实验版（已同步 1.3.3 正式版）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
+<summary><strong>1.3.3 实验版（已同步正式版修复）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
 
 **这一支有下载口，但和正式版是两个东西。** 预览包走独立的 `preview` 标签与 `omitone-preview.zip`
 这个文件名，**永远覆盖不到正式版那条直链**；不带 🧪 的那两条（插件包与说明书 PDF）拿到的仍是
@@ -69,7 +69,7 @@
 （这一页只留工作记录，见顶部那条 🧭）；这一条分支只是我们频繁更新的草稿本。预览版属于「装了就得自己盯着」
 的性质，慎重点，判断标准写在 `main` 那一页。
 
-**1.3.3 正式版已并进本支**（1.3.2 条目留作备案；1.3.4 从这里继续，预览通道暂时冰封，等作者说了再恢复）：
+**1.3.3 正式版已并进本支**（1.3.2 条目留作备案；1.3.3 从这里继续，预览通道暂时冰封，等作者说了再恢复）：
 
 - 思考强度改成三个场景各设上下限，默认发出去的字节一个不变
 - 新用户点「检测连接」终于有结果了 —— 以前弹窗与后台各拿一把尺，新用户永远对不上
@@ -87,7 +87,7 @@
 才把这一支并回稳定版、发版、换附件。**转正之前**：预览口可以发（它不动正式版那两个附件名），
 但正式版的 `omitone.zip` 与说明书 PDF 一个字都不换 —— 这一条由 `tools/channel-gate.js` 挡住，不靠人记得。
 
-逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.4 段。
+逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.3 段。
 
 </details>
 
@@ -1288,7 +1288,7 @@ npm run concat   # 把 src/page/*.js 拼成根目录的 page.js（改了片段�
 npm run concat:check  # 只校验产物与片段一致（npm test 里已含这一步）
 npm run check    # 工程自检：语法 / manifest / 版本一致性 / 编码损坏 / 幽灵调用 / 死方法 / 死代码 / 唯一真源 / 产物与片段一致 / 片段头部一致 / await 可超时 / 选择器大小写一致 / 独立套件挂载
 npm run bench    # 提示词 token 基准（三代对比 + 信息完整性自检）
-npm run itest    # 集成测试（936 项）：真实 content.js 的答题往返
+npm run itest    # 集成测试（945 项）：真实 content.js 的答题往返
 npm run bgtest   # worker 单测：作用域 / 配置投影 / 授权 / 抓图护栏（126 项）
 npm test         # 上面四步 + 下面那些秒级独立套件（regression / pet-game / fuzz / log-store / popup-log / acceptance:test）
 npm run e2e      # 真实 Edge 功能交叉检验（162 个场景 / 1797 项）
@@ -1437,19 +1437,19 @@ legacy/                 已停用代码，不会被加载（原因见 legacy/REA
 
 ### 12.1 为什么「软件这么大」——体积账本
 
-扩展**解压后约 3.74 MB**（对着构建出来的 `dist/*.zip` 逐条目合计，不是磁盘目录 —— 2026-11-21 随批次 157 重算、批次 160 再算、2026-11-22 批次 167 再算、2026-11-23 批次 181 随构建再算、2026-11-25 批次 195 随 1.3.2 构建再算、批次 199 再算、批次 204 再算、批次 210 再算、2026-11-28 批次 245 / 252 / 253 再算、2026-11-29 批次 258 再算），`dist/*.zip` 约 2.34 MB。构成如下
+扩展**解压后约 3.76 MB**（对着构建出来的 `dist/*.zip` 逐条目合计，不是磁盘目录 —— 2026-11-21 随批次 157 重算、批次 160 再算、2026-11-22 批次 167 再算、2026-11-23 批次 181 随构建再算、2026-11-25 批次 195 随 1.3.2 构建再算、批次 199 再算、批次 204 再算、批次 210 再算、2026-11-28 批次 245 / 252 / 253 再算、2026-11-29 批次 258 再算），`dist/*.zip` 约 2.34 MB。构成如下
 （`node tools/build.js` 会把 `resources/table.json` 排除掉，改由 122 KB 的 `table.bin` 顶上）：
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `popup/`（100 张立绘 + 界面） | 约 1.83 MB (49.0%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
-| `page.js` | 1.23 MB (32.8%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
+| `popup/`（100 张立绘 + 界面） | 约 1.83 MB (48.8%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
+| `page.js` | 1.23 MB (32.7%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
 | `libs/` | 226 KB (5.9%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
-| `content.js` | 219 KB (5.7%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
+| `content.js` | 227 KB (5.9%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
 | `resources/`（装的是 `table.bin`） | 123 KB (3.2%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
 | `icons/` | 28 KB (0.7%) | 三个尺寸的图标 |
-| `background.js` | 50 KB (1.3%) | service worker：跨域 fetch 代理 |
+| `background.js` | 59 KB (1.5%) | service worker：跨域 fetch 代理 |
 | `runtime-log-store.js` + `popup-log-view.js` | 14 KB (0.4%) | 日志 Worker 工厂 + 前端日志视图 |
 | `manifest.json` | 2 KB (0.0%) | 扩展清单 |
 

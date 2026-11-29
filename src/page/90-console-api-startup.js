@@ -29,6 +29,8 @@
   var defaultConfig = mergeConfig({ hasApiKey: false, autoNext: true, enableQuiz: false });
   app.configs = defaultConfig;
   window._xxtApp = app;
+  // B1：页面加载就把 SW 记的「提交卡死、这一卷要跳过」账读回来；读不到按没有账处理。
+  if (app && typeof app._loadQuizSubmitHung === 'function') app._loadQuizSubmitHung();
 
   // ⚠️ 这里**不再**弹那张居中的「开始 / 关闭」卡片（批次 146）。
   // 启动入口只留插件弹窗的「开始运行」：它先写 xxtRunning、再带续跑标记重新注入，

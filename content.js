@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
+var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -206,6 +206,11 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
   // 空闲时 ocs 循环 60 秒才写一条（实测 11:58:41 刚写过日志，11:58:47 就报未响应）。
   let pageRuntimeArmedAt = 0;
   let pageInjectSeq = 0;
+  // B2：页面脚本没起来时的有界自愈。首次失败重注入一次；仍失败才整页重载，
+  // 且同一标签页 10 分钟内最多重载一次（刷新后这份内存会清零，所以预算必须落 sessionStorage）。
+  let pageInjectRetries = 0;
+  const PAGE_INJECT_RECOVERY_KEY = 'omitone:page-inject-reload-at';
+  const PAGE_INJECT_RECOVERY_WINDOW_MS = 10 * 60 * 1000;
   // 「前缀缓存全未命中」的日志节流。命中恒为 0 是**已知常态**（见 libs/prompt.js
   // 的 v3.1 实测记录：64 token 阈值不可信，公共前缀落不了盘）—— 每请求一条 warn
   // 会把 200 条环形缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
@@ -1641,7 +1646,7 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
       '<div class="card" data-state="normal">',
       '  <div class="head">',
       '    <span class="dot"></span>',
-      '    <span class="brand">Omitone 1.3.4</span>',
+      '    <span class="brand">Omitone 1.3.3</span>',
       '    <span class="badge" data-role="state">正常运行</span>',
       '    <button class="close" type="button" title="隐藏状态窗">×</button>',
       '  </div>',
@@ -3623,6 +3628,46 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
       return;
     }
 
+    // B1：提交前的看门狗登记与回读。只转给 SW，页面不等回执（点提交那一拍不能被桥拖住）。
+    if (msg.type === 'quiz_submit_guard') {
+      const payload = msg.payload;
+      if (!payload || typeof payload.key !== 'string' || !payload.key || payload.key.length > 400) {
+        window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: { success: false, error: 'invalid_payload' } }, '*');
+        return;
+      }
+      const guardResponse = await sendRuntimeMessageWithTimeout({
+        type: 'quiz_submit_guard',
+        payload: {
+          key: payload.key,
+          leaf: typeof payload.leaf === 'string' ? payload.leaf.slice(0, 40) : ''
+        }
+      }, 5000);
+      window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: guardResponse }, '*');
+      return;
+    }
+    if (msg.type === 'quiz_submit_hung_seen') {
+      if (!msg.payload || typeof msg.payload.key !== 'string' || !msg.payload.key) {
+        window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: { success: false, error: 'invalid_payload' } }, '*');
+        return;
+      }
+      const seenResponse = await sendRuntimeMessageWithTimeout({
+        type: 'quiz_submit_hung_seen',
+        payload: { key: msg.payload.key.slice(0, 400) }
+      }, 5000);
+      window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: seenResponse }, '*');
+      return;
+    }
+    if (msg.type === 'quiz_submit_hung') {
+      const hungState = await sendRuntimeMessageWithTimeout({ type: 'quiz_submit_hung_state' }, 5000, 'quiz_submit_hung_state timeout');
+      window.postMessage({
+        source: 'xxt_bridge',
+        id: msg.id,
+        type: 'llm_response',
+        data: hungState
+      }, '*');
+      return;
+    }
+
     if (msg.type === 'llm_request') {
       // 必须带 .catch 回传失败：page.js 的 bridgeSend 已有超时兜底，但正常路径下
       // 任何未捕获异常都会导致不回消息、主循环挂起 90 秒
@@ -3744,6 +3789,7 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
 
     if (msg.type === 'runtime_log') {
       pageRuntimeActivityAt = Date.now();
+      pageInjectRetries = 0;
       appendRuntimeLog(msg.level || 'info', msg.message || '', msg.meta || null);
       handleRuntimeStatus(msg.level || 'info', msg.message || '', msg.meta || null);
       recordStudyActivity();
@@ -3794,6 +3840,20 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
     return !!(tag && tag.isConnected);
   }
 
+  function pageInjectReloadAllowed(now) {
+    try {
+      const last = Number(sessionStorage.getItem(PAGE_INJECT_RECOVERY_KEY) || 0);
+      return !(last > 0 && now - last < PAGE_INJECT_RECOVERY_WINDOW_MS);
+    } catch (e) {
+      // 读不出预算就不许重载（§2 #12：读不出单独占一格，不许塌进"可以重载"）。
+      return false;
+    }
+  }
+
+  function markPageInjectReload(now) {
+    try { sessionStorage.setItem(PAGE_INJECT_RECOVERY_KEY, String(now)); } catch (e) { /* 写不进就靠内存这一道 */ }
+  }
+
   function scheduleInjectionWatchdog(seq, reason) {
     // ⚠️ 原来只等 1.8 秒就报「运行脚本未响应」，在弱 CPU 上会误报：
     // page.js 有 558KB，解析 + 初始化在轻薄本上跑 2~3 秒很常见。
@@ -3807,7 +3867,7 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
         if (!watchdogStillOwnsPage(seq)) return;
         if (hasPageRuntimeEvidence()) return;
 
-        appendRuntimeLog('error', 'page script no response after tag injection', {
+        const failureMeta = {
           reason: reason || '',
           // ⚠️ `waitedMs` 以前是**两个常数相加**写出来的 10000 —— 日志里看着像测量值，
           // 实际一次都没量过。现在报真实等待，并给出判据的三个输入，
@@ -3818,7 +3878,24 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
           lastLogAgoMs: pageRuntimeActivityAt ? Date.now() - pageRuntimeActivityAt : -1,
           docConnected: document.isConnected === true,
           href: String(location.href || '').slice(0, 90)
-        });
+        };
+        // B2：只有学习页才做自愈；验证码页重载会把用户刚输的码/授权流程打断。
+        if (scopeIsCurrent('study') && pageInjectRetries < 1) {
+          pageInjectRetries++;
+          appendRuntimeLog('warn', 'page script no response, reinject once', Object.assign({}, failureMeta, { retry: pageInjectRetries }));
+          injectPageScript('retry-after-no-response');
+          return;
+        }
+        if (scopeIsCurrent('study') && pageInjectReloadAllowed(Date.now())) {
+          markPageInjectReload(Date.now());
+          appendRuntimeLog('warn', 'page script no response, reload page', Object.assign({}, failureMeta, { retry: pageInjectRetries }));
+          setTimeout(() => {
+            if (!watchdogStillOwnsPage(seq)) return;
+            try { location.reload(); } catch (eReload) {}
+          }, 500);
+          return;
+        }
+        appendRuntimeLog('error', 'page script no response after tag injection', failureMeta);
         if (statusPanelActive) {
           setStatusPanel('error', '运行脚本未响应', '未检测到初始弹窗或启动日志，请刷新学习通页面后重试');
         }
@@ -3921,6 +3998,11 @@ var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message && message.type === 'quiz_submit_ping') {
+      // B1：SW 的提交看门狗只问一句「这一页还活着吗」。内容脚本能答就说明渲染进程没被卡死。
+      sendResponse({ ok: true, at: Date.now() });
+      return false;
+    }
     if (message && message.type === 'xxt_start') {
       // 手动启动走有界重试：弹窗侧的超时是 10 秒，四次问完最多 5.5 秒，仍在之内。
       refreshPageScopeWithRetry().then((scope) => {

@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '753660f026';
+var OMITONE_CODE_REV = '13b6963730';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -15961,6 +15961,36 @@ var OMITONE_CODE_REV = '753660f026';
       return false;
     },
 
+    _noteQuizSubmitHung: function (entries) {
+      if (!Array.isArray(entries) || !entries.length) return;
+      if (!this._quizSubmitHung) this._quizSubmitHung = Object.create(null);
+      var now = Date.now();
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        if (!entry || typeof entry.key !== 'string' || !entry.key) continue;
+        var at = Number(entry.at) || 0;
+        if (at && now - at >= 24 * 60 * 60 * 1000) continue;
+        this._quizSubmitHung[entry.key] = {
+          leaf: String(entry.leaf || '').slice(0, 40),
+          at: at
+        };
+      }
+    },
+
+    _loadQuizSubmitHung: function () {
+      if (this._quizSubmitHungPromise) return this._quizSubmitHungPromise;
+      var self = this;
+      this._quizSubmitHungPromise = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+        self._quizSubmitHungLoaded = true;
+        if (data && data.success !== false && Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
+        return self._quizSubmitHung || {};
+      }).catch(function () {
+        self._quizSubmitHungLoaded = true;
+        return self._quizSubmitHung || {};
+      });
+      return this._quizSubmitHungPromise;
+    },
+
     _handleQuiz: async function (preferredDoc) {
       // "放弃这一卷"的冷却窗口内直接退出：否则跳过去之后任务点还在页面上，
       // 下一秒又被匹配回来、再问一次模型（白烧 token），看起来像"跳过根本没生效"。
@@ -15970,11 +16000,37 @@ var OMITONE_CODE_REV = '753660f026';
         emitRuntimeLog('warn', 'quiz in-progress state leaked, reset', { ageMs: Date.now() - this._quizInProgressAt });
         this._quizInProgress = false;
       }
+      // B1：SW 的提交看门狗给出「这一卷提交卡死」后，页面重载回来第一件事是把那笔账读回来。
+      // 只读一次；桥/SW 问不到就按没有账处理（不会因为读不出而永远不答题）。
+      try {
+        if (!this._quizSubmitHungLoaded && typeof this._loadQuizSubmitHung === 'function') await this._loadQuizSubmitHung();
+      } catch (eHungLoad) {}
       // 最终闸：卷面自己说已截止/不能作答时，一个字都不填、不交。
       // 现场 2026-11-29：关门原话在第三层工作帧里，有的作业入口不经过 `_documentHasQuiz`，
       // 所以即使检测入口漏了，这里也不许再往下走。
       try {
         var closedNowDoc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+        // 提交卡死过的卷子：SW 已经记了 24 小时放弃账，这里把同一笔账落进页面本地的放弃名单，
+        // 让目录索引把这一叶标成 zero-task，然后交页；一个字都不再填、不再点提交。
+        var earlyQuizKey = '';
+        try { earlyQuizKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eEarlyKey) {}
+        try {
+          var hungRec = earlyQuizKey && this._quizSubmitHung ? this._quizSubmitHung[earlyQuizKey] : null;
+          if (hungRec) {
+            var hungLeaf = String(hungRec.leaf || this._lastJumpLeafId || '');
+            if (!hungLeaf) {
+              try {
+                var hungActive = document.querySelector('.posCatalog_select.posCatalog_active');
+                if (hungActive && hungActive.id) hungLeaf = String(hungActive.id);
+              } catch (eHungLeaf) {}
+            }
+            this._markTaskGivenUp(earlyQuizKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
+            delete this._quizSubmitHung[earlyQuizKey];
+            emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: earlyQuizKey, leaf: hungLeaf });
+            Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            return;
+          }
+        } catch (eHungCheck) {}
         if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(closedNowDoc)) {
           // 把「这枚叶的卷子已截止」记进索引（zero-task/quiz-closed）：P2 不再点回来。
           // 优先用上一次补刷的目标叶；没有就退到站点自己标 active 的那一行。
@@ -21146,6 +21202,18 @@ var OMITONE_CODE_REV = '753660f026';
           emitRuntimeLog('warn', 'submit confirm key mismatch, continue because quiz is ready', { readyKey: this._quizReadyWorkKey, key: currentKey });
         }
         this._markQuizSubmitPending(confDoc, 'confirm-dialog');
+        // B1：点最终提交之前先向 SW 登记「这一卷要交了」。真卡死时 SW 到点 ping 不到这一页，
+        // 才会有界重载；页面不等回执，点提交这一拍不被桥拖住。
+        try {
+          if (currentKey) {
+            var guardLeaf = String(this._lastJumpLeafId || '');
+            if (!guardLeaf) {
+              var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
+              if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+            }
+            Promise.resolve(bridgeSend('quiz_submit_guard', { key: currentKey, leaf: guardLeaf }, 5000)).catch(function () {});
+          }
+        } catch (eGuard) {}
       }
       try { submitBtn.click(); } catch (e) {}
       return true;
@@ -23373,6 +23441,8 @@ var OMITONE_CODE_REV = '753660f026';
   var defaultConfig = mergeConfig({ hasApiKey: false, autoNext: true, enableQuiz: false });
   app.configs = defaultConfig;
   window._xxtApp = app;
+  // B1：页面加载就把 SW 记的「提交卡死、这一卷要跳过」账读回来；读不到按没有账处理。
+  if (app && typeof app._loadQuizSubmitHung === 'function') app._loadQuizSubmitHung();
 
   // ⚠️ 这里**不再**弹那张居中的「开始 / 关闭」卡片（批次 146）。
   // 启动入口只留插件弹窗的「开始运行」：它先写 xxtRunning、再带续跑标记重新注入，
