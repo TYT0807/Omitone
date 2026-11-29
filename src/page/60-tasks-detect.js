@@ -195,34 +195,6 @@
       try { list = Array.prototype.slice.call(items || []); } catch (e0) { list = []; }
       var counts = { conflict: 0, 'has-work': 0, locked: 0, unreadable: 0, completed: 0, 'zero-task': 0 };
       var rows = [];
-      // 已截止叶的账要跨刷新（现场 2026-11-29：刷新后同一枚已截止练习卷又被点开一次）。
-      // 存在 sessionStorage，页面加载后第一次扫目录时并回内存；只认带前缀的账，读不出就跳过。
-      try {
-        if (typeof sessionStorage !== 'undefined' && !this._closedQuizHydrated) {
-          this._closedQuizHydrated = true;
-          this._closedQuizLeafIds = this._closedQuizLeafIds || Object.create(null);
-          var cid0 = '';
-          try {
-            if (typeof location !== 'undefined') {
-              var m0 = String(location.href || '').match(/[?&]course[iI][dD]=(\d+)/);
-              cid0 = m0 ? String(m0[1]) : '';
-            }
-          } catch (eCid0) { cid0 = ''; }
-          var wantedKey = 'omitone:closed-quiz-leaves:' + (cid0 || 'nocourse');
-          for (var si = 0; si < sessionStorage.length; si++) {
-            var sk = '';
-            try { sk = String(sessionStorage.key(si) || ''); } catch (eKey) { sk = ''; }
-            if (sk !== wantedKey) continue;
-            var saved = [];
-            try { saved = JSON.parse(sessionStorage.getItem(sk) || '[]'); } catch (eParse) { saved = []; }
-            if (Array.isArray(saved)) {
-              for (var sj = 0; sj < saved.length; sj++) {
-                if (saved[sj]) this._closedQuizLeafIds[String(saved[sj])] = Date.now();
-              }
-            }
-          }
-        }
-      } catch (eHydrate) {}
       // 24 小时放弃名单里的任务点长在哪几枚目录叶上 —— 这些叶对我们是「没有可做的」。
       // 不这么标，P2 会反复点回同一枚已放弃的小节（现场 2026-11-28：视频进放弃名单后，
       // 节被交出去、下一拍又跳回同一节，整门课钉死）。`_isTaskGivenUp` 自带 24 小时窗口。
