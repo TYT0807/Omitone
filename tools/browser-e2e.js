@@ -1517,6 +1517,46 @@ function buildUserCenterCardsHtml() {
 }
 
 /**
+ * 48 门课规模夹具（2026-11-29 现场：用户中心 48 门，新增 10 门 0 进度）。
+ * 只放在子帧里，顶层仍为 0 张 —— 与 `/course-pick` 同一现场形状；
+ * 10 张 0 进度、28 张部分、10 张全完成，用来钉「换课预算按实际可进课数取 48，不被 30 上限截断」。
+ */
+function buildUserCenter48TopHtml() {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>个人中心 - 学习通</title></head><body>' +
+    '<div class="wrap1200 clearfix"><div class="fl leftSide"><div class="personalInfor">示例用户</div></div>' +
+    '<div class="mainright rightF">' +
+    '<iframe id="frame_content" src="/course-pick-48-inner" style="width:100%;height:900px;border:0"></iframe>' +
+    '</div></div></body></html>';
+}
+
+function buildUserCenter48CardsHtml() {
+  var dot = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  function card(cid, kid, name, prog) {
+    return '<div class="course clearfix learnCourse stu_' + kid + '" id="c_' + cid + '">' +
+      '<div class="course-cover">' +
+      '<input type="hidden" class="clazzId" name="clazzId" value="' + kid + '">' +
+      '<input type="hidden" class="courseId" name="courseId" value="' + cid + '">' +
+      '<input type="hidden" class="role" name="role" value="0">' +
+      '<a href="https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=' + cid +
+      '&amp;clazzid=' + kid + '&amp;cpi=900000003&amp;ismooc2=1&amp;v=2" target="_blank">' +
+      '<img src="' + dot + '" alt=""></a></div>' +
+      '<div class="course-info"><div class="fl l-txt">' + name +
+      '<br>任务点进度: ' + prog + '</div></div></div>';
+  }
+  var out = '';
+  for (var i = 0; i < 48; i++) {
+    var cid = String(900100000 + i);
+    var kid = String(900200000 + i);
+    var prog = i < 10 ? '0/88' : (i < 38 ? '32/72' : '192/192');
+    out += card(cid, kid, '规模课程' + (i + 1), prog);
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>课程列表</title></head><body><div class="course-list">' + out +
+    '</div></body></html>';
+}
+
+/**
  * 换课落点：课程首页（批次 87 现场量出来的形状）。
  *
  * 真页面（`mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=&clazzid=&ut=s`，
@@ -2813,6 +2853,7 @@ var MOCK_PAGES = {
   '/media-start': buildMediaStartStuckHtml,
   '/media-tick-outer': buildMediaTickFrameTopHtml,
   '/media-tick-inner': buildMediaTickInnerHtml,
+  '/media-real-frame': buildMediaTickFrameTopHtml,
   '/media-tick-style': buildMediaTickStyleTopHtml,
   '/blank': buildBlankHtml,
   // 批次 35：主内容帧跨域的三页（两种跨域 + 被换走的那一页本身）
@@ -2851,6 +2892,8 @@ var MOCK_PAGES = {
   // 批次 82-C：用户中心那一页 —— 顶层一枚卡片都没有，卡片全在 #frame_content 里（现场形状）
   '/course-pick': buildUserCenterTopHtml,
   '/course-pick-inner': buildUserCenterCardsHtml,
+  '/course-pick-48': buildUserCenter48TopHtml,
+  '/course-pick-48-inner': buildUserCenter48CardsHtml,
   // 批次 89：同一份用户中心形状挂到**现场那个真实路径**上（`i.mooc.chaoxing.com/space/index`）——
   // 现场实测那一页 `_getMainDocument()=null`、顶层 1 枚 iframe、正文 89 字、
   // 课程标记 0 个、网址不属于课程那一族，而它每 20 秒替「清单还没挂上来」说一次话。
@@ -26050,6 +26093,46 @@ SCENARIOS.push({
   }
 });
 
+/**
+ * 2026-11-29 现场新增：用户中心 48 门课、10 门 0 进度。
+ * `_courseSwitchBudget` 的口径是 max(30, picked+unknown)，这条钉住 48 门全部被读回、
+ * 预算取 48 而不是被 30 那道下限截断；票数不是按 UI 卡片的数量拍的。
+ */
+SCENARIOS.push({
+  name: '用户中心 48 门课：10 门 0 进度全部读回，换课预算取 48 不被 30 截断',
+  path: '/course-pick-48?ws=48',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var sh = JSON.parse(await ctx.client.evaluate(
+      '(function(){var top=document.querySelectorAll(".course").length;' +
+      'var f=document.getElementById("frame_content");var cards=0,zero=0,full=0,links=0,unique={};' +
+      'try{var d=f.contentDocument,cs=d.querySelectorAll(".course");cards=cs.length;' +
+      'for(var i=0;i<cs.length;i++){var t=String(cs[i].innerText||"");' +
+      'var m=t.match(/任务点进度[:：]?\\s*(\\d+)\\s*\\/\\s*(\\d+)/);' +
+      'if(m&&Number(m[1])===0)zero++;if(m&&Number(m[1])>=Number(m[2])&&Number(m[2])>0)full++;' +
+      'var a=cs[i].querySelector("a[href*=stucoursemiddle]");if(a)links++;' +
+      'var h=a?String(a.getAttribute("href")||""):"";var k=(h.match(/clazzid=(\\d+)/i)||[])[1]||"";' +
+      'if(k)unique[k]=1;}}catch(e){}' +
+      'return JSON.stringify({top:top,cards:cards,zero:zero,full:full,links:links,unique:Object.keys(unique).length});})()'
+    ));
+    check('48 门夹具自证：卡片只在子帧、顶层 0 张；10 张 0 进度、10 张全完成、48 个链接与班号',
+      sh.top === 0 && sh.cards === 48 && sh.zero === 10 && sh.full === 10 &&
+      sh.links === 48 && sh.unique === 48, JSON.stringify(sh));
+
+    var rd = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var cards=app._readCourseCards();' +
+      'return JSON.stringify({picked:cards.picked.length,unknown:cards.unknown.length,' +
+      'noClazz:cards.noClazz,ended:cards.ended,noProg:cards.noProg,' +
+      'zero:cards.picked.filter(function(c){return Number(c.done)===0;}).length,' +
+      'budget:app._courseSwitchBudget(cards)});})()'
+    ));
+    check('48 门全部读回：picked=48、其中 10 门 0 进度；预算=48（大于 30 下界），不被 30 上限截断',
+      rd.picked === 48 && rd.unknown === 0 && rd.zero === 10 && rd.noClazz === 0 &&
+      rd.ended === 0 && rd.noProg === 0 && rd.budget === 48,
+      JSON.stringify(rd));
+  }
+});
+
 /** ---- 批次 240b：课程首页探针 ended 不入选，need 阳性对照 ---- */
 SCENARIOS.push({
   name: '课程首页探针 ended 不入选，need 阳性对照',
@@ -27163,6 +27246,38 @@ SCENARIOS.push({
       'var f=document.getElementById("iframe");' +
       'var v=f&&f.contentWindow?f.contentWindow.document.getElementById("omitone-video"):null;' +
       'try{if(v)v.pause();}catch(e){}return true;})()');
+  }
+});
+
+/**
+ * 2026-11-29：真 iframe 媒体夹具（不是 `<div id="iframe">`）。
+ * 现场视频长在顶层 `#iframe` 的子帧里；这条只钉形状与主帧/媒体查找是否真的走进去，
+ * 不启动播放、不写站点状态。
+ */
+SCENARIOS.push({
+  name: '真 iframe 媒体夹具：主帧识别与子帧视频查找都走真帧',
+  path: '/media-real-frame',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var shape = JSON.parse(await ctx.client.evaluate(
+      '(async function(){var app=window._xxtApp;' +
+      'var f=document.getElementById("iframe");var d=null;' +
+      'for(var i=0;i<30;i++){try{d=f&&f.contentDocument;}catch(e){d=null;}' +
+      'if(d&&d.readyState==="complete"&&d.querySelector("video"))break;' +
+      'await new Promise(function(r){setTimeout(r,200);});}' +
+      'var v=d&&d.querySelector("video");var found=app._findMediaInDocument(d);' +
+      'return JSON.stringify({tag:f&&f.tagName,ready:d&&d.readyState,video:!!v,' +
+      'videoTag:v&&v.tagName,mainFrame:app._getMainFrame()===f,' +
+      'mainDoc:app._getMainDocument()===d,found:!!found,foundTag:found&&found.tagName,' +
+      'blocked:app._checkBlockedByCrossOrigin()});})()'
+    ));
+    check('真帧夹具自证：顶层 #iframe 是 IFRAME、子帧 complete 且有 video；主帧/主文档都指向它',
+      shape.tag === 'IFRAME' && shape.ready === 'complete' && shape.video === true &&
+      shape.videoTag === 'VIDEO' && shape.mainFrame === true && shape.mainDoc === true,
+      JSON.stringify(shape));
+    check('同源真帧不被跨域墙误拒：_checkBlockedByCrossOrigin=false，_findMediaInDocument 返回子帧 video',
+      shape.blocked === false && shape.found === true && shape.foundTag === 'VIDEO',
+      JSON.stringify(shape));
   }
 });
 
