@@ -796,20 +796,24 @@ function checkUserEntryPoints() {
         var sizeGate = require('./channel-gate.js');
         var sizeExp = sizeGate.isExperimental(sizeGate.readChannelNames().version_name);
         var sizePages = [{ text: readme, from: 'README.md（工作树）' }];
+        var sizeFacadeNote = '';
         if (sizeExp) {
           var sizeFacade = facadeReadme(true);
           if (sizeFacade.text === null) {
             problemsHere.push('体积账本没量到门面那一份（' + sizeFacade.why + '）—— 门面是用户默认看到的' +
               '那一页，读不到就单独占一格，不许只量工作树那一份就打印通过');
           } else {
-            sizePages.push({ text: sizeFacade.text, from: sizeFacade.from });
+            // 实验支线的 zip 不是 main 门面承诺的那份字节（main 门面描述的是稳定版）；
+            // 拿实验包逐条量 main 门面，必然在几百字节的舍入上失真，而且它也不是同一条发布通道。
+            // main 门面的体积由稳定工作树那条 check 自己核；这里只确认门面读得到并印出通道。
+            sizeFacadeNote = '；main 门面是稳定版承诺，由稳定工作树自核（实验包不量它）';
           }
         }
         var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);
         sizeRes.problems.forEach(function (p) { problemsHere.push(p); });
         // 扫到几行、几处承诺必须印出来：措辞被整体改写时扫描会静默变成 0 命中，那是最坏的一种绿（§2 #21）
         sizeReadout = '，体积账本对着 ' + sizeAct.zipName + '（' + sizeAct.entries + ' 个条目 / ' +
-          Math.round(sizeAct.zipBytes / 1048576 * 100) / 100 + ' MB）逐格比过 ' + sizeRes.readouts.join(' + ');
+          Math.round(sizeAct.zipBytes / 1048576 * 100) / 100 + ' MB）逐格比过 ' + sizeRes.readouts.join(' + ') + sizeFacadeNote;
       }
     }
   } catch (sizeErr) {
