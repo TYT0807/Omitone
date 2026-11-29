@@ -14,7 +14,7 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（73 个）：
+ * 本段的方法（74 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
@@ -31,7 +31,7 @@
  *   _finishCurrentMedia、_isRateLockedAtOne、_isNinetyPercentVideo、
  *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_reloadMediaInPlace、
  *   _tryResumePlayback、_siteStartControlOf、_nudgeSiteStartControl、_getVideoEl、
- *   _videoEventHandle、_handleMediaError、_guessMediaMime、
+ *   _videoEventHandle、_handleMediaError、_guessMediaMime、_evictOldestKeys、
  *   _maybeRepairMediaSource、_handleVideoEnded、_handleVideoLoaded、
  *   _handleVideoPlay、_handleVideoPause、_handleVideoRateChange、
  *   _resumeVideoAfterOverlay、
@@ -515,6 +515,17 @@
       // 拿不到稳定段时 `_mediaStablePath` 交回原串而不是空串 —— 空串在所有出口都是「没有钥匙」，
       // 那会把「归一失败」实现成「这一支永远不动手」（§2 #12）。
       var stable = src ? this._mediaStablePath(src) : '';
+      // 补救重载给**同一枚元素**挂一条新的 `blob:` 地址：稳定段治不了它 —— 换的不是查询串，是整条路径。
+      // 按元素记住第一次见到的那把钥匙，换源后交回同一把，否则八本账全部从 0 数（§2 #17 的代价）。
+      // 第一次仍交回 blob 地址本身（不发明新编号）；非 blob、拿不到元素、WeakMap 抛 —— 三种一律走原路。
+      if (stable && stable.indexOf('blob:') === 0) {
+        try {
+          var memo = this._mediaBlobKeys || (this._mediaBlobKeys = new WeakMap());
+          var held = memo.get(media);
+          if (held) return held;
+          memo.set(media, stable);
+        } catch (eMemo) {}
+      }
       if (stable) return stable;
       if (this._activeJobId) return 'job:' + this._activeJobId;
       return '';
@@ -534,8 +545,8 @@
         var k = String(key || '');
         var st = this._seekSkipLedger[k];
         if (!st) {
-          if (Object.keys(this._seekSkipLedger).length > 300) this._seekSkipLedger = Object.create(null);
           st = this._seekSkipLedger[k] = { n: 0, first: Date.now(), reasons: Object.create(null) };
+          this._evictOldestKeys(this._seekSkipLedger, 300); // 写完再裁：新那格的 `first` 是当下，永远排最后，裁不到自己
         }
         st.n++;
         st.reasons[reason] = (st.reasons[reason] || 0) + 1;
@@ -631,8 +642,8 @@
       var res = this._readSiteSeekCondition(video);
       res.at = now;
       if (key) {
-        if (Object.keys(this._seekSiteKeys).length > 300) this._seekSiteKeys = Object.create(null);
         this._seekSiteKeys[key] = res;
+        this._evictOldestKeys(this._seekSiteKeys, 300); // 只清最旧：新那格 `at` 是当下，`forbidden` 那几条不会被这一发抹掉
         if (res.state === 'forbidden' && !(hit && hit.state === 'forbidden')) {
           // 被挡下一定要出日志（AGENTS §2 #14），而且点名是谁判的：站点自己那句话，不是我们猜的
           emitRuntimeLog('info', 'site condition says not draggable, skip seek to end', {
@@ -976,11 +987,11 @@
       if (!this._seekRevertedKeys) this._seekRevertedKeys = Object.create(null);
       if (!key) { this._noteSeekSkip('no-key', video, key); return false; }
       if (this._seekTriedKeys[key]) return false; // 本视频已检查过，只做一次（这是"试过了"，不进 skip 账）
-      if (Object.keys(this._seekTriedKeys).length > 300) {
-        this._seekTriedKeys = Object.create(null);
-        this._seekRevertedKeys = Object.create(null);
-        this._seekDeferKeys = Object.create(null);
-      }
+      // 三本账各裁各的、各只删自己最旧那几条。⚠️ `_seekRevertedKeys` 绝不与别的一起整本重建 ——
+      // 那一格是「站点把进度条拽回去」的行为证据，连坐抹掉就是替每支视频重发一次性试拖预算（AGENTS §2 #17）。
+      this._evictOldestKeys(this._seekTriedKeys, 300);
+      this._evictOldestKeys(this._seekRevertedKeys, 300);
+      this._evictOldestKeys(this._seekDeferKeys, 300);
 
       var duration = Number(video.duration);
       if (!isFinite(duration) || duration <= 20) { this._noteSeekSkip('no-meta', video, key); return false; } // 元数据未就绪/时长太短：不标记，下次再检查
@@ -1285,9 +1296,7 @@
         });
       }
       medias.forEach(function (media) {
-        try {
-          media.muted = !!self.configs.muted;
-        } catch (e1) {}
+        // #47：静音开关退役 —— 插件不再改 media.muted，用户可在页面/标签页自己静音。
         if (media.paused) {
           try {
             var p = media.play();
@@ -1369,12 +1378,8 @@
 
     _ensurePlaybackRate: function (video, reason) {
       if (!video || this._isMediaQuarantined(video)) return;
-      var isAudio = String(video.tagName || '').toLowerCase() === 'audio';
-      // 音频不再由插件静音（旧的 audioMuted 开关已删）。
-      // 它反复出现「录不上进度 / 声音忽大忽小」这类问题，而用户随手静音标签页就能解决。
-      try {
-        video.muted = !isAudio && !!this.configs.muted;
-      } catch (e0) {}
+      // #47：静音开关退役 —— 这里不再碰 `video.muted`，否则会把用户自己
+      // 在页面/标签页上按下的静音又改回来。自动播放被挡时的静音重试仍在播放兜底里。
       if (this.configs.autoMaxPlaybackRate !== false && this._rateDetectVideo !== video) {
         this._scheduleMaxRateDetection(video);
       }
@@ -1874,10 +1879,8 @@
         if (!key) return false;
         if (!this._ninetyHeldBackKeys) this._ninetyHeldBackKeys = Object.create(null);
         if (this._ninetyHeldBackKeys[key]) return true;
-        if (Object.keys(this._ninetyHeldBackKeys).length > 300) {
-          this._ninetyHeldBackKeys = Object.create(null);
-        }
         this._ninetyHeldBackKeys[key] = true;
+        this._evictOldestKeys(this._ninetyHeldBackKeys, 300); // 值只有 `true`（没有时刻）⇒ 整本同为 0，按插入序删最前面几条
         emitRuntimeLog('info', 'advance at 90% held back: seek disabled', {
           ratio: Number(ratio.toFixed(3)),
           duration: Number(duration.toFixed(1)),
@@ -1964,6 +1967,41 @@
 
 
     /**
+     * 把一本「按媒体钥匙记的账」裁到 `cap` 条，**只删最旧的**（按条目 `at`／`first`／`ts` 升序），返回删掉的条数。
+     *
+     * ⚠️ 为什么不是「超了就整本清空」：这本账是**跨拍累积**才生效的（AGENTS §2 #13）——
+     *    整本抹平等于把所有媒体的「已经重载过几次」归零，`MEDIA_RELOAD_LIMIT` 那道三次闸
+     *    永远数不到顶，坏包的视频就一遍遍重载。只裁最旧那几条，还在播的照旧带着自己的账。
+     * ⚠️ 纯函数：不读 `this`（**更不许顺手清别的账本** —— `_seekRevertedKeys` 那一族是站点的行为证据，
+     *    被连坐抹掉就是 AGENTS §2 #17 那笔预算白花）、不抛。
+     *    没有 `at`／`first`／`ts` 的条目按 0 算（最旧先删；整本都是 0 时那一发排序是稳定的，
+     *    等于按 `Object.keys` 的插入序删最前面几条 —— 值只写 `true` 的那几本账就落在这一格）；
+     *    拿不到 map、`cap` 读不出数、任何异常 —— 一律交回 0，
+     *    让调用方照旧走原路（§2 #12：「读不出」不许实现成"做了点什么"）。
+     */
+    _evictOldestKeys: function (map, cap) {
+      try {
+        if (!map || typeof map !== 'object') return 0;
+        var max = Number(cap);
+        if (!isFinite(max) || max < 0) return 0;
+        var keys = Object.keys(map);
+        if (keys.length <= max) return 0;
+        var atOf = function (k) {
+          var e = map[k];
+          var t = e ? Number(e.at || e.first || e.ts || 0) : 0;
+          return isFinite(t) ? t : 0;
+        };
+        keys.sort(function (a, b) { return atOf(a) - atOf(b); });
+        var drop = keys.length - max;
+        for (var i = 0; i < drop; i++) delete map[keys[i]];
+        return drop;
+      } catch (eEvict) {
+        return 0;
+      }
+    },
+
+
+    /**
      * 死流水线的**原地重载**：源不动，`load()` 让浏览器重建解码管线，播放位置等元数据回来再接回去。
      *
      * ⚠️ 为什么不用 `_maybeRepairMediaSource` 那条 blob 补救：那是**整个文件取回来重封 MIME**，
@@ -2017,6 +2055,10 @@
           resumeAt = jumpTo;
         }
         this._mediaReloadKeys[key] = { at: Date.now(), n: doneAttempts + 1, resumeAt: resumeAt };
+        // 重载次数有上限（`MEDIA_RELOAD_LIMIT`），**钥匙却没有**：一节课几百支视频，每支换过一次源
+        // 就留一格，这本账只会长。裁到 300 条、只清最旧的（300 远在「同一支的三次重试」之外，
+        // 裁不到正在用的那几枚）—— 整本清空会把还在播的媒体的重试计数抹回 0，等于放开上限。
+        this._evictOldestKeys(this._mediaReloadKeys, 300);
 
         emitRuntimeLog('warn', 'media pipeline dead, reload in place', {
           code: code,
@@ -2151,7 +2193,7 @@
         if (this._popupQuizBlocksPlayback && this._popupQuizBlocksPlayback()) return false;
 
         var found = this._siteStartControlOf(video);
-        if (Object.keys(this._startNudgeKeys).length > 300) this._startNudgeKeys = Object.create(null);
+        this._evictOldestKeys(this._startNudgeKeys, 300); // 只清最旧：整本重建会把「这一支已经 nudged 几次」的计数抹回 0（§2 #13）
         if (!found) {
           // 「认不出开始键」单独占一格，不许塌成"点过了"（AGENTS §2 #12）。
           this._startNudgeKeys[key] = { n: done + 1, at: now, rung: 'none' };

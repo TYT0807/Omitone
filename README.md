@@ -6,8 +6,8 @@
 
 ![Edge / Chrome 扩展](https://img.shields.io/badge/扩展-Edge%20%2F%20Chrome-0078d4?logo=microsoftedge&logoColor=white)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-orange)
-![版本](https://img.shields.io/badge/版本-1.3.1-orange)
-![通道](https://img.shields.io/badge/通道-正式版%20·%201.3.1-green)
+![版本](https://img.shields.io/badge/版本-1.3.2-orange)
+![通道](https://img.shields.io/badge/通道-正式版%20·%201.3.2-green)
 ![许可](https://img.shields.io/badge/License-GPL--3.0-green)
 ![公益](https://img.shields.io/badge/公益-免费%20·%20不盈利%20·%20不引流-brightgreen)
 
@@ -17,14 +17,14 @@
 
 [**📖 在线看图解说明书**](https://tyt0807.github.io/Omitone/docs/manual.html) &nbsp;·&nbsp; [**下载 PDF 版**](https://github.com/TYT0807/Omitone/releases/latest/download/Omitone-manual.pdf)
 
-<sub>👆 上面两条是 **1.3.1 正式版**的入口 —— 绝大多数人装这个就对了，本页往下所有说明也都按这一版写。</sub>
+<sub>👆 上面两条是 **1.3.2 正式版**的入口 —— 绝大多数人装这个就对了，本页往下所有说明也都按这一版写。</sub>
 
-<sub>🧪 **想帮下一版试错？** [预览版 omitone-preview.zip（1.3.2 实验版）](https://github.com/TYT0807/Omitone/releases/download/preview/omitone-preview.zip) · [预览版说明书 PDF](https://github.com/TYT0807/Omitone/releases/download/preview/Omitone-manual-preview.pdf) —— 它可能把你正在刷的课弄坏，只给愿意反馈问题的同学；只想安静刷课就留在上面的正式版。</sub>
+<sub>~~🧪 **想帮下一版试错？** [预览版 omitone-preview.zip（1.3.2 实验版）](https://github.com/TYT0807/Omitone/releases/download/preview/omitone-preview.zip) · [预览版说明书 PDF](https://github.com/TYT0807/Omitone/releases/download/preview/Omitone-manual-preview.pdf)~~ —— **预览通道暂时冰封**：1.3.2 已转正，1.3.3 的实验分支已经开好，下一轮再恢复入口。</sub>
 
 <details>
-<summary>🧪 <b>更新记录</b>：1.3.2 预览版新增（点开）</summary>
+<summary>🧪 <b>更新记录</b>：1.3.2 正式版新增（点开）</summary>
 
-#### 1.3.2 预览版新增（2026-11-25 起；2026-11-28 刷新）
+#### 1.3.2 正式版新增（2026-11-25 起；2026-11-29 转正）
 
 - **2026-11-25** · 1.3.1 的答题与视频修复已经进正式版；预览版升到 1.3.2，从队列继续修下一批。
 - **2026-11-25** · 修复了刷新后模型限流退避被清零、导致重复烧请求的问题。
@@ -60,12 +60,17 @@
 - **2026-11-27** · 讨论默认回复不再是一串「1」，改成正常的一句话。
 - **2026-11-28** · 讨论任务点改成在当前标签页发帖，避开平台「请勿同时在多个网页发布」的拦截；发成功就继续，不再整节卡死。
 - **2026-11-28** · 平台“下一节”会跳过的前置小节，插件会按目录补刷，不再直接跑到后面。
+- **2026-11-29** · 已截止、不能作答的练习卷不再被当成待答：不填、不交，直接跳过（以前会把刷课页卡死）。
+- **2026-11-29** · 视频任务点反复没有进展时会进 24 小时跳过名单，并把播放器按停、交页，不再反复重播同一支。
+- **2026-11-29** · 开放时间已过的课程会识别并换下一门；目录里明确 0 任务与已截止的小节不再反复点开。
+- **2026-11-29** · 刷完一节切下一节少等约 15 秒（空白辅助框不再触发「帧还在加载」的等待）。
+- **2026-11-29** · 换课原因跟着地址走：上一门为什么结束（刷完 / 过期）会留在下一门的日志里。
 
-1.3.1 的完整改动清单见 [1.3.1 Release 页](https://github.com/TYT0807/Omitone/releases/tag/v1.3.1)。
+1.3.2 的完整改动清单见 [1.3.2 Release 页](https://github.com/TYT0807/Omitone/releases/tag/v1.3.2)；1.3.1 的见 [1.3.1 Release 页](https://github.com/TYT0807/Omitone/releases/tag/v1.3.1)。
 
 </details>
 
-> 1.3.1 已进正式版；只有 1.3.2 起的新增在预览包里，正式版下载不受影响。
+> 1.3.2 已转正；预览通道暂时冰封，1.3.3 的实验分支已经开好，等下一轮再恢复入口。
 
 <sub>**不懂 GitHub 也没关系** —— 第一个链接点下去，浏览器会自己开始下载：
 不用注册、不用登录、不用点绿色的 Code 按钮、不用装 Git。<br>
@@ -637,14 +642,14 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 
 ### 12.1 为什么「软件这么大」——体积账本
 
-扩展**解压后约 3.74 MB**（对着构建出来的 `dist/*.zip` 逐条目合计，不是磁盘目录 —— 2026-11-21 随批次 157 重算、批次 160 再算、2026-11-22 批次 167 再算、2026-11-23 批次 181 随构建再算、2026-11-25 批次 194 随 1.3.1 正式构建再算、批次 199 再算、批次 204 再算、批次 210 再算、2026-11-28 批次 245 / 252 / 253 再算），`dist/*.zip` 约 2.34 MB。构成如下
+扩展**解压后约 3.75 MB**（对着构建出来的 `dist/*.zip` 逐条目合计，不是磁盘目录 —— 2026-11-21 随批次 157 重算、批次 160 再算、2026-11-22 批次 167 再算、2026-11-23 批次 181 随构建再算、2026-11-25 批次 194 随 1.3.1 正式构建再算、批次 199 再算、批次 204 再算、批次 210 再算、2026-11-28 批次 245 / 252 / 253 再算），`dist/*.zip` 约 2.34 MB。构成如下
 （`node tools/build.js` 会把 `resources/table.json` 排除掉，改由 122 KB 的 `table.bin` 顶上）：
 
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
-| `popup/`（100 张立绘 + 界面） | 约 1.83 MB (49.0%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
+| `popup/`（100 张立绘 + 界面） | 约 1.84 MB (49.1%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
 | `page.js` | 1.22 MB (32.6%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
-| `libs/` | 226 KB (5.9%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
+| `libs/` | 228 KB (5.9%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
 | `content.js` | 223 KB (5.8%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
 | `resources/`（装的是 `table.bin`） | 123 KB (3.2%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
@@ -687,4 +692,4 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 
 开发命令、运行机制、代码易纠缠点与配置清单见 [docs/DEVELOPER.md](docs/DEVELOPER.md)。
 
-> 自动化验证：真实 Edge 全量 **152 场景 / 1718 项**、集成 **806 项**；怎么跑见上面那份开发文档。
+> 自动化验证：真实 Edge 全量 **162 场景 / 1797 项**、集成 **934 项**；怎么跑见上面那份开发文档。

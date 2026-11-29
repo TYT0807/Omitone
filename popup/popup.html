@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Omitone-1.3.1</title>
+<title>Omitone-1.3.2</title>
 <style>
 /* ==========================================================================
    材质与动效系统
@@ -351,13 +351,30 @@ textarea:focus,input[type="text"]:focus,input[type="password"]:focus,input[type=
 .hint-more[open] > summary{ color:var(--fg-2); }
 .hint-more > summary:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; border-radius:6px; }
 .hint-more .hint{ margin-top:4px; }
-/* 思考强度那一组：场景 + 下限 + 上限 三列。
-   select 在上面的全局规则里是 width:100%，落进 1fr 两列正好各占一半；
-   label 用 display:block 单独占一行（.field label 已经写了）。 */
-.think-grid{ display:grid; grid-template-columns:auto 1fr 1fr; gap:6px 8px; align-items:center; }
-.think-grid .think-th{ color:var(--muted); font-size:11.5px; }
-.think-grid .think-name{ font-size:12px; color:var(--fg-2); font-weight:600; white-space:nowrap; }
-.think-grid select{ padding:6px 8px; }
+/* 模型候选弹层：原生 datalist 的弹层不可控（Windows 上不能滚动），
+   改成挂在 body 上的 fixed 列表；max-height + overflow-y 是这一条的验收点。 */
+.model-menu{
+  position:fixed; z-index:80; display:none; box-sizing:border-box;
+  max-height:220px; overflow-y:auto; overscroll-behavior:contain;
+  padding:4px; border:1px solid var(--hairline-strong); border-radius:10px;
+  background:var(--card); box-shadow:0 14px 34px -14px rgba(0,0,0,.45);
+  backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+}
+.model-menu.show{ display:block; }
+.model-option{
+  display:block; width:100%; border:0; border-radius:7px; background:transparent;
+  color:var(--fg); font:inherit; font-size:12px; line-height:1.5; text-align:left;
+  padding:6px 8px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.model-option:hover,.model-option.active{ background:var(--hover); }
+.model-option[hidden]{ display:none; }
+/* 思考强度：每个场景一行 —— 场景名 + 下限 select + 至 + 上限 select。
+   原来的「表头 + 三列」在小弹窗里读起来像一张挤在一起的表，改成三行更好扫。 */
+.think-grid{ display:flex; flex-direction:column; gap:8px; }
+.think-row{ display:flex; align-items:center; gap:8px; }
+.think-row .think-name{ flex:0 0 32px; font-size:12px; color:var(--fg-2); font-weight:600; white-space:nowrap; }
+.think-row select{ flex:1 1 0; min-width:0; padding:6px 8px; }
+.think-row .think-sep{ flex:0 0 auto; color:var(--muted); font-size:11.5px; }
 /* 外链只有一处用途：去 DeepSeek 官网注册、充值、拿 Key。
    rel 必须带 noreferrer —— 弹窗带着扩展身份，不该把来源泄给外部站点。 */
 a.ext{ color:var(--accent); font-weight:500; text-decoration:none; }
@@ -420,6 +437,19 @@ a.ext:hover{ text-decoration:underline; }
     --hairline:rgba(255,255,255,.09); --hairline-strong:rgba(255,255,255,.15);
     --hover:rgba(255,255,255,.06);
     --fg:#e9ecf1; --fg-2:#c6cbd4; --muted:#979ead;
+    /* 原生 select 的 option 弹层由浏览器画，不吃 --field；不声明 dark 时
+       1.3.2p 现场仍是白底白字（issue #2 新评论 2026-11-25）。 */
+    color-scheme: dark;
+  }
+  select option{ background:#1e222a; color:#e9ecf1; }
+  /* Edge 在深色下仍给闭合的 select 画系统浅色底（1.3.2p 现场截图），
+     这里去掉原生外观，换成同一颗暗色底 + 自绘小箭头。 */
+  select, .think-grid select, .mute-pick select{
+    -webkit-appearance:none; appearance:none;
+    background-color:#1e222a; color:#e9ecf1;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c6cbd4' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 9px center;
+    padding-right:26px;
   }
   body::before{ opacity:.45; }
   /* 深色玻璃：白膜换成"低透黑 + 冷光唇边"，否则深色页面上是一块白 */
@@ -627,7 +657,7 @@ body.has-bg::after{
   <!-- 模式开关：首次安装默认「精简」；切到「精美」会记住，下次打开还是精美 -->
 <div class="top">
   <div class="mode-bar">
-    <button class="mode-switch" id="modeSwitch" role="switch" aria-checked="false" title="切换精简 / 精美界面（会重新加载）">
+    <button class="mode-switch" id="modeSwitch" role="switch" aria-checked="false" aria-label="界面模式：精简或精美" title="切换精简 / 精美界面（会重新加载）">
       <span>精简</span><span>精美</span><i></i>
     </button>
   </div>
@@ -635,24 +665,22 @@ body.has-bg::after{
     <div class="brand">
       <div class="dot" id="runDot"></div>
       <div class="title">Omitone</div>
-      <span class="ver">1.3.1</span>
+      <span class="ver">1.3.2</span>
       <span class="run-state" id="runState">未开启</span>
     </div>
     <div class="run-row">
       <button class="btn" id="start">开始运行</button>
       <button class="btn secondary" id="stop">停止</button>
     </div>
-    <div class="minor">
-      <button type="button" id="grantCaptcha">仅授权当前页验证码</button>
-      <button type="button" id="revokeCaptcha">撤销当前页授权</button>
-    </div>
     <p class="hint" id="introHint" style="margin-top:8px;">
-      <b>1.3.1 正式版 · 公益项目，永久免费</b>，没有收费功能、也没有会员。<br>
-      视频 / 文档 / PPT / 讨论 / 投票<b>不接大模型、不花钱</b>；<b>AI 答题与验证码识别要 API Key</b>（在下面「AI 接入」里填），
-      没填时<b>遇到测验会跳过不答</b>，这一节先按住、不把没做的题说成做完。
+      <b>1.3.2 实验版 · 公益项目，永久免费</b>，没有收费功能、也没有会员。
     </p>
     <details class="hint-more" id="introMore">
-      <summary>不填 Key 会怎样 ·「乱选」是什么</summary>
+      <summary>不填 Key 会怎样 · 哪些不花钱 ·「乱选」是什么</summary>
+      <p class="hint">
+        视频 / 文档 / PPT / 讨论 / 投票<b>不接大模型、不花钱</b>；<b>AI 答题与验证码识别要 API Key</b>
+        （在「AI 接入」里填），没填时<b>遇到测验会跳过不答</b>，这一节先按住、不把没做的题说成做完。
+      </p>
       <p class="hint">
         <b>跳过的具体走法</b>：先按住这一节约 3 分钟，到点放手并记一条「这些题<b>没做过</b>」，
         配好 Key 后开「已完成任务重学」把这节补回来。<br>
@@ -660,24 +688,13 @@ body.has-bg::after{
       </p>
     </details>
     <div class="update-row" id="updateRow">
-      <span class="update-msg" id="updateMsg">当前版本 1.3.1</span>
+      <span class="update-msg" id="updateMsg">当前版本 1.3.2</span>
       <button class="link-btn" id="checkUpdate">检测更新</button>
       <button class="link-btn" id="doUpdate" style="display:none">是，覆盖更新</button>
       <button class="link-btn" id="doLater" style="display:none">不是现在</button>
       <button class="link-btn" id="doUntil" style="display:none">打开扩展页</button>
       <span class="preview-msg" id="previewMsg" style="display:none"></span>
       <button class="link-btn" id="doPreview" style="display:none">🧪 装预览版（实验性质，先掂量上面那句）</button>
-      <label class="mute-pick" title="在一段时间内不再提醒更新（不影响手动检查）">
-        <span>更新提醒</span>
-        <select id="updateMute">
-          <option value="0">正常</option>
-          <option value="1">静默 1 天</option>
-          <option value="3">静默 3 天</option>
-          <option value="7">静默 7 天</option>
-          <option value="30">静默 30 天</option>
-          <option value="-1">不再提醒</option>
-        </select>
-      </label>
     
 
 </div>
@@ -695,19 +712,6 @@ body.has-bg::after{
       <div class="row">
         <label for="slowMachineMode">兼容慢机（低配 / CPU 高负载时放宽等待）</label>
         <div class="toggle" role="switch" tabindex="0" aria-checked="false" id="slowMachineMode"></div>
-      </div>
-      <div class="row">
-        <label for="enableSeek">可拖动的视频/音频直接拖到结尾</label>
-        <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableSeek"></div>
-      </div>
-      <div class="row">
-        <label for="advanceAtNinetyPercent">防拖拽视频看到 90% 就进下一个</label>
-        <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="advanceAtNinetyPercent"></div>
-      </div>
-      <p class="hint" id="seekChainHint"></p>
-      <div class="row">
-        <label for="muted">静音</label>
-        <div class="toggle" role="switch" tabindex="0" aria-checked="false" id="muted"></div>
       </div>
     </div>
   </details>
@@ -753,11 +757,6 @@ body.has-bg::after{
         <label for="enableDiscussion">讨论（进话题页发一条就回来）</label>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableDiscussion"></div>
       </div>
-      <div class="field">
-        <label for="discussionReply">讨论回复内容</label>
-        <input id="discussionReply" type="text" placeholder="1" />
-        <p class="hint">默认只有一个 <b>1</b>。建议改成一句正常的话再去发。</p>
-      </div>
       <div class="row">
         <label for="enableVote">投票（随手勾第一项就提交）</label>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableVote"></div>
@@ -780,12 +779,6 @@ body.has-bg::after{
       </div>
       <p class="hint"><b>不需要 Key</b>：本地随机作答，只求把卷交上去，不保证对错。
         它要跟「AI 自动答题」一起开着才生效。</p>
-      <div class="field">
-        <label for="randomAnswerReviewSec">乱选交卷前留几秒检查</label>
-        <input type="number" id="randomAnswerReviewSec" min="0" max="600" step="1" placeholder="30" />
-      </div>
-      <p class="hint">交卷不能撤回，而乱选的答案是猜的。填完整卷后会先停这么多秒让你检查，到点自动交。
-        <b>填 0</b> 就不自动交卷，停在「等你自己点提交」。</p>
       <div class="row">
         <label for="enableCaptcha">自动识别验证码（和答题开关各自独立）</label>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableCaptcha"></div>
@@ -796,7 +789,7 @@ body.has-bg::after{
       </div>
       <div class="field">
         <label for="visionModel">看图模型</label>
-        <input type="text" id="visionModel" list="modelOptions" placeholder="如 deepseek-flash（与主模型相同，可留空）" />
+        <input type="text" id="visionModel" data-model-input="1" placeholder="如 deepseek-flash（与主模型相同，可留空）" />
         <p class="hint"><b>开着</b>：先把题里的图交给看图模型<b>转成文字</b>，再把这段描述并回题干去答题 ——
         不是把图片本身直接发给答题模型。<b>更贵、更慢</b>（一张图通常是纯文本的十几到几十倍花费），能救「看图选择 / 图形题」。<br>
         <b>关着（默认）</b>：图<b>一个字都不读</b> —— 没有本地识别这一说，只按题干文字答，带图的题会答不准。<br>
@@ -804,13 +797,8 @@ body.has-bg::after{
         模型名<b>可以留空</b>：默认模型自带看图，换成纯文本模型才需要在这里另填。</p>
       </div>
       <div class="field">
-        <label for="visionBudgetPerChapter">每章看图次数上限</label>
-        <input type="number" id="visionBudgetPerChapter" min="0" max="500" step="1" placeholder="30" />
-        <p class="hint">这是每章的看图花费上限。到顶后本章不再发看图请求，日志会记一条。设 <b>0</b> 等于关闭。</p>
-      </div>
-      <div class="field">
         <label for="captchaModel">验证码识别模型</label>
-        <input type="text" id="captchaModel" list="modelOptions" placeholder="如 deepseek-flash / qwen-vl-max" />
+        <input type="text" id="captchaModel" data-model-input="1" placeholder="如 deepseek-flash / qwen-vl-max" />
         <p class="hint"><b>留空就用上面的主模型识别</b>，DeepSeek 留空即可。<br>
         只有把主模型换成纯文本模型时，这里才<b>必须</b>另填一个会看图的型号 ——
         否则验证码墙只试一次就停手，日志会明说「这个模型看不懂图」，那一张请亲手输一次。</p>
@@ -840,30 +828,38 @@ body.has-bg::after{
       <div class="field">
         <label>思考强度（按场景给上下限，中间交给模型自己定）</label>
         <div class="think-grid" id="thinkGrid">
-          <span class="think-th"></span><span class="think-th">下限</span><span class="think-th">上限</span>
-          <span class="think-name">刷课</span>
-          <select id="thinkingMinCourse">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
-          <select id="thinkingMaxCourse">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
-          <span class="think-name">测试</span>
-          <select id="thinkingMinQuiz">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
-          <select id="thinkingMaxQuiz">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
-          <span class="think-name">考试</span>
-          <select id="thinkingMinExam">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
-          <select id="thinkingMaxExam">
-            <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-          </select>
+          <div class="think-row">
+            <span class="think-name">刷课</span>
+            <select id="thinkingMinCourse" aria-label="刷课思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxCourse" aria-label="刷课思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
+          <div class="think-row">
+            <span class="think-name">测试</span>
+            <select id="thinkingMinQuiz" aria-label="测试思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxQuiz" aria-label="测试思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
+          <div class="think-row">
+            <span class="think-name">考试</span>
+            <select id="thinkingMinExam" aria-label="考试思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxExam" aria-label="考试思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
         </div>
-        <p class="hint" id="thinkingHint"></p>
+        <div class="hint" id="thinkingHint"></div>
       </div>
       <div class="field">
         <label for="apiType">协议类型</label>
@@ -884,10 +880,11 @@ body.has-bg::after{
       </div>
       <div class="field">
         <label for="model">模型名</label>
-        <input type="text" id="model" list="modelOptions">
-        <!-- 下面「获取模型列表」那一条填进来的是这一枚 datalist；
-             三处模型名（主模型 / 看图 / 验证码）都指向它，按 id 全局认，放哪一栏都行 -->
-        <datalist id="modelOptions"></datalist>
+        <input type="text" id="model" data-model-input="1">
+        <!-- 下面「获取模型列表」那一条填进来的是这一枚候选弹层；
+             三处模型名（主模型 / 看图 / 验证码）共用它。原生 datalist 在 Windows 上
+             弹层不可滚动（issue #2 新评论 2026-11-25），这里换成可滚动的自定义列表。 -->
+        <div class="model-menu" id="modelOptions" role="listbox" aria-label="模型候选"></div>
       </div>
       <div class="field">
         <label for="systemPrompt">自定义 system 提示词（高级）</label>
@@ -953,7 +950,59 @@ body.has-bg::after{
         <label for="petWebSearchEnabled">联网搜索</label>
         <div class="toggle" role="switch" tabindex="0" aria-checked="false" id="petWebSearchEnabled"></div>
       </div>
-      <p class="hint" id="petWebSearchHint">默认关。开了她回答前先自己查一次网页，按量计费。</p>
+      <p class="hint" id="petWebSearchHint">默认关。目前只有 DeepSeek 官方接口支持（中转站不行）；开了她回答前先自己查一次网页，按量计费。</p>
+    </div>
+  </details>
+
+  <details class="group" id="advancedGroup">
+    <summary><span>高级</span><i class="rule"></i><span class="tag">少用 · 改错会多花钱</span></summary>
+    <div class="group-body">
+      <div class="field">
+        <label for="discussionReply">讨论回复内容</label>
+        <input id="discussionReply" type="text" placeholder="已学习，感谢分享，内容很有启发。" />
+        <p class="hint">默认是一句正常的话；可以改成更贴合课堂的内容再去发。</p>
+      </div>
+      <div class="field">
+        <label for="randomAnswerReviewSec">乱选交卷前留几秒检查</label>
+        <input type="number" id="randomAnswerReviewSec" min="0" max="600" step="1" placeholder="30" />
+        <p class="hint">交卷不能撤回，而乱选的答案是猜的。填完整卷后会先停这么多秒让你检查，到点自动交。
+          <b>填 0</b> 就不自动交卷，停在「等你自己点提交」。</p>
+      </div>
+      <div class="field">
+        <label for="visionBudgetPerChapter">每章看图次数上限</label>
+        <input type="number" id="visionBudgetPerChapter" min="0" max="500" step="1" placeholder="30" />
+        <p class="hint">这是每章的看图花费上限。到顶后本章不再发看图请求，日志会记一条。设 <b>0</b> 等于关闭。</p>
+      </div>
+      <div class="field">
+        <label for="updateMute">更新提醒</label>
+        <select id="updateMute">
+          <option value="0">正常</option>
+          <option value="1">静默 1 天</option>
+          <option value="3">静默 3 天</option>
+          <option value="7">静默 7 天</option>
+          <option value="30">静默 30 天</option>
+          <option value="-1">不再提醒</option>
+        </select>
+        <p class="hint">在一段时间内不再提醒更新，不影响手动检查。</p>
+      </div>
+      <div class="field">
+        <div class="minor">
+          <button type="button" id="grantCaptcha">仅授权当前页验证码</button>
+          <button type="button" id="revokeCaptcha">撤销当前页授权</button>
+        </div>
+        <p class="hint">只对非学习通页面生效，授权 10 分钟；学习通页面不需要额外授权。</p>
+      </div>
+      <div class="field">
+        <!-- 背景是整扇窗口的装饰，与"她在不在"无关；「打开逗玩窗口」与「显示小人」
+             早已并进上面「吉祥物」那一栏（弹窗里不再画她，也就没有"把小人显示出来"这件事了）。 -->
+        <div class="minor">
+          <button id="btnBg">换背景</button>
+          <button id="btnBgClear">恢复默认背景</button>
+        </div>
+        <input type="file" id="bgFile" accept="image/*" hidden>
+        <p class="hint">整窗背景只影响这一页的样子，精简模式下本来就看不到。
+          选下来的图存在扩展本地，点「恢复默认背景」会把它一起清掉。</p>
+      </div>
     </div>
   </details>
 
@@ -961,15 +1010,6 @@ body.has-bg::after{
     <button id="toggleLogs" aria-controls="logPanel" aria-expanded="false">查看日志</button>
     <button id="copyLogs">复制日志</button>
     <button id="clearLogs">清空日志</button>
-  </div>
-
-  <!-- 背景是整扇窗口的装饰，与"她在不在"无关，留在这一排。
-       「打开逗玩窗口」与「显示小人」已经并进上面「吉祥物」那一栏（弹窗里不再画她，
-       也就没有"把小人显示出来"这件事了）。 -->
-  <div class="minor">
-    <button id="btnBg">换背景</button>
-    <button id="btnBgClear">恢复默认背景</button>
-    <input type="file" id="bgFile" accept="image/*" hidden>
   </div>
 
   <div class="log-panel" id="logPanel"></div>

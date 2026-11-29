@@ -11,9 +11,9 @@
  * 单选 / 多选 / 判断 / 填空的填答实现
  * 提交按钮与站点确认弹窗（#workpop / #popok）的处理
  *
- * 本段的方法（57 个）：
+ * 本段的方法（62 个）：
  *   _collectQuestionContainers、_cleanQuestionTitle、_parseQuestionElement、
- *   _detectQuestionType、_getOptionItems、_getOptionsFromAncestor、_pairOptionControls、_extractOptionText、
+ *   _detectQuestionType、_getOptionItems、_getOptionsFromAncestor、_pairOptionControls、_textWithLatex、_latexToReadableText、_humanizeQuizAnswerText、_isReadableQuizTextAnswer、_extractOptionText、
  *   _normalizeAnswerValue、_normalizeJudgeAnswerValue、_isJudgeOptionMatch、
  *   _fillAnswers、_inferOptionLetter、_matchOptionItem、_clickOptionItem、
  *   _isChoiceValueSelected、_choiceInputTypeFor、_getMultiChoiceMinSelections、
@@ -30,7 +30,7 @@
  *   _resolveQuizSubmitDocument、_shouldAutoSubmitQuiz、_auditQuizFillBeforeSubmit、
  *   _maybeSubmitQuiz、
  *   _isSubmitConfirmDialog、_findDialogButtonByText、_checkSubmitConfirmDialog、
- *   _findWorkVerifyWindow、_dismissQuizSubmitAlerts、_solveWorkVerifyCaptcha、
+ *   _findWorkVerifyWindow、_noteQuizSubmitAlert、_dismissQuizSubmitAlerts、_solveWorkVerifyCaptcha、
  *   _handleSubmitConfirmDialog
  * ========================================================================== */
 // @omitone-part-header-end
@@ -76,6 +76,19 @@
           return true;
         });
 
+        // 现场（2026-11-26 作业作答页）：外层是一个 `#fanyaMarking.TiMu` 页面壳，
+        // 里面装着 22 个题单元。若把它当成一道题，整卷只会抠出 1 题 0 选项，
+        // 后面所有题都不会被看见。**壳不是题**：它里面还有多于一个题单元时让给后面的选择器。
+        var unitSel = String(this._questionUnitSelector || '');
+        if (unitSel) {
+          unique = unique.filter(function (item) {
+            try {
+              if (item.matches && item.matches(unitSel)) return true;
+              return item.querySelectorAll(unitSel).length <= 1;
+            } catch (eNested) { return true; }
+          });
+        }
+
         if (unique.length) return unique;
       }
       return [];
@@ -109,7 +122,7 @@
         var titleEl = el.querySelector(titleSelectors[i]);
         if (!titleEl) continue;
 
-        var candidate = this._cleanQuestionTitle(textOf(titleEl));
+        var candidate = this._cleanQuestionTitle(this._textWithLatex(titleEl));
         // 关键：`.fontLabel` 常常只装了题号（"1."），剥掉序号后就是空串。
         // 旧实现拿到第一个命中的选择器就 break，于是题干最终是空的 ——
         // 模型只看到选项、看不到问题，只能瞎猜。所以这里要求候选足够长，
@@ -122,7 +135,7 @@
       if (!title) {
         // 所有选择器都不合格时退回整块容器文本。容器里混着选项，
         // 所以先在第一个选项标记处截断，避免把 A/B/C/D 抄进题干。
-        var raw = textOf(el).slice(0, 200);
+        var raw = this._textWithLatex(el).slice(0, 400);
         var firstOption = raw.search(/(?:^|\s)[A-F][.、．)）]\s/);
         if (firstOption > 0) raw = raw.slice(0, firstOption);
         title = this._cleanQuestionTitle(raw);
@@ -139,7 +152,7 @@
         // 注意 textOf() 已经把换行压成了空格，所以旧写法 `/[A-F][.、．\s]+[^\n]+/g`
         // 里的 `[^\n]+` 会从第一个选项标记一路吞到字符串末尾 —— 结果是只匹配到一次，
         // 把 A~D 全部塞进同一个"选项"里。改为先定位所有选项标记，再按标记区间切分。
-        var rawText = textOf(el);
+        var rawText = this._textWithLatex(el);
         var marks = [];
         var marker = /[A-F][.、．)）]\s*/g;
         var hit;
@@ -189,7 +202,7 @@
       if (/多选|多项|不定项|多重/.test(typeName)) return 'multiple';
       if (typeName.indexOf('判断') !== -1) return 'judge';
       if (typeName.indexOf('填空') !== -1) return 'fill';
-      if (/简答|问答|论述|名词解释|计算|分析|作文/.test(typeName)) return 'short';
+      if (/简答|问答|论述|名词解释|计算|分析|作文|证明/.test(typeName)) return 'short';
 
       if (checkboxes.length >= 2) return 'multiple';
       if (textInputs.length >= 1 && !radios.length && !checkboxes.length) return 'fill';
@@ -207,6 +220,12 @@
         var qtValue = typedOpt ? String(typedOpt.getAttribute('qtype') || '').trim() : '';
         if (qtValue) return this._mapQuizTypeValue(qtValue);
       } catch (eQt) {}
+      // 「什么信号都没有」不等于单选：容器里既没有可作答控件、也认不出任何选项时，
+      // 按单选去点只会瞎猜（批次 222）。这一格单独交 unknown，由 `_handleQuiz` 停下并留话。
+      var hasAnyControl = (radios.length + checkboxes.length + textInputs.length + textareas.length + richEditors.length) > 0;
+      var optionCount = 0;
+      try { optionCount = this._getOptionItems(el).length; } catch (eOpt) {}
+      if (!hasAnyControl && !optionCount) return 'unknown';
       return 'single';
     },
 
@@ -360,23 +379,67 @@
     },
 
 
+    /**
+     * 把一块 DOM 读成文字，并把公式图片还原成 LaTeX（批次 227）。
+     *
+     * 现场（2026-11-26 作业作答页，线性代数）：题干与四个选项全是
+     * `<img class="ans-latex-moudle" data="%22...%22">`，`textOf` 读到的是空串 ——
+     * 单选四个选项全被判成空，整卷永远填不满。`data` 属性里就是站点自己存的 LaTeX
+     * （URL 编码的 JSON 字符串），直接还原成文字交给模型，比发图更便宜也更准。
+     */
+    _textWithLatex: function (el) {
+      if (!el) return '';
+      var out = '';
+      function imgLatex(img) {
+        var raw = '';
+        try { raw = String(img.getAttribute('data') || ''); } catch (e) { raw = ''; }
+        if (!raw) return '[图片]';
+        try {
+          var dec = decodeURIComponent(raw);
+          try {
+            var value = JSON.parse(dec);
+            return String(value == null ? '' : value);
+          } catch (eJson) {
+            return dec;
+          }
+        } catch (eDecode) {
+          return raw;
+        }
+      }
+      function walk(node) {
+        if (!node) return;
+        if (node.nodeType === 3) { out += node.nodeValue || ''; return; }
+        if (node.nodeType !== 1) return;
+        var tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE') return;
+        if (tag === 'IMG') {
+          var cls = String(node.className || '');
+          out += cls.indexOf('ans-latex-moudle') !== -1 ? ' ' + imgLatex(node) + ' ' : ' [图片] ';
+          return;
+        }
+        for (var i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+      }
+      walk(el);
+      return out.replace(/\s+/g, ' ').trim();
+    },
+
     _extractOptionText: function (node) {
       if (!node) return '';
       var text = '';
 
       if (node.querySelector) {
         var chapterAnswer = node.querySelector('.fl.after');
-        if (chapterAnswer) text = textOf(chapterAnswer);
+        if (chapterAnswer) text = this._textWithLatex(chapterAnswer);
         var answer = node.querySelector('.answer_p');
-        if (answer) text = textOf(answer);
+        if (answer) text = this._textWithLatex(answer);
         // 作业/考试页的选项文本包在 <a> 里（cxmooc-tools 用 `a.fl, a` 取）
         if (!text) {
           var link = node.querySelector('a.fl, a');
-          if (link) text = textOf(link);
+          if (link) text = this._textWithLatex(link);
         }
       }
       if (!text) {
-        text = String((node.getAttribute && node.getAttribute('aria-label')) || textOf(node) || '');
+        text = String((node.getAttribute && node.getAttribute('aria-label')) || this._textWithLatex(node) || '');
       }
 
       // 注意：这里原本写作 /^(选择|閫夐」)\s*/ —— 第二个分支是 "选项" 的 GBK 乱码残留
@@ -426,6 +489,139 @@
     },
 
 
+    /**
+     * 「这段文字能给人类看吗」—— 只拦明确的占位/真假/原始 LaTeX，不做主观判断。
+     * true/false 只对判断题合法；证明/计算/填空里出现它，基本就是模型没理解题型。
+     */
+    /**
+     * 把模型回的常见 LaTeX 转成人类一眼能读的写法（现场 2026-11-26：提示词说了不写 LaTeX，
+     * 模型仍回 `\frac{a^{n+1}-b^{n+1}}{a-b}\quad(a\ne b)`；直接拒绝会让整卷永远填不满）。
+     * 只处理常见结构；认不出的反斜杠命令保留命令名（不带反斜杠），最后由可读性闸决定收不收。
+     */
+    _latexToReadableText: function (answer) {
+      var s = Array.isArray(answer) ? answer.join('|||') : String(answer == null ? '' : answer);
+      if (!s) return '';
+      function readGroup(text, start) {
+        if (text.charAt(start) !== '{') return null;
+        var depth = 0;
+        for (var i = start; i < text.length; i++) {
+          var ch = text.charAt(i);
+          if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) return { inner: text.slice(start + 1, i), raw: text.slice(start, i + 1) };
+          }
+        }
+        return null;
+      }
+      function replaceFrac(text) {
+        for (var guard = 0; guard < 40; guard++) {
+          var at = text.indexOf('\\frac');
+          if (at < 0) return text;
+          var pos = at + 5;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var num = readGroup(text, pos);
+          if (!num) return text;
+          pos += num.raw.length;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var den = readGroup(text, pos);
+          if (!den) return text;
+          var replacement = '(' + replaceFrac(num.inner) + ')/(' + replaceFrac(den.inner) + ')';
+          text = text.slice(0, at) + replacement + text.slice(pos + den.raw.length);
+        }
+        return text;
+      }
+      function replaceSqrt(text) {
+        for (var guard = 0; guard < 40; guard++) {
+          var at = text.indexOf('\\sqrt');
+          if (at < 0) return text;
+          var pos = at + 5;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var group = readGroup(text, pos);
+          if (!group) return text;
+          text = text.slice(0, at) + '√(' + group.inner + ')' + text.slice(pos + group.raw.length);
+        }
+        return text;
+      }
+      s = s.replace(/\\left|\\right/g, '');
+      s = s.replace(/\\begin\{[^}]+\}/g, '[').replace(/\\end\{[^}]+\}/g, ']');
+      s = s.replace(/&/g, ' ');
+      s = s.replace(/\\sqrt\s*\[3\]\s*\{([^{}]*)\}/g, '∛($1)');
+      s = s.replace(/\\sqrt\s*\[([^\]]+)\]\s*\{([^{}]*)\}/g, '√[$1]($2)');
+      s = replaceFrac(s);
+      s = replaceSqrt(s);
+      var map = {
+        prod: '∏', sum: '∑', int: '∫', infty: '∞', cdot: '·', times: '×', div: '÷', pm: '±',
+        neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥', approx: '≈',
+        alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π',
+        sigma: 'σ', phi: 'φ', omega: 'ω', to: '→', quad: ' ', qquad: ' ',
+        mathrm: '', mathbf: '', text: '', operatorname: ''
+      };
+      // 矩阵换行是 `\\`；必须在逐命令替换之前吃掉，否则第二根反斜杠会被当成 `\c` 这类命令。
+      s = s.replace(/\\\\/g, '; ');
+      s = s.replace(/\\([a-zA-Z]+)/g, function (_, cmd) {
+        return Object.prototype.hasOwnProperty.call(map, cmd) ? map[cmd] : cmd;
+      });
+      s = s.replace(/\\[,;:!\s]+/g, ' ');
+      s = s.replace(/\^\{([^{}]*)\}/g, '^($1)');
+      s = s.replace(/_\{([^{}]*)\}/g, '_($1)');
+      s = s.replace(/[{}]/g, '');
+      s = s.replace(/\s+/g, ' ').trim();
+      return s;
+    },
+
+    _humanizeQuizAnswerText: function (answer) {
+      var s = Array.isArray(answer) ? answer.join('|||') : String(answer == null ? '' : answer).trim();
+      if (!s) return '';
+      if (s.indexOf('|||') !== -1) return s;
+      // 模型按批次内序号自报“第1题：/1. 答案：”，那不是答案内容，直接剥掉。
+      var prefix = /^\s*(?:第\s*[0-9一二三四五六七八九十百]+\s*题|问题\s*[0-9]+|Q\s*[0-9]+|\d+\s*[.、．)）])\s*[:：、.]?\s*/i;
+      for (var guard = 0; guard < 3 && prefix.test(s); guard++) s = s.replace(prefix, '');
+      s = s.replace(/^\s*(?:答案|答)\s*[:：]\s*/, '');
+      var sup = {
+        '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+        '+': '⁺', '-': '⁻', 'n': 'ⁿ', 'i': 'ⁱ', 'k': 'ᵏ', 'm': 'ᵐ', 'T': 'ᵀ',
+        'a': 'ᵃ', 'b': 'ᵇ', 'c': 'ᶜ', 'd': 'ᵈ', 'e': 'ᵉ', 'f': 'ᶠ', 'g': 'ᵍ', 'h': 'ʰ',
+        'j': 'ʲ', 'l': 'ˡ', 'o': 'ᵒ', 'p': 'ᵖ', 'r': 'ʳ', 's': 'ˢ', 't': 'ᵗ', 'u': 'ᵘ',
+        'v': 'ᵛ', 'w': 'ʷ', 'x': 'ˣ', 'y': 'ʸ', 'z': 'ᶻ'
+      };
+      function toSup(t) {
+        var out = '';
+        for (var i = 0; i < t.length; i++) {
+          var one = sup[t.charAt(i)];
+          if (!one) return null;
+          out += one;
+        }
+        return out;
+      }
+      // 把 `a^2` / `x^{n+1}` / `A^(-1)` 这类源码式幂写成上标符号；认不全就保留原文。
+      s = s.replace(/\^\{([^{}]+)\}|\^\(([^()]+)\)|\^(-?\d+|[A-Za-z])(?![\w])/g, function (m, braced, paren, single) {
+        var raw = braced || paren || single || '';
+        var supText = toSup(raw);
+        return supText == null ? m : supText;
+      });
+      // 现场模型常把整道证明/计算压成一行；按句号断开，并把“证明/计算/解”单独提成一行。
+      s = s.replace(/^(证明|计算|解)\s*[:：]\s*/, '$1：\n');
+      s = s.replace(/。\s*/g, '。\n');
+      s = s.replace(/\s*(结论\s*[:：])/g, '\n$1');
+      s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      return s;
+    },
+
+    _isReadableQuizTextAnswer: function (answer, type) {
+      var s = String(Array.isArray(answer) ? answer.join('|||') : (answer == null ? '' : answer)).trim();
+      if (!s) return false;
+      if (/^(true|false|对|错|正确|错误|是|否|略|证明略|不会|暂无|无)$/i.test(s)) return false;
+      // 填空题的合法答案可能就一个字符（0/1/x）；简答/计算题的数值答案也可能只有一位（0/1/…）。
+      // 现场第 11、12 题正确答案都是 0，旧闸把它当空答案反复重问模型。
+      var compact = s.replace(/\s+/g, '');
+      var minLen = String(type || '') === 'fill' ? 1 : 2;
+      if (compact.length < minLen && !(String(type || '') === 'short' && /^[0-9]$/.test(compact))) return false;
+      // 原始 LaTeX 源码对用户是“乱码”；提示词已要求常用数学符号，这里兜底拦一次。
+      if (/\\[a-zA-Z]+|\\[{}]/.test(s)) return false;
+      return true;
+    },
+
     _fillAnswers: function (answers, questions, preferredDoc) {
       var normalized = [];
       for (var i = 0; i < answers.length; i++) {
@@ -450,7 +646,33 @@
           return;
         }
         var finalAnswer = self._avoidKnownWrongAnswer(answerItem.answer, type, question, preferredDoc || null);
+        if (type === 'short' || type === 'fill') {
+          finalAnswer = self._humanizeQuizAnswerText(finalAnswer);
+        }
         console.log('[Omitone] fill question', answerItem.index, 'type', type, 'answer', finalAnswer);
+        // 考试/测试里的简答、证明、计算与填空：模型回 true/略/不会 或原始 LaTeX 时，
+        // 先尝试把常见 LaTeX 转成人类可读写法；转完仍不可读才留空按住（现场 2026-11-26）。
+        if ((type === 'short' || type === 'fill') && !self._isRandomAnswerMode() && self._paperTierFromTitle() !== 'course') {
+          var readableAnswer = self._latexToReadableText(finalAnswer);
+          if (readableAnswer && readableAnswer !== String(finalAnswer == null ? '' : finalAnswer)) {
+            emitRuntimeLog('info', 'quiz answer latex converted to readable text', {
+              index: answerItem.index,
+              from: String(finalAnswer || '').slice(0, 40),
+              to: readableAnswer.slice(0, 60)
+            });
+            finalAnswer = readableAnswer;
+          }
+          if (self._paperTierFromTitle() === 'exam' && !self._isReadableQuizTextAnswer(finalAnswer, type)) {
+            emitRuntimeLog('warn', 'quiz answer rejected: unreadable text answer', {
+              index: answerItem.index,
+              type: type,
+              raw: String(finalAnswer == null ? '' : finalAnswer).slice(0, 40)
+            });
+            self._clearQuizQuestionAnswer(question);
+            self._unmarkQuizQuestionAnsweredThisRun(question);
+            return;
+          }
+        }
         if (finalAnswer === null || finalAnswer === undefined || String(finalAnswer).trim() === '') {
           // 「这一题模型给的是空答案」必须落进日志。它和「填上了但页面没写上」
           // 在用户眼里是同一个症状（答题框空着、卷子却交上去了），
@@ -1187,7 +1409,73 @@
             emptyAnswer: !String(value == null ? '' : value).trim()
           });
         } catch (eLog) {}
-        return this._fillTextarea(el, answer);
+        // 现场（2026-11-26 线性代数作业）：填空题的每个空是一只富文本 textarea，
+        // 旧兜底把整串 `14|||-14|||-11` 写进了**每一只**框，用户看到的是分隔符垃圾。
+        // 这里先把 `|||` 按空切开，再逐框写一条；分不到才退回旧的一整串。
+        try {
+          // 数组答案（模型按多空直接回 JSON 数组）在富文本分支里以前会被 String() 拼成
+          // `14,-14,-11,-11`，既分不进四个框、又不像 `|||` 那样能被拆开。先统一成 `|||`。
+          var richValue = Array.isArray(value)
+            ? value.map(function (part) { return String(part == null ? '' : part).trim(); }).join('|||')
+            : String(value == null ? '' : value);
+          var richTargets = this._collectAnswerEditableNodes(el) || [];
+          var wantedParts = this._splitFillAnswerParts(richValue, 2).parts.length;
+          // 富文本 iframe 常常比题干晚一拍长出来：先写到的框可能只有一只，多空就会漏。
+          // 留一个有界的补写窗口，让 UEditor 把其余空框挂上来后再按空分发一次。
+          if (wantedParts > 1 && richTargets.length < wantedParts) {
+            var richRetry = Number(el._omFillRichRetry || 0);
+            if (richRetry < 3) {
+              el._omFillRichRetry = richRetry + 1;
+              try {
+                emitRuntimeLog('info', 'fill rich blanks waiting for editors', {
+                  qid: String(this._getQuestionIdFromElement(el) || '').slice(0, 24),
+                  targets: richTargets.length,
+                  parts: wantedParts,
+                  retry: richRetry + 1
+                });
+              } catch (eRichLog) {}
+              var retrySelf = this;
+              setTimeout(function () {
+                try { retrySelf._fillText(el, answer); } catch (eRichRetry) {}
+              }, 900);
+            }
+          }
+          if (richTargets.length > 1) {
+            var rawRich = richValue.trim();
+            var splitRich = this._splitFillAnswerParts(rawRich, richTargets.length);
+            if (splitRich.parts.length === richTargets.length) {
+              var richWritten = 0;
+              for (var rt = 0; rt < richTargets.length; rt++) {
+                if (this._writeAnswerText(richTargets[rt], splitRich.parts[rt])) richWritten++;
+              }
+              try {
+                var docRich = el.ownerDocument || document;
+                var qidRich = this._getQuestionIdFromElement(el);
+                var hiddenRich = (qidRich && docRich.getElementById)
+                  ? docRich.getElementById('answer' + qidRich)
+                  : this._findQuizAnswerInput(el, qidRich);
+                if (hiddenRich) {
+                  hiddenRich.value = splitRich.parts.join('');
+                  hiddenRich.dispatchEvent(new Event('input', { bubbles: true }));
+                  hiddenRich.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              } catch (eHiddenRich) {}
+              emitRuntimeLog('info', 'fill rich blanks distributed', {
+                count: richTargets.length,
+                mode: splitRich.mode,
+                qid: String(this._getQuestionIdFromElement(el) || '').slice(0, 24)
+              });
+              return richWritten;
+            }
+          }
+        } catch (eRich) {}
+        // 只有一只富文本框时，多空答案不能再把 `|||` 原样写进去；用中文分号连成一句人话。
+        var oneBoxValue = richValue;
+        try {
+          var oneBoxParts = this._splitFillAnswerParts(oneBoxValue, 2);
+          if (oneBoxParts.parts.length > 1) oneBoxValue = oneBoxParts.parts.join('；');
+        } catch (eOneBox) {}
+        return this._fillTextarea(el, oneBoxValue);
       }
 
       var values = [];
@@ -1460,9 +1748,14 @@
 
     /** 答案文本 → 富文本里的 HTML。转义是必需的：答案里的 `<` 不许被当成标签注进页面。 */
     _answerToHtml: function (value) {
-      return '<p>' + String(value == null ? '' : value)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>') + '</p>';
+      var esc = function (line) {
+        return String(line == null ? '' : line)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      };
+      // UEditor 会把单个 <p> 里的 `\n`/`<br>` 归一成空白；每一步单独一个 <p> 才会真断行。
+      var lines = String(value == null ? '' : value).replace(/\r\n/g, '\n').split('\n');
+      if (lines.length <= 1) return '<p>' + esc(lines[0] || '') + '</p>';
+      return lines.map(function (line) { return line ? '<p>' + esc(line) + '</p>' : '<p><br></p>'; }).join('');
     },
 
     /**
@@ -1472,6 +1765,33 @@
     _writeAnswerText: function (node, value) {
       try {
         var tag = String(node.tagName || '').toLowerCase();
+        // 学习通填空题的每个空常是 UEditor：底层 textarea 只是它的影子域，页面显示与提交读的是
+        // UE 实例的正文。只写 textarea 会“看起来写了、框里却空着”，提交时又被 UE 序列化回空。
+        var ueKey = String(node.id || node.name || '');
+        var ueEditor = null;
+        try {
+          if (ueKey && window.UE && window.UE.instants) {
+            var ueInstants = window.UE.instants;
+            ueEditor = ueInstants[ueKey] || null;
+            if (!ueEditor) {
+              // 现场 UEditor 实例的桶键是 `ueditorInstant1…`，textarea 的 id 才是
+              // `answerEditor…`；必须按编辑器自己的 key/id 找，不能拿桶键当编辑器名。
+              for (var ueName in ueInstants) {
+                var ueCand = ueInstants[ueName];
+                if (String((ueCand && (ueCand.key || ueCand.id)) || '') === ueKey) {
+                  ueEditor = ueCand;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (eUe) { ueEditor = null; }
+        if (ueEditor && typeof ueEditor.setContent === 'function') {
+          try {
+            ueEditor.setContent(this._answerToHtml(value));
+            if (typeof ueEditor.sync === 'function') ueEditor.sync();
+          } catch (eSet) {}
+        }
         if (tag === 'input' || tag === 'textarea') {
           var proto = tag === 'input' ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -1891,6 +2211,7 @@
       var auditTextVisible = 0;
       var auditMissing = [];
       var auditTextHidden = [];
+      var auditPartial = [];
       for (var ai = 0; ai < submitQuestions.length; ai++) {
         var aq = submitQuestions[ai];
         var aEl = aq && aq._element;
@@ -1910,7 +2231,27 @@
           // ⚠️ 只有这一条能抓住「长题不答却交了」—— withValue 对它是恒真的。
           auditText++;
           var aTextVisible = false;
-          try { aTextVisible = !!String(this._readVisibleAnswerText(aEl) || '').trim(); } catch (eT) {}
+          var aNodes = [];
+          try { aNodes = this._collectAnswerEditableNodes(aEl) || []; } catch (eNodes) { aNodes = []; }
+          if (aNodes.length > 1) {
+            // 一题多空：整题"有字"不够，必须**每一只可见框**都有字。
+            // 旧审计只看整题的非空拼接，四个空里只写了一个也会报 ok（现场用户看到的就是空格）。
+            var emptyBoxes = 0;
+            for (var an = 0; an < aNodes.length; an++) {
+              var oneText = '';
+              try {
+                var nodeTag = String(aNodes[an].tagName || '').toLowerCase();
+                oneText = (nodeTag === 'input' || nodeTag === 'textarea')
+                  ? String(aNodes[an].value || '')
+                  : String(aNodes[an].innerText || aNodes[an].textContent || '');
+              } catch (eOne) { oneText = ''; }
+              if (!oneText.trim()) emptyBoxes++;
+            }
+            aTextVisible = emptyBoxes === 0;
+            if (emptyBoxes > 0) auditPartial.push(aq.index != null ? aq.index : ai);
+          } else {
+            try { aTextVisible = !!String(this._readVisibleAnswerText(aEl) || '').trim(); } catch (eT) {}
+          }
           if (aTextVisible) auditTextVisible++;
           else auditTextHidden.push(aq.index != null ? aq.index : ai);
           continue;
@@ -1932,9 +2273,11 @@
         }
       }
       var auditBad = auditChecked < auditChoice || auditTextVisible < auditText;
-      var auditLabel = auditTextVisible < auditText
-        ? 'quiz fill audit: text answer not in a visible box'
-        : (auditChecked < auditChoice ? 'quiz fill audit: value without visible selection' : 'quiz fill audit ok');
+      var auditLabel = auditPartial.length
+        ? 'quiz fill audit: text answer leaves blank boxes'
+        : (auditTextVisible < auditText
+          ? 'quiz fill audit: text answer not in a visible box'
+          : (auditChecked < auditChoice ? 'quiz fill audit: value without visible selection' : 'quiz fill audit ok'));
       var meta = {
         total: submitQuestions.length,
         withValue: auditValue,
@@ -1944,7 +2287,8 @@
         textVisible: auditTextVisible,
         // 只报"4/5"没法定位是哪一题，下一次照样要人肉数 —— 把题号带上
         missing: auditMissing.slice(0, 8),
-        textHidden: auditTextHidden.slice(0, 8)
+        textHidden: auditTextHidden.slice(0, 8),
+        partial: auditPartial.slice(0, 8)
       };
       emitRuntimeLog(auditBad ? 'warn' : 'info', auditLabel, meta);
       return { label: auditLabel, level: auditBad ? 'warn' : 'info', meta: meta };
@@ -1979,7 +2323,18 @@
         return false;
       }
 
-      this._auditQuizFillBeforeSubmit(submitQuestions, effectiveDoc || submitDoc);
+      var fillAudit = this._auditQuizFillBeforeSubmit(submitQuestions, effectiveDoc || submitDoc);
+      if (fillAudit && fillAudit.meta && fillAudit.meta.partial && fillAudit.meta.partial.length) {
+        var partialKey = String(currentKey || '') + '|' + fillAudit.meta.partial.join(',');
+        if (this._quizPartialBlockedKey !== partialKey) {
+          this._quizPartialBlockedKey = partialKey;
+          emitRuntimeLog('warn', 'block quiz submit because multi-blank answer left blanks', {
+            partial: fillAudit.meta.partial,
+            key: currentKey
+          });
+        }
+        return false;
+      }
 
       if (!this._quizReadyToSubmit || (this._quizReadyWorkKey && this._quizReadyWorkKey !== currentKey)) {
         emitRuntimeLog('warn', 'block quiz submit without ready state', { key: currentKey });
@@ -2038,10 +2393,30 @@
         this._rememberSubmittedQuizAnswers(submitQuestions, effectiveDoc || submitDoc);
       }
       var now = Date.now();
+      // 平台刚说过“提交失败”：30 秒内不再原样重交，先交给 hold/观察；
+      // 窗口过后仍由原有 20/2 次预算与停滞放手接管（不新增永久跳过）。
+      if (typeof this._quizSubmitRejectedBlocksRetry === 'function' &&
+          this._quizSubmitRejectedBlocksRetry(now, effectiveDoc || submitDoc)) return true;
       if (this._quizSubmitPending) return true;
       if (this._quizLastSubmitAttemptAt && now - this._quizLastSubmitAttemptAt < 3000) return true;
 
       var self = this;
+      // 站点确认框不一定在 900ms 内长出来（现场 #popok 在 1.2s 后才可见）。
+      // 两拍都先走真正的确认框识别，再退回按文字找按钮，避免只点一次、错过就永远 pending。
+      var tryConfirm = function () {
+        try {
+          var dlg = self._checkSubmitConfirmDialog();
+          if (dlg) {
+            self._handleSubmitConfirmDialog(dlg);
+            return true;
+          }
+        } catch (eDlg) {}
+        var confirm = self._findButtonByText(['确认', '确定', '提交', '交卷']);
+        if (confirm) {
+          try { confirm.click(); return true; } catch (eBtn) {}
+        }
+        return false;
+      };
       if (submitDoc) {
         try {
           var quizWindow = submitDoc.defaultView || submitDoc.parentWindow;
@@ -2054,18 +2429,8 @@
               try { quizWindow.btnBlueSubmit(); } catch (e) { console.error('[Omitone] btnBlueSubmit failed', e); }
             }, 300);
 
-            setTimeout(function () {
-              try {
-                var maybePop = document.getElementById('workpop');
-                if (maybePop && visible(maybePop)) {
-                  var okBtn = maybePop.querySelector('#popok');
-                  if (okBtn) {
-                    console.log('[Omitone] confirm submit via #popok');
-                    okBtn.click();
-                  }
-                }
-              } catch (e2) {}
-            }, 1200);
+            setTimeout(tryConfirm, 1200);
+            setTimeout(tryConfirm, 2600);
             return true;
           }
         } catch (directErr) {
@@ -2080,12 +2445,8 @@
         try { submit.click(); } catch (e) {}
       }, 300);
 
-      setTimeout(function () {
-        var confirm = self._findButtonByText(['确认', '确定', '提交', '交卷']);
-        if (confirm) {
-          try { confirm.click(); } catch (e2) {}
-        }
-      }, 900);
+      setTimeout(tryConfirm, 900);
+      setTimeout(tryConfirm, 2400);
 
       return true;
     },
@@ -2183,6 +2544,28 @@
     },
 
 
+    // #232b · 站点把「这一发被拒了」说在告知层里，而我们以前只把它静默点掉 ——
+    // 日志环里读不到原话，事后只能靠"提交次数在涨、进度不动"反推。两处入口（本函数与
+    // `_handleSubmitConfirmDialog` 的告知层分支）必须共用这一份口径（§2 #18），
+    // 否则早晚会漂成"只有一处说话"。同一句原话 6 秒内只报一次：这一层会连着来好几拍，
+    // 不加这一格就会把日志环冲空（那 200 条里全是同一句「作业提交失败！」）。
+    _noteQuizSubmitAlert: function (text) {
+      try {
+        var clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!clean) return false;
+        var last = this._quizAlertNote || null;
+        if (last && last.text === clean && Date.now() - Number(last.at || 0) < 6000) return false;
+        this._quizAlertNote = { text: clean, at: Date.now() };
+        emitRuntimeLog('warn', 'quiz submit alert', { text: clean.slice(0, 200), layer: 'alert' });
+        if (typeof this._setQuizSubmitOutcome === 'function') {
+          this._setQuizSubmitOutcome('rejected', null, { text: clean });
+        }
+        return true;
+      } catch (eNote) {
+        return false;
+      }
+    },
+
     _dismissQuizSubmitAlerts: function (verify) {
       try {
         var doc = verify.win.ownerDocument;
@@ -2191,6 +2574,7 @@
           var layer = layers[i];
           if (layer === verify.win || !visible(layer)) continue;
           if (String(layer.innerText || '').indexOf('失败') < 0) continue;
+          this._noteQuizSubmitAlert(layer.innerText);
           var btns = layer.querySelectorAll('a, button');
           for (var j = 0; j < btns.length; j++) {
             if (String(btns[j].textContent || '').trim() === '知道了') {
@@ -2329,6 +2713,7 @@
       if (!verify && /作业提交失败|提交失败|无效的参数|验证码不正确/.test(textOf(dialog)) &&
           /知道了/.test(textOf(dialog))) {
         this._submitConfirmLastClickAt = now;
+        this._noteQuizSubmitAlert(textOf(dialog));
         try { submitBtn.click(); } catch (eKnow) {}
         return true;
       }

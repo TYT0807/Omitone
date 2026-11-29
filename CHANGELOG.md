@@ -6,7 +6,943 @@
 ---
 
 
-## 1.3.1 — 实验版（未发布，`exp/1.3.1` 支线）
+## 1.3.2 — 实验版（未发布，`exp/1.3.2` 支线）
+
+### 批次 256 · 2026-11-29 · 已截止的练习卷不再被当成待答任务
+
+- 现场看清楚了（截图 + DOM）：那是一份**已截止**的练习卷 —— 卷面写着
+  「截止时间: 2026-02-16 23:00:00（已截止，不能作答）」，右边目录那一节是绿勾（任务点早就完成）。
+  页面仍把 20 道题和可点的选项一起渲染出来，插件把它当成待答：填满 20/20 → 点「确认提交」→
+  站点提交处理器把渲染进程按死（CDP 的 evaluate / 截图 / terminateExecution 全部超时；
+  没有 JS 弹框、没有打印、顶层也没有同步请求），重载后同一处再卡，复现 5 次。
+- 新增 `_isQuizClosedInDoc`：只认站点自己的关门原话（`已截止` / `不能作答` / `考试已结束` /
+  `已过期` / `已结束，不能`），不拿单独的「截止时间」当判据（还开着的卷子也有那一行）。
+- 关门原话不在答题帧自己身上：现场那份卷子的「已截止，不能作答」在**第三层 `api/work` 帧**里
+  （外层卡片帧、二级 work 壳都读不到）。所以 `_isQuizClosedInDoc` 递归扫**所有可读文档**
+  （2 秒缓存，别每秒读整棵帧树），不再只查传进来的那一份。
+- 三处入口都接上这把尺：`_documentHasQuiz`（不把它当待答的题）、`_isQuizLearningPending`
+  （不 hold）、`_handleQuiz` 开头最终闸（就算检测入口漏了，也一个字都不填、不交，日志
+  `quiz closed, skip answering` 按卷键只说一次）。三处都带 `typeof` 兜底（集成层老夹具走原判据）。
+- 现场验收（新版 `5e386f6bac`）：日志出现 `quiz closed, skip answering`，**没有** `quiz fill` /
+  `submit pending`；15 秒帧加载窗口过后 `study finished → study next unit`，页面从那份已截止卷
+  推进到下一节。
+- 已截止的叶也要锁住：`_handleQuiz` 认出已截止时把「这次补刷的目标叶」（没有就退到站点标 active 的那一行）
+  记进 `_closedQuizLeafIds`；`_catalogLeafStates` 把该叶标成 `zero-task`（reason=`quiz-closed`），
+  P2 不再点回来。现场只剩一枚已截止练习卷时，旧行为是跳过去→判已截止→下一节→又跳回来。
+- 集成 [58] 六格（正例 / 还开着的反例 / 空文本 / 外层卡片帧的卷头 / 第三层工作帧 / 三处入口接线）、
+  [52] 补 N（已截止叶 → zero-task/quiz-closed）；集成 **934 / 934**。
+- **门面**：不用补（判据与日志，门面那页没有对应承诺）
+
+### 批次 255 · 2026-11-28 · 放弃名单里的视频不再把整节钉死
+
+- 现场（课程 260986887 的 1.1.1）：一支 576.9 秒视频播完两遍，平台都没记完成任务点；
+  第 3 次 `task point stuck, will retry {attempts:3,limit:4}` 后进 24 小时放弃名单。
+  之后搜索每秒拒掉这一帧（`skip task point in give-up list`），但站点仍让视频自己播/重播，
+  `_isActiveStudyJobPending` 每拍为真 —— runner 永远在等一支已放弃的视频；目录又写着 1 个待完成，
+  P2 还反复点回同一节（放弃记录里没有「长在哪枚目录叶」）。整门课钉死 10 分钟没有前进。
+- `_searchChaoxingJobOcs` 的放弃分支：把这一帧的播放器按停、写进 `_mediaQuarantine` 并
+  `_clearMediaPendingState('task-given-up')`，runner 这才能把节交出去；按任务点 30 秒最多按一次，
+  不把 `clear media pending` 每秒刷进日志环。
+- 放弃记录新增 `leaf`（`cur<chapterId>`，从附件的 `nodeId_` 读）：`_taskGiveUpMap` 里带 `leaf`
+  且仍在 24 小时窗口内的，`_catalogLeafStates` 把整叶标成 `zero-task`（`reason:"given-up"`）——
+  P2 不再点它、`_isCourseAtEnd` 也不拦。老记录（没有 `leaf`）在放弃分支第一次被搜索到时回填。
+- 现场验收（新版部署后）：P2 从 1.1.1 直接跳到 **1.1.3**（1.1.1 是放弃叶、1.1.2 是当前节），
+  页面落到 1.1.3 的学习页，视频开始播放。
+- 集成 [52] 补 M（放弃叶 → zero-task）、[57] 三格（放弃分支按停/隔离/清 pending + 回填 leaf、
+  记录里存 leaf）；[34] ⑦ 的读出口对账允许先落到 `giveUpTaskKey`。集成 **927 / 927**；
+  全量 e2e **162 场景 / 1797 项**全绿。
+- **门面**：不用补（判据与日志，门面那页没有对应承诺）
+
+### 批次 254 · 2026-11-28 · 换课日志在真导航下不再丢
+
+- 现场（批次 252 同一趟）：本科体育按「剩余全过期」离开时，用户中心页的地址是
+  `space/index?ws=2&omitonePick=1&omitoneDone=212743054`，换课确实发生、新学习页也进去了，
+  但日志环里 `course finished, back to user center` 与 `course leave despite course-home need, remaining expired`
+  **各 0 条** —— 上一页 emit 出去的那条 postMessage 被紧随其后的导航掐掉了。
+- 换课地址补 `omitoneWhy=`（`expired` / `next-unit` / `next-noop` / `idle-stuck` …），
+  选课页把 `omitoneDone` 与 `omitoneWhy` 一起写进**现有**的 `course switch picked next / declined …`
+  日志取证（新增 `done` / `why` 两格），不另开日志名 —— 真导航掐掉上一页那条时，回执还在。
+- 集成 54-D 扩展：离开时导航地址必须带 `omitoneWhy=expired`；
+  定向 e2e 两条场景 23/23 与 16/16（挑课那条的取证现在要读出 `done=900000013` / `why=expired`；
+  尽头那条的导航地址要带 `omitoneWhy=`）。全量 e2e **162 场景 / 1797 项**全绿。
+- **门面**：不用补（日志取证字段，用户可见文案不变）
+
+### 批次 253 · 2026-11-28 · #49 切节提速：空白辅助 iframe 不再白等 15 秒
+
+- 现场量到每支视频结束都多等约 15 秒（`task frame still loading … blank-frame-with-attachments`）。
+  抓到的样本（21:19:59）：hold 还剩 14.8 秒、`completed=false`、`mediaPending=false`、附件只有一条空名 stub；
+  同一刻帧清单里躺着 `#mindmap` / `#reportFrame` / `#popFrameId` / `#hidePopFrameId` / `voteIframe` /
+  `.edui-default` 六枚**空白辅助 iframe**（src 空、可读、无内容），而真任务帧是
+  `iframe.ans-attach-online.ans-insertvideo-online` + `jobid` —— 旧判据「白纸 + 清单有附件」把辅助帧也算成任务帧。
+- `_noteTaskFrameStillLoading` 增加第 4 参 `taskish`：空白帧必须像任务帧（class / id / name 命中
+  `ans-attach|insertvideo|insertdoc|insertbbs|ans-job`，或带 `jobid` / `data`）才给 15 秒等待；
+  帧里写着「正在加载」的原话仍然无条件等待（那是正面证据，不靠身份）。拒绝帧那一侧把身份算好再交进去。
+- 现场复验（新版 `fd9f14ed52`）：同一门课、同一支 655.1 秒视频（2x），结束**不再出现**
+  `task frame still loading`，`study finished` 的 `waitedMs` 329.9 秒（视频 2x 约 327.5 秒，overhead 约 2.4 秒），
+  `study finished → study next unit` 只剩 5 秒（旧版每节约 16 秒 overhead）。
+- 固定 5 秒的收尾等待**没动**：那是平台记账窗口，现场没量到可以安全缩短的证据。
+- 集成 ⑤ 补三格（空白辅助帧不等 / 带身份仍等 / 「正在加载」压过身份）+ 一格静态接线；集成 **924 / 924**；
+  两刀反向验证：忽略 `taskish` → 只红辅助帧那格，调用点漏传 → 只红接线那格。
+  全量 e2e **162 场景 / 1797 项**全绿。
+- **门面**：不用补（只随构建重算了体积数字，没有新增用户可见文案）
+
+### 批次 252 · 2026-11-28 · P5 现场：过期锁定节不再把课程钉死 + OCS 循环僵尸旗
+
+- 现场（本科体育 212743054）量到：`2.1` / `2.1.1.x` 的「本章节暂未开放…开放时间：2026-05-21 至 2026-06-12」
+  藏在 hover 提示 `span.catalog_points_er` 里，`innerText` 读不到 —— 索引把 10 个节全读成 `unreadable`；
+  课程首页 `need 18/26` 差的 8 个任务点正是这批已过期节，于是 `unfinished` 永远 >0、离开闸永远 `need`，
+  这一门既到不了尽头也换不走。
+- `_catalogLeafStates`：锁定原话改从 `catalog_points_er / tipTime` 的 `textContent` 读；按
+  「至 YYYY-MM-DD HH:MM」解析开放窗口并给出 `expired`（已过 / 未到分开）；显式
+  `catalog_points_yi=0` 认 `zero-task`；`orangeNew>0` 算 `has-work`。
+- `_isCourseAtEnd` 改走七态索引：`has-work / conflict / unreadable`、未到开放时间的 `locked`、
+  当前节 `activeLeft>0` 才否决；`zero-task` 与已过期 `locked` 不拦；索引取不到时退回旧
+  `unfinished===0` 判据。
+- `_leaveFinishedCourse`：课程首页 `need` 但目录自己证明「剩余未完成全是已过期锁定节」时允许离开，
+  日志 `course leave despite course-home need, remaining expired`；未到期锁定、读不出、还有可做的一律照旧拦住。
+- 现场同轮抓到第二个缺陷：`nextUnit()` 走「课程尽头探针 pending、这一拍先认领」时会在
+  `_resetRuntimeState()` 之前 return，而 OCS 循环正常跑完后没人把 `_ocsStudyStarted` 放倒 ——
+  旗子永远为真、整页再也不开新一轮（现场读回旗子 true、10 分钟一条 `study begin` 都没有）。
+  改成运行令牌 + `finally`：任何出口都放旗，迟到的旧循环不会放倒新一轮的旗。
+- 现场验收：212743054 七态 = completed 14 / locked 10（全 expired）/ zero-task 2 / unreadable 0 /
+  has-work 0，`_isCourseAtEnd=true`；在 `need 18/26` 下离开并换到 260986887（用户中心日志带
+  `omitonePick=1&omitoneDone=212743054`）；新课 158 叶 = completed 151 / has-work 7 / unreadable 0。
+- 集成 [52] 补 K/L（隐藏提示 + expired、显式 0、orangeNew）、[54] 补 D/E/F（need + 全过期放行 /
+  未到期拦住 / 有活拦住）、[55] 六格（索引尽头判定）、[56] 三格（循环放旗）；四刀反向验证：
+  A → 56-B、B → 52-K（52-H 计数汇总合法连带）、C → 55-C、D → 54-D，各自只红该红的那一格。
+  集成 **920 / 920**；全量 e2e **162 场景 / 1797 项**全绿。
+- **门面**：不用补（目录判据与换课闸，门面那页没有对应承诺）
+
+### 批次 251 · 2026-11-28 · P4：课程首页读不出时不再换课
+
+- `_courseHomeVeto` 把 `blocked` 也归入 `unreadable`，不再被当成 `ok`。
+- `_leaveFinishedCourse` 遇到 `unreadable` 直接不离开（返回 false），日志改成
+  `course leave blocked by unreadable course home`；`need` 照旧不离开，`pending` 照旧认领这一拍。
+- 集成 [54] 三格（unreadable / need / pending）；集成 **906 / 906**；
+  全量 e2e **162 场景 / 1797 项**全绿。
+- **门面**：不用补（离开闸与日志，用户可见行为不变）
+
+### 批次 250 · 2026-11-28 · P3：当前叶以页面活附件自愈目录索引
+
+- `_catalogLeafStates` 接受当前章节号；当目录把当前叶写成 `zero-task / completed / locked / unreadable`，
+  但 `_isCurrentCompleted()` 为假且 `_getChaoxingAttachments()` 非空时，当前叶升为 `has-work`
+  （`reason:"current-attachments"`）。只改索引读数，不改推进顺序。
+- 当前节已完成时不升格，避免把真正的 0 任务点误判成还有活；锁定/读不出仍保留自己的状态。
+- 集成 [52] 补 I/J 两格（活附件升格、已完成不升格）；集成 **902 / 902**；
+  全量 e2e **162 场景 / 1797 项**全绿。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：不用补（索引自愈读数，用户可见行为不变）
+
+### 批次 249 · 2026-11-28 · P2：目录补刷选点接七态索引
+
+- `_gotoNextUnfinishedCatalogLeaf` 不再只认 `jobUnfinishCount`：改用 `_catalogLeafStates` 的
+  `has-work / conflict` 作为可点目标；`locked / unreadable / zero-task / completed` 一律不点。
+  只有「待完成任务点」文字、没有 input 的老形状现在也能被选到（集成 [53] 第 C 格）。
+- 索引取不出时保留旧的计数判据作兜底；索引故障不会把补刷整条废掉。`zero-task` 仍**不跳过**，
+  本轮只改“选谁”，不改“0 任务点要不要跳”。
+- 集成 [53] 四格（当前节不选、日志 state=has-work、pending 文字算 has-work）；集成 **900 / 900**；
+  全量 e2e **162 场景 / 1797 项**全绿。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：不用补（选点判据与日志，用户可见行为不变）
+
+### 批次 248 · 2026-11-28 · 目录逐叶七态索引（只读，不改推进）
+
+- 新增 `_catalogLeafStates`：按 `conflict > has-work > locked > completed > zero-task > unreadable`
+  给每个目录叶一个状态；`_catalogCourseScan` 返回结果里附带 `index`，并每 30 秒打一条
+  `catalog index summary`（total / 六态计数）。
+- `zero-task` 只认**显式 0**；没有 input、`NaN`、只有锁定文字都不是 0。勾与未完成计数同时在场
+  记为 `conflict`，不拿勾压过未完成证据。
+- 这一版**只读**：nextUnit 仍走批次 246 的目录补刷，课程离开仍走原闸；等 P2 才把索引接进推进顺序。
+- 集成 [52] 九格（completed/has-work/locked/unreadable/zero-task/conflict 与计数汇总）；集成 **896 / 896**；
+  全量 e2e **162 场景 / 1797 项**全绿。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：不用补（只读状态索引与日志，用户可见行为不变）
+
+### 批次 247 · 2026-11-28 · 目录任务计数：脏值不许被读成“还有任务”
+
+- `_catalogUnfinishedCount` 旧实现用 `replace(/[^0-9]/g, '')`：`-1` 会被读成 `1`、
+  `1e2` 会被读成 `12`，于是“负号/科学计数法”凭空变成一条待办，目录补刷会去一个
+  不该去的节。现在只认纯十进制整数（`/^\d+$/`）；空串、非数字、负号、科学计数法
+  一律 `NaN`，调用方按“读不出”处理，不再当 0 或当正数。
+- 集成层新增 [51] 九格：没有 input / 空串 / `abc` / `-1` / `1e2` → `NaN`，显式 `0` → 0，
+  `12` → 12，`value` 缺失但带属性 → 取属性值；从 `60-tasks-detect.js` 取出真函数跑，
+  不靠实现细节。
+- 合入搭档 9cc98d91 的批次 246 真实浏览器场景：1 场景 / 6 项全绿；窄反向把目录起点改成“当前节之后”只红“目录最前面那条” 1/6，还原后复跑 6/6。
+- 集成 **887 / 887**；全量 e2e **162 场景 / 1797 项**全绿。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：不用补（内部计数判据与测试，用户可见行为不变）
+
+### 批次 246 · 2026-11-28 · 平台“下一节”会整组跳过时，按目录补刷
+
+- 现场体育课 `212743054`：目录里 `2.1.2.2～2.1.2.8` 七个小节都写着「1个待完成任务点」，
+  直接点 `2.1.2.6` 能打开、里面有未完成视频；但平台自己的「下一节」从 `1.5` 直接跳到了 `3.1`，
+  把整组 `2.1.2.x` 跳过去了（`2.1 太极` 父级是「已关闭」，但子节实际可看）。
+- `nextUnit` 在点平台 next 之前，先**从目录最前面**找第一条 `jobUnfinishCount > 0` 的小节，
+  点它自己的 `getTeacherAjax(...)`；找不到才回落到原来的 next 按钮。第一版只从当前节往后找，
+  现场已证明不够（手动点到 `2.1.2.7` 后，前面的 `2.1.2.2～2.1.2.5` 仍被留在后面）。
+- 只认目录自己给的可数计数；已关闭/没有计数的 `2.1.1.x` 不会被选成目标。
+- 现场验证：`2.1.2.7 → 2.1.2.2`（最前面那条未完成小节），随后 `study begin attachments:1` +
+  `study matched job {kind:"video"}`；日志 `jump to unfinished catalog leaf` 逐次点名章节。
+  `npm test` EXIT=0；全量 e2e **161 场景 / 1791 项**全绿（批次 246 构建）。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`平台“下一节”会跳过的前置小节，插件会按目录补刷，不再直接跑到后面`
+
+### 批次 245 · 2026-11-28 · 讨论回帖改成当前标签页发，回执走网址
+
+- 现场（课程 `260434535`）量到平台这代讨论页的硬约束：**新标签页发帖会被拒绝** ——
+  `POST .../addReplys` 回「发布失败，请勿同时在多个网页发布话题或回复！」；**同一标签页**
+  发同一句话时回复列表 20→21、`discussion reply confirmed` 的 `grew/hasContent` 两格为真。
+  讨论任务点因此改为**当前标签页打开**，发完用回程网址整页导航回学习页，不再优先 `window.open`。
+- 跨页回执不再依赖 `window.name`：现场 groupweb 会把 `window.name` 写成一段函数源码，
+  插件写的 `omitoneD|…` 读不回来。打开讨论页时带 `omitoneKey` / `omitoneReturn`，
+  回来时带 `omitoneDisc=ok|failed`；学习页在地址栏读取并立刻抹掉标记，再记 `ok|` 账。
+- 回帖成功的判据补了两处：有可信基线（`beforeItems > 0`）时，不再拿「编辑区被清空」兜底判成功；
+  有基线但条目没多、文本也没出现时，**撤回** groupweb 的 `page|` 账，允许下一次重试。
+- 自愈额度只在实际打开话题页时记一次；旧实现每 3 秒扫描一次也 `_bumpDiscussionTry`，
+  三次扫描（约 9 秒）就把额度烧光、**一次话题页都没打开**就 `blocked`。现场已按新口径重跑：
+  三条讨论都真发出去并回填 `ok|`。
+- 兜底入口 `_findDiscussionEntry` 拒绝 `topicList` / `topiclist` / `topic_list`：课程页上那条
+  「讨论」是话题列表，不是任务话题；旧兜底会把整节导航到「你没有权限操作」的空页。
+- 讨论 hold 的 cards 预算从 90 秒提到 150 秒：90 秒与自愈延迟相等，预算会在自愈刚生效那一刻
+  烧完，整节被推走。平台 `isFinished` 仍为 false 但回帖真落地时，按 `ok|` 账继续，不再永久按住；
+  同时给对应 insertbbs 模块补发平台自己的 `{opType:"completeTopic"}` 完成信号。
+- 讨论默认回复旧值 `"1"` 在 `mergeConfig` / 弹窗回填时迁移为「已学习，感谢分享，内容很有启发。」；
+  只迁这一枚旧默认，用户自己写的其他内容不动。
+- 集成 **878 / 878**；全量 e2e **161 场景 / 1791 项**全绿；说明书重出 41 页；`npm test` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`讨论任务点改成在当前标签页发帖，避开平台「请勿同时在多个网页发布」的拦截；发成功就继续，不再整节卡死。`
+
+### 批次 244 · 2026-11-27 · 讨论默认回复不再是一串「1」
+
+- 现场新课程 `260434535` 的讨论页是 `groupweb .../topic/v3/bbs/.../replysList`，自动发帖把默认内容
+  `"1"` 真发出去了 —— 老师眼里就是灌水。`discussionReply` 默认值改为「已学习，感谢分享。」，
+  弹窗占位符、说明书和两处兜底同步；用户仍可在「讨论回复内容」里自定义。
+- 同一现场还看到本地 `done/tries=3` 与 groupweb `page|url:...` 双账不一致导致整节被按住：先清掉该话题在
+  groupweb 的旧账后，讨论页真实编辑器/`.addReply` 能发出去并确认（19→20）；这条“双账重试”仍按现有
+  `discussion blocked` 人工出口处理，不自动重复发帖。
+- 老引擎夹具 232-B/232-E 补了等待页面 fetch 回执的时序（mock 已记账不等于页面 `.then` 已落），定向 6/6。
+- 集成 **877 / 877**；全量 e2e **161 场景 / 1791 项**；说明书重出 41 页；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`讨论默认回复不再是一串「1」，改成正常的一句话`（预览说明与 main README）
+
+### 批次 243 · 2026-11-27 · 补老引擎作业交卷夹具
+
+- 合入沙盒 #232 的老引擎夹具：新增 `/mooc-ans/work/doHomeWorkNew`（全表现在 107 页）与场景
+  `232 老引擎随机选项按字母序交卷且空验证码不重提`：随机 `data` 与可见字母不同、位置答案落到随机选项、
+  隐藏域按字母序、空 `pyFlag` 精确失败、验证码重发、填码后成功。
+- 合入时补一拍等待：夹具只记到 POST，页面 fetch 的 `.then` 要再一拍才把 `lastResponse` 翻成 success；
+  不补这一拍会读回上一发失败（本轮实测红 1 条，补后定向 6/6）。
+- 只动 `tools/browser-e2e.js`，生产 0 行；全量 **161 场景 / 1791 项**；夹具全表 **107 页**。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 集成 **877 / 877**；`check.js` EXIT=0。
+- **门面**：不用补（测试台补断言，用户可见行为不变）
+
+### 批次 242 · 2026-11-27 · 补“视频弹题晚出现”真实浏览器夹具
+
+- 合入搭档 9b9cc386 的 `late-popup-shell-240.patch`：新增「视频弹题晚出现」场景，夹具骨架把容器做成
+  可见、文本过 `_checkPopupQuiz` 的 >5 字闸，但 `_popupQuizStem` 读回空串 → `no-stem` →
+  `_popupQuizEmptyShellPass`，让生产真的走到“首次目击等一拍”那一格。
+- 单跑 9/9；邻居 `视频弹题` 4 场景 103/103；反向摘掉 `_handlePopupQuiz` 首次等待只红读这一格的断言
+  （新 5 条 + 批次 81 两条，均为合法邻居）。
+- 只动 `tools/browser-e2e.js`，生产代码 0 行；全量 **160 场景 / 1785 项**。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 集成 **877 / 877**；`check.js` EXIT=0。
+- **门面**：不用补（测试台补断言，用户可见行为不变）
+
+### 批次 241 · 2026-11-27 · 给「课程已结束」候选拦截补真实浏览器夹具
+
+- 合入搭档 9cc98d91 的 `/course-pick` 夹具：课程首页探针 `ended` 的卡片不入选、`need` 卡片作阳性对照；
+  只剩 `ended` 时不导航，decline 的 `pEnded=1` 且逐字点名跳过已结束课程；整条换课零模型请求。
+- 只动 `tools/browser-e2e.js`，生产代码 0 行；定向 5/5，全量 **159 场景 / 1776 项**。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 集成 **877 / 877**；`check.js` EXIT=0。
+- **门面**：不用补（测试台补断言，用户可见行为不变）
+
+### 批次 240 · 2026-11-27 · 卡片没有结束日期时，仍按课程首页「课程已结束」拦下
+
+- 用户的现场补充：有些课卡片上**没有结束日期**，只有课程首页写着「课程已结束」。`classifyCourseHome`
+  新增第七格 `ended`（`site-says-course-ended`），排在任务点计数之前；`_courseProbeCounts` 单独报 `pEnded`。
+- 用户中心挑下一门时，探针判成 `ended` 的卡片直接跳过，不再进去空转；「没有下一门」的 decline 会明说
+  跳过了几门站点已结束的课。卡片日期闸与这一格互为兜底：有日期按日期，无日期按站点原话。
+- 课程尽头的 `_courseHomeVeto` 遇到 `ended` 视为可离开（这一门确实结束了），不会被自己拦住。
+- 集成 **877 / 877**；全量 e2e **158 场景 / 1771 项**；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`卡片没写结束日期、课程首页只说「课程已结束」的课，也会跳过`（预览说明与 main README）
+
+### 批次 239 · 2026-11-27 · 课程尽头先问课程首页 X/Y，没做完不换走
+
+- 合作搭档 9cc98d91 的只读结论：`window.attachments` 的原始作用域读不出，当前实现只能保证看到当前章；
+  前章未交的作业/考试可能漏。现在 `_leaveFinishedCourse` 在目录全勾后，先用已有 `course_home_probe`
+  问当前课程的首页（不导航、不刷新，异步缓存）：`X/Y` 没满 → `course leave blocked by course-home unfinished`，
+  返回 false，不换课；探针没答 → 认领这一拍、下一拍再判（最多等 24 秒）；读不出 → 明确说
+  `course end probe unreadable, fallback to current chapter`，不冒充“没有未交卷”。
+- 探针缓存加了 `scope: current/pick`：课程尽头的当前课问询不会污染用户中心挑下一门的候选缓存；
+  `_isCourseAtEnd` 仍然是同步函数，没有改成 async。
+- 集成 **876 / 876**；全量 e2e **158 场景 / 1771 项**；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`换课前会先看课程首页的任务点 X/Y，没做完不换走`（预览说明与 main README）
+
+### 批次 238 · 2026-11-27 · 补“站点确认框晚 1.5 秒才出现”的回归
+
+- 合入搭档 9b9cc386 的 `/quiz-real` 夹具扩展：`?late=N` 延迟 `#workpop/#popok`、`?blue=0` 摘掉 `btnBlueSubmit`
+  逼出“按文字找提交键”那支；新场景验证两条交卷链路的第二拍（1200/2600 与 900/2400）都还能点到 `#popok`。
+- 定向 10/10；反向验证把两拍挪到 260000/240000 只红新加的三条；邻居旧场景 16/16 全绿。
+- 只动 `tools/browser-e2e.js`，生产代码 0 行；全量 **158 场景 / 1769 项**。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 集成 **873 / 873**；`check.js` EXIT=0。
+- **门面**：不用补（测试台补断言，用户可见行为不变）
+
+### 批次 237 · 2026-11-27 · 自动换课不再进入开课时间已经结束的课程
+
+- 用户现场反馈：换课会进已经结束的课，空转一圈才回来。现在 `_readCourseCards` 读卡片上的
+  「开课时间：起～止」，结束日早于今天的那一张直接不进候选；取证里多一格 `ended`，
+  「这一轮没有下一门」时也会明说跳过了几张已结束的卡片。
+- 边界：只认站点印在卡片上的日期；没有日期/读不出的卡片照旧当候选（不拿猜的当结论）。
+- 集成 **873 / 873**；全量 e2e **157 场景 / 1759 项**；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`自动换课会跳过开课时间已经结束的课程`（预览说明与 main README）
+
+### 批次 236 · 2026-11-27 · 补两条真实回归：讨论找帖与「课程考试」网址负控
+
+- 合入搭档 9b9cc386 的 `/disc-box` 补测：平台把未完成讨论盒补上 `ans-job-finished` 后，找帖侧立刻读不到这张卡；
+  摘回 class 又读得到，全程 ledger 一字未改；`tried` 增量单独读数，class 先赢不烧额度、摘回那一次才烧。
+- 合入 `/exam/test` 家族的负控场景：学习页标题写着「第三章 课程考试」而网址不匹配佐证正则时，
+  `_detectQuiz` 必须判 false；同一页只把 `#iframe` 换成命中关键词的真 iframe 才翻真，证明这条只由网址佐证驱动。
+- 两个补丁都只动 `tools/browser-e2e.js`，生产代码 0 行；定向 16/16 与 6/6，全量 e2e **157 场景 / 1759 项**。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 集成 **870 / 870**；`check.js` EXIT=0。
+- **门面**：不用补（测试台补断言，用户可见行为不变）
+
+### 批次 233 · 2026-11-27 · 多空填空写进 UEditor，答案去掉题号前缀并按句分段
+
+- 现场行列式作业第 4 题四个空一直空着，根因不是没找到文本框，而是那四只框是 **UEditor**：
+  插件只写了底层 textarea，页面显示和提交读的是 UE 实例正文；UEditor 的桶键是
+  `ueditorInstant1…`，编辑器自己的 key 才是 `answerEditor…`，旧代码拿 textarea 的 id 直接查桶，永远查不到。
+  现在按 `ed.key/id` 找到实例，`setContent()` 后再 `sync()`，四个空写成 `14 / -14 / -11 / -11`。
+- 模型按数组回多空答案时，富文本分支以前会 `String()` 成 `14,-14,-11,-11` 整串；现在先拼成 `|||` 再逐框分发。
+  UEditor iframe 晚一拍长出来时，留最多 3 次、每次 900ms 的补写窗口，不再只写第一格。
+- 提交前审计多了一格：一题多空只要还有一只可见框为空就点名 `partial` 并**只拦这种半填**（不再拦单框隐藏，
+  避免回到整卷永远不交的老问题）；普通单选/填空的旧口径不变。
+- 答案格式：剥掉模型自报的「第1题：/1. /答案：」和「计算题：」前缀；`a^2`、`x^{n+1}`、`A^(-1)` 转成
+  `a²`、`xⁿ⁺¹`、`A⁻¹`；证明/计算按句号分段，`所以/因此/于是` 前再断一行。
+- 换行必须写成**多个 `<p>` 段落**：UEditor 会把单个 `<p>` 里的 `\n`/`<br>` 归一成空格，用户看到的仍是
+  一整块；现在每段一个 `<p>`，页面上是真回车。
+- 提交确认框：现场 `#popok` 在 1.2 秒后才长出来，而旧代码只在 900ms 找一次，错过就永远 pending。
+  现在提交后 900/2400ms（`btnBlueSubmit` 支是 1200/2600ms）各走一遍真正的确认框识别并点确认，
+  三份作业都由此自动完成提交，没有手工点确认。
+- 现场三份作业 `58112473` / `58860693` / `58860678` 全部由插件填答并提交成功：
+  22/22、19/19、6/6 均可见框有字、无占位符/原始 LaTeX；平台结果页分别「提交成功 等待教师批阅」
+  10:17 / 10:38 / 10:41。三份都已做过实战验证。
+- 集成 **870 / 870**；全量 e2e **156 场景 / 1751 项**；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`一题多空时每个空都会写进去，不再只写一个或把整串塞进每一格`、
+  `计算/证明答案会去掉“第1题”前缀，用上标和分段显示`（预览说明与 main README）
+
+### 批次 232 · 2026-11-27 · 课程尽头不再略过未交作业，单字数字答案不再反复重问
+
+- 现场主刷课页出现“目录全勾却换走”的邻居问题：`_isCourseAtEnd` 只看目录叶子，不看当前章节里还没交的
+  必做作业/考试。现在目录全勾之后还要过一遍 `_getChaoxingAttachments()`：有 `kind=quiz` 且
+  `_getAttachmentWorkType()==='job'` 的附件就返回 false，换课出口一次导航都不发。
+  ⚠️ 边界：附件清单按当前章节 `nodeId_` 过滤，**这一格只挡当前章节**；课外的/其它章节未交卷仍需现场量
+  （搭档 9cc98d91 已领只读核实，未把它写成“已全部挡住”）。
+- 现场 22 题作业页的正确答案 `0` 被 `_isReadableQuizTextAnswer` 当成空答案反复拒绝，随后
+  `clear stale quiz answers` 再问模型，形成烧 token 的循环。现在 `short` 允许单字符数字（0/1/…），
+  单字母、`true`、`证明略` 与原始 LaTeX 仍被拒；填空题单字符行为不变。
+- 现场取证：旧构建曾在 `workId=58112473` 的页面反复重问（先用 `.workbuddy/pause-live-quiz.expr`
+  冻结 1 小时止住烧 token）；09:05 只刷新这枚作业页到 `rev=91e5558613`（学习页没动），
+  新构建 **22/22** 填答（`quiz fill audit ok total=22 withValue=22`，无 rejected），
+  提交成功页原话「提交成功 等待教师批阅 提交时间：11-27 09:05」；没有第二次提交、没有改答案。
+- 合入搭档 9b9cc386 的讨论盒 T-B：平台把未完成讨论补上 `ans-job-finished` 后 blocked 归 0、整节放行、
+  同一个 `nextUnit()` 真翻页；摘掉 class 又回到 blocked，证明这条只由平台 class 驱动（定向 14/14）。
+- 集成 **856 / 856**；全量 e2e **156 场景 / 1751 项**；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`课程目录全打勾、但这一节还有没交的作业或考试时，不再当作刷完换课`、
+  `计算题的正确答案是 0 时，不再被当成空答案反复问模型`（预览说明与 main README）
+
+### 批次 231 · 2026-11-26 · 讨论重试预算用完也不再跳过整节（现场“不可跳过”）
+
+- 现场主刷课页有一个讨论：平台仍说没做完，本地“已发”记录已把 3 次自愈预算烧完，旧逻辑把它算成
+  “没待办”后直接翻下一节（用户：不可跳过）。现在 `_discussionPendingInfo` 把这一格单独数成
+  `blocked`，`_shouldHoldDiscussionBeforeFinish` 在 `blocked>0` 时**按住整节不翻页**，并留
+  `discussion blocked, waiting for manual`（60 秒一条），提示手动发一条或调 `xxtAI.clearDiscussionDone()`。
+- e2e「讨论完成与否以任务盒 class 为准」第 ④ 格从“预算烧尽放走 pending=0”改成
+  “pending 仍为 1、blocked=1、hold=reason discussion-blocked”；定向 10/10。
+- 集成 845 / 845；全量 e2e 156 / 1748；`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`讨论被本地重试预算挡住时，不再跳过整节，会按住等你处理`（预览说明与 main README）
+
+### 批次 229 · 2026-11-26 · 没手动设置时按成本自动给档，答案先过可读性闸（现场）
+
+- `rangeForTier` 没手动设过时不再六格全关：**刷课 off-off，测试/考试 off-low**（上游只给到低，成本封顶）；
+  手动设过的格子优先，老用户原来的高/低档照旧沿用。这样“刷课最低、考试稍微想一下”不用手填，
+  也不会把用户默认架到高成本上（用户口径：可以接受不能用，不能接受又不能用又贵）。
+- 提示词要求 `t`=简答/证明/计算必须写**可读的解题过程与结论**，用常见数学符号（×÷√±≠≤≥∫∑），
+  **不写 LaTeX 反斜杠源码**，不许只写答案或“证明略”；`证明题` 的 typename 归到 `short`（现场被当单选，模型只回 true）。
+- 填空富文本多空按 `|||` **逐框分发**，不再把 `14|||-14|||-11` 整串塞进每一只框；
+  `_isReadableQuizTextAnswer` 拦住 true/略/证明略/不会/原始 LaTeX，留空按住；
+  测试/考试不再用占位答案糊表单。
+- 集成 **845 / 845**；全量 e2e **156 场景 / 1748 项**； <!-- 历史计数:start --><!-- 历史计数:end -->
+  `check.js` EXIT=0。
+- **门面**：`没手动设置时，刷课关、测试/考试只到低档（成本封顶）`（预览说明与 main README）
+
+### 批次 228 · 2026-11-26 · 作业/考试卷单批请求不再 90 秒被误判超时（现场）
+
+- 现场 22 题作业按 3 题一批共 8 批；单批公式题在思考 low-high 下跑过 90 秒，页面桥在模型仍在回答时
+  判死，日志出现 `api connection failed, skip quiz`。现在整卷 `llm_request` 桥超时单独放宽到 **240 秒**；
+  content 侧整卷（测试/考试）单发 HTTP 超时 **180 秒**（刷课仍 120 秒），避免 90/120 秒把慢回答切死。
+- `thinkingDescribe(effConfig)` 以前不认临时副本上的 `thinkingTier`，把考试请求标成「刷课」；
+  现在 `buildThinkingParams` 认它，日志场景与真实 range 一致（现场日志 `tier":"course"` 那一格）。
+- 集成 [10] 补一格 describe 认 `thinkingTier`（**838 / 838**）；全量 e2e **156 场景 / 1746 项**； <!-- 历史计数:start --><!-- 历史计数:end -->
+  `check.js` EXIT=0。
+- 现场留证：第 5 批超时后后续批次又跑完，未自动提交；这一轮只修超时/标签，不夸口“现场已答完”。
+- **门面**：`作业卷 / 考试卷的单批请求不再 90 秒被误判超时`（`release-notes-preview.md` 与 main README）
+
+### 批次 227 · 2026-11-26 · 现场作业页：外壳内多题与 LaTeX 图片题都能抠出来（实战）
+
+- 现场（2026-11-26 线性代数作业作答页）：外层一个 `#fanyaMarking.TiMu` 壳里装着 22 个 `.questionLi`，
+  旧收集器把壳当一道题 → 只抠出 1 题 0 选项。现在壳里若还有多于一道 `.questionLi` / `.singleQuesId`，
+  它不再被当成题，让给专用选择器；现场 `_extractQuestions` 从 **1 题**恢复成 **22 题**。
+- 题干与选项是 `<img class="ans-latex-moudle" data="%22...%22">`，`textOf` 读到空串、四个选项全空。
+  新增 `_textWithLatex`：把 `data` 里的 URL 编码 JSON 还原成 LaTeX，题干/选项都走它；
+  现场四个选项读回 `-3m / 3m / 12m / -12m`，不再发空选项给模型。
+- 新 e2e 场景「现场作业页：外壳内多题与 LaTeX 图片选项都能抠出来」（`/live-work`）5 条；
+  反向两刀（摘外壳过滤 / 不还原 LaTeX）各红到自己的断言，还原后三份产物逐字节一致。
+- 同轮前端：思考强度由「表头 + 三列」改成三个场景各一行（场景名 + 下限 + 至 + 上限），
+  六个 id、配置键、popup.js 绑定未动；定向「设置弹窗」**60 / 60**。
+- 读数：全量 e2e **156 场景 / 1746 项**全绿、集成 837 / 837、`check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 现场留证：22 题按 3 题一批共 8 批，单批桥超时 90 秒，跑到第 5 批时出现
+  `api connection failed, skip quiz`（后续批次又继续跑完）；这一格**未在本轮修**，登记为下一项。
+- **门面**：`作业页里外壳包着多道题、题干选项全是公式图片时，现在也能认出来了`（预览说明与 main README）
+
+### 批次 226 · 2026-11-26 · 验证码授权两枚按钮收进「高级」（前端第四刀）
+
+- 顶部那排 `grantCaptcha` / `revokeCaptcha` 整块移进默认收起的 `details#advancedGroup`；
+  **两枚 id、按钮文字、`popup.js` 绑定一处未动**，能力不减，只是顶部只留开始/停止与简介。
+- 高级组里补一句说明「只对非学习通页面生效，授权 10 分钟；学习通页面不需要额外授权」。
+- `node tools/check.js` EXIT=0；定向「设置弹窗」e2e **60 / 60** 绿；两个 id 各仍 1 处、`role="switch"` 仍 20。
+- 读数未变：集成 837 / 837、e2e 155 场景 / 1740 项（本轮没加/删断言）。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- 顺带修发布工具：git 通道不可用时 REST 回退会被 GitHub 重签提交号，`preview` 过去按提交号判死；
+  现在只在**树逐字相同**时放行（同一份代码），树不同仍拦。
+- **门面**：`验证码授权两枚按钮收进「高级」`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 225 · 2026-11-26 · 成绩页读得分/及格线，低分不再安静翻过去（#52 P1 尾）
+
+- 新增 `_readQuizResultGrade`：只读解析结果页的「得分 / 分数 / 成绩」与「及格线 / 通过标准 / 合格线」，
+  或明确的「未通过 / 不及格 / 不合格 / 很遗憾」与「恭喜 / 已通过」；两者都没有就交 null，不猜。
+- `_isQuizPassedOrFinished` 命中结果页时调用 `_noteQuizResultGrade`：低分一条 warn（带 score/pass/verdict
+  与“不自动重交”说明），通过一条 info；同一卷同一种读数只报一次。**完成判定不变** ——
+  任务点是否算完成仍由平台结果页决定，拿分数去卡重交只会白耗提交次数。
+- 集成 [42] 七条（解析 fail/pass/文字/普通文案，日志 warn/info/去重）；反向两刀：低分不再 warn
+  只红 ⑤、分数比较永远 pass 只红 ①；还原后三份产物逐字节一致。
+- 读数：`npm test` EXIT=0（集成 **837 / 837**）、全量 e2e **155 场景 / 1740 项**全绿、`node tools/check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`成绩页会读得分和及格线`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 224 · 2026-11-26 · 独立考试页没有标题条时也能认出是考试（#52 P1 尾）
+
+- `_getCurrentTitle` 原先只读 `.prev_title`；独立考试/测试页没有这一条时读回空串，`_detectQuiz` 的标题门
+  永远关着，那条 `exam/test` URL 支路一步都走不到（搭档 brief-58 留下的现场问题）。现在 `.prev_title`
+  不在时用 `<title>` 兜底，且只收带明确卷面词（考试 / 测验 / 答题 / 作业）的标题 —— 普通课程名不取。
+- 集成 [41] 四条：`.prev_title` 优先、`<title>` 兜底、普通标题不取、含「作业」要取；反向一刀摘掉兜底
+  → 只红 [41] ②/④，还原后三份产物逐字节一致。
+- e2e `/exam/test` 的标题门那格改为「没有 `.prev_title` 时 `<title>` 里的考试要兜底」；定向 7 / 7。
+- 读数：`npm test` EXIT=0（集成 **830 / 830**）、全量 e2e **155 场景 / 1740 项**全绿、`node tools/check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`独立考试页没有标题条时，也会从页面标题认出是考试`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 223 · 2026-11-26 · 重做弹窗里那枚「重新作答」现在会替你点（#52 P1）
+
+- `_prepareQuizRedoIfNeeded` 在确认重做弹窗后调用新助手 `_clickQuizRedoIfPossible`：只在按钮可见、
+  文字**精确**等于白名单（重新作答 / 重新答题 / 再次作答 / 重做）时点一次；同一卷同一次按
+  `_quizRedoClickedKey` 去重，不重复点。
+- 认不出按钮时**不猜、不点**，只留一条 `quiz redo dialog without recognized button`，把候选文字
+  （最多 5 枚）与弹窗原文交出来 —— 现场真出现重做弹窗时，这一格就是下一次的取证。
+  ⚠️ 现场日志环目前 `quiz redo required` **0/200**，真实按钮文字尚未量到；本轮是保守 best-effort，
+  **不是“已经现场验证过”**。
+- 新增 e2e 场景「重做弹窗：白名单按钮点一次，认不出只记录」（`/quiz-redo`）5 条：点中 / 状态清空 /
+  不消耗提交次数 / 第二拍不重复 / 认不出不点。
+- 反向两刀：摘掉点击调用 → 只红点击与合法邻居「认不出」；放宽成任选第一枚 → 只红「认不出不点」；
+  还原后三份产物逐字节一致。
+- 读数：`npm test` EXIT=0（集成 826 / 826）、全量 e2e **155 场景 / 1740 项**全绿、`node tools/check.js` EXIT=0。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：`重做弹窗里那枚「重新作答」现在会替你点`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 222 · 2026-11-26 · 题型认不出时不再默认单选（#52 P2）
+
+- `_detectQuestionType` 的最后一档不再无条件交 `single`：容器里既没有可作答控件、也认不出任何选项时交 `unknown`
+  （有选项但没控件的老结构仍按 `single`，`232-L4` 钉住）。`_handleQuiz` 遇到整卷 unknown 就停在卷面、不发请求；
+  部分 unknown 时照旧答认得出的题，unknown 那几题在填答链路里本来就没有分支可落。
+- 新增 `_noteUnknownQuizShape`（70 片段 75 方法）：`quiz unknown question shape` 带 count/total/indexes/samples
+  与反馈提示，同卷同题号集合只报一次；`10-config-state.js` 状态字段 181 个；`src/page/README.md` 同步。
+- 集成 [40] 三条 + `232-L3/L4`；反向两刀：unknown→single 只红 `232-L3`；摘掉去重只红 [40]② 与合法邻居 ③；
+  还原后四份产物逐字节一致，最终集成 **826 / 826**。
+- 读数：`npm test` EXIT=0（集成 **826 / 826**）、全量 e2e **154 场景 / 1734 项**全绿 <!-- 历史计数:start --><!-- 历史计数:end -->
+  （多出来的那一场是搭档 brief-58 落下的独立考试页识别场景 `ac0ae2e`，只加测试；本轮全量把项数从 1727 补齐到 1734）、
+  `node tools/check.js` EXIT=0。
+- **门面**：`题型认不出时不再按单选去点`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 221 · 2026-11-26 · 提交次数存储读不到时不再静默归零（#52 P2）
+
+- `_getQuizSubmitAttemptCount` 读 sessionStorage 抛错时旧写法 `return 0` —— 「读不到」被当成「一次都没交过」，
+  20/2 次上限静默消失且一条日志都不留。现在新增 `_quizSubmitAttemptMemo` 内存账：读成功时与存储同步、
+  读失败时用内存兜底；写/清失败也先落内存再报，这一页后面的上限判定仍按真数走。
+- 存储故障单独一格 `quiz submit attempt store unreadable`（`op=read|write|clear`、`fallback=memory`、
+  带卷子键），同一 `key|op` 只报一次，不会每拍刷屏。
+- 新增 `_noteQuizSubmitAttemptStoreIssue`（70 片段 74 方法），`10-config-state.js` 状态字段 180 个；
+  `src/page/README.md` 的片段统计同步。
+- 集成 [39] 五条：正常存储读写/递增/清空不报故障；抛错时内存兜底且上限照样生效；读/写各只报一次；
+  清空失败单独一格。反向一刀把兜底改回 `return 0` → **只红「内存兜底」那一条**，
+  还原后 `src/page/70-quiz-flow.js` / `page.js` / `content.js` 与基线逐字节一致。
+- 读数：`npm test` EXIT=0（集成 **821 / 821**）、全量 e2e **153 场景 / 1727 项**全绿 <!-- 历史计数:start --><!-- 历史计数:end -->
+  （`.workbuddy/e2e-221-full.log`）、`node tools/check.js` EXIT=0。
+- **门面**：`提交次数统计读不到时，不再被当成「一次都没交过」`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 220 · 2026-11-26 · 同一卡片两份卷子 A→B 完整串行交卷验收（#52 P1）
+
+- 新增 e2e 场景「同一卡片两份卷子 A→B 完整串行交卷」（`/two-quizzes`）：先让 A 卷走**完整生产链**
+  `_handleQuiz → _maybeSubmitQuiz → btnBlueSubmit` 真交出去；移除 A 的任务点容器后确认
+  `_searchChaoxingJobOcs` 会接手 B；B 再走同一条链真交出，结果页落到 `.Py_answer + .answerScore`，
+  生产判据 `_isQuizPassedOrFinished` 认它已完成。
+- 夹具补上一层真站点形状：内层卷子的 `qid` + `#answer{n}` + `#answertype{n}` 隐藏域。
+  缺这一层时 `_getQuizQuestionFilledValue` 恒空 → `_areQuizAnswersFilled` 恒 false → 整卷永不提交；
+  这是「夹具必须长得像现场」那一族，不是生产 bug。
+- B 的提交由一段**有界逐拍重入**驱动：生产里 `_maybeSubmitQuiz` 由 tick 每秒重入，而 A 交完后的
+  3 秒重试闸还没过；测试台没有 tick，照同一节奏补 20 拍（每拍 300 毫秒）。
+- **反向验证**：摘掉 `src/page/60-tasks-detect.js` 里换卷那一行 `_syncQuizPaperRunState` →
+  只有 B 的两条断言红（其余 7 条照旧绿），`page.js` 加载自证不红；还原后
+  `src/page/60-tasks-detect.js` / `page.js` / `content.js` 与注入前基线**逐字节一致**，标记 0 处。
+- 读数：定向 **9 / 9**；全量 e2e **153 场景 / 1727 项**全绿（`.workbuddy/e2e-220-full.log`， <!-- 历史计数:start --><!-- 历史计数:end -->
+  末行「功能交叉检验全部通过：1727 / 1727 项」，全日志 `[FAIL]` 0 条）；集成 816 / 816 未动。 <!-- 历史计数:start --><!-- 历史计数:end -->
+- **门面**：不用补（本轮只加多卷串行验收与夹具形状，用户可见行为不变）
+
+### 批次 219 · 2026-11-26 · 前端第三刀：换背景三件套收进「高级」（#51 / #55）
+
+- `popup/popup.html` 底部 `btnBg` / `btnBgClear` / `bgFile` 整块移进默认收起的 `details#advancedGroup`；
+  id、accept、hidden 原样，`popup.js` 绑定一行未动，`omitone.bg` 存档继续生效。
+- 施工脚本逐锚点自证：三个 id 各 1 处、`role="switch"` 仍 20、三枚落在 advancedGroup 区间内；
+  check EXIT=0、设置弹窗 e2e 60/60。
+- **门面**：`换背景三件套收进「高级」`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 218 · 2026-11-26 · 提交结果状态机：平台说失败后不再立刻原样重交（#52 P0）
+
+- 新增单字段 `_quizSubmitOutcome`（`accepted / rejected / unknown / redo`）与两个助手
+  `_setQuizSubmitOutcome` / `_quizSubmitRejectedBlocksRetry`；按卷子键记，换卷不借账。
+- 平台告知层出现「提交失败」→ 状态 `rejected`，同卷 **30 秒内**挡住原样重交；
+  窗口过后仍交回原有 20/2 次预算与三次停滞放手。接受/超时/重做各记一格，日志名 `quiz submit outcome`。
+- 集成 [38] 三条（窗口、同卷挡住、换卷放行）；反向一刀红 2 条，还原后 **816 / 816**。
+- **门面**：`平台说「提交失败」后不再立刻原样重交`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 217 · 2026-11-26 · 前端精简第二刀：更新提醒下拉移入「高级」（#51）
+
+- 顶部更新条里的 `label.mute-pick` 整块移除，`select#updateMute` 连同 6 个选项移进 `details#advancedGroup`；
+  **id、选项值、localStorage 键与 popup.js 绑定一字不动**，旧设置继续生效。
+- `node tools/check.js` EXIT=0；定向「设置弹窗」e2e **60 / 60** 绿；说明书本来没教这枚，无需改。
+- **门面**：`「更新提醒」移入「高级」`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 216 · 2026-11-26 · 考试/作业结果页：中性「通过标准」不再算通过（#52 P0）
+
+- `_isQuizPassedOrFinished` 的正面证据去掉裸 `通过标准`：它常是卷面说明（「通过标准：60 分」），
+  不是平台宣布通过；旧写法可能把还没交或低分的卷当成已完成、直接跳过。
+  正面证据只留「任务点已完成 / 已通过 / 恭喜」，重做/未通过那组否决照旧。
+- 集成 [37] 新增两条：中性文案必须 false、明确「恭喜/已通过」必须 true；反向一刀红 1 条，
+  还原后 **813 / 813**；定向「作业页提交后认出已完成」e2e **9 / 9**。
+- **门面**：`「通过标准：60 分」这类卷面说明不再被当成已通过`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 215 · 2026-11-26 · 前端精简第一刀：三枚少用字段折进「高级」组（#51）
+
+- `讨论回复内容`、`乱选交卷前留几秒检查`、`每章看图次数上限` 从各自分组移进默认收起的
+  `details#advancedGroup`（「高级 · 少用 · 改错会多花钱」）；**三个 id、三个配置键、现有测试全不动**。
+- `modeSwitch` 补 `aria-label="界面模式：精简或精美"`（它此前是全场唯一没有 label 的开关）。
+- `node tools/check.js` EXIT=0；定向「设置弹窗」e2e **60 / 60** 绿。说明书本来就没教这三枚，无需改。
+- **门面**：`少用的三个设置（讨论回复、乱选检查秒数、看图次数上限）收进「高级」`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 214 · 2026-11-26 · manual-pdf 等无头 Edge 异步落盘，不再把“还没写完”当失败
+
+- 现象：`npm run manual` 退出 1、提示没产出 PDF；最小 HTML 也一样。实测 PDF 其实约 8 秒后才落盘 ——
+  新版 Edge 启动器把打印任务交给后台后立刻返回，旧脚本 `spawnSync` 一回来就查文件。
+- 修法：`tools/manual-pdf.js` 加 `waitForPdf(tmpPdf, 30000)`，把 `main` 改成 async 并补 catch；
+  超时仍没文件才报失败。实测重出 **40 页 / 2248.3 KB**，正常返回。
+- **门面**：不用补（只改说明书生成工具；说明书内容与页数未变）
+
+### 批次 213 · 2026-11-26 · e2e 收尾不再等用户叉窗口：CDP Browser.close + 按临时 profile 清扫（用户现场反馈）
+
+- **现象**：e2e 全绿后 Node 不返回、测试 Edge 窗口留在屏幕上，用户手动叉掉窗口才收到「全部通过」。
+  根因是 Edge 启动器会把真正的浏览器进程派生出去：启动器 PID 一退，`killTree()` 看到
+  `exitCode !== null` 就空转，派生进程和 9222 留在原地，Node 也挂着。
+- **修法**（只动 `tools/browser-e2e.js` 收尾）：先向浏览器 CDP 发 `Browser.close` 让它自己退，
+  再对启动器 PID `killTree`，最后按**本次临时 profile 绝对路径**精确 `Stop-Process` 残留 msedge
+  （不按 PID/进程名，绝不碰用户 Edge 或现场 9334），再等端口释放。
+- 实测：定向弹窗 e2e **7 / 7**、**33 秒**自动返回；临时 profile 清 2 枚 / 0 失败；
+  收尾后无临时 msedge、9222 只有 TIME_WAIT，**不需要用户手动关窗**。
+- **门面**：不用补（只改测试台收尾）
+
+### 批次 212 · 2026-11-26 · 静音开关退役：页面自己静音，插件不再碰 media.muted（用户点单 #47）
+
+- 弹窗撤掉 `#muted` 行（开关 18 → **17 枚**），DEFAULTS / els / 保存 / 绑定 / 加载里的 `muted` 字段一起清掉。
+- `00-shell-constants.js` 的 `mergeConfig` 强制 `muted=false`，旧存档里的 `true` 失效；
+  `40-media.js` 删除两处把 `configs.muted` 写进 `media/video.muted` 的代码 —— 插件不再把用户
+  自己按下的静音改回去。自动播放被挡时的静音重试与无声音频保活**原样保留**。
+- 说明书删静音开关行、开关数改 17，补一句「要静音直接点播放器/标签页」；PDF 重出 **40 页**
+  （本机无头 Edge 现在不出 PDF，改用现场 CDP `Page.printToPDF`；页数从 41 变 40 是删了一行内容）。
+- 机检：集成 **811 / 811**、`node tools/check.js` EXIT=0、定向媒体 e2e **27 / 27**；
+  e2e 已有退役断言里加入 `#muted` 不存在（不新增断言条数）。
+- **门面**：`静音开关已移除：要静音直接点播放器或标签页的静音按钮`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 211 · 2026-11-25 · issue #2 新评论四点：暗色下拉、模型候选滚动、联网搜索说明、填答取舍（用户 034714）
+
+- **#49-a 暗色下拉发白**：`popup.html` 的深色媒体查询补 `color-scheme:dark`、`select` 暗底与自绘箭头；
+  原生 `option` 在 Edge 深色下仍画浅色底，补 `option` 暗底规则。现场弹窗截图复核（`.workbuddy/popup-dark-top2.png`）。
+- **#49-b 模型候选不能滚动**：把原生 `datalist` 换成自定义 `.model-menu`（`max-height:220px` +
+  `overflow-y:auto`，挂到 body 避开玻璃分组的 `backdrop-filter` 固定定位陷阱）；三处模型输入共用一个候选层，
+  支持输入过滤、点击选中、Esc/外部点击关闭。集成 [32] ⑭/⑯ 同步改成按钮候选与滚动样式断言；
+  暗色现场截图 30 条候选可见滚动条（`.workbuddy/popup-dark-menu3.png`）。
+- **#49-c 联网搜索范围**：弹窗提示补「目前只有 DeepSeek 官方接口支持（中转站不行）」；
+  `libs/web-search.js` 的判定不变（只认 `api.deepseek.com`）。
+- **#49-d 填答方式**：现为 `_fillAnswers` 同一拍把整卷写进 DOM；没有证据表明逐题慢填能降低平台检测，
+  反而增加等待与超时风险，暂不改，留作问答说明。公开回复 issue 前先经用户确认。
+- **现场 #223 闭环**：同一学习页连续两次刷新后 `href` 逐字相同，
+  `doc.id` 分别为 `dmww9xsztn7l261` / `dmww9yecxn8gd7m`（`doc.at` 也不同）—— 同址重载可分。
+- 读数：集成 **811 / 811**、`node tools/check.js` EXIT=0；定向弹窗 e2e 7/7 绿。
+- **门面**：`暗色模式下下拉不再发白，模型候选列表可以滚动`（`release-notes-preview.md` 与 main README 预览更新段）
+
+### 批次 210 · 2026-11-25 · 专题阅读 readV2 任务点：认得出、点得完、到尽头会换课（现场卡住 99 拍）
+
+- **现场**：最后一节是「专题阅读」，预览帧只写「点击去阅读，可完成」；插件把两个 read 帧都判成
+  「认不出任务类型」，每 8 秒 `study begin → study finished on page`，目录剩 1 个未完成、`memo.rounds` 99，
+  日志环被 `skip completed` 刷满。
+- **识别**：`insertreadV2` 归 `readv2` —— 附件映射、DOM `.readInfo` 信号、OCS 搜索各补一格；
+  预览帧的 jobid 只在 `src` 上（iframe 的 `data` 为空），从 URL 原样读回。
+- **完成**：`_runChaoxingReadJob` 调站点父帧 `finishJob(jobid)`（回退点击 `.readInfo` 并临时屏蔽
+  `top.window.open`），不再多开阅读门户；不再把这类任务判成「没有任务帧」。
+- **尽头**：`nextUnit()` 点完下一节（可能按钮在但点不动）后若目录已到尽头，走
+  `_leaveFinishedCourse('next-unit')` 回用户中心，不再复位后干等。
+- **机检**：集成新增 [36] 五条（①②③ 识别，④ 带 jobid 完成，⑤ 尽头换课）；反向三刀各红 1 条，
+  还原后 **811 / 811** 红 0。`node tools/check.js` EXIT=0；`src/page/README.md` 片段行数回填
+  （60-tasks-detect 2382 / 62-tasks-run 1834）。
+- **门面**：`阅读任务点（预览卡里那种「点击去阅读」）现在会自动完成`（`release-notes-preview.md` 与
+  main README 的 1.3.2 预览更新段）
+
+### 批次 209 · 2026-11-25 · e2e 场景卫生复位改走生产清账口（会话任务 #48）
+
+- `tools/browser-e2e.js` 13 处 `app._quizApiFailUntil=0;` 改成 `app._setQuizApiFailUntil(0);`：
+  前者只清内存，sessionStorage 里的 45 秒退避键还在，下一份文档会被 `_restoreQuizApiFailUntil` 原样捡回
+  （#229 留下的半截账）。生产方法在 `<=0` 时内存与键一起清。
+- 替换数 **13**、残留直接赋值 **0**（`grep -c` 坐实）；`node tools/check.js` EXIT=0；
+  定向 e2e `OMITONE_E2E_FILTER="PDF.js 文档"` **5 / 5** 绿（该场景含这一发复位调用）。
+- **门面**：不用补（只改测试台卫生，用户界面与安装包未变）
+
+### 批次 208 · 2026-11-25 · 沙盒快照接回真实 git 与已构建包，基线不再在浏览器场景前死掉（任务 #46 · 定时搭档按 brief 领）
+
+- **现象**：`node omitone-sandbox.cjs --filter …` 先跑 `BASELINE_FILES`，其中 `tools/check.js` 要
+  `git show main:README.md` / `git ls-files` / `git check-ignore`，而快照 `OMIT` 里没有 `.git` ——
+  于是退 128、`baseline:[]`、`scenarios=0`，报告长得和产品回归一模一样。
+- **修法**（只动 `omitone-sandbox.cjs`）：`nodeTest()` 给子进程接回真实对象库
+  `GIT_DIR`（由 `rev-parse --git-dir` 读，兼容 linked worktree）+ `GIT_WORK_TREE=<快照>` +
+  `GIT_OPTIONAL_LOCKS=0`；`stageBuiltPackage()` 把仓库已构建的 `dist/omitone-<版本>.zip` 原样搬进快照
+  当体积账本真源（**不 build**）；`OMIT` 补 `.qoder`（别的工作树副本会让乱码/死代码扫描整屏误报）；
+  #43 拆句后 probe 的旧 needle「高于线上 1.2.9」按句子归属重钉；预览口 `releases/tags/preview`
+  在沙盒网络层本地合成 404（弹窗每次更新检查都会问它，404 本来就是常态）。
+- **没动 `popup/popup.js`，也没放宽 `tools/check.js` 任何一道闸**；沙盒自证 29 → 30 格。
+- 读数：主会话复跑 `node omitone-sandbox.cjs --filter "弹窗检查更新"` **EXIT=0**，
+  `baseline` 12 条全 exitCode 0、`selectedScenarios:1` / `assertions:9` / `failed:0` / `gates:[]`、
+  `sourceUnchanged:true` / `cleanup:true` / `packageStaged:true`（`.workbuddy/sandbox46-verify.log`）。
+- **门面**：不用补（只改测试沙盒，用户界面与安装包未变）
+
+### 批次 207 · 2026-11-25 · 更新提示分清稳定版、预览版与本地开发构建（任务 #43 · 定时搭档按 brief 领）
+
+- 弹窗更新提示的判定收成一份纯函数 `stableUpdateMessage`（`popup/popup.js`）：有新版 / 同号换包 /
+  本地预览版 / 本地开发构建 / 源码目录安装（无构建戳）/ 已是最新，六格各说各话；
+  预览版不再被写成「可能是实验版」，开发构建也不再和预览版共用一句。`previewPlan` 六格逻辑未动。
+- 预览通道那句补「可选，不影响正式版」；「装预览版」按钮与下载地址不变。
+- 新增根套件 `omitone-update-plan-test.cjs`（17 项：cmpVersion 3 / previewPlan 6 / stableUpdateMessage 6 / 卫生 2），
+  挂进 `npm test` 与 `npm run update-plan:test`；从 `popup/popup.js` 原文切函数，不跑整个弹窗、不碰 DOM/chrome。
+- 反向两刀（隔离 worktree，跑完已 remove）：A 删 `experimental` 分支 → 红 1（预览版那条）；B 删
+  `previewPlan` 的 `same-as-stable` 那格 → 红 1；还原后 `popup.js` 与基线逐字节一致、复跑红 0、marker 0 处。
+- 读数：`npm test` EXIT=0（集成 **806 / 806**、新套件 17 项、验收 46 例）、全量 e2e **152 场景 / 1718 项**绿 <!-- 历史计数:start --><!-- 历史计数:end -->
+  （`.workbuddy/e2e-43-full.log`）、`node tools/check.js` EXIT=0。
+- 说明书补一句「预览版 / 本地开发构建」的提示（页数保持 41）。
+- 收口：预览 tag 已重指到本轮提交，`omitone-preview.zip` 与 `Omitone-manual-preview.pdf` 均 uploaded，
+  `verify preview` 通过；main 门面预览行已推。
+- **门面**：`更新提示现在会分清「稳定版」「预览版」和本地开发构建`（main README 的 1.3.2 预览更新段与 `release-notes-preview.md`）
+
+### 批次 206 · 2026-11-25 · 实验支线改名 exp/1.3.2，旧分支保留归档（用户拍板 #44）
+
+- 本地 `exp/1.3.1` → `exp/1.3.2` 并推新远端分支；旧远端 `exp/1.3.1` **保留不删**（内容停在改名前，作历史指针）。
+- AGENTS §3.8、定时搭档提示词、`tools/README.md` 与 HANDOVER 的当前状态行同步；历史台账里的旧名不回改。
+- **门面**：不用补（这是分支名整理，用户可见行为未变）
+
+### 批次 205 · 2026-11-25 · 门面重排：开发者区移到 docs/DEVELOPER.md，更新记录只留 1.3.2（用户点单）
+
+- main README 从 **1490 行压到 654 行**：开发者/维护者约 800 行移到 `docs/DEVELOPER.md`；
+  体积账本保留在 README 的折叠区（机检要扫门面那一页）。
+- 更新记录只留 1.3.2 预览新增；1.3.1 的完整改动清单折进 `release-notes-1.3.1.md`，
+  README 链到 1.3.1 Release 页。
+- 第 34 项 i 格的比对面加入**历史 Release 页**（`release-notes-1.*.md`）：转正后门面精简，
+  前几轮引句迁到历史页里仍算「用户看得见」；只认当前版本会把历史登记全判成「取不到」。
+- 两张 11-20 的旧截图换成 **1.3.1 真实截图**（`docs/images/popup.png` / `popup-fancy.png`）。
+- **门面**：`docs/DEVELOPER.md`（新门面末尾的开发者入口；引句在 main README 里取得到）
+
+### 批次 204 · 2026-11-25 · 两枚拖拽开关退役：界面撤掉，运行时固定自动策略（队列 #196 · 用户拍板）
+
+- `enableSeek` / `advanceAtNinetyPercent` 从弹窗移除（含那条联动说明），设置里只剩 **18 枚开关**；
+  运行时由 `mergeConfig` **唯一口径**强制 `true`（老存档里的 false 被忽略）—— 拖到结尾与 90% 收尾
+  都改由站点标语 / 每门课策略自动决定，用户不再需要理解先后关系。
+- 内部的旧分支保留为不可达的防御代码；集成层新增两条「mergeConfig 强制 + 弹窗无这两个 id」的尺。
+  集成 **806 / 806**、`npm test` EXIT=0、定向「设置弹窗」e2e **60 / 60**（含退役断言）。
+- 说明书删掉这两枚的说明与示例，开关总数 20→18；预览包与说明书 PDF 重新生成。
+- **门面**：不用补（1.3.1 正式版门面仍按稳定版写这两枚开关；这一笔只改 1.3.2 预览线）
+
+### 批次 203 · 2026-11-25 · 稳定版前端的“实验版”字样清掉：弹窗改正式版、门面按 1.3.1 重排（用户点单）
+
+- **真正的问题**：稳定版包里的弹窗还写着「1.3.1 实验版」（`popup/popup.html:650`）—— 用户看到“介绍还是实验版”就是指它。
+  已改成「1.3.1 正式版」，重建 `omitone.zip` 与说明书附件，`tag v1.3.1` 重指到最新 main，`verify v1.3.1` 通过
+  （tag/main 一致、两个附件 uploaded、说明逐字一致、永久直链可用）。
+- **门面 README**：新增「通道 正式版 · 1.3.1」徽章；预览入口压成一行；1.3.0 的 86 行历史明细折走；
+  开发者区折进 `<details>`；「约 2 MB」→ 2.3 MB；「无遥测」与 24h 自动查的行为对齐；
+  更新记录拆成「已进 1.3.1 正式版（11-20~11-22）」与「1.3.2 预览版新增（11-25 起）」两段，
+  结尾那句“只有预览版有”改对；「固定到工具栏」并进「三步装好」。26 张表逐张核过列数，0 处错列。
+- **1.3.0 历史页**：`notes v1.3.0` 同步源文件并加「已被 1.3.1 取代」标注（整份源文件同步，页面 12622→18663 字，
+  已向用户说明；若要严格只留摘要可再压）。
+- 仍欠：两张 11-20 的旧截图由沙盒在隔离 profile 重拍 1.3.1 弹窗，拍好再换。
+- **门面**：`1.3.1 正式版`（main README 首屏徽章/入口、弹窗、说明书的版本行都已是这一句）
+
+### 批次 202 · 2026-11-25 · 交卷被平台拒收时，那句原话终于进日志环（#232b · 定时搭档按 brief 领）
+
+- **门面**：不用补（本轮只往日志环加一条 warn 原话，界面零新字样；给用户看的那句留给主会话收口轮，见本节末尾）
+- **改了什么**（`src/page/75-quiz-dom.js`，两个入口共用一份口径，§2 #18）：
+  - 新增助手 `_noteQuizSubmitAlert`（`:2191`）：把告知层可见原文折成单行、`slice(0, 200)`（`:2198`）
+    发 `emitRuntimeLog('warn', 'quiz submit alert', { text, layer:'alert' })`；空文本一个字都不发；
+    **同一句原话 6 秒内只报一次**（`this._quizAlertNote = { text, at }`）—— 这一层每拍都来，不设节流会把 200 条日志环冲空。
+  - 入口一 `_dismissQuizSubmitAlerts`：在**原样未动**的 `失败` 过滤（`:2212`）之后、扫「知道了」之前加一句 `:2213`。
+  - 入口二 `_handleSubmitConfirmDialog` 的告知层分支：命中谓词（`/作业提交失败|提交失败|无效的参数|验证码不正确/`
+    + `/知道了/`）**一字未改**，只在点「知道了」之前加 `:2352`。
+  - 头部方法清单（`:33`）同步加 `_noteQuizSubmitAlert` —— 57 → **58 个**。
+- **为什么**：平台拒收那一发以前被我们**静默点掉**，日志环里只剩「提交次数在涨、进度不动」，
+  事后要靠反推才知道是「验证码不正确」还是「无效的参数」。原话上环后，一句 `quiz submit alert` 就能定案。
+- **口径没动的那半截**（brief 的禁做）：告知层**仍不算一次提交** —— 分支照旧在 `_markQuizSubmitPending` 之前 `return true`，
+  词表、命中条件、点击行为一律未改。
+- **集成层**（`tools/integration-test.js`，796 → 801 → **804**，本轮 +3）：
+  - 夹具带上**真助手**：`mkNoteApp()`（`:11446`）把 `buildFrom` 出来的 `_noteQuizSubmitAlert` 挂上假对象 ——
+    生产开始调它之后，裸 `{}` 会被外层静默 `catch` 吞掉，H6 会红成「没点到知道了」（§5「红 0 条的第一嫌疑人是根本没跑到」，
+    本轮同样是**读代码读到的**，没等它红）。
+  - `ALERT_CAP` / `ALERT_DUP_MS` 两个数**从源码正则读回来**（`:11451` 那一族），断言里不写死 200 与 6000。
+  - 新增 **232-H8**（`:11499`，两处入口都说话、都点了知道了、`_quizSubmitPending` 不被设、提交次数不增、原话两条且互不相同）、
+    **232-H9**（`:11513`，按源码那把尺截断 + 空文本沉默）、**232-H10**（`:11526`，同句节流、换句立刻再说）。
+  - 现有 H6/H7 断言文本一字未改、照旧绿。
+- **反向验证两刀（隔离 worktree `.workbuddy/wt232b`，跑完 `git worktree remove`）**：
+  基线 **804/804 红 0** →
+  **A 摘掉发日志那一行**（只动 `:2198`）红 **3** 条 = 232-H8/H9/H10，`mustGreen` 的 H7 未被动到；
+  **B 单独把「不算提交」改坏**（在 `:2352` 之后补一次 `_markQuizSubmitPending()`）红 **2** 条 = H7 + H8
+  （H8 也读同一栏，`mustRed` 预先列入当合法邻居，不算越界），H9/H10 照旧绿。
+  两刀各只动 1 行、无意外红 → 三条新断言与那条老纪律各自独立承重；
+  还原后复跑 **804/804 红 0**、worktree 内 `OMITONE_REV232B_INJECT` 残留 **0 处**，
+  主工作树 `git grep`（排除 `.workbuddy`）**0 处命中**（`.workbuddy/wt232b/rev232b.log`）。
+- **实测读数**（16:59 量）：`npm run concat:check` 通过（16 片段 / 1189404 字节）、桥戳仍 `5029ef4035`
+  （`content.js` 本轮没碰）、`node --check page.js` 过、`node tools/integration-test.js` **804 / 804 红 0**
+  （`.workbuddy/itest232b-r2.log`）、`node tools/check.js` **EXIT=0**（`.workbuddy/check-232b-r2.log`，
+  仅剩两条既有 `.qoder/worktrees` 告警）。首跑红 2 组已回填：第 9 项三页计数 801→804
+  （`AGENTS.md:35` / `README.md:1285` / `HANDOVER.md:1176`）、第 26 项片段快照 4 处
+  （`src/page/README.md:227` 2375→2396 行、57→58 方法；`:88` 合计 559→**560** app 方法、569→**570** 总方法）。
+- **HOLD / 欠账**（按搭档边界，全部 UNEXECUTED）：全量 `npm test`、全量 `npm run e2e`、`npm run build`、
+  发预览包、push、转正 —— 交主会话收口轮。另两笔结构性欠账：
+  ① 新日志名 `quiz submit alert` **没进** `docs/manual.html` §7 那张表 —— 第 32 项只核「手册→代码」这一个方向，
+  所以它一条都不会红；要不要立反方向尺，仍等队列 #33 裁定（立了之后这一笔就会自动暴露）。
+  ② 队列里那两条照旧：e2e 卫生复位应改 `_setQuizApiFailUntil(0)`；#223 现场那一格（换构建时量两发
+  `content bridge ready` 同一 href、不同 `doc.id`）等自然换构建窗口。
+- **给主会话的门面一句话**（预览版说明用，本轮未代改 `release-notes-preview.md`）：
+  「交卷被平台拒绝时，日志里能看到平台原话了」。
+
+### 批次 201 · 2026-11-25 · 门面收成正式版：正式徽章、短预览口、1.3.0 历史折走（用户点单）
+
+- `main` README：版本徽章 1.3.1 + 新增「通道 正式版 · 1.3.1」徽章；🧪 预览入口从一大段压成**一行小字**
+  （仍带「可能把你正在刷的课弄坏」的警告与两个预览链接）；1.3.0 的 86 行历史明细从门面移除，
+  改为一行链到 [1.3.0 Release 页](https://github.com/TYT0807/Omitone/releases/tag/v1.3.0)，升级三步保留。
+- 核对线上：说明书首行是「版本 1.3.1（正式版）」、v1.3.1 Release 页头是「Omitone 1.3.1 正式版」；
+  默认页此前唯一在说「实验版」的地方是**可选的预览入口** —— 保留但缩到一行。
+- **门面**：`1.3.1 正式版`（main README 首屏与正式入口都改成这一句；1.3.2 只留在可选的预览那一行）
+
+### 批次 200 · 2026-11-25 · 并发门的 orphan-dirty 改成放行；1.3.0 历史页标注「已被 1.3.1 取代」（队列 #39 / #174 · 用户拍板）
+
+- `tools/check-concurrency.js`：`orphan-dirty`（脏但 mtime 陈旧）从 `exit 1 + blocked` 改成 **`exit 0` 放行** ——
+  它本来就说「不是活跃写入者、可以改文件」，而 CLI 的 1 让调用方整轮停手，两者方向相反；`writing` / `unreadable` 不动。
+  自检 **40 / 40 格**通过（含改后的三格 orphan-dirty 期望），AGENTS §1.05 的出口码分家补齐这一句。
+- `release-notes-1.3.0.md`：顶部加「本页是 1.3.0 历史说明，已被 1.3.1 正式版取代；新装回默认下载页」，
+  再用 `node tools/github-release.js notes v1.3.0` 推到线上页。⚠️ 这一发把整份源文件同步上去了
+  （线上页 12622 字 → 18663 字），比"只加标注"多做了"补回 12 段"；已向用户说明，若要严格只留摘要可再压。
+- **门面**：不用补（改动是工具出口码与历史 Release 页；默认门面那一页一个字没动）
+
+### 批次 199 · 2026-11-25 · 模型「在忙」的 45 秒退避现在活过刷新（#229 · 定时搭档按 brief 领）
+
+- **门面**：不用补（只把一次事务性退避从内存挪进 sessionStorage，零新界面字样、零新日志名，用户可见的差别是"刷新后不再重复烧一轮请求"）
+- **改了什么**（4 份文件，`git diff --numstat` 实测 `63/2`、`3/1`、`4/0`、`106/2`）：
+  - `src/page/70-quiz-flow.js` 新增**唯一写入口** `_setQuizApiFailUntil(until)`（`:659` 起）与键
+    `_QUIZ_API_FAIL_KEY: 'omitone:quiz-api-fail-until'`（`:655`），`_markQuizApiConnectionFailed`
+    里那句 `this._quizApiFailUntil = Date.now() + 45000` 改走助手（`:711`）；
+    另新增 `_restoreQuizApiFailUntil()`（`:690` 起）：未来值 `Math.max` 取大、过期**删键**、
+    读不出**不动尤其不许删键**、压根没有不动 —— 四格各占一格（§2 #12）。
+  - `src/page/00-shell-constants.js:446` 那个 `XXT_CONFIG_UPDATED` 分支原本**自己赋字段**（第二处口径），
+    现在改成调同一个助手。**45000 这个数一处都没动**（`:711` / `:446` 两句照旧，`retryInMs: 45000` 那条日志也照旧）。
+  - `src/page/10-config-state.js:470` 在 `run()` 里紧接 `_resetRuntimeState()` **之后**恢复一次
+    （放之后是有意的：复位是"抹掉运行时状态"的入口，在它之前恢复等于给恢复安排一次被抹掉的机会，§2 #13）。
+  - `tools/integration-test.js`：夹具补 `mkBackoffApp()`（`:1202`，带假 `sessionStorage` 三件套，
+    风格照抄既有假 `localStorage` 族），⑤ 那两处 `markFn.call({}, …)` 的裸对象换成它 ——
+    **生产开始调助手后，裸 `{}` 会让 ⑤ 整段一抛就少跑十几格**（§5「红 0 条的第一嫌疑人是根本没跑到」，
+    本轮是**读代码读到的**，不是等它红了才改）；新增 ⑤b 五条断言（名字全含「退避」）。
+- **为什么**：那 45 秒只活在内存里（`10-config-state.js:380` 初值 0），F5 一按就归零，
+  而服务商回「在忙 / 限流 / 配额」时用户的第一反应恰恰是刷新 —— 于是每一枚文档都重新烧一轮请求，
+  既花钱又让"退避"这一格在现场永远读不到效果。**落点选 `sessionStorage`**（同一标签页活过 F5、关标签即清），
+  **明确不用 `chrome.storage.local`**：那是用户的存档与 API Key 的家，一次事务性记账不该写脏它（§2 #25 同一口径）。
+- **取大不取新落在哪一侧**：brief 写的是恢复侧 `Math.max`；本轮把**同一把尺也放进写入口**
+  （弹窗那支原本就是 `Math.max(现值, now+45s)`，并进口径时若退化成直接赋值，
+  后到的短窗口会把在生效的长窗口顶掉），并为此单独加第 ⑤ 条断言当证人 —— 这是对 brief 那行的**加强**，不是改口径。
+- **反向验证三刀（隔离 worktree `%TEMP%/rev229-wt`，跑完已 `git worktree remove`）**：
+  基线 801/801 红 0 →
+  **A 摘掉写入口的 `setItem`** 红 **2** 条（`⑤b·写一次就把同一个未来时刻…` + `⑤b·写入口也取大不取新`，
+  后者合法受影响：它也读存储那一格）；
+  **B 摘掉恢复读取** 红 **2** 条（`⑤b·新 app` + `⑤b·存值已过期`，过期删键那一支同因，`mustRed` 已预先列入）；
+  **C 丢掉写入口的 `Math.max`** 红 **1** 条（`⑤b·写入口也取大不取新`）。
+  三刀各**只动 1 行**、`mustGreen` 无一同时被顶红、无意外红 → 五条断言各自独立承重；
+  还原后复跑 **801/801 红 0**，worktree 内 `OMITONE_REV229_INJECT` 残留 **0 处**，
+  主工作树 `git grep`（排除 `.workbuddy`）**0 处命中**。
+- **实测读数**：`npm run concat` 通过、`node --check page.js` 过、桥戳仍 `5029ef4035`（`content.js` 本轮没碰，
+  戳不变正是"哪一份桥"那格该说的话）；`node tools/integration-test.js` **801 / 801 项 红 0**（改前 796，+5）；
+  `node tools/check.js` 首跑红 2 组（第 9 项三页计数 796→801、第 26 项片段快照点名 6 处行数/方法数），
+  回填 `AGENTS.md:35` / `README.md:1285` / `HANDOVER.md:1176` 与 `src/page/README.md`
+  （452 行、812 行 / 4 方法 + 177 状态字段、2557 行 / 71 方法，合计 559 + 10 = 569）后 **EXIT=0**
+  （`.workbuddy/check-229-b.log`，仅剩两条**既有**告警：注册的 `.qoder/worktrees/*` 被判"未加载的 JS"）。
+- **HOLD / 欠账**（本轮不做的，按搭档边界）：全量 `npm test`、全量 `npm run e2e`、`npm run build`、
+  发预览包、push、转正 —— 全部 UNEXECUTED，交主会话收口轮。
+  ⚠️ 一笔**结构性欠账**：e2e 里若干场景用 `app._quizApiFailUntil = 0` 做卫生复位，**只清内存不清存储** ——
+  生产已有 `_setQuizApiFailUntil(0)` 这条清账口，那些行应改成调它（`tools/browser-e2e.js` 不在本轮 4 份允许文件里）。
+  本轮已证 `openScenarioPage` 每场开新标签，`sessionStorage` **不在场景之间串**，所以旧场景不会被新落点毒化；
+  那一处改动的价值是"卫生复位别留半截账"，排进队列即可。
+- **给主会话的门面一句话**（预览版说明用，本轮未代改 `release-notes-preview.md`）：
+  「修复了刷新后模型限流退避被清零、导致重复烧请求的问题」。
+
+### 批次 198 · 2026-11-25 · 桥就绪那条日志现在说得出「是哪一份文档」（#223 · 定时搭档按 brief 领）
+
+- **门面**：不用补（这一笔只给一条运行期日志补两格取证，界面零新字样、对用户没有可感症状）
+- **改了什么**：`content.js` 的 `content bridge ready` 那一发（`:4097`）在原来四格**之前**插入两格 ——
+  `href`（`:4081`，`String(location.href || '').slice(0, 300)`）与 `doc { at, id }`（`:4085` 那个 IIFE）。
+  `at` 读**页面自己的** `performance.timeOrigin`，读不到写 **`-1` 而不是 0**（§2 #12 那一格）；
+  `id` 是本文件本次执行生成的一次性短串（`Date.now().toString(36)` + `Math.random()`），**不持久** ——
+  同一次加载不变、同一网址重载必不同。`location` / `performance` / 生成 id 三处各自包 try：
+  抛出等于把这条日志整个吃掉（§2 #1 同族 —— 取证日志本身不许成为新的静默点）。
+  `version` / `build` / `bridgeCode` / `marks` 四格**一个字节没动**（`git diff` 里那一段只有两行新增键 + 上面的助手）。
+- **为什么**：§2 #19 那一族的收口句是「这一枚文档是哪一次加载，唯一读得回来的来源仍是页面里的 `performance.timeOrigin`」
+  —— 盘外的浏览器历史在这一族是哑的（整页刷新不留专属 `visits` 行、`transition` 低字节是枚举不是位标记），
+  而旧那条 ready 只报「哪一版」：同一网址重载后**两条记录逐字相同**，等于现场永远分不清
+  「桥是重载之前搭的」还是「重载之后搭的」。本轮把那句话的落点钉进日志环。
+- **夹具那一格**：`createHarness`（`tools/integration-test.js:159`）现在**只在调用方传 `timeOrigin` 时**才挂 `performance`。
+  默认不挂，于是「页面读不到 `timeOrigin`」那一格由**全场其余 795 条**天然覆盖（桥就绪日志里 `doc.at` 必须是 `-1`），
+  而给了已知时刻那一发才证得到那个数是**读回来的**、不是写死的兜底（§5「断言里出现的每一个数，都要说得出它是从哪读回来的」）。
+- **新断言 3 条**（④ 族，`:3365` 起，`node tools/integration-test.js` 日志第 398–400 行 `[ok]`）：
+  brief 只点两条，拆成三条是因为**三个方向各自要独立承重**（合成一条会让"摘掉 id 那一格"与
+  "把 at 写死"两种坏法共用一次红，归不了因）：① `href` 等于 harness 的 URL + `doc.id` 非空 + 无 `performance` 时 `at === -1`；
+  ② 夹具给已知时刻 → `doc.at` 逐字等于那个数（写死 `-1` 或抄 URL 都过不了这一格）；
+  ③ 同一网址第二个独立 harness → `href` 与 `at` 照旧相同、**只有 `doc.id` 必不同**。
+  ⚠️ ③ 的 `at` 故意**相同**：它证明"分得开两次加载"靠的是 `id` 那一格，不是把 `at` 当随机数用 ——
+  `timeOrigin` 在夹具里是同一个常量，若断言写成"两条 `at` 也不同"，那就是在测夹具而不是测生产。
+- **实测读数**：`npm run concat` 通过（桥戳 `ad1f0dc7fa` → `5029ef4035` —— `content.js` 在拼接哈希清单里，
+  **变是预期**，第 14 项守的正是"别过期"），`node --check page.js` / `node --check content.js` 均过；
+  集成 **796 / 796 项**、红 0（改前 793，`.workbuddy/itest223.log`）；
+  `node tools/check.js` 首跑红 1 组 = 第 9 项点名的三页计数（793 → 796：`AGENTS.md:35` / `README.md:1285` / `HANDOVER.md:1176`），
+  回填后 **EXIT=0**（`.workbuddy/check223b.log`）。**`marks` 那一格没动**（brief 写死四格不改），
+  本轮的"装的是这一份"由 `bridgeCode` 自己说话。
+- **反向验证**（隔离 worktree `.qoder/worktrees/rev223`，主工作树零注入；驱动 `.workbuddy/rev223.js`，
+  15:41 → 15:50 三刀 + 复跑；跑完已 `git worktree remove`，主工作树 `git grep REV223` **0 处**）：
+  - **A 刀**（摘掉 `href: bridgeHref,` + `doc: bridgeDoc,` 两行）→ 红 **恰好 3 条 = ①②③**、
+    总账照旧交 `3 / 796`（796 条全跑到、没有早退），旧的两格邻居（「照样把 ready 发出去」「带着 content.js 侧的修复标记」）**照旧绿**。
+  - **B 刀**（`if (isFinite(raw) && raw > 0) at = raw;` → 恒 `at = -1;`）→ 红 **恰好 1 条 = ②**，
+    ①③ 绿 —— 那一格真在承重的是"数是从页面读回来的"，不是"字段存在"。
+  - **C 刀**（一次性 id 改成常数 `'d-fixed'`）→ 红 **恰好 1 条 = ③**，①② 绿 ——
+    "重载可分"这件事只有 `id` 那一格在扛，A/B 两刀都证不到它。
+  - **Z**：还原后复跑 **796 / 796、红 0**（`.workbuddy/rev223-RESTORED.log`），三刀各打印
+    「RESTORED: 2 份（逐字不一致 0 份），标记已清」。
+- **未跑 / HOLD**：全量 `npm test`、全量 e2e、`npm run build`、发预览包、push、转正、实战浏览器（CDP 9334）——
+  按 §1.06 归收口轮与主会话，本轮一律 UNEXECUTED；⛔ 记 PASS。
+- **下一件事**：#223 的**现场那一格**还没量（沙盒只证了"能分清"，没证真学习通重载后两条 `doc.id` 不同）——
+  归主会话在 CDP 9334 只读跑一发 `tools/field-logs.js --grep='content bridge ready'`，
+  与 §2 #19 欠的那枚正控（"同址重载留不留 `visits` 行"）一起收。
+
+### 批次 197b · 2026-11-25 · 媒体记账满了只清最旧（#231 第 3b 档 · 定时搭档按 brief 领）
+
+- 五处 `>300` 整体复位（共 **7 本账**）改成复用 `_evictOldestKeys(map, 300)`：
+  `:548 _seekSkipLedger` / `:645 _seekSiteKeys` / `:990 _seekTriedKeys+_seekRevertedKeys+_seekDeferKeys` /
+  `:1888 _ninetyHeldBackKeys` / `:2201 _startNudgeKeys`；**`_seekRevertedKeys` 不再被连坐整本清掉**（§2 #17 的行为证据保住）。
+  助手时间键扩 `at/first/ts`，全 0 按插入序删最前；3a 的 `_mediaReloadKeys` 那一发一个字没动。
+- 集成 **793 / 793**（⑩ 那条写死的「>300 复位清单」按新行为改写、新增 ㊸），`node tools/check.js` EXIT=0。
+- 反向（隔离 worktree `rev231b`）：A 改回整体复位 → 恰好红 ⑩（总账 `1 / 793`）；B 助手连坐清 `_seekRevertedKeys`
+  → ㊷ + ㊸ + 合法邻居 ②「拖到结尾两次被弹回」共 3 条；还原后复跑红 0、marker 0 处。
+- 门面的 zip 体积数由主会话按构建改成 2.31（主 `f603982`、门面 `4ab1ddf`）。
+- **门面**：不用补（媒体记账上限是内部行为，用户可见行为未变；体积数已随构建修正）
+
+### 批次 197 · 2026-11-25 · 媒体重载账裁到 300 条且只清最旧（#231 第 3a 档 · 定时搭档按 brief 领）
+
+- **门面**：不用补（这一笔只给一本运行期账本加上限，界面零新字样、对用户没有可感症状）
+- **改了什么**：`src/page/40-media.js` 新增纯函数 `_evictOldestKeys(map, cap)`（`:1988`）——
+  按条目 `at` **升序**只删最旧的若干条、交回删除数；`_reloadMediaInPlace` 在写入点
+  `this._mediaReloadKeys[key] = {…}`（`:2062`）**之后**接一发 `_evictOldestKeys(this._mediaReloadKeys, 300)`（`:2066`），
+  全文件 `300` 这一枚只出现一次（断言按源码读回，不在测试里写死）。
+  助手**不读 `this`**：拿不到 map、`cap` 读不出数、任何异常一律交回 0（§2 #12 —— "裁不动"不许变成"顺手清别的"）。
+- **为什么**：重载**次数**早有上限（`MEDIA_RELOAD_LIMIT = 3`），**钥匙**却没有 —— 一节课几百支视频，
+  每支换过一次源就留一格，这本账只会长。而它现有的另一档写法是「超 300 就整本 `Object.create(null)`」，
+  那正是 §2 #13 写死的死形：跨拍累积的账被自己清零 → 永远数不到上限 → 补救重载无限花。
+  300 远在「同一支的三次重试」之外，裁不到正在用的那几枚。
+  ⚠️ **本轮只做第 3a 档**：另外 5 处 `>300` 整体复位（覆盖 `_seekSkipLedger` / `_seekSiteKeys` /
+  `_seekTriedKeys`+`_seekRevertedKeys`+`_seekDeferKeys` / `_ninetyHeldBackKeys` / `_startNudgeKeys` 共 7 本）**一个字没动**，
+  那是第 3b 档；`_seekRevertedKeys` 是站点的行为证据，**连坐清掉等于替站点宣布"防拖拽"**（§2 #17）。
+- **新断言 ㊷**（`tools/integration-test.js` [22] 媒体钥匙族）：一次调用同时钉五样 ——
+  只清最旧（5 条 cap=3 → 交回 2、留下 `at=3/4/5`）、**同一次调用之后三本邻居账各还剩 1 条**、
+  没有 `at` 的条目按 0 算最旧先删、写入点那一发接在赋值**之后**（`wiredAt > writeAt`）、
+  上限从源码读回 300 且全文件只此一处。号选 ㊷ 而非 ㊳–㊶：那四个别的段已占着，
+  重号会让反向验证按断言名 needle 时分不清红在哪一段。
+- **测试台自己先红过三条**（改的是夹具，不是判据）：首跑 **红 3 条 = `177-5` / `177-7` / `177-8`** ——
+  批次 177 那批假 app 的 `mediaNames` 里没有新助手，生产 `try/catch` 把 `TypeError` 吞成一个 `false`，
+  于是 `_reloadMediaInPlace` 整支返回失败。红的是邻居而不是㊷，症状与"生产改坏了"同形（§5「红 0 条的第一嫌疑人是根本没跑到」的近亲：**红错格的第一嫌疑人是测试台缺兄弟方法**）；
+  补法是把 `_evictOldestKeys` 加进那份兄弟方法清单，**三条预期一个字没改**。
+- **实测读数**：`npm run concat` + `node --check page.js` 通过（14:37:30）；
+  集成 **792 / 792 项**、红 0（改前 791，`.workbuddy/itest231s3a.log` 14:40:40，新断言在日志第 577 行 `[ok]`）；
+  `node tools/check.js` **EXIT=0 / `[FAIL]` 0 条**（`.workbuddy/check231s3a.log` 14:41:34）；
+  计数回填三页（AGENTS / README / HANDOVER 各一处的 791 → 792）+ `src/page/README.md` 的
+  `40-media.js` 行数 2573 → 2609、方法 73 → 74 与合计句 556/566 → 557/567（第 15 项 + 第 26 项点名，不改判据）。
+- **反向验证**（隔离 worktree `.workbuddy/rev231s3a`，主工作树零注入；驱动 `.workbuddy/reverse231s3a.js`，
+  14:48:29 → 14:52:33 两趟；跑完已 `git worktree remove`）：
+  - **A 刀**「只删最旧 drop 条」改成「整张清空」（只动 `var drop = keys.length - max;` 一个表达式）→
+    红 **恰好 1 条 = ㊷**、总账照旧交 `1 / 792`（792 条全跑到，没有早退）、**其余 791 条邻居全绿**。
+  - **B 刀** 让纯函数伸手连坐清 `_seekRevertedKeys` → 红 **恰好 1 条 = ㊷**，
+    且红的是「邻居账仍在」那一半 —— 那一格不是装饰，A 刀时它绿、B 刀时它红。
+  - **Z**：还原后复跑 **792 / 792 全绿、红 0**，两次还原各打印「与基线逐字节一致」，片段与 `page.js` 里 `REV231S3A` **0 处**。
+  - ⚠️ B 刀第一版被**驱动自己的闸**当场拦下：锚点写成「原行 + 换行 + 新增行」，`from` 成了 `to` 的前缀 →
+    「from/to 互不为子串」判据 FATAL（§5 那条规则本轮真拦住了一次会自我否定的注入）。改成**改写同一行**（加 `.slice(0)`）后 `from` 不再逐字存在于 `to`。
+- **未跑**：全量 `npm test`、全量 e2e（§1.06 预算：定时搭档只做定向套件，全量归收口轮）；
+  HOLD 照旧 —— 不 push、不 build、不发预览包、不动线上附件、不转正。
+
+### 批次 196 · 2026-11-25 · 同一枚媒体补救换源后钥匙不换（#231 第 2 档 · 定时搭档按 brief 领）
+
+- **门面**：不用补（这一笔只改媒体钥匙的按元素身份，界面零新字样、用户看得见的症状也没变）
+- **改了什么**：`_getMediaSeekKey` 只在稳定段以 `blob:` 开头时，用一张懒建的 `WeakMap` 记住这枚元素
+  **第一次**见到的那把钥匙；同一枚元素后来换成别的 blob 地址 → 交回记住的那一把。
+  第一次仍交回 blob 地址本身（不发明 `el:` 编号 —— ㉞ 的 `kBlob === 'blob:null/…'` 照旧），
+  非 blob / 拿不到元素 / `WeakMap` 抛 —— 三种一律走原路（AGENTS §2 #12：读不出不许塌成"这一支永远不动手"）。
+  `_mediaBlobKeys` **不进** `_resetRuntimeState`：它是页面生命周期内的身份记忆，不是每拍清零的计数（§2 #13）。
+- **为什么**：第 1 档（`2d5b39e`）把钥匙收成稳定路径段，治的是站点按播放会话现签（`?at_=&ak_=&ad_=`）；
+  补救重载给同一枚 `<video>` 挂的是**整条新路径**，那把尺治不了 —— 键一换，
+  八本账全部从 0 数，一次性试拖预算按换源次数翻倍花（§2 #17 明写的代价）。
+  盘上本来就有半边是按元素算的：隔离名单 `_mediaQuarantine` 是 `WeakMap(元素 → 记录)`，
+  于是出现「这支已被隔离，换源后试拖账又空了」—— 同一支媒体两套身份。
+- **两条新断言**（`tools/integration-test.js` [22] 媒体钥匙族，㊱/㊲ 号本轮首次使用、全文件无重号）：
+  ㊱ 同一枚元素换 blob 源不换号（摘掉 WeakMap 命中 → 红在这里）；
+  ㊲ 不同元素各算各的（若实现成"见过任意 blob 就交回第一把"，㊲ 必红）—— 两条方向不重复，只钉一条会漏掉另一种坏法。
+- **实测读数**：集成 **791 / 791 项**（改前 789，`.workbuddy/itest231s2.log`，14:16）；
+  `node tools/check.js` **EXIT=0 / 2 项告警**（`.workbuddy/check231s2b.log`，14:19）；
+  `npm run concat` + `node --check page.js` 通过，`page.js` 已带 `_mediaBlobKeys`。
+  计数回填三页（AGENTS / README / HANDOVER 各一处的旧数 789 → 791）+ `src/page/README.md` 的
+  `40-media.js` 行数 2562 → 2573（第 26 项点名，不改判据）。
+- **反向验证**（隔离 worktree `.qoder/worktrees/rev231s2`，跑完已 `git worktree remove`；主工作树 marker **0 处**，
+  驱动 `.workbuddy/reverse231s2.js`，复跑落在 14:26:26 与 14:31:03 两个 `date` 读数之间 —— 中间那一刻没单独取时，别把某个整点当成实测）：
+  - **A 刀**「WeakMap 永不命中」（锚单行，`var held = memo.get(media);` 换成空串）→ 红 **恰好 1 条 = ㊱**，
+    ㊲ 与 ㉞/㉟ 照旧绿 —— 证明"同一枚不换号"那一格独立承重。
+  - **B 刀**「退回全局第一条 blob」→ 红 **2 条 = ㊱ + ㊲**。㊱ 是**合法连带**而不是注入越界：
+    `_anyBlobKey` 是全局一把，而本族之前的 ㉞ 先喂了一条 blob，㊱ 于是拿到 ㉞ 那条；
+    预期表按**语义**写（红只能落在 ㊱/㊲ 这一族、且必含 ㊲、㉟ 不许动），没写"恰好 1 条" ——
+    第一版拍了"恰好 1 条"当场 REVERSE-FAIL，正是 AGENTS §5「预期红几条不许是拍的」本轮自己又踩了一次。
+    **㊲ 的独立证人 = A 刀时它绿、B 刀时它红。**
+  - **Z**：还原后复跑红 0，且三份还原各自打印「与基线逐字节一致」。
+- **未跑**：全量 `npm test`、全量 e2e（§1.06 预算：定时搭档只做定向套件，全量归收口轮）；
+  HOLD 照旧 —— 不 push、不 build、不发预览包、不动线上附件、不转正。
+
+### 批次 195 · 2026-11-25 · 支线升到 1.3.2，预览包与说明书换到新版本（转正后第一轮）
+
+- 1.3.1 已于 2026-11-25 转正：tag `v1.3.1` → `38824c7`，`omitone.zip` 与 `Omitone-manual.pdf` 两个正式附件核验通过。
+- 支线版本号五处升到 **1.3.2**：manifest（`version` / `version_name` / 卡片名）、`popup/popup.html`、`content.js` 品牌位、`package.json`、README 版本徽章；`release-notes-preview.md` 同步改成 1.3.2。
+- 说明书按预览版界面重出 `使用说明.pdf`（1.3.2 实验版），随 `omitone-preview.zip` 一起发到预览通道。
+- 核验：`verify v1.3.1` EXIT=0（tag `38824c7`、两个正式附件 `state=uploaded`、说明 779 字逐字一致、永久直链可用）；
+  `verify preview` EXIT=0（tag `ce8b61f`、两个预览附件 `state=uploaded`、说明 4090 字逐字一致，`/releases/latest` 仍指 v1.3.1）。
+- **门面**：不用补（这一笔只升支线版本号与预览说明；门面那一页已随 1.3.1 转正更新）
+
+---
+
+## 1.3.1 — 正式版（2026-11-25 发布）
 
 **这一版不发正式版、不换线上稳定版附件。** 用户口径（2026-11-19）：
 "这版本可以提交为 1.3.1 实验版了，可以开一个新树和稳定版隔离开，实验版不提供直接下载，
@@ -1426,7 +2362,8 @@ CHANGELOG 那 5 处是**历史句**，立尺时必须排掉，HANDOVER :1106 / :
   - 第一版台账把这句写成"现场已量到 95% 那一款"，还引了一份**盘上根本不存在的 `.workbuddy/field-174-study-page.log`**（那个 95% 来自旧夹具文本，不是读数）—— 落盘前拿 `ls` 数一遍取证件就会发现，本轮是靠闸门跑完回头核对才发现。AGENTS §5「"我以为夹具长这样"不等于量过」在**台账侧**的同族：**往文档里落任何"现场量到"之前，先证明那份取证件在盘上、原话在里面。**
 - **改了什么**：夹具 `FREE_TEXT` 从「观看时长需 ≥ 总时长的 95% (未完成任务点前, 观看时)」按站点拼装规则补回 `或将页面最小化`。判据 `_siteConditionNoDrag()` **一个字没动** —— 它只认「不可拖拽」是对的；本轮补的是**能让它被验证**的那把尺：改前 `NO_DRAG_TEXT` 是唯一带「不可离开」的串，于是**「把后半句也认成拖拽禁令」这类改法一步都不会红**（零覆盖）。
 - **新增 ⑱b**（断言名「⑱b 站点的两个开关各管半句」）：前半钉**夹具自证**（两串文本只差前一半：`FREE_TEXT` 带「不可离开」且不带「不可拖拽」、`NO_DRAG_TEXT` 两半都带），后半钉**行为**（`free.state === 'silent'`、`mix.state === 'ambiguous'`）—— 后半句单独在场不算拖拽禁令，两枚意见不一致照旧要人裁。
-- **反向验证**：`.workbuddy/reverse161.js`。注入把 `_siteConditionNoDrag` 的判据从 `indexOf('不可拖拽') >= 0` 换成 `indexOf('不可拖拽') >= 0 || indexOf('不可离开') >= 0`（落在 `src/page/40-media.js:436` 那句上，切片是 **CRLF**，锚点按 `?
+- **反向验证**：`.workbuddy/reverse161.js`。注入把 `_siteConditionNoDrag` 的判据从 `indexOf('不可拖拽') >= 0` 换成 `indexOf('不可拖拽') >= 0 || indexOf('不可离开') >= 0`（落在 `src/page/40-media.js:436` 那句上，切片是 **CRLF**，锚点按 `
+?
 ` 匹配 —— 写成 `\n` 会静默空操作）。基线副本 `657 / 657` 全绿 EXIT=0、红 0 条；注入后**红 6 格、每格恰好 1 条**：⑱ 标语口径五格分得开 / ⑱b（新增这一格）/ ⑳ 「读不出 / 没读到 / 后半句单独在场时不被当成拖拽禁令」 / ㉒ 「没证据」那一格 TTL 内重复读恒 0 / ㉓ 「看到 90% 就收」现在有两处读它 / ⑫ 反过来三格各问一遍：只有 forbidden 算拖拽禁令。照旧绿的 5 格：⓪ 判断层在 Node 里取得到 / ⑪ `enableSeek` 关上 + 站点写了「不可拖拽」/ ⑲ 站点自己写了「不可拖拽」：这一支连一次文档都不爬 / ㉑ 同一支媒体只爬一次文档 / ㉔ 五本拖拽账都不在复位里。
 - ⚠️ **预期表第一版拍错，拍错的那格就是本轮最该学的一条**（AGENTS §5「预期表按谁在读这一栏写」）：我先把 ㉒ 列进 `keepGreen`、把 ⑫ 整个漏掉，脚本当场报「注入越界，把不该红的顶红了：㉒」。**两处都是合法受影响的邻居**：㉒ 拿 `FREE_TEXT` 当「没证据」那一格的夹具，后半句被认成禁令后 state 变 `forbidden` → 长期缓存 → `ttl3` 不再重复爬文档；⑫ 在 [22] 段**之外**（`tools/integration-test.js:7692`），自己那份 `BANNER_FREE` 早就带着后半句，判的就是「只有 `forbidden` 算拖拽禁令」。判据：**写预期表前先 grep 谁读这一栏**，并把「红的条数必须等于这一轮声明的邻居数」写成机器判据、每个 needle 要求恰好命中 1 块（圈号在多个段落里会重复，needle 一律用全名）。
 - ⚠️ **两条新流程口径（本轮撞出来的，成本是两轮白跑）**：
@@ -3534,6 +4471,11 @@ JSON（e2e 的假模型对医生那种摘要式提示词就回字面 `[]`），�
 - 集成 [35] 新增 #232 的 A0–L1 与 #177 的 0–12；`集成测试通过：786 / 786 项`。
 - 全量 e2e **152 场景 / 1725 项**全过（`.workbuddy/e2e232-full2.log`，末行自己打印「功能交叉检验全部通过：1725 / 1725 项」，全日志 `[FAIL]` 0 条）。
 - 反向验证：本批四组刀（K1–K9 / W1–Z3 / B1–B5 / J-K-I-L）在临时提交后于隔离工作树执行，结果回填下一节。
+- **反向验证补记（2026-11-25，沙盒隔离树 `.qoder/worktrees/reverse-final` @ `a6363f4`；结果 `.workbuddy/partners/reverse190-results-9cc98d91.md`）**：
+  四组 **24 刀**全部注入落盘、红条数等于声明、每刀还原逐字节一致、最终 marker 0 ——
+  K1–K9（K7 单行阈值后红 3 = E1/E2/E3，E1 合法邻居）、W1/W2/Z1–Z3（W2 改到 `40-media.js:2220-2224` 的可见/隐藏音频过滤块，
+  红 3 = 177-3/4/10，10 合法邻居）、B1–B5（B2 改成 H7 早退内注入只破 H7；B3 扩两行锚点）、C1–C5。
+  驱动改动点（EOL 兼容、真实 `git grep` marker、逐字节还原、`Buffer.equals` 兼容）见结果文件 §驱动改动点。
 - 现场：#232 卡住的那一节经手点提交后平台回 `{"msg":"success!","stuStatus":4}` 并翻下一节；自动提交与手点的唯一差异是答案值（证据 `.workbuddy/field-232-manual-submit.md`）。
 - **门面**：不用补（HOLD 口径：本轮只做本地提交，不推门面）
 - 本轮不 push、不 `npm run build`、不发预览包、不动线上附件。

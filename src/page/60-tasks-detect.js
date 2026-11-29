@@ -14,9 +14,9 @@
  *    （等页面版本号变化才退出），里面还可能有 `await job.func()`。它们都调了
  *    `this._tickProgress(...)` 刷心跳 —— **别删**，否则正常推进的一轮会被看门狗当成卡死。
  *
- * 本段的方法（48 个）：
+ * 本段的方法（49 个）：
  *   _detectPageChange、_isCurrentCompleted、_skipIfCompleted、_hasTaskPoint、
- *   _catalogItemForChapter、_catalogUnfinishedCount、_catalogCourseScan、
+ *   _catalogItemForChapter、_catalogUnfinishedCount、_catalogLeafStates、_catalogCourseScan、
  *   _classifyTaskFrame、_collectVisibleTaskFrames、_getChaoxingAttachments、
  *   _getChaoxingFrameData、_findJobIdInAncestorFrames、_detectChaoxingJobElements、
  *   _matchChaoxingAttachment、_kindFromAttachment、_kindFromChaoxingElements、
@@ -173,10 +173,148 @@
       var n = null;
       try { n = item.querySelector('.jobUnfinishCount, input[name="jobUnfinishCount"]'); } catch (e) { return NaN; }
       if (!n) return NaN;
-      var raw = String(n.value !== undefined && n.value !== null ? n.value : (n.getAttribute && n.getAttribute('value')) || '');
-      var num = Number(raw.replace(/[^0-9]/g, ''));
-      return raw === '' || isNaN(num) ? NaN : num;
+      var raw = String(n.value !== undefined && n.value !== null ? n.value : (n.getAttribute && n.getAttribute('value')) || '').trim();
+      // 只认纯十进制整数：旧实现用 `replace(/[^0-9]/g,'')` 会把 "-1" 读成 1、
+      // "1e2" 读成 12 —— 负号/科学计数法被吃掉就成了"凭空多出一条待办"。
+      if (!/^\d+$/.test(raw)) return NaN;
+      var num = Number(raw);
+      return isNaN(num) ? NaN : num;
     },
+
+    /**
+     * P1（批次 248）：逐叶七态索引 —— **只读**，先不改变任何推进顺序。
+     *
+     * 用来把现在混在 `unfinished` 里的四类东西分开：
+     *   conflict / has-work / locked / unreadable / completed / zero-task（外加 total）。
+     * 判据优先级：conflict > has-work > locked > completed > zero-task > unreadable。
+     * `zero-task` 只认**显式 0**；没有 input / NaN / 文字读不出都是 unreadable，不是 0。
+     * ⚠️ 这一版只负责“读得回来”；nextUnit 仍走批次 246 的补刷，离开仍走原闸。
+     */
+    _catalogLeafStates: function (items, currentChapterId) {
+      var list = [];
+      try { list = Array.prototype.slice.call(items || []); } catch (e0) { list = []; }
+      var counts = { conflict: 0, 'has-work': 0, locked: 0, unreadable: 0, completed: 0, 'zero-task': 0 };
+      var rows = [];
+      // 24 小时放弃名单里的任务点长在哪几枚目录叶上 —— 这些叶对我们是「没有可做的」。
+      // 不这么标，P2 会反复点回同一枚已放弃的小节（现场 2026-11-28：视频进放弃名单后，
+      // 节被交出去、下一拍又跳回同一节，整门课钉死）。`_isTaskGivenUp` 自带 24 小时窗口。
+      var givenLeaves = {};
+      try {
+        if (typeof this._taskGiveUpMap === 'function') {
+          var giveMap0 = this._taskGiveUpMap() || {};
+          for (var gk in giveMap0) {
+            var gr = giveMap0[gk];
+            if (!gr || !gr.leaf) continue;
+            if (typeof this._isTaskGivenUp === 'function' && !this._isTaskGivenUp(gk)) continue;
+            givenLeaves[gr.leaf] = true;
+          }
+        }
+      } catch (eGiven) { givenLeaves = {}; }
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        var rec = { id: '', text: '', state: 'unreadable', count: 'NaN' };
+        try {
+          rec.id = String(item.id || '');
+          rec.text = textOf(item).slice(0, 120);
+          var done = false;
+          try { done = !!item.querySelector('.icon_Completed, .icon_completed'); } catch (eDone) { done = false; }
+          var click = null;
+          try { click = item.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]'); } catch (eClick) { click = null; }
+          // 锁定原话藏在 hover 提示里，`innerText` 读不到（现场 `catalog_points_er prepTips tipTime`
+          // 是隐藏的），所以单独用 `textContent` 读一回；这是「暂未开放/已关闭」唯一的真源。
+          var tipText = '';
+          try {
+            var tipEl = item.querySelector('.catalog_points_er, .tipTime');
+            if (tipEl) tipText = String(tipEl.textContent || tipEl.text || '').replace(/\s+/g, ' ').trim();
+          } catch (eTip) { tipText = ''; }
+          var pendingText = false;
+          var yiZero = false;
+          try {
+            var yi = item.querySelector('.catalog_points_yi');
+            if (yi) {
+              var yiRaw = String(textOf(yi)).trim();
+              var nums = yiRaw.match(/\d+/g) || [];
+              for (var n = 0; n < nums.length; n++) if (Number(nums[n]) > 0) { pendingText = true; break; }
+              // 显式 0 才认 zero-task；「0个待完成」这种带字的形状照样是显式 0。
+              if (!pendingText && /^\d+$/.test(yiRaw) && Number(yiRaw) === 0) yiZero = true;
+              else if (!pendingText && nums.length === 1 && Number(nums[0]) === 0) yiZero = true;
+            }
+          } catch (eYi) { pendingText = false; }
+          var orangeNew = false;
+          try {
+            var orange = item.querySelector('.orangeNew');
+            if (orange) {
+              var ot = String(textOf(orange)).trim();
+              if (/^\d+$/.test(ot) && Number(ot) > 0) orangeNew = true;
+            }
+          } catch (eOrange) { orangeNew = false; }
+          var count = this._catalogUnfinishedCount(item);
+          var countKnown = !isNaN(count);
+          var hasWork = (countKnown && count > 0) || pendingText || orangeNew;
+          var locked = /需完成之前闯关任务点|未解锁|暂未开放|已关闭|locked/i.test(String(item.className || '') + ' ' + rec.text + ' ' + tipText);
+          // 「开放窗口已经过去」与「还没到开放时间」分开：前者不能再补，后者要等解锁。
+          var expired = false;
+          if (locked && tipText) {
+            var wm = /至\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/.exec(tipText);
+            if (wm) {
+              var endTs = new Date(Number(wm[1]), Number(wm[2]) - 1, Number(wm[3]),
+                wm[4] ? Number(wm[4]) : 23, wm[5] ? Number(wm[5]) : 59, 59).getTime();
+              expired = endTs > 0 && endTs < Date.now();
+            }
+          }
+          if (done && hasWork) rec.state = 'conflict';
+          else if (hasWork) rec.state = 'has-work';
+          else if (locked) rec.state = 'locked';
+          else if (done) rec.state = 'completed';
+          else if (countKnown && count === 0) rec.state = 'zero-task';
+          else if (yiZero) rec.state = 'zero-task';
+          else rec.state = 'unreadable';
+          rec.count = countKnown ? count : 'NaN';
+          rec.done = done;
+          rec.hasClick = !!click;
+          rec.pendingText = pendingText;
+          rec.locked = locked;
+          rec.expired = expired;
+          rec.tip = tipText.slice(0, 140);
+          /**
+           * P3 自愈：目录说这一节 0/已完成/锁定/读不出，但**当前页**已经挂出了
+           * 未完成任务点（`_getChaoxingAttachments()` 非空且当前节未完成）——
+           * 以页面上的活证据为准，把当前叶升成 has-work。只改索引读数，不改推进。
+           */
+          try {
+            var isCurrent = currentChapterId && rec.id === 'cur' + String(currentChapterId);
+            var weakState = rec.state === 'zero-task' || rec.state === 'completed' ||
+              rec.state === 'locked' || rec.state === 'unreadable';
+            if (isCurrent && weakState && typeof this._isCurrentCompleted === 'function' && !this._isCurrentCompleted()) {
+              var atts = typeof this._getChaoxingAttachments === 'function' ? (this._getChaoxingAttachments() || []) : [];
+              if (atts && atts.length) { rec.state = 'has-work'; rec.reason = 'current-attachments'; }
+            }
+          } catch (eCurrent) {}
+          // 放弃名单覆盖自愈结果：这一叶唯一的任务点 24 小时内不再尝试，
+          // 就按「没有可做的」交给选点与离开闸（否则会反复点回同一节）。
+          try {
+            if (givenLeaves[rec.id] && (rec.state === 'has-work' || rec.state === 'conflict')) {
+              rec.state = 'zero-task';
+              rec.reason = 'given-up';
+            }
+          } catch (eGivenRec) {}
+          // 卷面自己说「已截止」的叶同理：不能再点回去（现场只剩一枚已截止练习卷时会来回蹦）。
+          try {
+            if (this._closedQuizLeafIds && this._closedQuizLeafIds[rec.id] &&
+                (rec.state === 'has-work' || rec.state === 'conflict')) {
+              rec.state = 'zero-task';
+              rec.reason = 'quiz-closed';
+            }
+          } catch (eClosedLeaf) {}
+        } catch (eRec) {
+          rec.err = String(eRec && eRec.message || eRec).slice(0, 120);
+        }
+        counts[rec.state] = (counts[rec.state] || 0) + 1;
+        rows.push(rec);
+      }
+      return { total: list.length, counts: counts, rows: rows };
+    },
+
 
     /**
      * 批次 82-A：**整门课**还有没有小节没做完 ——「刷课的尽头」的判据，全程只读。
@@ -207,6 +345,26 @@
         if (items && !items.length) items = null;
       }
       if (!items || !items.length) return out;
+      try {
+        var idxChapter = '';
+        try { idxChapter = String(this._getCurrentChapterId() || ''); } catch (eIdxCh) { idxChapter = ''; }
+        out.index = this._catalogLeafStates(items, idxChapter);
+        var idxNow = Date.now();
+        if (!this._catalogIndexLogAt || idxNow - this._catalogIndexLogAt > 30000) {
+          this._catalogIndexLogAt = idxNow;
+          emitRuntimeLog('info', 'catalog index summary', {
+            total: out.index.total,
+            conflict: out.index.counts.conflict || 0,
+            'has-work': out.index.counts['has-work'] || 0,
+            locked: out.index.counts.locked || 0,
+            unreadable: out.index.counts.unreadable || 0,
+            completed: out.index.counts.completed || 0,
+            'zero-task': out.index.counts['zero-task'] || 0
+          });
+        }
+      } catch (eIdx) {
+        out.index = { err: String(eIdx && eIdx.message || eIdx).slice(0, 120) };
+      }
       for (var i = 0; i < items.length; i++) {
         out.leaves++;
         var done = false;
@@ -559,12 +717,13 @@
       // 于是整帧被准入闸拒掉、连 jobid 都不匹配（2026-11-11 真页实测）。
       var vote = !!doc.querySelector('.ans-cmp-iconVote');
       var read = doc.querySelector('#img.imglook, .imglook#img');
+      var readV2 = doc.querySelector('.readInfo');
       var pptWithAudio = doc.querySelector('.swiper-container');
       var hyperlink = doc.querySelector('#hyperlink');
       var timereader = doc.querySelector('iframe[name="bookifame"][src*="timing"]');
       var documentJob = doc.querySelector('#panView, .fileBox, .pageNum, #docContainer, .docBox');
 
-      if (!(videojs || quiz || quizLike || vote || read || pptWithAudio || hyperlink || timereader || documentJob)) return null;
+      if (!(videojs || quiz || quizLike || vote || read || readV2 || pptWithAudio || hyperlink || timereader || documentJob)) return null;
 
       return {
         videojs: videojs,
@@ -572,6 +731,7 @@
         quizLike: quizLike,
         vote: vote,
         read: read,
+        readV2: readV2,
         pptWithAudio: pptWithAudio,
         hyperlink: hyperlink,
         timereader: timereader,
@@ -637,7 +797,7 @@
       // 到这里说明 job 字段缺失（超星部分接口确实不带），才允许按模块名推断。
       // 只列**确定是任务点**的模块，不要把 insertimage 加进来：
       // 图片大多是正文内容而非任务点，推断成任务点会让插件去"处理"一堆纯展示的图片。
-      if (/insertdoc|insertvideo|insertaudio|work|exam|quiz|book|link/.test(module)) return 'job';
+      if (/insertdoc|insertreadv2|insertvideo|insertaudio|work|exam|quiz|book|link/.test(module)) return 'job';
       // 扩展名要允许**不带前导点**：学习通的 property.type 常见写法是 "ppt"/"mp4" 而不是 ".ppt"，
       // 旧正则 `\.(ppt|…)$` 只认带点的写法，这两种任务点会被判成 not-job 直接漏掉。
       if (/(?:^|\.)(?:ppt|pptx|pdf|doc|docx|mp4|m3u8|avi|mp3|m4a|jpg|jpeg|png)$/.test(type)) return 'job';
@@ -664,6 +824,11 @@
       var module = String(property.module || attachment.module || '').toLowerCase();
       var type = String(property.type || attachment.type || '').toLowerCase();
 
+      // 专题阅读 readV2（2026-11-25 现场：最后一节卡了 99 拍）：附件 module 是
+      // `insertreadV2`，DOM 只有一张「点击去阅读」预览卡，没有 #img.imglook / panView。
+      // 它必须单独占一型：完成动作是站点 `.readInfo` 点击后的 `finishJob(jobid)`，
+      // 和普通图片/PDF 阅读器不是同一条翻页链。
+      if (/insertreadv2/.test(module)) return 'readv2';
       if (/insertdoc/.test(module) || /(?:^|\.)(?:ppt|pptx|pdf|doc|docx)$/.test(type)) return 'read';
       // 音频任务点走的是同一套媒体流程（_playChaoxingMediaJob 本身已支持 audio 元素），
       // 早期只认 insertvideo，insertaudio 会掉到「说不出」然后被整条丢弃
@@ -705,6 +870,7 @@
         if (elements.videojs) fromDom = 'video';
         else if (elements.quiz) fromDom = 'quiz';
         else if (elements.vote) fromDom = 'vote';
+        else if (elements.readV2) fromDom = 'readv2';
         else if (elements.read) fromDom = 'read';
         else if (elements.pptWithAudio) fromDom = 'ppt-audio';
         else if (elements.timereader) fromDom = 'timereader';
@@ -1348,6 +1514,9 @@
           // 判"这是不是投票"只此一处真源（`_isVoteCoverFrame`），两条扫描链共用。
           vote: appRef._isVoteCoverFrame(frame, doc),
           read: doc.querySelector('#img.imglook'),
+          // 专题阅读 readV2：预览帧只有 `.readInfo`（里面那句「点击去阅读」），
+          // 没有 #img.imglook / panView；漏了这一格整节会被判成「没有任务帧」。
+          readV2: doc.querySelector('.readInfo'),
           pptWithAudio: doc.querySelector('.swiper-container'),
           hyperlink: doc.querySelector('#hyperlink'),
           timereader: doc.querySelector('iframe[name="bookifame"][src*="timing"]'),
@@ -1390,7 +1559,23 @@
           if (appRef._maybeHoldSkipForUnparsedQuiz(sig, src)) item.delay = 'quiz-parse';
           // 批次 19-B：帧**自己说还没加载好**（「正在为您加载文件…」或整张白纸）时，
           // 给发现窗口加一个有界延时。同样不改准入判据，只把"这一节做完了"往后推。
-          if (appRef._noteTaskFrameStillLoading(sig, src, (attachments || []).length > 0)) item.loading = 'frame-loading';
+          //
+          // ⚠️ 批次 253 现场：空白帧还必须像**任务帧**才配等。实测一个视频页里躺着
+          // `#mindmap` / `#reportFrame` / `#popFrameId` / `#hidePopFrameId` / `voteIframe`
+          // 五枚空白辅助 iframe（src 空、可读、无内容），而附件清单里还有那条任务点 ——
+          // `hasInventory` 为真，于是每节白等 15 秒。真任务帧的 class/jobid 是认得出来的
+          // （现场 `ans-attach-online ans-insertvideo-online` + `jobid=…`），空白辅助帧没有。
+          var taskish = false;
+          try {
+            var fcls = String(frame && frame.className || '');
+            var fid = String(frame && frame.id || '');
+            var fname = String(frame && frame.getAttribute && frame.getAttribute('name') || '');
+            var fjob = String(frame && frame.getAttribute &&
+              (frame.getAttribute('jobid') || frame.getAttribute('data')) || '');
+            taskish = !!(fjob || /ans-attach|attach-online|insertvideo|insertdoc|insertbbs|ans-job|jobid/i
+              .test(fcls + ' ' + fid + ' ' + fname));
+          } catch (eTaskish) { taskish = false; }
+          if (appRef._noteTaskFrameStillLoading(sig, src, (attachments || []).length > 0, taskish)) item.loading = 'frame-loading';
         }
         rejects.push(item);
       };
@@ -1435,6 +1620,15 @@
           var frameDataStr = (win.frameElement && win.frameElement.getAttribute('data')) || (((win.frameElement && win.frameElement.contentWindow) && win.frameElement.contentWindow.parent && win.frameElement.contentWindow.parent.frameElement && win.frameElement.contentWindow.parent.frameElement.getAttribute('data'))) || '{}';
           var frameData = this._safeJsonParse(frameDataStr, {});
           var targetJobId = frameData.jobid || frameData._jobid || this._findJobIdInAncestorFrames(win);
+          if (!targetJobId) {
+            // readV2 预览帧的 jobid 只写在 src 上（iframe 的 data 属性为空），
+            // 附件清单里对得上的是 `read-219328426` 这一串；从 URL 里原样读回来。
+            try {
+              var srcJob = String(frame.getAttribute('src') || '');
+              var mJob = srcJob.match(/[?&]jobid=([^&]+)/);
+              if (mJob) targetJobId = decodeURIComponent(mJob[1]);
+            } catch (eSrcJob) {}
+          }
           if (!targetJobId) {
             // 签名在这一支同样要带：「第二份卷子在哪一层」的取证不区分它死在准入闸还是死在 jobid
             noteReject(frame, '取不到 jobid（本层 data 为空，往上找祖先帧也没有）',
@@ -1522,7 +1716,7 @@
                 await self._handleQuiz(jobDoc);
               };
             }(this, doc, targetJobId);
-          } else if (jobKind === 'read' || jobKind === 'ppt-audio' || jobKind === 'timereader' || jobKind === 'document') {
+          } else if (jobKind === 'read' || jobKind === 'readv2' || jobKind === 'ppt-audio' || jobKind === 'timereader' || jobKind === 'document') {
             if (!this.configs.enablePPT) {
               noteReject(frame, '是阅读/文档任务，但「文档」开关是关的');
               continue;
@@ -1589,7 +1783,8 @@
             // 已经在"放弃名单"里的任务点直接跳过：这类任务点多半被老师设成防拖拽/
             // 不可翻页，或者本身不计分。反复重试只会耗时间（尤其是反复回到同一章时）。
             // 名单 24 小时自动过期，控制台 xxtAI.clearTaskGiveUp() 也能立刻清掉。
-            if (this._isTaskGivenUp(this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName }))) {
+            var giveUpTaskKey = this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName });
+            if (this._isTaskGivenUp(giveUpTaskKey)) {
               if (!this._taskGiveUpLogged) this._taskGiveUpLogged = Object.create(null);
               var giveUpKey = String(targetJobId || jobName);
               if (!this._taskGiveUpLogged[giveUpKey]) {
@@ -1598,6 +1793,50 @@
                   name: String(jobName || '').slice(0, 40),
                   hint: '24 小时内不再尝试；xxtAI.clearTaskGiveUp() 可清除'
                 });
+              }
+              // 老记录里没有 leaf（批次 255 之前写下的）——在这里补上，索引下一拍就能
+              // 把整枚目录叶标成「没有可做的」，P2 不再反复点回同一枚已放弃的小节。
+              try {
+                var leafM = String((attachment && attachment.otherInfo) || '').match(/nodeId_(\d+)/i);
+                if (leafM && leafM[1]) {
+                  var giveMap = this._taskGiveUpMap();
+                  var giveRec = giveMap[giveUpTaskKey];
+                  if (giveRec && !giveRec.leaf) {
+                    giveRec.leaf = 'cur' + leafM[1];
+                    localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(giveMap));
+                  }
+                }
+              } catch (eBackfill) {}
+              // 现场（2026-11-28）：放弃名单里的视频任务点，站点仍让它自己播/重播，
+              // `_isActiveStudyJobPending` 每拍为真 —— runner 永远在等一支已经放弃的视频，
+              // 目录又写着 1 个待完成，整节死锁（10 分钟没有前进）。
+              // 放弃即按停并隔离这一枚播放器，让守护把节交出去。
+              // 30 秒一次即可：搜索每秒都跑，站点重播时下个窗口会再按一次，
+              // 但别把 `clear media pending` 每秒刷进 200 条日志环。
+              var pauseKey = String(giveUpTaskKey || giveUpKey);
+              var pauseNow = Date.now();
+              var lastPause = (this._givenUpMediaPaused && this._givenUpMediaPaused[pauseKey]) || 0;
+              if (!lastPause || pauseNow - lastPause > 30000) {
+                try {
+                  var gdoc = this._safeDocOf(frame);
+                  var gmedia = (gdoc && gdoc.querySelector('video,audio')) || this._videoEl || null;
+                  if (gmedia) {
+                    try { gmedia.pause(); } catch (eGPause) {}
+                    if (!this._mediaQuarantine) this._mediaQuarantine = new WeakMap();
+                    this._mediaQuarantine.set(gmedia, {
+                      job: { jobid: targetJobId, name: jobName, attachment: attachment },
+                      quarantined: Date.now(),
+                      at: Date.now(),
+                      code: 0,
+                      message: 'task-given-up',
+                      currentTime: Number(gmedia.currentTime || 0),
+                      duration: Number(gmedia.duration || 0)
+                    });
+                    this._clearMediaPendingState('task-given-up');
+                  }
+                } catch (eGMedia) {}
+                if (!this._givenUpMediaPaused) this._givenUpMediaPaused = Object.create(null);
+                this._givenUpMediaPaused[pauseKey] = pauseNow;
               }
               noteReject(frame, '这个任务点在"放弃名单"里（24 小时内不再尝试）');
               continue;
@@ -1755,13 +1994,17 @@
      * 同一窗口内不续期、用完放行 —— 不许把「跳过」换成另一种「磨蹭」。
      * 返回窗口终点（0 = 这一族不算还在加载，或本卡片的窗口已经用掉）。
      */
-    _noteTaskFrameStillLoading: function (sig, src, hasInventory) {
+    _noteTaskFrameStillLoading: function (sig, src, hasInventory, taskish) {
       if (!sig) return 0;
       var text = String(sig.text || '');
       var saysLoading = /正在[^。\n]{0,8}加载|加载中|loading/i.test(text);
       var blank = !text.replace(/\s+/g, '') && !(Number(sig.qTotal) || 0) &&
         !(Number(sig.video) || 0) && !(Number(sig.answer) || 0) && !(Number(sig.pan) || 0);
-      if (!saysLoading && !(blank && hasInventory)) return 0;
+      // 第四参缺省按「像任务帧」处理（老调用点与测试只传三个参）；
+      // 明确不像（空白辅助 iframe：mindmap / reportFrame / popFrameId / voteIframe …）时，
+      // 不许靠「有附件」这一条白等 —— 那是批次 253 现场量到的每节 15 秒空耗。
+      var taskLike = taskish === undefined ? true : !!taskish;
+      if (!saysLoading && !(blank && hasInventory && taskLike)) return 0;
       var now = Date.now();
       if (this._taskFrameLoadingUntil > now) return this._taskFrameLoadingUntil;
       var scope = '';
@@ -1772,6 +2015,7 @@
       emitRuntimeLog('warn', 'task frame still loading, search window extended', {
         src: String(src || '').slice(0, 40),
         why: saysLoading ? 'loading-text' : 'blank-frame-with-attachments',
+        taskish: taskLike,
         text: text.slice(0, 24),
         holdMs: this._taskFrameLoadingUntil - now,
         hint: '帧里还写着「正在加载」（或整张白纸、可清单上明明有任务点）—— 这不叫"这一节做完了"。' +
@@ -1821,6 +2065,14 @@
         return false;
       }
       this._ocsStudyStarted = true;
+      // ⚠️ 这一轮的身份。循环的**每个出口**都要把旗子放倒 —— 现场实测（2026-11-28）：
+      // `nextUnit()` 走「课程尽头探针 pending、这一拍先认领」那条路时会在
+      // `_resetRuntimeState()` 之前 return，而老实现只在异常/几个特定出口清旗；
+      // 循环正常跑完后旗子留在 true，`_ensureOcsStudyRunner` 从此每次直接 return true，
+      // 整页再也不开新一轮（现场读回：旗子 true、10 分钟一条 `study begin` 都没有）。
+      // 令牌保证迟到的旧循环不会把**新**一轮的旗子放倒。
+      var runToken = {};
+      this._ocsStudyRunToken = runToken;
       var version = this._runtimeVersion || 0;
       var self = this;
       (async function () {
@@ -2134,6 +2386,11 @@
           self._ocsStudyStarted = false;
           emitRuntimeLog('error', 'study runner error', { message: e && e.message ? e.message : String(e) });
           throw e;
+        } finally {
+          if (self._ocsStudyRunToken === runToken) {
+            self._ocsStudyStarted = false;
+            self._ocsStudyRunToken = null;
+          }
         }
       })();
       return true;

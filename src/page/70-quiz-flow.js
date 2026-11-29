@@ -12,30 +12,32 @@
  * 这份卷子属于哪个场景（测试 / 考试）＋该场景的思考档下限（「不乱猜」闸的判据）
  * 重做（redo）弹窗的处理
  *
- * 本段的方法（69 个）：
+ * 本段的方法（79 个）：
  *   _isQuizResultCompletedPage、_shouldReleaseMediaPendingForCurrentCompletion、
- *   _isQuizResultPageFinished、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
+ *   _isQuizResultPageFinished、_isQuizClosedInDoc、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
  *   _getQuizWorkKey、_getQuizDocumentIdentity、_syncQuizPaperRunState、_getQuizPaperKeyFromJob、
  *   _getQuizPaperKeyFromTask、_isQuizPaperChangedInDom、_getQuizSubmitAttemptKey、
  *   _getQuizAccountDocument、_shouldHoldQuizBeforeFinish、_getQuizMaxSubmitAttempts、
  *   _getQuizApiUnavailableReason、_isRandomAnswerMode、_buildRandomQuizAnswers、
  *   _isQuizApiUnavailable、_isQuizBlockedByApi、_noteQuizBlockedByApi、_resetQuizStateForSkip、_markQuizApiConnectionFailed、
+ *   _setQuizApiFailUntil、_restoreQuizApiFailUntil、
  *   _quizApiWhoForLog、
  *   _skipQuizForApiUnavailable、_getQuizSubmitAttemptCount、
- *   _setQuizSubmitAttemptCount、_clearQuizSubmitAttemptCount、
+ *   _setQuizSubmitAttemptCount、_clearQuizSubmitAttemptCount、_noteQuizSubmitAttemptStoreIssue、
+ *   _noteUnknownQuizShape、
  *   _incrementQuizSubmitAttemptCount、_shouldSkipQuizBySubmitAttempts、
  *   _isQuizForceSkipping、_isQuizSkipWindowLive、_setQuizForceSkip、_forceSkipQuizAfterMaxAttempts、
  *   _getQuizQuestionRuntimeKey、_markQuizQuestionAnsweredThisRun、
  *   _wasQuizQuestionAnsweredThisRun、_unmarkQuizQuestionAnsweredThisRun、
- *   _isQuizPassedOrFinished、_hasActiveQuizSubmitForm、_markQuizSubmitPending、
+ *   _isQuizPassedOrFinished、_readQuizResultGrade、_noteQuizResultGrade、_hasActiveQuizSubmitForm、_markQuizSubmitPending、
  *   _isQuizAnswersCleared、_installSubmitSniffer、_monitorQuizSubmit、
  *   _noteQuizSubmitStall、_getQuizGiveUpJobId、_isQuizGivenUpInDom、_giveUpQuizSubmitAfterStalls、
- *   _shouldHoldQuizBeforeNext、_isQuizLearningPending、_describePendingQuizQuestions、
+ *   _setQuizSubmitOutcome、_quizSubmitRejectedBlocksRetry、_shouldHoldQuizBeforeNext、_isQuizLearningPending、_describePendingQuizQuestions、
  *   _handleQuiz、
  *   _extractQuestions、_getQuizDocumentFromQuestions、_getQuizDocumentsFromQuestions、
  *   _looksLikeQuizTitle、_paperTierFromTitle、_examThinkingMin、_isNoGuessPaper、_noteNoGuessPaperHold、
  *   _extractFromDocument、_findVisibleQuizRedoDialog、_isQuizRedoRequired、
- *   _prepareQuizRedoIfNeeded、
+ *   _prepareQuizRedoIfNeeded、_clickQuizRedoIfPossible、
  *   _probeFontDecrypt、_hasFontDecryptMiss、_quizTextGarbledRatio
  * ========================================================================== */
 // @omitone-part-header-end
@@ -166,8 +168,51 @@
      *    十几条选择器 + 逐个可见性判断。一道控件都答不了的页面必然不是答题页，
      *    先用一次 `querySelector` 挡掉，非答题页的开销与改前持平。
      */
+    /**
+     * 卷面自己说「已截止，不能作答」—— 这份卷子不是待答任务：不抠题、不填、不交。
+     * 现场 2026-11-29：练习卷截止 2026-02-16，页面仍渲染 20 题和可点的选项，
+     * 插件把它当待答，填满 20/20 后点「确认提交」，站点提交处理器把渲染进程按死
+     * （CDP 的 evaluate / 截图 / terminateExecution 全部超时）。任务点本来就已经完成。
+     */
+    _isQuizClosedInDoc: function (doc) {
+      // 卷头（「已截止，不能作答」）不一定在答题帧自己身上：现场 2026-11-29 那份练习卷的
+      // 关门原话在**第三层** `api/work` 帧里（外层卡片帧、二级 work 壳都读不到）。
+      // 所以这里递归扫所有可读文档；2 秒缓存，别每秒把整棵帧树读一遍。
+      var now = Date.now();
+      if (this._quizClosedCacheAt && now - this._quizClosedCacheAt < 2000) return !!this._quizClosedCacheVal;
+      var closed = false;
+      var self = this;
+      var re = /已截止|不能作答|考试已结束|已过期|已结束[，,]\s*不能/;
+      var check = function (d) {
+        if (closed || !d) return false;
+        var body = null;
+        try { body = d.body || d.documentElement; } catch (eB) { body = null; }
+        if (!body) return false;
+        var text = '';
+        try { text = textOf(body); } catch (e2) { text = ''; }
+        if (text && re.test(text)) { closed = true; return true; }
+        return false;
+      };
+      check(doc);
+      try {
+        var main = this._getMainDocument && this._getMainDocument();
+        check(main);
+      } catch (eM) {}
+      try {
+        if (typeof document !== 'undefined' && document) check(document);
+      } catch (eD) {}
+      if (!closed && typeof this._walkDocuments === 'function') {
+        try { this._walkDocuments(check); } catch (eW) {}
+      }
+      this._quizClosedCacheAt = now;
+      this._quizClosedCacheVal = closed;
+      return closed;
+    },
+
     _documentHasQuiz: function (doc) {
       if (!doc || !doc.querySelectorAll) return false;
+      // 已截止的卷子不再算「有待答的题」：它只是把题和选项一起渲染出来，点提交会把站点自己卡死。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(doc)) return false;
       var controlSelector = this._quizAnswerControlSelector;
       try {
         if (!doc.querySelector(controlSelector)) return false;
@@ -644,10 +689,70 @@
       this._quizBatchSentAt = 0;
     },
 
+    // #229 · 45 秒退避的**唯一写入口**：先设内存字段（判据 `_isQuizApiUnavailable` 读的就是它），
+    // 再把同一个**绝对时刻**落进 sessionStorage —— 那是「同一标签页、活过 F5、关标签即清」的粒度；
+    // `chrome.storage.local` 是用户的存档，一次事务性退避不许写脏（AGENTS §2 #25 同一口径）。
+    // 键只在这一处定义、读写共用它：两侧各写一份字面量 = 「存进去 A、回来找 B」，
+    // 表现为"退避永远活不过刷新"而一条日志都不打（§2 #18 同一族）。
+    _QUIZ_API_FAIL_KEY: 'omitone:quiz-api-fail-until',
+
+    _setQuizApiFailUntil: function (until) {
+      var stamp = Number(until);
+      if (!isFinite(stamp)) return;
+      // `<= 0` 是**显式清账**而不是"传错了"：调用方说"现在没有退避"，内存与 sessionStorage 要一起清。
+      // 只清内存的话，下一个文档的 `_restoreQuizApiFailUntil` 会把旧窗口原样捡回来 ——
+      // 表现与"根本没修"逐字相同（e2e 那批 `app._quizApiFailUntil=0` 的场景卫生就吃这一格）。
+      if (stamp <= 0) {
+        this._quizApiFailUntil = 0;
+        try {
+          if (typeof sessionStorage !== 'undefined' && sessionStorage) sessionStorage.removeItem(this._QUIZ_API_FAIL_KEY);
+        } catch (eClear) {}
+        return;
+      }
+      // 取大不取新：两个入口（连接失败 / 弹窗里勾了「API 连接失败」）各说 45 秒，
+      // 覆盖成后到的那份会把先到的窗口**缩短**，而存储里必须落**同一个数** ——
+      // 落 `stamp` 而不是 `next`，刷新后就把还在生效的长窗口顶成短的。
+      var next = Math.max(Number(this._quizApiFailUntil) || 0, stamp);
+      this._quizApiFailUntil = next;
+      // ⚠️ 存不住**不改变行为**：字段已经在内存里，这一轮照样退避，只是跨不了刷新。
+      // 这里不像 20-dom.js 那对底座要保护"安全阀在最需要它的浏览器上失效"——
+      // 退避本来就只挡 45 秒，降级成"只挡本次加载"是可接受的，所以不再另发一句 warn。
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+          sessionStorage.setItem(this._QUIZ_API_FAIL_KEY, String(next));
+        }
+      } catch (eStore) {}
+    },
+
+    /**
+     * 刷新后把还没到点的退避捡回来。四格各占一格，谁都不许塌进谁（§2 #12）：
+     * **未来值** → `Math.max` 合并（**只许延长已有窗口、不许由它凭空造一个窗口** ——
+     * 覆盖成"存值"会把这一轮刚设的更长窗口顶短，覆盖成"now+45s"更是把恢复变成续期）；
+     * **过期值** → 删键（留着只会让下一次读它的人多算一格）；
+     * **读不出**（存储抛异常 / 值不是数）→ 什么都不做，**尤其不许删键**：
+     * 把"读不出"实现成"清账"等于替用户宣布"刚才没失败过"；
+     * **压根没有** → 不动内存字段（首次运行与"没退避过"同形，那是真话）。
+     */
+    _restoreQuizApiFailUntil: function () {
+      var stored;
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return;
+        stored = sessionStorage.getItem(this._QUIZ_API_FAIL_KEY);
+      } catch (eRead) { return; }
+      if (stored === null || stored === undefined || stored === '') return;
+      var stamp = Number(stored);
+      if (!isFinite(stamp) || stamp <= 0) return;
+      if (stamp <= Date.now()) {
+        try { sessionStorage.removeItem(this._QUIZ_API_FAIL_KEY); } catch (eDel) {}
+        return;
+      }
+      this._quizApiFailUntil = Math.max(Number(this._quizApiFailUntil) || 0, stamp);
+    },
+
     _markQuizApiConnectionFailed: function (error, who) {
       var message = error && error.message ? error.message : String(error || 'LLM 请求失败');
       // 不再永久写入 storage：改为 45 秒退避，期间跳过答题，之后自动重试并自愈
-      this._quizApiFailUntil = Date.now() + 45000;
+      this._setQuizApiFailUntil(Date.now() + 45000);
       this._quizApiLastError = String(message).slice(0, 300);
       // 「哪家哪个模型」由扩展侧算好随回包带过来（页面那份配置投影里没有渠道字段）。
       // ⚠️ 拿不到时单独占一格，不许压成空串 —— 空串在日志里读起来像"没有渠道这回事"。
@@ -726,23 +831,97 @@
     },
 
     _getQuizSubmitAttemptCount: function (preferredDoc) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      if (!this._quizSubmitAttemptMemo) this._quizSubmitAttemptMemo = Object.create(null);
       try {
-        return Number(sessionStorage.getItem(this._getQuizSubmitAttemptKey(preferredDoc)) || 0) || 0;
+        var stored = Number(sessionStorage.getItem(key) || 0) || 0;
+        // 读成功时把内存那份同步成存储里的真值（存储才是跨刷新的事实）
+        this._quizSubmitAttemptMemo[key] = stored;
+        return stored;
       } catch (e) {
-        return 0;
+        // 读不到**不等于没交过**：用本页内存里的账兜底，并单独报一格（每个 key 只报一次）
+        this._noteQuizSubmitAttemptStoreIssue(key, 'read', e);
+        return Number(this._quizSubmitAttemptMemo[key] || 0) || 0;
       }
     },
 
     _setQuizSubmitAttemptCount: function (preferredDoc, count) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      var next = Math.max(0, Number(count) || 0);
+      if (!this._quizSubmitAttemptMemo) this._quizSubmitAttemptMemo = Object.create(null);
+      // 先落内存再试存储：存储写失败时这一页后面的上限判定仍按真数走
+      this._quizSubmitAttemptMemo[key] = next;
       try {
-        sessionStorage.setItem(this._getQuizSubmitAttemptKey(preferredDoc), String(Math.max(0, count || 0)));
-      } catch (e) {}
+        sessionStorage.setItem(key, String(next));
+      } catch (e) {
+        this._noteQuizSubmitAttemptStoreIssue(key, 'write', e);
+      }
     },
 
     _clearQuizSubmitAttemptCount: function (preferredDoc) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      if (this._quizSubmitAttemptMemo) {
+        try { delete this._quizSubmitAttemptMemo[key]; } catch (eMemo) {}
+      }
       try {
-        sessionStorage.removeItem(this._getQuizSubmitAttemptKey(preferredDoc));
-      } catch (e) {}
+        sessionStorage.removeItem(key);
+      } catch (e) {
+        this._noteQuizSubmitAttemptStoreIssue(key, 'clear', e);
+      }
+    },
+
+    /**
+     * 提交次数仓储（sessionStorage）读/写失败时留话，每个 `key|op` 只报一次。
+     *
+     * 为什么要单独一格：旧写法在 catch 里 `return 0`，于是「读不到」被当成「一次都没交过」，
+     * 20/2 次上限静默消失，且一条日志都不留。现在计数在内存里继续走，
+     * `fallback=memory` 说明这一轮的数是内存兜底的，不是存储里的真值。
+     */
+    _noteQuizSubmitAttemptStoreIssue: function (key, op, err) {
+      if (!key) return;
+      if (!this._quizSubmitAttemptStoreIssueKeys) this._quizSubmitAttemptStoreIssueKeys = Object.create(null);
+      var issueKey = String(op) + '|' + String(key);
+      if (this._quizSubmitAttemptStoreIssueKeys[issueKey]) return;
+      this._quizSubmitAttemptStoreIssueKeys[issueKey] = true;
+      emitRuntimeLog('warn', 'quiz submit attempt store unreadable', {
+        op: String(op),
+        key: String(key).slice(0, 60),
+        fallback: 'memory',
+        error: String((err && err.message) || err || '').slice(0, 120)
+      });
+    },
+
+    /**
+     * 认不出题型的卷子单独留话（批次 222）。
+     *
+     * `_detectQuestionType` 只有在「容器里既没有可作答控件、也认不出任何选项」时才交 `unknown`；
+     * 这一格以前落 `single`，于是插件会按单选去点一个根本不存在的东西（或干脆空转），
+     * 而日志里一个字都没有。`_handleQuiz` 现在会把整卷 unknown 的卷子停在卷面、不发请求；
+     * 同一卷同一组题号只报一次（`_quizUnknownShapeLogKey`），不会每拍刷屏。
+     */
+    _noteUnknownQuizShape: function (questions, unknownQuestions, preferredDoc) {
+      var all = questions || [];
+      var unknown = unknownQuestions || [];
+      if (!unknown.length) return;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var indexes = unknown.map(function (q) {
+        var i = q && q.index;
+        return i == null ? '?' : String(i);
+      }).join(',');
+      var logKey = paperKey + '|' + indexes + '|' +
+        String((unknown[0] && unknown[0].title) || '').replace(/\s+/g, ' ').slice(0, 20);
+      if (this._quizUnknownShapeLogKey === logKey) return;
+      this._quizUnknownShapeLogKey = logKey;
+      emitRuntimeLog('warn', 'quiz unknown question shape', {
+        count: unknown.length,
+        total: all.length,
+        indexes: indexes,
+        samples: unknown.slice(0, 3).map(function (q) {
+          return String((q && q.title) || '').replace(/\s+/g, ' ').slice(0, 40);
+        }),
+        hint: '这些题的容器里既没有可作答控件、也认不出选项，插件不会按单选去猜；先停在卷面，请把这几个题的 DOM 形状反馈给作者'
+      });
     },
 
     _incrementQuizSubmitAttemptCount: function (preferredDoc) {
@@ -892,7 +1071,13 @@
       try {
         // 判分结果页优先于 frame 标记判断：作业/考试结果页两套标记都没有，
         // 只有 .Py_answer 那一族（见 _isQuizResultPageFinished 的说明）。
-        if (doc && this._isQuizResultPageFinished(doc)) return true;
+        if (doc && this._isQuizResultPageFinished(doc)) {
+          // 只读判分：有明确得分/及格线时单独说一句（低分给 warn），但**不改完成判定** ——
+          // 任务点是否算完成仍由平台那张结果页决定，拿分数去卡重交只会白耗提交次数。
+          var grade = this._readQuizResultGrade(doc);
+          if (grade) this._noteQuizResultGrade(grade, preferredDoc);
+          return true;
+        }
         // ⚠️「这份文档的卷子已完成」只能对**真是一张卷子的文档**说（批次 13-A）。
         // 现场：`_resolveQuizSubmitDocument(null)` 落在知识卡片那份文档上，
         // 而卡片页每条任务点后面都写着「已完成」—— `_isDocumentFrameFinished` 当场为真，
@@ -903,9 +1088,58 @@
         if (doc && !this._docHasQuizPaperShape(doc)) return false;
         if (doc && this._isDocumentFrameFinished(doc)) return true;
         var text = doc && doc.body ? textOf(doc.body) : '';
-        if (text && !/未达到及格线|未达到通过标准|请重做|很遗憾/.test(text) && /任务点已完成|已通过|通过标准|恭喜/.test(text)) return true;
+        // 「通过标准：60 分」是卷面说明，不是平台宣布通过；把它当完成证据会跳过还没交的卷。
+        // 正面证据只认平台明确的「任务点已完成 / 已通过 / 恭喜」。
+        if (text && !/未达到及格线|未达到通过标准|请重做|很遗憾/.test(text) && /任务点已完成|已通过|恭喜/.test(text)) return true;
       } catch (e) {}
       return false;
+    },
+
+    /**
+     * 结果页的「得分 / 及格线」只读解析（批次 225）。
+     *
+     * 为什么只读：任务点是否算完成由平台那张结果页决定，拿分数去卡重交只会白耗提交次数；
+     * 但「50 / 60 未通过」不该被安静当成通过翻过去。这里只认页面自己写出的标签
+     * （得分 / 分数 / 成绩 / 及格线 / 通过标准 / 明确未通过或恭喜），认不出就交 null。
+     */
+    _readQuizResultGrade: function (preferredDoc) {
+      var doc = this._resolveQuizSubmitDocument(preferredDoc) || preferredDoc || this._getMainDocument();
+      if (!doc || !doc.body) return null;
+      var text = '';
+      try { text = String(textOf(doc.body) || '').replace(/\s+/g, ' ').trim(); } catch (eText) { return null; }
+      if (!text) return null;
+      if (!/已批改|得分|分数|成绩|通过标准|及格线|合格线|未通过|不及格|不合格|恭喜|已通过/.test(text)) return null;
+      var score = null;
+      var pass = null;
+      var ms = text.match(/(?:本次|总|最终)?\s*(?:得分|分数|成绩)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+      if (ms) score = Number(ms[1]);
+      var mp = text.match(/(?:及格线|通过标准|合格线|及格分)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+      if (!mp) mp = text.match(/(\d+(?:\.\d+)?)\s*分\s*(?:及格|合格|通过)/);
+      if (mp) pass = Number(mp[1]);
+      var verdict = 'unknown';
+      if (/未达到及格线|未达到通过标准|不及格|不合格|未通过|请重做|很遗憾/.test(text)) verdict = 'fail';
+      else if (/恭喜|已通过|成绩合格/.test(text)) verdict = 'pass';
+      else if (score != null && pass != null) verdict = score >= pass ? 'pass' : 'fail';
+      if (score == null && pass == null && verdict === 'unknown') return null;
+      return { score: score, pass: pass, verdict: verdict, text: text.slice(0, 140) };
+    },
+
+    _noteQuizResultGrade: function (grade, preferredDoc) {
+      if (!grade) return;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var logKey = paperKey + '|' + grade.verdict + '|' + String(grade.score) + '|' + String(grade.pass);
+      if (this._quizResultGradeLogKey === logKey) return;
+      this._quizResultGradeLogKey = logKey;
+      emitRuntimeLog(grade.verdict === 'fail' ? 'warn' : 'info', 'quiz result graded', {
+        verdict: String(grade.verdict),
+        score: grade.score == null ? null : grade.score,
+        pass: grade.pass == null ? null : grade.pass,
+        text: grade.text,
+        hint: grade.verdict === 'fail'
+          ? '平台明说未通过或分数低于及格线；这一卷仍按任务点完成推进，不会自动重交（避免白耗提交次数）'
+          : ''
+      });
     },
 
     _hasActiveQuizSubmitForm: function (preferredDoc) {
@@ -1114,6 +1348,46 @@
       } catch (e) { console.warn('[Omitone] submit sniffer 安装失败（不影响功能）', e); }
     },
 
+    /**
+     * 提交结果只记一格：accepted / rejected / unknown / redo。
+     * rejected 自带 30 秒窗口，挡住“平台刚说失败、下一拍原样再交”—— 这是 #52 审计 P0 的第二条。
+     * 不在这里改 20/2 次预算与放弃名单：窗口只减少盲目重交，超过窗口仍交给原有停滞预算。
+     */
+    _setQuizSubmitOutcome: function (state, preferredDoc, extra) {
+      var key = '';
+      try { key = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var now = Date.now();
+      var prev = this._quizSubmitOutcome || null;
+      var next = {
+        state: String(state || ''),
+        key: key,
+        at: now,
+        rejectedUntil: state === 'rejected' ? now + 30000 : 0,
+        text: String((extra && extra.text) || '').slice(0, 120)
+      };
+      this._quizSubmitOutcome = next;
+      if (!prev || prev.state !== next.state || prev.key !== next.key ||
+          (next.state === 'rejected' && prev.text !== next.text)) {
+        emitRuntimeLog(next.state === 'rejected' || next.state === 'unknown' ? 'warn' : 'info',
+          'quiz submit outcome', {
+            state: next.state,
+            key: key.slice(0, 60),
+            text: next.text,
+            rejectedUntil: next.rejectedUntil ? next.rejectedUntil - now : 0
+          });
+      }
+      return next;
+    },
+
+    _quizSubmitRejectedBlocksRetry: function (now, preferredDoc) {
+      var o = this._quizSubmitOutcome;
+      if (!o || o.state !== 'rejected') return false;
+      if (!(Number(o.rejectedUntil) > Number(now))) return false;
+      var key = '';
+      try { key = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) { key = ''; }
+      return !!key && key === o.key;
+    },
+
     _monitorQuizSubmit: function (preferredDoc) {
       if (this._prepareQuizRedoIfNeeded(preferredDoc || null)) return true;
       if (!this._quizSubmitPending) return false;
@@ -1122,6 +1396,7 @@
         this._quizSubmitPending = false;
         this._quizAnswered = true;
         this._clearQuizSubmitAttemptCount(preferredDoc || null);
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('accepted', preferredDoc, {});
         emitRuntimeLog('info', 'quiz submit finished');
         return false;
       }
@@ -1152,6 +1427,7 @@
       var waitMs = scaledMs(Number(this.configs.quizSubmitWaitMs || 25000));
       if (this._quizSubmitStartedAt && now - this._quizSubmitStartedAt > waitMs) {
         this._quizSubmitPending = false;
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('unknown', preferredDoc, {});
         // 超时时把「为什么没认出结果页」一并记下来 ——
         // 没有这段的话，日志里只剩一句「等超时了」，缺哪道条件完全靠猜。
         var diag = this._describeQuizResultPage(preferredDoc || null);
@@ -1346,6 +1622,7 @@
       var now = Date.now();
       var shouldLog = !this._quizHoldLogAt || now - this._quizHoldLogAt > 3000;
       if (this._isQuizRedoRequired(doc)) {
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('redo', doc, {});
         if (this._shouldSkipQuizBySubmitAttempts(doc)) {
           return this._forceSkipQuizAfterMaxAttempts(doc);
         }
@@ -1471,6 +1748,9 @@
       // 用户看到的是「题一道没做就说已完成了」。
       // 现在可恢复的阻塞（key 没填 / 网络退避）继续算 pending，让调度器按住这一节。
       if (this._isQuizApiUnavailable()) return this._isQuizBlockedByApi();
+      // 已截止的卷子不是待答任务（现场 2026-11-29：练习卷「已截止，不能作答」被当成待答，
+      // 填满 20/20 后点「确认提交」把渲染进程按死）。放在在飞动作之前：这份卷子压根不该开始。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument())) return false;
       if (this._monitorQuizSubmit(preferredDoc || null)) return true;
       if (this._quizInProgress || this._quizSubmitPending) return true;
 
@@ -1521,6 +1801,34 @@
         emitRuntimeLog('warn', 'quiz in-progress state leaked, reset', { ageMs: Date.now() - this._quizInProgressAt });
         this._quizInProgress = false;
       }
+      // 最终闸：卷面自己说已截止/不能作答时，一个字都不填、不交。
+      // 现场 2026-11-29：关门原话在第三层工作帧里，有的作业入口不经过 `_documentHasQuiz`，
+      // 所以即使检测入口漏了，这里也不许再往下走。
+      try {
+        var closedNowDoc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+        if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(closedNowDoc)) {
+          // 把「这枚叶的卷子已截止」记进索引（zero-task/quiz-closed）：P2 不再点回来。
+          // 优先用上一次补刷的目标叶；没有就退到站点自己标 active 的那一行。
+          try {
+            if (!this._closedQuizLeafIds) this._closedQuizLeafIds = Object.create(null);
+            var closedLeaf = String(this._lastJumpLeafId || '');
+            if (!closedLeaf) {
+              var activeLeaf = document.querySelector('.posCatalog_select.posCatalog_active');
+              if (activeLeaf && activeLeaf.id) closedLeaf = String(activeLeaf.id);
+            }
+            if (closedLeaf) this._closedQuizLeafIds[closedLeaf] = Date.now();
+          } catch (eClosedLeaf) {}
+          var closedKey = '';
+          try { closedKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eCK) {}
+          if (closedKey && this._quizClosedLoggedKey !== closedKey) {
+            this._quizClosedLoggedKey = closedKey;
+            emitRuntimeLog('info', 'quiz closed, skip answering', {
+              hint: '卷面写着已截止/不能作答：不抠题、不填、不交，按不可作答处理并推进'
+            });
+          }
+          return;
+        }
+      } catch (eClosedQuiz) {}
       // ⚠️ 这里必须把 `preferredDoc` 传下去：冷却是按卷子键生效的，而键按文档算 ——
       //   不传 = 读侧算的是另一个文档的键 = 本 bug（见 `_isQuizForceSkipping` 上方注释）。
       var holdForceSkip = this._isQuizForceSkipping(preferredDoc || null);
@@ -1702,6 +2010,21 @@
       // 先解析本文档：「有没有进展」的判断要用它（后面填答用的是同一个表达式，
       // 这份先算好，避免同一个表达式出现两份）。
       var quizDocForProgress = preferredDoc || this._getQuizDocumentFromQuestions(questions) || null;
+      // 题型一个都认不出时不猜单选（批次 222）：整卷都 unknown 就停在卷面、不发请求；
+      // 只要有一题认得出，照旧往下走 —— unknown 那几题在填答链路里本来就没有分支可落。
+      var unknownQuestions = questions.filter(function (q) {
+        return String((q && q.type) || '') === 'unknown';
+      });
+      if (unknownQuestions.length) {
+        this._noteUnknownQuizShape(questions, unknownQuestions, quizDocForProgress);
+        if (unknownQuestions.length === questions.length) {
+          this._quizInProgress = false;
+          this._quizAnswered = false;
+          this._quizReadyToSubmit = false;
+          this._quizReadyWorkKey = '';
+          return;
+        }
+      }
       if (quizDocForProgress) {
         // 「没进展就别每 30 秒把整卷重问一遍」的闸。
         //
@@ -2030,9 +2353,11 @@
           // `paperKind` 只带一个信息：这一卷算考试还是测试。
           // 后台/内容侧看不见卷面标题，三个场景的区间必须由知道标题的这一侧报过去 ——
           // 少了它，考试卷会一路降级成"测试"档，用户给考试单独放开的那点上限就白设了。
+          // 整卷单批最坏 3 道公式题；拉开思考区间后单批可能跑 2 分钟以上。
+          // 90 秒桥超时会在模型仍在回答时把它判死（现场 22 题作业第 5 批），这里单独放宽到 4 分钟。
           result = await bridgeSend('llm_request', {
             questions: payload, kind: 'paper', paperKind: this._paperTierFromTitle()
-          });
+          }, 240000);
         }
         if (!result || !result.success) {
           console.error('quiz llm request failed:', result && result.error ? result.error : 'unknown');
@@ -2254,6 +2579,8 @@
       var paper = String(cfg.thinkingPaperLevel == null ? '' : cfg.thinkingPaperLevel).trim().toLowerCase();
       if (paper === 'off' || paper === 'low' || paper === 'high') return paper;
       var global = String(cfg.thinkingLevel == null ? '' : cfg.thinkingLevel).trim().toLowerCase();
+      // 没手动设过（新键空、老键 off/空）→ 自动档是 off-low，下限仍是 off；
+      // “不乱猜”闸不靠自动档生效，靠下面的文本答案质量闸拦住 true/略/不会 这类占位。
       return global === 'low' || global === 'high' ? global : 'off';
     },
 
@@ -2490,7 +2817,64 @@
       var dialog = this._findVisibleQuizRedoDialog();
       if (dialog) {
         emitRuntimeLog('warn', 'quiz redo required');
+        this._clickQuizRedoIfPossible(dialog, preferredDoc || null);
         return true;
+      }
+      return false;
+    },
+
+    /**
+     * 重做弹窗里那枚「重新作答」按钮：只在**已经确认是重做弹窗**、且按钮文字精确等于
+     * 白名单（重新作答 / 重新答题 / 再次作答 / 重做）时才点一次。
+     *
+     * 为什么这么窄：现场还没拿到重做弹窗的 DOM（日志环 `quiz redo required` 0 条），
+     * 按想象猜按钮就是 AGENTS §5 那族「夹具和代码自己一致」。所以这里**不猜**：
+     * 认不出按钮就一条 warn 把候选文字交出来，什么都不点；同一卷同一次只记一次。
+     */
+    _clickQuizRedoIfPossible: function (dialog, preferredDoc) {
+      if (!dialog || !dialog.querySelectorAll) return false;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var nodes = [];
+      try {
+        nodes = Array.from(dialog.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'));
+      } catch (eNodes) { nodes = []; }
+      var wanted = /^(重新作答|重新答题|再次作答|重做)$/;
+      var target = null;
+      var targetText = '';
+      var texts = [];
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        try { if (!visible(node)) continue; } catch (eVis) { continue; }
+        var t = String(node.value || textOf(node) || '').replace(/\s+/g, '').trim();
+        if (!t) continue;
+        if (texts.length < 5) texts.push(t.slice(0, 12));
+        if (!target && wanted.test(t)) { target = node; targetText = t; }
+      }
+      if (target) {
+        var clickKey = paperKey + '|' + targetText;
+        if (this._quizRedoClickedKey === clickKey) return true;
+        this._quizRedoClickedKey = clickKey;
+        try { target.click(); } catch (eClick) {}
+        emitRuntimeLog('warn', 'quiz redo clicked', {
+          text: targetText,
+          tag: String(target.tagName || '').toLowerCase(),
+          paper: paperKey.slice(0, 60),
+          candidates: texts
+        });
+        return true;
+      }
+      var dialogText = '';
+      try { dialogText = textOf(dialog).replace(/\s+/g, ' ').slice(0, 80); } catch (eTxt) {}
+      var missKey = 'miss|' + paperKey + '|' + dialogText;
+      if (this._quizRedoClickedKey !== missKey) {
+        this._quizRedoClickedKey = missKey;
+        emitRuntimeLog('warn', 'quiz redo dialog without recognized button', {
+          paper: paperKey.slice(0, 60),
+          text: dialogText,
+          buttons: texts,
+          hint: '已确认是重做弹窗，但按钮文字不在白名单（重新作答/重新答题/再次作答/重做）里；不猜、不点，请把 buttons 这一格反馈给作者'
+        });
       }
       return false;
     },

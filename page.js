@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '1c96527e1d';
+var OMITONE_CODE_REV = '3d64401c0a';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -103,10 +103,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
   var DEFAULT_CONFIG = {
     autoMaxPlaybackRate: true,
     playbackRateCap: 4,
+    // #47（2026-11-25）：静音开关已退役 —— 页面本身能静音，插件不再代劳。
+    // 默认值只为「读到的配置项必须有默认值」的接线闸保留；mergeConfig 强制 false，老存档里的 true 不生效。
     muted: false,
     // 讨论任务点：自动打开讨论页并发布评论（内容见 discussionReply），完成后自动返回继续刷课
     enableDiscussion: true,
-    discussionReply: '1',
+    discussionReply: '已学习，感谢分享，内容很有启发。',
     discussionTimeoutMs: 90000,
     // 投票任务点（insertvote）：点开平台自己的投票覆盖层、随手勾第一项、提交。
     // 不计分，只要把任务盒翻成已完成；关掉它就会停在「还有任务点未完成」那一节。
@@ -134,11 +136,9 @@ var OMITONE_CODE_REV = '1c96527e1d';
     // 主内容区被换成跨域页面（验证码/反作弊）且持续 20 秒无法访问时自动刷新恢复（3 分钟冷却）
     blockedReload: true,
     enableMedia: true,
+    // #196：两枚拖拽开关已退役（界面不再暴露）。默认值只为「读到的配置项必须有默认值」的接线闸保留；
+    // mergeConfig 会把它们强制回 true，老存档里的 false 不生效。
     enableSeek: true,
-    // 防拖拽 + 倍速锁 1x 的视频：老师要求的只是「观看时长 ≥ 总时长的 90%」，
-    // 拖不动、也加不了速，最后那 10% 纯粹是白等。
-    // 这类视频在**平台自己标记任务点已完成**之后立刻进下一个（判据见 _isNinetyPercentVideo）。
-    // 关键安全阀：只认平台给出的完成标记，不靠"播够 90% 就自己认定完成"。
     advanceAtNinetyPercent: true,
     enablePPT: true,
     enableHyperlink: true,
@@ -251,7 +251,20 @@ var OMITONE_CODE_REV = '1c96527e1d';
   function mergeConfig(config) {
     var nextConfig = Object.assign({}, config || {});
     delete nextConfig.forceLearn;
-    return Object.assign({}, DEFAULT_CONFIG, nextConfig);
+    var merged = Object.assign({}, DEFAULT_CONFIG, nextConfig);
+    // #196（2026-11-25）：两枚拖拽开关已退役 —— 界面不再暴露，运行时恒 true。
+    // 老存档里存的 false 在这里被忽略；这两行是唯一的口径，别在消费点再写第二份。
+    merged.enableSeek = true;
+    merged.advanceAtNinetyPercent = true;
+    // #47：静音开关已退役，旧存档里的 true 在这里被忽略。
+    merged.muted = false;
+    // 旧默认回复是「1」。2026-11-28 现场：这条回帖平台不算有效参与（帖子在、任务点仍 false），
+    // 且默认值只对"没存过这个键"的新用户生效，老用户会一直沿用「1」。
+    // 只迁这一枚旧默认；用户自己改过的其他内容一个字都不动。
+    if (String(merged.discussionReply || '').trim() === '1') {
+      merged.discussionReply = '已学习，感谢分享，内容很有启发。';
+    }
+    return merged;
   }
 
   function visible(el) {
@@ -391,7 +404,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
 
   var BRIDGE_TIMEOUT_MS = 90000; // content 侧异常不回消息时必须超时释放，否则 _runTick 的 await 永久挂起、整个循环死亡
 
-  function bridgeSend(type, payload) {
+  function bridgeSend(type, payload, timeoutMs) {
+    var waitMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : BRIDGE_TIMEOUT_MS;
     return new Promise(function (resolve) {
       var id = ++bridgeMsgId;
       var settled = false;
@@ -399,8 +413,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (settled) return;
         settled = true;
         delete bridgeCallbacks[id];
-        resolve({ success: false, error: 'bridge timeout: ' + type + ' no response in ' + BRIDGE_TIMEOUT_MS + 'ms' });
-      }, BRIDGE_TIMEOUT_MS);
+        resolve({ success: false, error: 'bridge timeout: ' + type + ' no response in ' + waitMs + 'ms' });
+      }, waitMs);
       bridgeCallbacks[id] = function (data) {
         if (settled) return;
         settled = true;
@@ -428,7 +442,9 @@ var OMITONE_CODE_REV = '1c96527e1d';
     if (msg.type === 'XXT_CONFIG_UPDATED' && window._xxtApp) {
       window._xxtApp.configs = mergeConfig(Object.assign({}, window._xxtApp.configs || {}, msg.data || {}));
       if (window._xxtApp.configs.apiConnectionFailed) {
-        window._xxtApp._quizApiFailUntil = Math.max(window._xxtApp._quizApiFailUntil || 0, Date.now() + 45000);
+        // #229 · 写入只许走那一个助手（§2 #18：两侧各写一份「设字段 + 落存储」的口径，
+        // 早晚会漂成「这一支只设内存」—— 表现就是刷新后退避又没了，而一条日志都不打）。
+        window._xxtApp._setQuizApiFailUntil(Date.now() + 45000);
       }
       console.log('%c[Omitone] config updated', 'color:#2196F3');
     }
@@ -568,6 +584,18 @@ var OMITONE_CODE_REV = '1c96527e1d';
     _quizSubmitStallKey: '',
     _quizSubmitStallCount: 0,
     _quizSubmitStallAt: 0,
+    // 最近一次提交结果：{ state: accepted|rejected|unknown|redo, key, at, rejectedUntil, text }
+    _quizSubmitOutcome: null,
+    // 提交次数的内存兜底：存储读/写失败时仍能按同一份卷子数下去（不能把「读不到」当「没交过」）
+    _quizSubmitAttemptMemo: null,
+    // 提交次数存储故障「这一格已经报过」的账，按 key|op 去重，避免每拍刷一条 warn
+    _quizSubmitAttemptStoreIssueKeys: null,
+    // 认不出题型的卷子「这一种形状已经说过」的账（卷子键 + 题号集合），避免每拍刷屏
+    _quizUnknownShapeLogKey: '',
+    // 重做弹窗那一次动作的账（卷子键 + 按钮文字 / 无按钮时的弹窗原文），防重复点击与刷屏
+    _quizRedoClickedKey: '',
+    // 结果页得分/及格线读数「这一卷这一种读数已经说过」的账，防每拍重播
+    _quizResultGradeLogKey: '',
 
     // 交卷旁路观测器的安装状态（`_installSubmitSniffer` 里写）：
     //   _submitSnifferInstalled  这一份顶层页里是否已经包过 XHR/fetch（只许装一次）
@@ -934,6 +962,10 @@ var OMITONE_CODE_REV = '1c96527e1d';
       this.configs = mergeConfig(this.configs);
       this._initCellData();
       this._resetRuntimeState();
+      // #229 · 45 秒退避要活过 F5：`_resetRuntimeState` 只管"本次加载的账"（它从不碰
+      // `_quizApiFailUntil`），这一行紧跟其后，把跨加载的那一格捡回来。
+      // 放在复位**之后**是有意的 —— 复位是"抹掉运行时状态"的那个入口，在它之前恢复等于让恢复有机会被抹掉。
+      this._restoreQuizApiFailUntil();
       this._clearTickLoop();
       this._bindStepNavigation();
       // 保活音轨要在「切到后台」那一刻就被点起来，而不是等下一拍 tick：
@@ -1207,6 +1239,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * 现在三处统一读这里：**改选择器只改这一行** —— 手抄的那份必然漂移，别再抄第四份。
      */
     _quizContainerSelector: '.TiMu, .Cy_TItle, .questionLi, .singleQuesId, .questionItem, .mark_item, .questionBox',
+    // 「一道题自己的单元」——外壳里有多于一个这种单元时，外壳只是页面壳（现场 fanyaMarking.TiMu）。
+    _questionUnitSelector: '.questionLi, .singleQuesId',
 
     /**
      * 「题目容器里有没有能作答的控件」—— 判「这是不是答题页」的**必要条件**真源。
@@ -1244,7 +1278,13 @@ var OMITONE_CODE_REV = '1c96527e1d';
 
     _getCurrentTitle: function () {
       var el = document.querySelector('.prev_title');
-      return el ? textOf(el).slice(0, 60) : '';
+      if (el) return textOf(el).slice(0, 60);
+      // 独立考试/测试页没有 `.prev_title`，但 `<title>` 里常写着「考试 / 测验 / 作业」——
+      // 不兜底的话标题门永远关着，`_detectQuiz` 里 `exam/test` 那条 URL 支路一步都走不到
+      // （批次 224，搭档 brief-58 留下的现场问题）。只收带明确卷面词的标题，
+      // 课程名里偶尔出现的「作业」不会把整页误判成卷面。
+      var docTitle = String((document.title || '')).trim();
+      return /考试|测验|答题|作业/.test(docTitle) ? docTitle.slice(0, 60) : '';
     },
 
 
@@ -2725,6 +2765,17 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 拿不到稳定段时 `_mediaStablePath` 交回原串而不是空串 —— 空串在所有出口都是「没有钥匙」，
       // 那会把「归一失败」实现成「这一支永远不动手」（§2 #12）。
       var stable = src ? this._mediaStablePath(src) : '';
+      // 补救重载给**同一枚元素**挂一条新的 `blob:` 地址：稳定段治不了它 —— 换的不是查询串，是整条路径。
+      // 按元素记住第一次见到的那把钥匙，换源后交回同一把，否则八本账全部从 0 数（§2 #17 的代价）。
+      // 第一次仍交回 blob 地址本身（不发明新编号）；非 blob、拿不到元素、WeakMap 抛 —— 三种一律走原路。
+      if (stable && stable.indexOf('blob:') === 0) {
+        try {
+          var memo = this._mediaBlobKeys || (this._mediaBlobKeys = new WeakMap());
+          var held = memo.get(media);
+          if (held) return held;
+          memo.set(media, stable);
+        } catch (eMemo) {}
+      }
       if (stable) return stable;
       if (this._activeJobId) return 'job:' + this._activeJobId;
       return '';
@@ -2744,8 +2795,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         var k = String(key || '');
         var st = this._seekSkipLedger[k];
         if (!st) {
-          if (Object.keys(this._seekSkipLedger).length > 300) this._seekSkipLedger = Object.create(null);
           st = this._seekSkipLedger[k] = { n: 0, first: Date.now(), reasons: Object.create(null) };
+          this._evictOldestKeys(this._seekSkipLedger, 300); // 写完再裁：新那格的 `first` 是当下，永远排最后，裁不到自己
         }
         st.n++;
         st.reasons[reason] = (st.reasons[reason] || 0) + 1;
@@ -2841,8 +2892,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var res = this._readSiteSeekCondition(video);
       res.at = now;
       if (key) {
-        if (Object.keys(this._seekSiteKeys).length > 300) this._seekSiteKeys = Object.create(null);
         this._seekSiteKeys[key] = res;
+        this._evictOldestKeys(this._seekSiteKeys, 300); // 只清最旧：新那格 `at` 是当下，`forbidden` 那几条不会被这一发抹掉
         if (res.state === 'forbidden' && !(hit && hit.state === 'forbidden')) {
           // 被挡下一定要出日志（AGENTS §2 #14），而且点名是谁判的：站点自己那句话，不是我们猜的
           emitRuntimeLog('info', 'site condition says not draggable, skip seek to end', {
@@ -3186,11 +3237,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
       if (!this._seekRevertedKeys) this._seekRevertedKeys = Object.create(null);
       if (!key) { this._noteSeekSkip('no-key', video, key); return false; }
       if (this._seekTriedKeys[key]) return false; // 本视频已检查过，只做一次（这是"试过了"，不进 skip 账）
-      if (Object.keys(this._seekTriedKeys).length > 300) {
-        this._seekTriedKeys = Object.create(null);
-        this._seekRevertedKeys = Object.create(null);
-        this._seekDeferKeys = Object.create(null);
-      }
+      // 三本账各裁各的、各只删自己最旧那几条。⚠️ `_seekRevertedKeys` 绝不与别的一起整本重建 ——
+      // 那一格是「站点把进度条拽回去」的行为证据，连坐抹掉就是替每支视频重发一次性试拖预算（AGENTS §2 #17）。
+      this._evictOldestKeys(this._seekTriedKeys, 300);
+      this._evictOldestKeys(this._seekRevertedKeys, 300);
+      this._evictOldestKeys(this._seekDeferKeys, 300);
 
       var duration = Number(video.duration);
       if (!isFinite(duration) || duration <= 20) { this._noteSeekSkip('no-meta', video, key); return false; } // 元数据未就绪/时长太短：不标记，下次再检查
@@ -3495,9 +3546,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         });
       }
       medias.forEach(function (media) {
-        try {
-          media.muted = !!self.configs.muted;
-        } catch (e1) {}
+        // #47：静音开关退役 —— 插件不再改 media.muted，用户可在页面/标签页自己静音。
         if (media.paused) {
           try {
             var p = media.play();
@@ -3579,12 +3628,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
 
     _ensurePlaybackRate: function (video, reason) {
       if (!video || this._isMediaQuarantined(video)) return;
-      var isAudio = String(video.tagName || '').toLowerCase() === 'audio';
-      // 音频不再由插件静音（旧的 audioMuted 开关已删）。
-      // 它反复出现「录不上进度 / 声音忽大忽小」这类问题，而用户随手静音标签页就能解决。
-      try {
-        video.muted = !isAudio && !!this.configs.muted;
-      } catch (e0) {}
+      // #47：静音开关退役 —— 这里不再碰 `video.muted`，否则会把用户自己
+      // 在页面/标签页上按下的静音又改回来。自动播放被挡时的静音重试仍在播放兜底里。
       if (this.configs.autoMaxPlaybackRate !== false && this._rateDetectVideo !== video) {
         this._scheduleMaxRateDetection(video);
       }
@@ -4084,10 +4129,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (!key) return false;
         if (!this._ninetyHeldBackKeys) this._ninetyHeldBackKeys = Object.create(null);
         if (this._ninetyHeldBackKeys[key]) return true;
-        if (Object.keys(this._ninetyHeldBackKeys).length > 300) {
-          this._ninetyHeldBackKeys = Object.create(null);
-        }
         this._ninetyHeldBackKeys[key] = true;
+        this._evictOldestKeys(this._ninetyHeldBackKeys, 300); // 值只有 `true`（没有时刻）⇒ 整本同为 0，按插入序删最前面几条
         emitRuntimeLog('info', 'advance at 90% held back: seek disabled', {
           ratio: Number(ratio.toFixed(3)),
           duration: Number(duration.toFixed(1)),
@@ -4174,6 +4217,41 @@ var OMITONE_CODE_REV = '1c96527e1d';
 
 
     /**
+     * 把一本「按媒体钥匙记的账」裁到 `cap` 条，**只删最旧的**（按条目 `at`／`first`／`ts` 升序），返回删掉的条数。
+     *
+     * ⚠️ 为什么不是「超了就整本清空」：这本账是**跨拍累积**才生效的（AGENTS §2 #13）——
+     *    整本抹平等于把所有媒体的「已经重载过几次」归零，`MEDIA_RELOAD_LIMIT` 那道三次闸
+     *    永远数不到顶，坏包的视频就一遍遍重载。只裁最旧那几条，还在播的照旧带着自己的账。
+     * ⚠️ 纯函数：不读 `this`（**更不许顺手清别的账本** —— `_seekRevertedKeys` 那一族是站点的行为证据，
+     *    被连坐抹掉就是 AGENTS §2 #17 那笔预算白花）、不抛。
+     *    没有 `at`／`first`／`ts` 的条目按 0 算（最旧先删；整本都是 0 时那一发排序是稳定的，
+     *    等于按 `Object.keys` 的插入序删最前面几条 —— 值只写 `true` 的那几本账就落在这一格）；
+     *    拿不到 map、`cap` 读不出数、任何异常 —— 一律交回 0，
+     *    让调用方照旧走原路（§2 #12：「读不出」不许实现成"做了点什么"）。
+     */
+    _evictOldestKeys: function (map, cap) {
+      try {
+        if (!map || typeof map !== 'object') return 0;
+        var max = Number(cap);
+        if (!isFinite(max) || max < 0) return 0;
+        var keys = Object.keys(map);
+        if (keys.length <= max) return 0;
+        var atOf = function (k) {
+          var e = map[k];
+          var t = e ? Number(e.at || e.first || e.ts || 0) : 0;
+          return isFinite(t) ? t : 0;
+        };
+        keys.sort(function (a, b) { return atOf(a) - atOf(b); });
+        var drop = keys.length - max;
+        for (var i = 0; i < drop; i++) delete map[keys[i]];
+        return drop;
+      } catch (eEvict) {
+        return 0;
+      }
+    },
+
+
+    /**
      * 死流水线的**原地重载**：源不动，`load()` 让浏览器重建解码管线，播放位置等元数据回来再接回去。
      *
      * ⚠️ 为什么不用 `_maybeRepairMediaSource` 那条 blob 补救：那是**整个文件取回来重封 MIME**，
@@ -4227,6 +4305,10 @@ var OMITONE_CODE_REV = '1c96527e1d';
           resumeAt = jumpTo;
         }
         this._mediaReloadKeys[key] = { at: Date.now(), n: doneAttempts + 1, resumeAt: resumeAt };
+        // 重载次数有上限（`MEDIA_RELOAD_LIMIT`），**钥匙却没有**：一节课几百支视频，每支换过一次源
+        // 就留一格，这本账只会长。裁到 300 条、只清最旧的（300 远在「同一支的三次重试」之外，
+        // 裁不到正在用的那几枚）—— 整本清空会把还在播的媒体的重试计数抹回 0，等于放开上限。
+        this._evictOldestKeys(this._mediaReloadKeys, 300);
 
         emitRuntimeLog('warn', 'media pipeline dead, reload in place', {
           code: code,
@@ -4361,7 +4443,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (this._popupQuizBlocksPlayback && this._popupQuizBlocksPlayback()) return false;
 
         var found = this._siteStartControlOf(video);
-        if (Object.keys(this._startNudgeKeys).length > 300) this._startNudgeKeys = Object.create(null);
+        this._evictOldestKeys(this._startNudgeKeys, 300); // 只清最旧：整本重建会把「这一支已经 nudged 几次」的计数抹回 0（§2 #13）
         if (!found) {
           // 「认不出开始键」单独占一格，不许塌成"点过了"（AGENTS §2 #12）。
           this._startNudgeKeys[key] = { n: done + 1, at: now, rung: 'none' };
@@ -5904,10 +5986,148 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var n = null;
       try { n = item.querySelector('.jobUnfinishCount, input[name="jobUnfinishCount"]'); } catch (e) { return NaN; }
       if (!n) return NaN;
-      var raw = String(n.value !== undefined && n.value !== null ? n.value : (n.getAttribute && n.getAttribute('value')) || '');
-      var num = Number(raw.replace(/[^0-9]/g, ''));
-      return raw === '' || isNaN(num) ? NaN : num;
+      var raw = String(n.value !== undefined && n.value !== null ? n.value : (n.getAttribute && n.getAttribute('value')) || '').trim();
+      // 只认纯十进制整数：旧实现用 `replace(/[^0-9]/g,'')` 会把 "-1" 读成 1、
+      // "1e2" 读成 12 —— 负号/科学计数法被吃掉就成了"凭空多出一条待办"。
+      if (!/^\d+$/.test(raw)) return NaN;
+      var num = Number(raw);
+      return isNaN(num) ? NaN : num;
     },
+
+    /**
+     * P1（批次 248）：逐叶七态索引 —— **只读**，先不改变任何推进顺序。
+     *
+     * 用来把现在混在 `unfinished` 里的四类东西分开：
+     *   conflict / has-work / locked / unreadable / completed / zero-task（外加 total）。
+     * 判据优先级：conflict > has-work > locked > completed > zero-task > unreadable。
+     * `zero-task` 只认**显式 0**；没有 input / NaN / 文字读不出都是 unreadable，不是 0。
+     * ⚠️ 这一版只负责“读得回来”；nextUnit 仍走批次 246 的补刷，离开仍走原闸。
+     */
+    _catalogLeafStates: function (items, currentChapterId) {
+      var list = [];
+      try { list = Array.prototype.slice.call(items || []); } catch (e0) { list = []; }
+      var counts = { conflict: 0, 'has-work': 0, locked: 0, unreadable: 0, completed: 0, 'zero-task': 0 };
+      var rows = [];
+      // 24 小时放弃名单里的任务点长在哪几枚目录叶上 —— 这些叶对我们是「没有可做的」。
+      // 不这么标，P2 会反复点回同一枚已放弃的小节（现场 2026-11-28：视频进放弃名单后，
+      // 节被交出去、下一拍又跳回同一节，整门课钉死）。`_isTaskGivenUp` 自带 24 小时窗口。
+      var givenLeaves = {};
+      try {
+        if (typeof this._taskGiveUpMap === 'function') {
+          var giveMap0 = this._taskGiveUpMap() || {};
+          for (var gk in giveMap0) {
+            var gr = giveMap0[gk];
+            if (!gr || !gr.leaf) continue;
+            if (typeof this._isTaskGivenUp === 'function' && !this._isTaskGivenUp(gk)) continue;
+            givenLeaves[gr.leaf] = true;
+          }
+        }
+      } catch (eGiven) { givenLeaves = {}; }
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        var rec = { id: '', text: '', state: 'unreadable', count: 'NaN' };
+        try {
+          rec.id = String(item.id || '');
+          rec.text = textOf(item).slice(0, 120);
+          var done = false;
+          try { done = !!item.querySelector('.icon_Completed, .icon_completed'); } catch (eDone) { done = false; }
+          var click = null;
+          try { click = item.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]'); } catch (eClick) { click = null; }
+          // 锁定原话藏在 hover 提示里，`innerText` 读不到（现场 `catalog_points_er prepTips tipTime`
+          // 是隐藏的），所以单独用 `textContent` 读一回；这是「暂未开放/已关闭」唯一的真源。
+          var tipText = '';
+          try {
+            var tipEl = item.querySelector('.catalog_points_er, .tipTime');
+            if (tipEl) tipText = String(tipEl.textContent || tipEl.text || '').replace(/\s+/g, ' ').trim();
+          } catch (eTip) { tipText = ''; }
+          var pendingText = false;
+          var yiZero = false;
+          try {
+            var yi = item.querySelector('.catalog_points_yi');
+            if (yi) {
+              var yiRaw = String(textOf(yi)).trim();
+              var nums = yiRaw.match(/\d+/g) || [];
+              for (var n = 0; n < nums.length; n++) if (Number(nums[n]) > 0) { pendingText = true; break; }
+              // 显式 0 才认 zero-task；「0个待完成」这种带字的形状照样是显式 0。
+              if (!pendingText && /^\d+$/.test(yiRaw) && Number(yiRaw) === 0) yiZero = true;
+              else if (!pendingText && nums.length === 1 && Number(nums[0]) === 0) yiZero = true;
+            }
+          } catch (eYi) { pendingText = false; }
+          var orangeNew = false;
+          try {
+            var orange = item.querySelector('.orangeNew');
+            if (orange) {
+              var ot = String(textOf(orange)).trim();
+              if (/^\d+$/.test(ot) && Number(ot) > 0) orangeNew = true;
+            }
+          } catch (eOrange) { orangeNew = false; }
+          var count = this._catalogUnfinishedCount(item);
+          var countKnown = !isNaN(count);
+          var hasWork = (countKnown && count > 0) || pendingText || orangeNew;
+          var locked = /需完成之前闯关任务点|未解锁|暂未开放|已关闭|locked/i.test(String(item.className || '') + ' ' + rec.text + ' ' + tipText);
+          // 「开放窗口已经过去」与「还没到开放时间」分开：前者不能再补，后者要等解锁。
+          var expired = false;
+          if (locked && tipText) {
+            var wm = /至\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/.exec(tipText);
+            if (wm) {
+              var endTs = new Date(Number(wm[1]), Number(wm[2]) - 1, Number(wm[3]),
+                wm[4] ? Number(wm[4]) : 23, wm[5] ? Number(wm[5]) : 59, 59).getTime();
+              expired = endTs > 0 && endTs < Date.now();
+            }
+          }
+          if (done && hasWork) rec.state = 'conflict';
+          else if (hasWork) rec.state = 'has-work';
+          else if (locked) rec.state = 'locked';
+          else if (done) rec.state = 'completed';
+          else if (countKnown && count === 0) rec.state = 'zero-task';
+          else if (yiZero) rec.state = 'zero-task';
+          else rec.state = 'unreadable';
+          rec.count = countKnown ? count : 'NaN';
+          rec.done = done;
+          rec.hasClick = !!click;
+          rec.pendingText = pendingText;
+          rec.locked = locked;
+          rec.expired = expired;
+          rec.tip = tipText.slice(0, 140);
+          /**
+           * P3 自愈：目录说这一节 0/已完成/锁定/读不出，但**当前页**已经挂出了
+           * 未完成任务点（`_getChaoxingAttachments()` 非空且当前节未完成）——
+           * 以页面上的活证据为准，把当前叶升成 has-work。只改索引读数，不改推进。
+           */
+          try {
+            var isCurrent = currentChapterId && rec.id === 'cur' + String(currentChapterId);
+            var weakState = rec.state === 'zero-task' || rec.state === 'completed' ||
+              rec.state === 'locked' || rec.state === 'unreadable';
+            if (isCurrent && weakState && typeof this._isCurrentCompleted === 'function' && !this._isCurrentCompleted()) {
+              var atts = typeof this._getChaoxingAttachments === 'function' ? (this._getChaoxingAttachments() || []) : [];
+              if (atts && atts.length) { rec.state = 'has-work'; rec.reason = 'current-attachments'; }
+            }
+          } catch (eCurrent) {}
+          // 放弃名单覆盖自愈结果：这一叶唯一的任务点 24 小时内不再尝试，
+          // 就按「没有可做的」交给选点与离开闸（否则会反复点回同一节）。
+          try {
+            if (givenLeaves[rec.id] && (rec.state === 'has-work' || rec.state === 'conflict')) {
+              rec.state = 'zero-task';
+              rec.reason = 'given-up';
+            }
+          } catch (eGivenRec) {}
+          // 卷面自己说「已截止」的叶同理：不能再点回去（现场只剩一枚已截止练习卷时会来回蹦）。
+          try {
+            if (this._closedQuizLeafIds && this._closedQuizLeafIds[rec.id] &&
+                (rec.state === 'has-work' || rec.state === 'conflict')) {
+              rec.state = 'zero-task';
+              rec.reason = 'quiz-closed';
+            }
+          } catch (eClosedLeaf) {}
+        } catch (eRec) {
+          rec.err = String(eRec && eRec.message || eRec).slice(0, 120);
+        }
+        counts[rec.state] = (counts[rec.state] || 0) + 1;
+        rows.push(rec);
+      }
+      return { total: list.length, counts: counts, rows: rows };
+    },
+
 
     /**
      * 批次 82-A：**整门课**还有没有小节没做完 ——「刷课的尽头」的判据，全程只读。
@@ -5938,6 +6158,26 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (items && !items.length) items = null;
       }
       if (!items || !items.length) return out;
+      try {
+        var idxChapter = '';
+        try { idxChapter = String(this._getCurrentChapterId() || ''); } catch (eIdxCh) { idxChapter = ''; }
+        out.index = this._catalogLeafStates(items, idxChapter);
+        var idxNow = Date.now();
+        if (!this._catalogIndexLogAt || idxNow - this._catalogIndexLogAt > 30000) {
+          this._catalogIndexLogAt = idxNow;
+          emitRuntimeLog('info', 'catalog index summary', {
+            total: out.index.total,
+            conflict: out.index.counts.conflict || 0,
+            'has-work': out.index.counts['has-work'] || 0,
+            locked: out.index.counts.locked || 0,
+            unreadable: out.index.counts.unreadable || 0,
+            completed: out.index.counts.completed || 0,
+            'zero-task': out.index.counts['zero-task'] || 0
+          });
+        }
+      } catch (eIdx) {
+        out.index = { err: String(eIdx && eIdx.message || eIdx).slice(0, 120) };
+      }
       for (var i = 0; i < items.length; i++) {
         out.leaves++;
         var done = false;
@@ -6290,12 +6530,13 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 于是整帧被准入闸拒掉、连 jobid 都不匹配（2026-11-11 真页实测）。
       var vote = !!doc.querySelector('.ans-cmp-iconVote');
       var read = doc.querySelector('#img.imglook, .imglook#img');
+      var readV2 = doc.querySelector('.readInfo');
       var pptWithAudio = doc.querySelector('.swiper-container');
       var hyperlink = doc.querySelector('#hyperlink');
       var timereader = doc.querySelector('iframe[name="bookifame"][src*="timing"]');
       var documentJob = doc.querySelector('#panView, .fileBox, .pageNum, #docContainer, .docBox');
 
-      if (!(videojs || quiz || quizLike || vote || read || pptWithAudio || hyperlink || timereader || documentJob)) return null;
+      if (!(videojs || quiz || quizLike || vote || read || readV2 || pptWithAudio || hyperlink || timereader || documentJob)) return null;
 
       return {
         videojs: videojs,
@@ -6303,6 +6544,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         quizLike: quizLike,
         vote: vote,
         read: read,
+        readV2: readV2,
         pptWithAudio: pptWithAudio,
         hyperlink: hyperlink,
         timereader: timereader,
@@ -6368,7 +6610,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 到这里说明 job 字段缺失（超星部分接口确实不带），才允许按模块名推断。
       // 只列**确定是任务点**的模块，不要把 insertimage 加进来：
       // 图片大多是正文内容而非任务点，推断成任务点会让插件去"处理"一堆纯展示的图片。
-      if (/insertdoc|insertvideo|insertaudio|work|exam|quiz|book|link/.test(module)) return 'job';
+      if (/insertdoc|insertreadv2|insertvideo|insertaudio|work|exam|quiz|book|link/.test(module)) return 'job';
       // 扩展名要允许**不带前导点**：学习通的 property.type 常见写法是 "ppt"/"mp4" 而不是 ".ppt"，
       // 旧正则 `\.(ppt|…)$` 只认带点的写法，这两种任务点会被判成 not-job 直接漏掉。
       if (/(?:^|\.)(?:ppt|pptx|pdf|doc|docx|mp4|m3u8|avi|mp3|m4a|jpg|jpeg|png)$/.test(type)) return 'job';
@@ -6395,6 +6637,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var module = String(property.module || attachment.module || '').toLowerCase();
       var type = String(property.type || attachment.type || '').toLowerCase();
 
+      // 专题阅读 readV2（2026-11-25 现场：最后一节卡了 99 拍）：附件 module 是
+      // `insertreadV2`，DOM 只有一张「点击去阅读」预览卡，没有 #img.imglook / panView。
+      // 它必须单独占一型：完成动作是站点 `.readInfo` 点击后的 `finishJob(jobid)`，
+      // 和普通图片/PDF 阅读器不是同一条翻页链。
+      if (/insertreadv2/.test(module)) return 'readv2';
       if (/insertdoc/.test(module) || /(?:^|\.)(?:ppt|pptx|pdf|doc|docx)$/.test(type)) return 'read';
       // 音频任务点走的是同一套媒体流程（_playChaoxingMediaJob 本身已支持 audio 元素），
       // 早期只认 insertvideo，insertaudio 会掉到「说不出」然后被整条丢弃
@@ -6436,6 +6683,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (elements.videojs) fromDom = 'video';
         else if (elements.quiz) fromDom = 'quiz';
         else if (elements.vote) fromDom = 'vote';
+        else if (elements.readV2) fromDom = 'readv2';
         else if (elements.read) fromDom = 'read';
         else if (elements.pptWithAudio) fromDom = 'ppt-audio';
         else if (elements.timereader) fromDom = 'timereader';
@@ -7079,6 +7327,9 @@ var OMITONE_CODE_REV = '1c96527e1d';
           // 判"这是不是投票"只此一处真源（`_isVoteCoverFrame`），两条扫描链共用。
           vote: appRef._isVoteCoverFrame(frame, doc),
           read: doc.querySelector('#img.imglook'),
+          // 专题阅读 readV2：预览帧只有 `.readInfo`（里面那句「点击去阅读」），
+          // 没有 #img.imglook / panView；漏了这一格整节会被判成「没有任务帧」。
+          readV2: doc.querySelector('.readInfo'),
           pptWithAudio: doc.querySelector('.swiper-container'),
           hyperlink: doc.querySelector('#hyperlink'),
           timereader: doc.querySelector('iframe[name="bookifame"][src*="timing"]'),
@@ -7121,7 +7372,23 @@ var OMITONE_CODE_REV = '1c96527e1d';
           if (appRef._maybeHoldSkipForUnparsedQuiz(sig, src)) item.delay = 'quiz-parse';
           // 批次 19-B：帧**自己说还没加载好**（「正在为您加载文件…」或整张白纸）时，
           // 给发现窗口加一个有界延时。同样不改准入判据，只把"这一节做完了"往后推。
-          if (appRef._noteTaskFrameStillLoading(sig, src, (attachments || []).length > 0)) item.loading = 'frame-loading';
+          //
+          // ⚠️ 批次 253 现场：空白帧还必须像**任务帧**才配等。实测一个视频页里躺着
+          // `#mindmap` / `#reportFrame` / `#popFrameId` / `#hidePopFrameId` / `voteIframe`
+          // 五枚空白辅助 iframe（src 空、可读、无内容），而附件清单里还有那条任务点 ——
+          // `hasInventory` 为真，于是每节白等 15 秒。真任务帧的 class/jobid 是认得出来的
+          // （现场 `ans-attach-online ans-insertvideo-online` + `jobid=…`），空白辅助帧没有。
+          var taskish = false;
+          try {
+            var fcls = String(frame && frame.className || '');
+            var fid = String(frame && frame.id || '');
+            var fname = String(frame && frame.getAttribute && frame.getAttribute('name') || '');
+            var fjob = String(frame && frame.getAttribute &&
+              (frame.getAttribute('jobid') || frame.getAttribute('data')) || '');
+            taskish = !!(fjob || /ans-attach|attach-online|insertvideo|insertdoc|insertbbs|ans-job|jobid/i
+              .test(fcls + ' ' + fid + ' ' + fname));
+          } catch (eTaskish) { taskish = false; }
+          if (appRef._noteTaskFrameStillLoading(sig, src, (attachments || []).length > 0, taskish)) item.loading = 'frame-loading';
         }
         rejects.push(item);
       };
@@ -7166,6 +7433,15 @@ var OMITONE_CODE_REV = '1c96527e1d';
           var frameDataStr = (win.frameElement && win.frameElement.getAttribute('data')) || (((win.frameElement && win.frameElement.contentWindow) && win.frameElement.contentWindow.parent && win.frameElement.contentWindow.parent.frameElement && win.frameElement.contentWindow.parent.frameElement.getAttribute('data'))) || '{}';
           var frameData = this._safeJsonParse(frameDataStr, {});
           var targetJobId = frameData.jobid || frameData._jobid || this._findJobIdInAncestorFrames(win);
+          if (!targetJobId) {
+            // readV2 预览帧的 jobid 只写在 src 上（iframe 的 data 属性为空），
+            // 附件清单里对得上的是 `read-219328426` 这一串；从 URL 里原样读回来。
+            try {
+              var srcJob = String(frame.getAttribute('src') || '');
+              var mJob = srcJob.match(/[?&]jobid=([^&]+)/);
+              if (mJob) targetJobId = decodeURIComponent(mJob[1]);
+            } catch (eSrcJob) {}
+          }
           if (!targetJobId) {
             // 签名在这一支同样要带：「第二份卷子在哪一层」的取证不区分它死在准入闸还是死在 jobid
             noteReject(frame, '取不到 jobid（本层 data 为空，往上找祖先帧也没有）',
@@ -7253,7 +7529,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
                 await self._handleQuiz(jobDoc);
               };
             }(this, doc, targetJobId);
-          } else if (jobKind === 'read' || jobKind === 'ppt-audio' || jobKind === 'timereader' || jobKind === 'document') {
+          } else if (jobKind === 'read' || jobKind === 'readv2' || jobKind === 'ppt-audio' || jobKind === 'timereader' || jobKind === 'document') {
             if (!this.configs.enablePPT) {
               noteReject(frame, '是阅读/文档任务，但「文档」开关是关的');
               continue;
@@ -7320,7 +7596,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
             // 已经在"放弃名单"里的任务点直接跳过：这类任务点多半被老师设成防拖拽/
             // 不可翻页，或者本身不计分。反复重试只会耗时间（尤其是反复回到同一章时）。
             // 名单 24 小时自动过期，控制台 xxtAI.clearTaskGiveUp() 也能立刻清掉。
-            if (this._isTaskGivenUp(this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName }))) {
+            var giveUpTaskKey = this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName });
+            if (this._isTaskGivenUp(giveUpTaskKey)) {
               if (!this._taskGiveUpLogged) this._taskGiveUpLogged = Object.create(null);
               var giveUpKey = String(targetJobId || jobName);
               if (!this._taskGiveUpLogged[giveUpKey]) {
@@ -7329,6 +7606,50 @@ var OMITONE_CODE_REV = '1c96527e1d';
                   name: String(jobName || '').slice(0, 40),
                   hint: '24 小时内不再尝试；xxtAI.clearTaskGiveUp() 可清除'
                 });
+              }
+              // 老记录里没有 leaf（批次 255 之前写下的）——在这里补上，索引下一拍就能
+              // 把整枚目录叶标成「没有可做的」，P2 不再反复点回同一枚已放弃的小节。
+              try {
+                var leafM = String((attachment && attachment.otherInfo) || '').match(/nodeId_(\d+)/i);
+                if (leafM && leafM[1]) {
+                  var giveMap = this._taskGiveUpMap();
+                  var giveRec = giveMap[giveUpTaskKey];
+                  if (giveRec && !giveRec.leaf) {
+                    giveRec.leaf = 'cur' + leafM[1];
+                    localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(giveMap));
+                  }
+                }
+              } catch (eBackfill) {}
+              // 现场（2026-11-28）：放弃名单里的视频任务点，站点仍让它自己播/重播，
+              // `_isActiveStudyJobPending` 每拍为真 —— runner 永远在等一支已经放弃的视频，
+              // 目录又写着 1 个待完成，整节死锁（10 分钟没有前进）。
+              // 放弃即按停并隔离这一枚播放器，让守护把节交出去。
+              // 30 秒一次即可：搜索每秒都跑，站点重播时下个窗口会再按一次，
+              // 但别把 `clear media pending` 每秒刷进 200 条日志环。
+              var pauseKey = String(giveUpTaskKey || giveUpKey);
+              var pauseNow = Date.now();
+              var lastPause = (this._givenUpMediaPaused && this._givenUpMediaPaused[pauseKey]) || 0;
+              if (!lastPause || pauseNow - lastPause > 30000) {
+                try {
+                  var gdoc = this._safeDocOf(frame);
+                  var gmedia = (gdoc && gdoc.querySelector('video,audio')) || this._videoEl || null;
+                  if (gmedia) {
+                    try { gmedia.pause(); } catch (eGPause) {}
+                    if (!this._mediaQuarantine) this._mediaQuarantine = new WeakMap();
+                    this._mediaQuarantine.set(gmedia, {
+                      job: { jobid: targetJobId, name: jobName, attachment: attachment },
+                      quarantined: Date.now(),
+                      at: Date.now(),
+                      code: 0,
+                      message: 'task-given-up',
+                      currentTime: Number(gmedia.currentTime || 0),
+                      duration: Number(gmedia.duration || 0)
+                    });
+                    this._clearMediaPendingState('task-given-up');
+                  }
+                } catch (eGMedia) {}
+                if (!this._givenUpMediaPaused) this._givenUpMediaPaused = Object.create(null);
+                this._givenUpMediaPaused[pauseKey] = pauseNow;
               }
               noteReject(frame, '这个任务点在"放弃名单"里（24 小时内不再尝试）');
               continue;
@@ -7486,13 +7807,17 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * 同一窗口内不续期、用完放行 —— 不许把「跳过」换成另一种「磨蹭」。
      * 返回窗口终点（0 = 这一族不算还在加载，或本卡片的窗口已经用掉）。
      */
-    _noteTaskFrameStillLoading: function (sig, src, hasInventory) {
+    _noteTaskFrameStillLoading: function (sig, src, hasInventory, taskish) {
       if (!sig) return 0;
       var text = String(sig.text || '');
       var saysLoading = /正在[^。\n]{0,8}加载|加载中|loading/i.test(text);
       var blank = !text.replace(/\s+/g, '') && !(Number(sig.qTotal) || 0) &&
         !(Number(sig.video) || 0) && !(Number(sig.answer) || 0) && !(Number(sig.pan) || 0);
-      if (!saysLoading && !(blank && hasInventory)) return 0;
+      // 第四参缺省按「像任务帧」处理（老调用点与测试只传三个参）；
+      // 明确不像（空白辅助 iframe：mindmap / reportFrame / popFrameId / voteIframe …）时，
+      // 不许靠「有附件」这一条白等 —— 那是批次 253 现场量到的每节 15 秒空耗。
+      var taskLike = taskish === undefined ? true : !!taskish;
+      if (!saysLoading && !(blank && hasInventory && taskLike)) return 0;
       var now = Date.now();
       if (this._taskFrameLoadingUntil > now) return this._taskFrameLoadingUntil;
       var scope = '';
@@ -7503,6 +7828,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       emitRuntimeLog('warn', 'task frame still loading, search window extended', {
         src: String(src || '').slice(0, 40),
         why: saysLoading ? 'loading-text' : 'blank-frame-with-attachments',
+        taskish: taskLike,
         text: text.slice(0, 24),
         holdMs: this._taskFrameLoadingUntil - now,
         hint: '帧里还写着「正在加载」（或整张白纸、可清单上明明有任务点）—— 这不叫"这一节做完了"。' +
@@ -7552,6 +7878,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
         return false;
       }
       this._ocsStudyStarted = true;
+      // ⚠️ 这一轮的身份。循环的**每个出口**都要把旗子放倒 —— 现场实测（2026-11-28）：
+      // `nextUnit()` 走「课程尽头探针 pending、这一拍先认领」那条路时会在
+      // `_resetRuntimeState()` 之前 return，而老实现只在异常/几个特定出口清旗；
+      // 循环正常跑完后旗子留在 true，`_ensureOcsStudyRunner` 从此每次直接 return true，
+      // 整页再也不开新一轮（现场读回：旗子 true、10 分钟一条 `study begin` 都没有）。
+      // 令牌保证迟到的旧循环不会把**新**一轮的旗子放倒。
+      var runToken = {};
+      this._ocsStudyRunToken = runToken;
       var version = this._runtimeVersion || 0;
       var self = this;
       (async function () {
@@ -7865,6 +8199,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
           self._ocsStudyStarted = false;
           emitRuntimeLog('error', 'study runner error', { message: e && e.message ? e.message : String(e) });
           throw e;
+        } finally {
+          if (self._ocsStudyRunToken === runToken) {
+            self._ocsStudyStarted = false;
+            self._ocsStudyRunToken = null;
+          }
         }
       })();
       return true;
@@ -8135,7 +8474,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         return true;
       }
 
-      if (job.kind === 'read' || job.kind === 'document' || job.kind === 'timereader' || job.kind === 'ppt-audio') {
+      if (job.kind === 'read' || job.kind === 'readv2' || job.kind === 'document' || job.kind === 'timereader' || job.kind === 'ppt-audio') {
         if (!this.configs.enablePPT) {
           console.log('%c[Omitone] document learning disabled, skip: ' + job.name, 'color:#FF9800');
           return true;
@@ -8188,6 +8527,49 @@ var OMITONE_CODE_REV = '1c96527e1d';
             job.frame.parentElement.scrollIntoView({ block: 'center' });
           }
         } catch (eScroll) {}
+
+        if (job.kind === 'readv2') {
+          // 专题阅读 readV2 的完成动作不在翻页器里：站点预览帧 `.readInfo` 的点击
+          // 只做两件事 —— 父帧 `finishJob(jobid)`（POST /job/readv2）与 `top.window.open(阅读门户)`。
+          // 我们只需要前者；打开门户会多一枚标签页，而任务点已经由站点自己记完成。
+          // ⚠️ 这一支**必须带 jobid**：父帧的 finishJob(jobid) 用它拼 URL，空参会把 undefined 发上去。
+          var readv2Id = '';
+          try {
+            readv2Id = String(job.jobid || (job.attachment && (
+              job.attachment.jobid ||
+              (job.attachment.property && (job.attachment.property.jobid || job.attachment.property._jobid))
+            )) || '');
+          } catch (eRid) {}
+          var finishOwners = [];
+          try { if (job.win) finishOwners.push(job.win); } catch (eOwn) {}
+          try { if (job.win && job.win.parent) finishOwners.push(job.win.parent); } catch (eParent) {}
+          for (var fi = 0; fi < finishOwners.length; fi++) {
+            var owner = finishOwners[fi];
+            if (!owner || typeof owner.finishJob !== 'function' || !readv2Id) continue;
+            try {
+              owner.finishJob(readv2Id);
+              emitRuntimeLog('info', 'readv2 finishJob called', { name: job.name, jobid: readv2Id });
+              this._clearDocumentPendingState('readv2-finishJob');
+              return true;
+            } catch (eFinish) {}
+          }
+          var readInfo = job.doc && job.doc.querySelector ? job.doc.querySelector('.readInfo') : null;
+          if (readInfo) {
+            // 回退：照站点自己的点击动作走；临时屏蔽 top.window.open，避免多开阅读门户。
+            var topWin = null;
+            try { topWin = job.win && job.win.top; } catch (eTop) {}
+            var realOpen = topWin && topWin.open;
+            try { if (topWin) topWin.open = function () { return null; }; } catch (eOpen) {}
+            try { readInfo.click(); } catch (eClick) {}
+            try { if (topWin) topWin.open = realOpen; } catch (eRestore) {}
+            emitRuntimeLog('info', 'readv2 preview clicked', { name: job.name, jobid: readv2Id });
+            this._clearDocumentPendingState('readv2-click');
+            return true;
+          }
+          emitRuntimeLog('warn', 'readv2 finish entry not found', { name: job.name, jobid: readv2Id });
+          this._clearDocumentPendingState('readv2-missing');
+          return true;
+        }
 
         if (job.kind === 'read' && typeof job.win.finishJob === 'function') {
           job.win.finishJob();
@@ -10216,7 +10598,10 @@ var OMITONE_CODE_REV = '1c96527e1d';
           at: Date.now(),
           name: String((info && info.name) || '').slice(0, 60),
           reason: String((info && info.reason) || ''),
-          attempts: Number((info && info.attempts) || 0)
+          attempts: Number((info && info.attempts) || 0),
+          // 这一枚任务点长在哪枚目录叶上（`cur<chapterId>`）。目录索引据此把整叶标成
+          // 「没有可做的」—— 否则 P2 会反复点回同一枚已放弃的小节（现场 2026-11-28）。
+          leaf: String((info && info.leaf) || '').slice(0, 40)
         };
         localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
       } catch (e) {}
@@ -10325,7 +10710,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
         return;
       }
 
-      this._markTaskGivenUp(key, { name: job.name, reason: reason || 'incomplete', attempts: attempts });
+      var giveUpLeaf = '';
+      try {
+        var leafM = String((job.attachment && job.attachment.otherInfo) || '').match(/nodeId_(\d+)/i);
+        if (leafM && leafM[1]) giveUpLeaf = 'cur' + leafM[1];
+      } catch (eLeaf) {}
+      this._markTaskGivenUp(key, { name: job.name, reason: reason || 'incomplete', attempts: attempts, leaf: giveUpLeaf });
       var giveUpPayload = {
         name: String(job.name || '').slice(0, 40),
         attempts: attempts,
@@ -10479,6 +10869,85 @@ var OMITONE_CODE_REV = '1c96527e1d';
       return -1;
     },
 
+    /**
+     * 平台的「下一节」会整组跳过某些小节：现场体育课从 1.5 直接到 3.1，
+     * 把 2.1.2.2～2.1.2.8 七个小节（目录里都写着「1个待完成任务点」、视频也能看）
+     * 全跳过去了。所以离开当前节之前，先在目录里找**下一个还有任务点未完成的小节**，
+     * 点它自己的 `getTeacherAjax(...)`，别让平台的 next 按钮替我们选。
+     *
+     * 只认 `input.jobUnfinishCount > 0`：这是目录自己给的可数证据；已关闭/锁住的
+     * 小节没有这个计数（现场 2.1.1.x 就是），不能拿它们当目标。
+     */
+    _gotoNextUnfinishedCatalogLeaf: function (reason) {
+      var rows = [];
+      try { rows = Array.prototype.slice.call(document.querySelectorAll('.posCatalog_select:not(.firstLayer)')); } catch (e0) { return false; }
+      if (!rows.length) return false;
+      var currentId = '';
+      try { currentId = String(this._getCurrentChapterId() || ''); } catch (e1) { currentId = ''; }
+      var currentIndex = -1;
+      for (var i = 0; i < rows.length; i++) {
+        if (currentId && rows[i].id === 'cur' + currentId) { currentIndex = i; break; }
+      }
+      var self = this;
+      /**
+       * P2：选点用 P1 的七态索引，不再只认 `jobUnfinishCount`。
+       * 目标只允许 `has-work` 或 `conflict`；`conflict` 是「勾与未完成计数同时在场」，
+       * 按未完成证据优先。`locked / unreadable / zero-task / completed` 都不点。
+       * 索引取不出时保留旧计数判据（`_catalogUnfinishedCount > 0`），不让索引故障把补刷废掉。
+       */
+      var stateById = null;
+      try {
+        var index = this._catalogLeafStates(rows);
+        if (index && index.rows) {
+          stateById = {};
+          for (var s = 0; s < index.rows.length; s++) stateById[index.rows[s].id] = index.rows[s];
+        }
+      } catch (eIdx) { stateById = null; }
+      var pick = function (row) {
+        if (!row) return null;
+        if (currentId && row.id === 'cur' + currentId) return null;
+        var state = stateById && stateById[row.id];
+        if (state) {
+          if (state.state !== 'has-work' && state.state !== 'conflict') return null;
+          if (!state.hasClick) return null;
+        } else {
+          try { if (row.querySelector('.icon_Completed')) return null; } catch (e2) { return null; }
+          var n = self._catalogUnfinishedCount(row);
+          if (!(Number(n) > 0)) return null;
+        }
+        var click = row.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]') || null;
+        return click ? { row: row, click: click, state: state ? state.state : '' } : null;
+      };
+      /**
+       * ⚠️ 必须从目录**最前面**找，不是从当前节往后找。
+       * 现场 2026-11-28：手动点开 2.1.2.7 之后，后面的兜底只往后找到 2.1.2.8，
+       * 而 2.1.2.2～2.1.2.5 还在前面没刷 —— 用户看到的就是"它没有从第二节前面开始"。
+       * 平台 next 按钮会整组跳，插件要补的是**整个目录里第一条没做完的小节**。
+       */
+      var target = null;
+      for (var b = 0; b < rows.length && !target; b++) {
+        if (b === currentIndex) continue;
+        target = pick(rows[b]);
+      }
+      if (!target) return false;
+      // 记住这次补刷的目标叶：卷面若说「已截止」，把它记进索引的 zero-task，
+      // 下一拍 P2 不再点回来（现场 2026-11-29：只剩一枚已截止练习卷时来回蹦）。
+      try { this._lastJumpLeafId = String(target.row.id || ''); } catch (eLastLeaf) {}
+      try { target.click.click(); } catch (e3) { return false; }
+      var text = '';
+      try { text = textOf(target.row).slice(0, 80); } catch (e4) { text = ''; }
+      emitRuntimeLog('info', 'jump to unfinished catalog leaf', {
+        reason: reason || '',
+        chapterId: String(target.row.id || '').replace(/^cur/, ''),
+        state: String(target.state || ''),
+        text: text
+      });
+      this._lastLearningTabSwitchAt = Date.now();
+      this._resetRuntimeState();
+      return true;
+    },
+
+
     _switchToNextLearningCard: function (reason) {
       var cards = this._getLearningCards();
       if (cards.length <= 1) return false;
@@ -10536,12 +11005,40 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 所以不比卷子键（`_isQuizForceSkipping()` 无参调用算出来的是另一个文档的键，
       // 会把 nextUnit 拦在 hold 上 —— 见 `_isQuizSkipWindowLive` 的注释）。
       if (!this._isQuizSkipWindowLive() && this._shouldHoldQuizBeforeNext('next-unit')) return;
+      // 讨论 blocked（平台说没做完、本地重试预算用完）必须拦住**所有** nextUnit 入口，
+      // 包括视频播完那一支（40-media.js 的 _finishCurrentMedia 直接调 nextUnit，绕过了两条 runner 的 hold）。
+      // 这里只读 pendingInfo 的 blocked，不调 _shouldHoldDiscussionBeforeFinish（那会按拍烧预算）。
+      try {
+        if (typeof this._discussionPendingInfo === 'function') {
+          var discInfo = this._discussionPendingInfo();
+          if (discInfo && Number(discInfo.blocked || 0) > 0) {
+            var dNow = Date.now();
+            if (!this._discussionBlockedLogAt || dNow - this._discussionBlockedLogAt > 60000) {
+              this._discussionBlockedLogAt = dNow;
+              emitRuntimeLog('warn', 'study hold discussion before next unit', {
+                reason: 'discussion-blocked',
+                blocked: discInfo.blocked,
+                pending: discInfo.pending,
+                total: discInfo.total,
+                source: discInfo.source,
+                hint: '平台仍说这条讨论没做完，而本地已发记录把重试预算用完了；这一节不翻页。' +
+                  '手动发一条，或在控制台调 xxtAI.clearDiscussionDone() 再试。'
+              });
+            }
+            return;
+          }
+        }
+      } catch (eDisc) {}
       if (this._switchToNextLearningCard('next-unit')) return;
+      if (this._gotoNextUnfinishedCatalogLeaf('next-unit')) return;
       this._dismissPopups();
       try {
         var nextButton = document.querySelector('#prevNextFocusNext');
         if (nextButton) nextButton.click();
       } catch (e) {}
+      // 最后一节：下一节按钮可能存在但点不动，点完再看目录是否已到尽头。
+      // 到尽头就直接回用户中心挑下一门，不在这里每秒空点；没到尽头才照旧复位。
+      if (this._leaveFinishedCourse('next-unit')) return;
       this._resetRuntimeState();
     },
 
@@ -10572,7 +11069,31 @@ var OMITONE_CODE_REV = '1c96527e1d';
      */
     _isCourseAtEnd: function (scan) {
       var s = scan || this._catalogCourseScan();
-      return !!(s && s.ready && s.leaves > 0 && s.unfinished === 0 && !(Number(s.activeLeft) > 0));
+      if (!(s && s.ready && s.leaves > 0)) return false;
+      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
+      if (idx) {
+        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，
+        // 都不算尽头；`zero-task` 与「窗口已过」的锁定节不拦。
+        var cnt = idx.counts;
+        if ((cnt['has-work'] || 0) > 0 || (cnt.conflict || 0) > 0 || (cnt.unreadable || 0) > 0) return false;
+        if (Number(s.activeLeft) > 0) return false;
+        var idxRows = idx.rows || [];
+        for (var ri = 0; ri < idxRows.length; ri++) {
+          if (idxRows[ri].state === 'locked' && !idxRows[ri].expired) return false;
+        }
+      } else {
+        if (!(s.unfinished === 0 && !(Number(s.activeLeft) > 0))) return false;
+      }
+      // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
+      try {
+        var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : [];
+        for (var i = 0; i < attachments.length; i++) {
+          var attachment = attachments[i];
+          if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
+          if (this._getAttachmentWorkType(attachment) === 'job') return false;
+        }
+      } catch (eAtEndAttachments) {}
+      return true;
     },
 
     // 用户中心（课程卡片列表）的地址。现场实测域名是 `i.mooc.chaoxing.com`（2026-11-16，
@@ -10634,9 +11155,130 @@ var OMITONE_CODE_REV = '1c96527e1d';
      *    sessionStorage 里（换课永远要经过这一页，账就写在这页，天然不会丢）。
      * @returns {boolean} true = 这一拍我认领了（要么已经走人，要么明确决定留下），别再打"卡住"那条 error
      */
+    /**
+     * 课程尽头再问一次**整门课**的课程首页：目录只记章节叶子，作业/考试可能挂在附件清单里，
+     * 而当前章过滤看不到前章。用已有 course_home_probe 的 `X/Y` 做课程级否决；
+     * 探针是异步的，第一拍只认领、不导航，下一拍读缓存再决定。
+     */
+    _courseHomeVeto: function (scan, now) {
+      var cid = String((scan && scan.courseId) || '');
+      var clazz = '';
+      try {
+        var cl = document.getElementById('curClazzId');
+        clazz = cl && cl.value != null ? String(cl.value).replace(/\s+/g, '') : '';
+      } catch (eCl) { clazz = ''; }
+      if (!clazz) {
+        try { clazz = String((String(location.href || '').match(/[?&]clazz[iI][dD]=(\d+)/) || [])[1] || ''); } catch (eUrl) {}
+      }
+      if (!cid || !clazz) return { state: 'unknown' };
+      var key = cid + ':' + clazz;
+      var cache = this._courseProbeCache;
+      var row = cache && cache.ok && cache.rows ? cache.rows[key] : null;
+      if (!row && cache && cache.scope === 'current' && cache.answered) {
+        return { state: 'unreadable', why: cache.ok ? 'no-row' : String(cache.why || 'probe-fail').slice(0, 40) };
+      }
+      if (!row) {
+        var pending = cache && cache.scope === 'current' && !cache.answered;
+        if (!pending) this._askCourseProbe(now, [{ courseId: cid, clazzId: clazz }], true);
+        var after = this._courseProbeCache;
+        if (after && !after.answered) {
+          if (now - Number(after.pendingAt || 0) > COURSE_PROBE_DEFER_MS) {
+            return { state: 'unreadable', why: 'probe-timeout' };
+          }
+          return { state: 'pending' };
+        }
+        row = after && after.ok && after.rows ? after.rows[key] : null;
+      }
+      if (row && row.verdict === 'need') return { state: 'need', row: row };
+      if (row && (row.verdict === 'unreadable' || row.verdict === 'blocked')) {
+        return { state: 'unreadable', row: row };
+      }
+      return { state: 'ok', row: row || null };
+    },
+
     _leaveFinishedCourse: function (reason) {
+      // 讨论 blocked（平台说没做完、本地重试预算用完）时不许换课离开最后一节：
+      // next-noop 这条链直接调本函数，不经过 nextUnit 的那道闸（用户口径：不可跳过）。
+      try {
+        if (typeof this._discussionPendingInfo === 'function') {
+          var discBlocked = this._discussionPendingInfo();
+          if (discBlocked && Number(discBlocked.blocked || 0) > 0) {
+            var dNow = Date.now();
+            if (!this._discussionBlockedLogAt || dNow - this._discussionBlockedLogAt > 60000) {
+              this._discussionBlockedLogAt = dNow;
+              emitRuntimeLog('warn', 'course leave blocked by discussion', {
+                reason: 'discussion-blocked',
+                by: String(reason || ''),
+                blocked: discBlocked.blocked,
+                pending: discBlocked.pending,
+                total: discBlocked.total,
+                hint: '平台仍说这条讨论没做完，本地重试预算已用完；这一门不换走。' +
+                  '手动发一条，或在控制台调 xxtAI.clearDiscussionDone() 再试。'
+              });
+            }
+            return false;
+          }
+        }
+      } catch (eDiscLeave) {}
       var scan = this._catalogCourseScan();
       if (!this._isCourseAtEnd(scan)) return false;
+      var homeVeto = this._courseHomeVeto(scan, Date.now());
+      if (homeVeto.state !== 'ok' && homeVeto.state !== 'unknown') {
+        /**
+         * 课程首页的 X/Y 会把「开放窗口已过」的任务点一直算在分母里（现场 18/26，
+         * 差的 8 个全是 2026-06-12 就到期的锁定节），`need` 因此永远消不掉。
+         * 只有目录自己证明「剩下的未完成全是已过期锁定节」时才放行；读不出/
+         * 还有可做的/未到开放时间的锁定一律照旧拦住。
+         */
+        var expiredOnly = false;
+        var expiredN = 0;
+        try {
+          var idxEnd = scan && scan.index;
+          if (homeVeto.state === 'need' && idxEnd && idxEnd.counts && idxEnd.rows) {
+            var cEnd = idxEnd.counts;
+            expiredOnly = (cEnd['has-work'] || 0) === 0 && (cEnd.conflict || 0) === 0 &&
+              (cEnd.unreadable || 0) === 0 && !(Number(scan.activeLeft) > 0);
+            var rowsEnd = idxEnd.rows || [];
+            for (var ri = 0; ri < rowsEnd.length; ri++) {
+              if (rowsEnd[ri].state !== 'locked') continue;
+              if (!rowsEnd[ri].expired) { expiredOnly = false; break; }
+              expiredN++;
+            }
+            if (expiredN === 0) expiredOnly = false;
+          }
+        } catch (eExpired) { expiredOnly = false; expiredN = 0; }
+        var nowVeto = Date.now();
+        if (!this._courseEndProbeLogAt || nowVeto - this._courseEndProbeLogAt > 60000) {
+          this._courseEndProbeLogAt = nowVeto;
+          if (expiredOnly) {
+            emitRuntimeLog('info', 'course leave despite course-home need, remaining expired', {
+              hint: '站点课程首页的任务点没满，但目录里剩下的未完成小节开放窗口都已过去，不能再补；这一门按刷完换走',
+              jobs: String((homeVeto.row && homeVeto.row.jobs) || ''),
+              expired: expiredN,
+              why: 'all-remaining-expired'
+            });
+          } else if (homeVeto.state === 'pending') {
+            emitRuntimeLog('info', 'course end probe pending', {
+              hint: '目录全勾了，但先问一次站点自己的课程首页「任务点 X/Y」再换课；最多等 24 秒',
+              courseId: String(scan.courseId || ''),
+              ms: COURSE_PROBE_DEFER_MS
+            });
+          } else if (homeVeto.state === 'need') {
+            emitRuntimeLog('warn', 'course leave blocked by course-home unfinished', {
+              hint: '站点课程首页还写着「已完成任务点 X/Y」没满，这一门先不换；前章未交的作业/考试也可能在这里',
+              jobs: String((homeVeto.row && homeVeto.row.jobs) || ''),
+              why: String((homeVeto.row && homeVeto.row.why) || '')
+            });
+          } else {
+            emitRuntimeLog('warn', 'course leave blocked by unreadable course home', {
+              hint: '课程首页这次没给出可读进度；不把它当成「没有未交卷」，这一门先不换走',
+              why: String(homeVeto.why || (homeVeto.row && homeVeto.row.why) || '')
+            });
+          }
+        }
+        if (homeVeto.state === 'pending') return true;
+        if (!expiredOnly && (homeVeto.state === 'need' || homeVeto.state === 'unreadable')) return false;
+      }
       if (this._courseSwitchAt && Date.now() - this._courseSwitchAt < 60000) return true;
       this._courseSwitchAt = Date.now();
       var ev = {
@@ -10646,6 +11288,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
         rev: this._codeRev(),
         activeLeft: Number(scan.activeLeft) > 0 ? scan.activeLeft : 0
       };
+      try {
+        if (scan.index && scan.index.counts) {
+          ev.hasWork = scan.index.counts['has-work'] || 0;
+          ev.zeroTask = scan.index.counts['zero-task'] || 0;
+          ev.locked = scan.index.counts.locked || 0;
+          ev.unreadable = scan.index.counts.unreadable || 0;
+        }
+      } catch (eEv) {}
       if (!this.configs.autoNextCourse) {
         emitRuntimeLog('warn', 'course finished, auto switch is off', Object.assign({
           hint: '目录里 ' + scan.leaves + ' 个小节全打了完成勾、站点的「下一节」也点不动 —— 这一门**刷完了**。' +
@@ -10658,7 +11308,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var url = '';
       try {
         url = this._COURSE_PICKER_BASE + '&omitonePick=1' +
-          (scan.courseId ? '&omitoneDone=' + encodeURIComponent(scan.courseId) : '');
+          (scan.courseId ? '&omitoneDone=' + encodeURIComponent(scan.courseId) : '') +
+          '&omitoneWhy=' + encodeURIComponent(expiredOnly ? 'expired' : String(reason || 'finished'));
       } catch (eU) { url = ''; }
       if (!url) return false;
       emitRuntimeLog('warn', 'course finished, back to user center', Object.assign({
@@ -10876,8 +11527,21 @@ var OMITONE_CODE_REV = '1c96527e1d';
      *    这里必须**跳过那一帧**继续走（裸读会当场打断整拍），结果退化成 decline 而不是崩 —— 与
      *    README §6 #2 是同一条规矩。e2e 的夹具因此刻意把卡片只放在子帧里，顶层一枚都不放。
      */
+    /**
+     * 课程卡片上的「开课时间：2026-11-13～2027-02-13」结束日早于今天时，这一门已经结束。
+     * 只认站点自己印在卡片上的日期；没有日期/读不出就交 false（不拿猜的当结论）。
+     */
+    _courseCardEndedByText: function (text) {
+      var m = String(text == null ? '' : text).match(
+        /开课时间\s*[:：]?\s*\d{4}\s*[-/]\s*\d{2}\s*[-/]\s*\d{2}\s*[～~至-]\s*(\d{4})\s*[-/]\s*(\d{2})\s*[-/]\s*(\d{2})/
+      );
+      if (!m) return false;
+      var end = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T23:59:59');
+      return !isNaN(end) && end < Date.now();
+    },
+
     _readCourseCards: function () {
-      var res = { picked: [], unknown: [], noProg: 0, noClazz: 0, docs: 0 };
+      var res = { picked: [], unknown: [], noProg: 0, noClazz: 0, docs: 0, ended: 0 };
       var docs = [];
       try { docs.push(document); } catch (eTop) { docs = []; }
       try {
@@ -10896,6 +11560,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         for (var j = 0; j < list.length; j++) {
           var txt = '';
           try { txt = String(list[j].innerText || '').replace(/\s+/g, ' '); } catch (eT) { txt = ''; }
+          // 已结束的课不再作为换课候选：用户现场看到插件进了结课的课，空转一圈才回来。
+          if (this._courseCardEndedByText(txt)) { res.ended++; continue; }
           var href = '';
           try {
             var a = list[j].querySelector('a[href*="stucoursemiddle"]');
@@ -10949,7 +11615,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
      */
     _courseProbeCounts: function () {
       var cache = this._courseProbeCache;
-      var out = { pAsk: 'no', pRows: -1, pNeed: -1, pDone: -1, pNoPts: -1, pUnread: -1, pBlocked: -1, pEmpty: -1, pSkip: -1, pMs: -1 };
+      var out = { pAsk: 'no', pRows: -1, pNeed: -1, pDone: -1, pNoPts: -1, pUnread: -1, pBlocked: -1, pEmpty: -1, pSkip: -1, pEnded: -1, pMs: -1 };
       if (!cache) return out;
       if (!cache.answered) { out.pAsk = 'pending'; return out; }
       if (!cache.ok) { out.pAsk = 'fail'; out.pWhy = String(cache.why || '').slice(0, 80); return out; }
@@ -10963,7 +11629,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       //    而 `0` 在这一族日志里读起来正是「确认没有」—— 凭空多出一条方向是放行的断言
       //    （AGENTS §2 #2 同一族），没数到的那几类也会一直挂着 -1 像是读不出。
       //    判法与格位只在这张表里写一次：新增一型只要加一行，别在下面的链上补 else if。
-      var FIELD = { need: 'pNeed', done: 'pDone', nopoints: 'pNoPts', blocked: 'pBlocked', empty: 'pEmpty', skip: 'pSkip' };
+      var FIELD = { need: 'pNeed', done: 'pDone', nopoints: 'pNoPts', blocked: 'pBlocked', empty: 'pEmpty', skip: 'pSkip', ended: 'pEnded' };
       for (var f in FIELD) { if (Object.prototype.hasOwnProperty.call(FIELD, f)) out[FIELD[f]] = 0; }
       out.pUnread = 0;
       for (var i = 0; i < keys.length; i++) {
@@ -10983,10 +11649,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
       empty: '站点说这一门暂无章节内容',
       blocked: '这一门现在问不出进不进得去（进不去 ≠ 刷完了）',
       unreadable: '站点没给出读得出的进度（进去让目录判）',
-      skip: '这一轮没来得及问它'
+      skip: '这一轮没来得及问它',
+      ended: '站点说这一门已经结束'
     },
     // 判法 → 挑选优先级（小的先挑）。`skip` 与 `unreadable` 同格：都没答案，都照旧许进门。
-    _COURSE_PROBE_RANK: { need: 0, unreadable: 1, skip: 1, nopoints: 2, done: 3, blocked: 4, empty: 5 },
+    _COURSE_PROBE_RANK: { need: 0, unreadable: 1, skip: 1, nopoints: 2, done: 3, blocked: 4, empty: 5, ended: 6 },
 
     /**
      * 批次 97：把「这一门在挑选里排第几」算成一个数（小的先挑）。
@@ -11030,10 +11697,13 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * @param {number} now 本次判定的时间基准
      * @param {Array} blind 卡片上没写「任务点进度」的那一族候选
      */
-    _askCourseProbe: function (now, blind) {
+    _askCourseProbe: function (now, blind, force) {
       var cache = this._courseProbeCache;
-      if (cache && !cache.answered && cache.pendingAt && now - cache.pendingAt < COURSE_PROBE_PENDING_MS) return;
-      if (cache && cache.answered && now - cache.at < COURSE_PROBE_FRESH_MS) return;
+      // `force` 用于课程尽头单独问当前这一门：不能吃用户中心那份候选缓存。
+      if (!force && cache && cache.scope !== 'current') {
+        if (!cache.answered && cache.pendingAt && now - cache.pendingAt < COURSE_PROBE_PENDING_MS) return;
+        if (cache.answered && now - cache.at < COURSE_PROBE_FRESH_MS) return;
+      }
       var list = [];
       for (var i = 0; i < (blind || []).length; i++) {
         var card = blind[i];
@@ -11041,7 +11711,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
         list.push({ cid: String(card.courseId), clazz: String(card.clazzId) });
       }
       if (!list.length) return;   // 没有盲候选就别敲后台
-      this._courseProbeCache = { pendingAt: now, at: 0, answered: false, ok: false, rows: {}, asked: 0, ms: -1, why: '' };
+      var probeScope = force ? 'current' : 'pick';
+      this._courseProbeCache = {
+        scope: probeScope,
+        pendingAt: now, at: 0, answered: false, ok: false, rows: {}, asked: 0, ms: -1, why: ''
+      };
       var self = this;
       // ⚠️ `_withTimeout` 超时交回的是 `undefined`（AGENTS §2 #2），所以下面先认 `!data`
       Promise.resolve(this._withTimeout(bridgeSend('course_home_probe', { list: list }), COURSE_PROBE_ASK_MS)).then(function (data) {
@@ -11054,6 +11728,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
           }
         }
         self._courseProbeCache = {
+          scope: probeScope,
           pendingAt: 0,
           at: Date.now(),
           answered: true,
@@ -11065,6 +11740,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         };
       }).catch(function () {
         self._courseProbeCache = {
+          scope: probeScope,
           pendingAt: 0, at: Date.now(), answered: true, ok: false, rows: {}, asked: -1, ms: -1,
           why: '问后台这条路本身抛了'
         };
@@ -11123,9 +11799,15 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var justDone = '';
       try { justDone = String((String(location.search || '').match(/[?&]omitoneDone=(\d+)/) || [])[1] || ''); } catch (eD) { justDone = ''; }
       if (justDone && ledger.tried.indexOf(justDone) === -1) ledger.tried.push(justDone);
+      // 上一门为什么结束（finished / expired / next-noop …）。真导航会把上一页那条
+      // `course finished` 的 postMessage 掐掉（现场 2026-11-28：地址上有 omitoneDone，
+      // 日志环里却没有那一句），所以原因跟着地址一起过来，由这一页的换课日志落账。
+      var doneWhy = '';
+      try { doneWhy = String((String(location.search || '').match(/[?&]omitoneWhy=([^&]*)/) || [])[1] || ''); } catch (eW) { doneWhy = ''; }
+      try { doneWhy = decodeURIComponent(doneWhy).slice(0, 24); } catch (eW2) {}
       var cards = this._readCourseCards();
       var budget = this._courseSwitchBudget(cards);
-      var ev = { sw: ledger.sw, limit: budget, tried: ledger.tried.length, cards: cards.picked.length, noProg: cards.noProg, unknown: cards.unknown.length, noClazz: cards.noClazz, rev: this._codeRev() };
+      var ev = { sw: ledger.sw, limit: budget, tried: ledger.tried.length, cards: cards.picked.length, noProg: cards.noProg, unknown: cards.unknown.length, noClazz: cards.noClazz, ended: cards.ended, rev: this._codeRev(), done: justDone, why: doneWhy };
       if (!this.configs.autoNextCourse) {
         this._coursePickDone = true;
         emitRuntimeLog('warn', 'course switch declined: auto switch is off', Object.assign({
@@ -11164,6 +11846,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         for (var u = 0; u < ordered.length; u++) {
           var uc = ordered[u].card;
           if (uc.courseId && ledger.tried.indexOf(uc.courseId) !== -1) continue;
+          // 课程首页明说「课程已结束」：进去只会再出来一圈，直接跳过（卡片没有结束日期时靠这一格）。
+          if (ordered[u].row && String(ordered[u].row.verdict || '') === 'ended') continue;
           best = { card: uc, ratio: NaN, blind: true, probe: ordered[u].row };
           break;
         }
@@ -11174,6 +11858,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         emitRuntimeLog('warn', 'course switch declined: no course with unfinished task points', Object.assign({
           hint: '用户中心里的卡片这一轮**都进过了**：写得到「任务点进度 a/b」的要么学完、要么进过，' +
             '读不到那一行的 ' + cards.unknown.length + ' 张也都进去让目录判过一遍了（判据是目录的完成勾，不是卡片那一行）。' +
+            (cards.ended ? '另有 ' + cards.ended + ' 张卡片的开课时间已经结束，跳过没进。' : '') +
+            (Number(ev.pEnded) > 0 ? '另有 ' + ev.pEnded + ' 门课程首页明说「课程已结束」，跳过没进。' : '') +
             (cards.noClazz ? '另有 ' + cards.noClazz + ' 张卡片上「课程号 + 班号」配不齐 —— 那一族是**进不去**，不是刷完了。' : '') +
             '所以这一次没有下一门 —— 要么真的全刷完了，要么等六小时换课名单重新起账再试',
           everyMs: 0
@@ -11489,19 +12175,138 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * 之后写标记的都是新逻辑（失败会撤），不再需要这种清理。
      */
     _migrateDiscussionDoneOnce: function () {
-      var SCHEMA = '2';
+      /**
+       * schema 3（2026-11-28）：只清 `try|` 重试计数，**不清 `done` 标记**。
+       *
+       * 为什么不再整份清空：schema 2 那一轮清空是为了救"发失败被记成已发"的旧账；
+       * 现在的现场问题反过来 —— 回帖**真发出去了**（回复列表 20→21、文本匹配），
+       * 平台却把任务点判成未完成，旧逻辑把重试额度烧到 3 后永久按住。
+       * 清掉 try 计数让自愈链重新开一次话题页；那页上的 `page|` 账会挡住重复发帖，
+       * 只把"这条已经发过"的成功结果递回来。done 保留，才不会把所有旧讨论全重开一遍。
+       */
+      var SCHEMA = '3';
       try {
         if (String(localStorage.getItem(this._discussionStoreKey + '_schema') || '') === SCHEMA) return;
-        var dropped = Object.keys(this._discussionDoneMap()).length;
-        localStorage.removeItem(this._discussionStoreKey);
+        var map = this._discussionDoneMap();
+        var dropped = 0;
+        Object.keys(map).forEach(function (k) {
+          if (k.indexOf('try|') === 0) { delete map[k]; dropped++; }
+        });
+        localStorage.setItem(this._discussionStoreKey, JSON.stringify(map));
         localStorage.setItem(this._discussionStoreKey + '_schema', SCHEMA);
         if (dropped) {
-          emitRuntimeLog('warn', 'discussion done list reset after upgrade', {
+          emitRuntimeLog('warn', 'discussion retry counters reset after upgrade', {
             dropped: dropped,
-            hint: '旧版本会把"发失败"也记成已发，升级后统一作废一次，让这些页面重新扫'
+            hint: '只清重试计数，不清"已发"标记；让平台仍说未完成的讨论能重新核对一次，已发过的不会重复发帖'
           });
         }
       } catch (e) {}
+    },
+
+
+    /**
+     * 「这条讨论的回帖**真的落在话题页上**」那本账（`ok|` 前缀，与 `done` 分开）。
+     *
+     * `done` 是"准备打开 / 发过"的防重标记，打开前就写；`ok|` 只在讨论页拿到
+     * 「列表变多 / 文本出现 / 平台说成功」三选一的真证据之后才写。
+     * 学习循环用它回答"平台仍说没做完，但我们是不是已经发了" —— 两者必须分开，
+     * 否则又会回到"发失败也当已发、整节永久按住"。
+     */
+    _isDiscussionLanded: function (key) {
+      var k = String(key || '');
+      if (!k) return false;
+      try {
+        var at = Number(this._discussionDoneMap()['ok|' + k] || 0);
+        return !!at && Date.now() - at < 24 * 3600 * 1000;
+      } catch (e) { return false; }
+    },
+
+
+    /**
+     * 把"回帖真的发出去了"记下来，并补发平台自己的完成信号。
+     * 注意：平台这次没把 `isFinished` 翻成 true（现场 2026-11-28），但外层 insertbbs
+     * 只等一条 `{opType:"completeTopic"}` 就调 `JC.completed(jobindex)`；
+     * 这条信号和平台脚本自己发的那条逐字相同，补发它把任务盒落成 `ans-job-finished`。
+     */
+    _markDiscussionLanded: function (key, source) {
+      var k = String(key || '');
+      if (!k) {
+        emitRuntimeLog('warn', 'discussion reply landed without key', { source: String(source || '') });
+        return false;
+      }
+      try {
+        var map = this._discussionDoneMap();
+        map['ok|' + k] = Date.now();
+        localStorage.setItem(this._discussionStoreKey, JSON.stringify(map));
+      } catch (e) {}
+      emitRuntimeLog('info', 'discussion reply landed', { key: k.slice(0, 40), source: String(source || '') });
+      try {
+        var job = this._completeDiscussionModule(k, source);
+        if (job && job.catch) job.catch(function () {});
+      } catch (e2) {}
+      return true;
+    },
+
+
+    _findDiscussionModuleByKey: function (key) {
+      var k = String(key || '');
+      if (!k) return null;
+      var frames = [];
+      try { frames = this._findDiscussionModuleFrames() || []; } catch (e0) { return null; }
+      for (var i = 0; i < frames.length; i++) {
+        var f = frames[i].frame || frames[i];
+        try {
+          var d = f.contentDocument;
+          if (!d) continue;
+          var card = d.querySelector('#topicMainDiv[data]');
+          if (!card) {
+            var inner = d.querySelector('iframe');
+            var idoc = inner && inner.contentDocument;
+            card = idoc && idoc.querySelector('#topicMainDiv[data]');
+          }
+          var url = card && card.getAttribute('data');
+          if (!url) continue;
+          var norm = String(url).replace(/&amp;/g, '&');
+          if (this._discussionKeyOf(norm) === k) return f;
+        } catch (e1) {}
+      }
+      return null;
+    },
+
+
+    _discussionModuleFinishedByKey: function (key) {
+      var f = this._findDiscussionModuleByKey(key);
+      if (!f) return false;
+      var el = f;
+      for (var d = 0; d < 4 && el; d++) {
+        try { if (el.classList && el.classList.contains('ans-job-finished')) return true; } catch (e0) {}
+        el = el.parentElement;
+      }
+      return false;
+    },
+
+
+    _completeDiscussionModule: async function (key, source) {
+      var k = String(key || '');
+      if (!k) return false;
+      var deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        var f = this._findDiscussionModuleByKey(k);
+        if (f && f.contentWindow) {
+          try { f.contentWindow.postMessage({ opType: 'completeTopic' }, '*'); } catch (e0) {}
+          await sleep(300);
+          var green = this._discussionModuleFinishedByKey(k);
+          emitRuntimeLog(green ? 'info' : 'warn',
+            green ? 'discussion module marked finished' : 'discussion complete signal sent but card not green',
+            { key: k.slice(0, 40), source: String(source || '') });
+          return green;
+        }
+        await sleep(400);
+      }
+      emitRuntimeLog('warn', 'discussion complete signal could not find module', {
+        key: k.slice(0, 40), source: String(source || '')
+      });
+      return false;
     },
 
 
@@ -11520,7 +12325,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
       try {
         window.addEventListener('message', function (ev) {
           var data = ev && ev.data;
-          if (!data || typeof data !== 'object' || data.omitoneDiscussion !== 'failed') return;
+          if (!data || typeof data !== 'object') return;
+          if (data.omitoneDiscussion === 'ok') {
+            self._markDiscussionLanded(String(data.key || ''), 'postmessage');
+            return;
+          }
+          if (data.omitoneDiscussion !== 'failed') return;
           // 键优先取讨论页递回来的那一份；本内存里的 `_discussionLastOpenedKey`
           // 只是"同一个文档里重开"才有效，跳回来时它是空的
           self._handleDiscussionFailure(String(data.key || ''), 'postmessage');
@@ -11593,6 +12403,10 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var NAV = /目录|笔记|标注|章节|任务点|排行|公告|作业|考试/;
       var NAV_ALL = new RegExp(NAV.source, 'g');
       var TOPIC_HREF = /topic|bbscircle|groupweb|discuss/i;
+      // 2026-11-28 现场：课程页上那条「讨论」是**话题列表**（topicList），不是任务话题。
+      // 旧兜底把它当成讨论入口，于是同标签页导航到一个「你没有权限操作」的空页，
+      // 找不到编辑区、烧掉 3 次重试、整节永久按住。话题列表永远不是可发帖的任务页。
+      var BAD_HREF = /topicList|topiclist|topic_list/i;
       var docs = [];
       try {
         var mainDoc = this._getMainDocument();
@@ -11619,6 +12433,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
           if (navHits >= 2) continue;
           var link = node.tagName === 'A' ? node : node.querySelector('a[href]');
           var href = link ? String(link.getAttribute('href') || '') : String(node.getAttribute('href') || '');
+          if (href && BAD_HREF.test(href)) continue;
           var nameHit = !!(preferredName && text.indexOf(preferredName) >= 0);
           var hrefHit = !!href && href !== '#' && !/^javascript:/i.test(href) && TOPIC_HREF.test(href);
           // 讨论区网址没有、真名也没对上 → 只剩"页面上随便一个写着讨论的节点"，拒绝
@@ -12136,11 +12951,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var now = Date.now();
       if (now - (this._discussionSettledLogAt || 0) < 60000) return;
       this._discussionSettledLogAt = now;
-      var out = { serverFinished: 0, believeLocal: 0, tryBudget: 0, unexplained: 0 };
+      var out = { serverFinished: 0, believeLocal: 0, landed: 0, tryBudget: 0, unexplained: 0 };
       var list = targets || [];
       for (var i = 0; i < list.length; i++) {
         var t = list[i];
         if (t.finished) out.serverFinished++;
+        else if (self._isDiscussionLanded(t.key) || self._discussionModuleFinishedByKey(t.key)) out.landed++;
         else if (!self._isDiscussionDone(t.key)) out.unexplained++;
         else if (t.finishedKnown === true) out.tryBudget++;
         else out.believeLocal++;
@@ -12149,11 +12965,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
         total: list.length,
         serverFinished: out.serverFinished,
         believeLocal: out.believeLocal,
+        landed: out.landed,
         tryBudget: out.tryBudget,
         unexplained: out.unexplained,
         hint: out.tryBudget
           ? '有话题被重试预算挡住（平台确实说了"没完成"而我们连试 3 次）—— 需要人看一眼，或清掉本地 omitone_discussion_done'
-          : 'believeLocal 指的是 #isFinished 读不出结论、只有我们本地记过"已发"，20-A 之后不再拿它当"未完成"重开'
+          : 'landed 是真在话题页上发出去过（回复列表变多/文本出现），平台 isFinished 仍 false 时也不再按住整节'
       });
     },
 
@@ -12169,6 +12986,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
     _discussionHealEligible: function (t) {
       if (!t || t.finishedKnown !== true) return false;      // 平台没表态：本地记录是唯一证据，不许重开
       if (!this._isDiscussionDone(t.key)) return false;      // 没记过账：它本来就是 pending
+      if (this._isDiscussionLanded(t.key) || this._discussionModuleFinishedByKey(t.key)) return false; // 已经真发过，不再重开
       var markedAt = Number(this._discussionDoneMap()[t.key] || 0);
       if (!markedAt || Date.now() - markedAt < 90000) return false;   // 刚发过，先给平台时间刷新
       return this._getDiscussionTries(t.key) < 3;                    // 最多三次，别把整节锁死
@@ -12186,6 +13004,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         var self1 = this;
         var pending = targets.filter(function (t) {
           if (t.finished) return false;
+          if (self1._isDiscussionLanded(t.key) || self1._discussionModuleFinishedByKey(t.key)) return false;
           if (!self1._isDiscussionDone(t.key)) return true;
           // ── 自愈：本地记过"已发"，但**平台说这个讨论还没完成** ──
           // 那多半是当时发失败了（跨域那会儿撤不掉标记，见 ⑲）。
@@ -12193,8 +13012,10 @@ var OMITONE_CODE_REV = '1c96527e1d';
           // ⚠️ 前提是平台**真的说了"还没完成"**（批次 20-A）：`#isFinished` 空串时
           // `finishedKnown` 不是 true，这条标志读不出结论 —— 此时本地那份记录是唯一证据，
           // 拿它去烧 3 次预算只会把这一节做成"既不再发帖、也永远不推进"（实测现场）。
+          // ⚠️ 这里**不许**记重试次数：这一支每 3 秒被扫一次，旧实现扫描三次就把
+          // 额度烧光（2026-11-28 现场：一次话题页都没打开就 blocked）。次数只在实际
+          // 打开话题页时记（`_tryDiscussionTask`）。
           if (!self1._discussionHealEligible(t)) return false;
-          self1._bumpDiscussionTry(t.key);
           return true;
         });
         if (!pending.length) {
@@ -12229,6 +13050,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         // `if (this._isDiscussionDone(task.key)) return false;` 于是直接放弃 ——
         // **同一页挂两个讨论时，第二个永远没机会**（2026-10-17 现场）。
         if (this._isDiscussionDone(moduleKey)) continue;
+        if (this._isDiscussionLanded(moduleKey) || this._discussionModuleFinishedByKey(moduleKey)) continue;
         return {
           key: moduleKey,
           name: String((modules[i].data && modules[i].data.title) || '讨论').slice(0, 60),
@@ -12264,6 +13086,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         // 链接部分同样走哈希，避免 slice 截断造成的碰撞
         var fallbackKey = String(names[n] || entry.text || '讨论').slice(0, 40) + '|' + this._discussionKeyOf(entry.href || '');
         if (this._isDiscussionDone(fallbackKey)) continue;
+        if (this._isDiscussionLanded(fallbackKey) || this._discussionModuleFinishedByKey(fallbackKey)) continue;
         return {
           key: fallbackKey,
           name: names[n] || entry.text || '讨论',
@@ -12307,16 +13130,26 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (targets.length) {
           value.total = targets.length;
           value.source = 'cards';
+          var blocked = 0;
           var todo = targets.filter(function (t) {
             if (t.finished) return false;
+            // 真发出去过（ok| 账）或课程页自己的任务盒已经翻绿：平台 `isFinished=false`
+            // 也不许再按住这一节 —— 2026-11-28 现场，回帖在话题页上真长出来了，
+            // 平台却一直不回 true；继续按着只会把整门课卡死。
+            if (self._isDiscussionLanded(t.key) || self._discussionModuleFinishedByKey(t.key)) return false;
             // 「本地已记过」= 已经发过（或已开过）这个讨论，成败由讨论页那边的回执决定，
             // 不该再让学习循环为它按住这一节 —— 否则发不出去的话题会把整节锁到永远。
             if (!self._isDiscussionDone(t.key)) return true;
             // 例外（批次 20-G）：本地记过账、但**平台仍说这个盒子没做完**，
             // 而且还在自愈额度内 —— 那就和 `_findDiscussionTask` 一样当作"没做完"，
             // 否则一边准备重开发帖、一边宣布整节完成去点「下一节」。
-            return self._discussionHealEligible(t);
+            if (self._discussionHealEligible(t)) return true;
+            // 平台明确说没做完、自愈额度**确实用完（tries>=3）**：**不许当完成翻过去**
+            // （用户口径：不可跳过）。刚发过 <90 秒但 tries 还没到 3 时不算 blocked，给平台刷新时间。
+            if (t.finishedKnown === true && self._getDiscussionTries(t.key) >= 3) { blocked++; return true; }
+            return false;
           });
+          value.blocked = blocked;
           value.pending = todo.length;
           value.sig = todo.map(function (t) { return String(t.key || ''); }).join(',').slice(0, 200);
         }
@@ -12367,7 +13200,27 @@ var OMITONE_CODE_REV = '1c96527e1d';
         this._discussionHoldKey = '';
         return { hold: false, reason: info.source === 'none' ? 'no-discussion-task' : (info.source === 'disabled' ? 'discussion-off' : 'all-recorded'), pending: 0, total: info.total, source: info.source, heldMs: 0, budgetMs: 0 };
       }
-      var budgetMs = info.source === 'cards' ? 90000 : 20000;
+      // 平台明说“这条讨论没做完”，而本地重试预算已经耗尽：**不许按预算翻页**。
+      // 用户 2026-11-26 明确要求“不可跳过”；这里按住整节，只留一句可检索的 warn，
+      // 让人来处理或调 xxtAI.clearDiscussionDone() 再试。
+      if (Number(info.blocked || 0) > 0) {
+        if (!this._discussionBlockedLogAt || now - this._discussionBlockedLogAt > 60000) {
+          this._discussionBlockedLogAt = now;
+          emitRuntimeLog('warn', 'discussion blocked, waiting for manual', {
+            source: info.source,
+            pending: info.pending,
+            blocked: info.blocked,
+            total: info.total,
+            hint: '平台仍说这条讨论没做完，但本地“已发”记录已把重试预算用完；这一节按住不翻页。' +
+              '手动发一条，或在控制台调 xxtAI.clearDiscussionDone() 让它重试。'
+          });
+        }
+        return { hold: true, reason: 'discussion-blocked', pending: info.pending, total: info.total, source: info.source, blocked: info.blocked, heldMs: 0, budgetMs: 0 };
+      }
+      // 90 秒与自愈的 90 秒相等：预算会在自愈刚生效那一刻烧完，整节被推走 ——
+  // 2026-11-28 现场（话题页回帖已发、平台仍 false）就是这么漏掉一次核对的。
+  // cards 给 150 秒，留出「自愈开话题页 + 页面往返 + 回执」的时间。
+  var budgetMs = info.source === 'cards' ? 150000 : 20000;
       if (this._discussionHoldKey !== info.sig) {
         this._discussionHoldKey = info.sig;
         this._discussionHoldSinceAt = now;
@@ -12393,6 +13246,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
       this._bindDiscussionOutcome();
       // 同一标签页跳过去又跳回来时没有 opener，结果只写在 window.name 里（批次 20-F）
       this._consumeDiscussionWindowName();
+      // 新通道：回程网址上的 omitoneDisc 标记（window.name 被 groupweb 覆盖后唯一可靠的）
+      this._consumeDiscussionReturnMarker();
       // 旧版本留下的"已发过"记录不可信，升级后自动作废一次（不需要用户敲命令）
       this._migrateDiscussionDoneOnce();
       if (this._discussionBusy) return true;
@@ -12437,22 +13292,35 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (href && href !== '#' && !/^javascript:/i.test(href)) {
           var absolute = href;
           try { absolute = new URL(href, location.href).href; } catch (e2) {}
-          var opened = null;
-          try { opened = window.open(absolute, '_blank'); } catch (e3) { opened = null; }
-          if (opened) {
-            this._discussionWindow = opened;
-            navigated = true;
-            emitRuntimeLog('info', 'discussion task opened in new tab', {
-              name: String(task.name).slice(0, 40),
-              url: String(absolute).slice(0, 120)
-            });
-          } else {
-            // 弹窗被拦截：改成当前标签页打开，发完评论会自动返回
-            emitRuntimeLog('info', 'discussion popup blocked, open in current tab', { name: String(task.name).slice(0, 40) });
-            location.href = absolute;
-            navigated = true;
-          }
+          /**
+           * 把「这是哪条任务、回哪一页」带在**讨论页自己的网址**上。
+           * `window.name` 在这代 groupweb 页上不可靠：站点自己会把它写成一段函数源码
+           * （现场读回 `function name(temp){…}`），插件写的 `omitoneD|…` 读不回来。
+           * 回程网址带 `omitoneReturn`，讨论页发完直接整页导航回来，刷课页在地址上读结果。
+           */
+          try {
+            var u = new URL(absolute, location.href);
+            u.searchParams.set('omitoneKey', String(task.key || ''));
+            u.searchParams.set('omitoneReturn', String(location.href || ''));
+            absolute = u.href;
+          } catch (eParam) {}
+          /**
+           * ⚠️ 讨论页必须**占用当前标签页**，不许再优先 `window.open` 开新标签页。
+           * 2026-11-28 现场（课程 260434535）：新标签页里点「回复」平台直接回
+           * 「发布失败，请勿同时在多个网页发布话题或回复！」；同一标签页里发同一句话，
+           * 回复列表 20→21、`discussion reply confirmed` 带 grew/hasContent 两格真证据。
+           * 所以"开新标签页更安全"在这代站点上是反的 —— 它会让每一条讨论都发不出去。
+           * 当前标签页打开后，讨论页发完会 `history.back()` 回来（同标签页历史里有一条）。
+           */
+          this._bumpDiscussionTry(task.key);
+          emitRuntimeLog('info', 'discussion open in current tab', {
+            name: String(task.name).slice(0, 40),
+            url: String(absolute).slice(0, 120)
+          });
+          location.href = absolute;
+          navigated = true;
         } else if (task.el && typeof task.el.click === 'function') {
+          this._bumpDiscussionTry(task.key);
           emitRuntimeLog('info', 'discussion task entry clicked', { name: String(task.name).slice(0, 40) });
           task.el.click();
           navigated = true;
@@ -12684,7 +13552,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * 2026-10-17 三个讨论丢了一个，日志明明写着 `confirmed`，却完全看不出是靠哪条过的。
      */
     _discussionEvidence: function () {
-      var content = String(this.configs.discussionReply || '1').trim();
+      var content = String(this.configs.discussionReply || '已学习，感谢分享，内容很有启发。').trim();
       var before = this._discussionBefore || { count: 0, text: '', listPresent: false };
       var ev = {
         contentLen: content.length,
@@ -12754,6 +13622,15 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var ev = this._discussionEvidence();
       if (ev.rejectedText) return false;
       if (ev.grew || ev.hasContent || ev.successText) return true;
+      /**
+       * ⚠️ 只有**提交前列表本来就空**时，才允许用"编辑区被清空"兜底。
+       * 2026-11-28 现场：话题页有 19 条旧回复，插件点了 `.addReply`，服务器回
+       * 「发布失败，请勿同时在多个网页发布话题或回复！」；页面的错误提示几秒后消失，
+       * 而编辑区被脚本清空 —— 旧实现走 ④ 判成功，把"一条都没发出去"记成已发，
+       * 于是整节讨论永远等平台、重试额度还被烧光。
+       * 有可信基线（`beforeItems > 0`）时只认"条目变多 / 文本真出现 / 平台说成功"。
+       */
+      if (ev.listPresent && Number(ev.beforeItems) > 0) return false;
       if (ev.listPresent && ev.filled && ev.cleared && ev.items >= 1) return true;
       if (!ev.listPresent && ev.filled && ev.editorEmpty === true) return true;
       return false;
@@ -12947,9 +13824,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
     // 刷课页在同一个标签页跳过来时把它的键写在 window.name 里（见 _tryDiscussionTask）
     _discussionStudyKeyOfName: function () {
       var raw = '';
-      try { raw = String(window.name || ''); } catch (e0) { return ''; }
-      if (raw.indexOf('omitoneD|') !== 0) return '';
-      return raw.slice(9).slice(0, 80);
+      try { raw = String(window.name || ''); } catch (e0) { raw = ''; }
+      if (raw.indexOf('omitoneD|') === 0) return raw.slice(9).slice(0, 80);
+      // window.name 会被 groupweb 自己覆盖（现场读回是一段函数源码）—— 首选网址上的显式键。
+      try {
+        var hit = /[?&]omitoneKey=([^&#]+)/.exec(String(location.search || ''));
+        if (hit) return decodeURIComponent(hit[1]).slice(0, 80);
+      } catch (e1) {}
+      return '';
     },
 
 
@@ -12962,9 +13844,9 @@ var OMITONE_CODE_REV = '1c96527e1d';
     _handleDiscussionFailure: function (keyIn, source) {
       var key = String(keyIn || this._discussionLastOpenedKey || '');
       if (!key) return false;
-      var tries = this._bumpDiscussionTry(key);
+      var tries = this._getDiscussionTries(key);   // 打开话题页时已经记过一次，这里不再加倍
       var limit = 3;   // 最多重试 3 次：平台若压根发不出去，无限重开只会空转
-      if (tries > limit) {
+      if (tries >= limit) {
         emitRuntimeLog('warn', 'discussion reply keeps failing, give up for now', {
           key: key.slice(0, 40),
           tries: tries,
@@ -12984,6 +13866,62 @@ var OMITONE_CODE_REV = '1c96527e1d';
     },
 
 
+    _discussionReturnTargetUrl: function () {
+      try {
+        var hit = /[?&]omitoneReturn=([^&#]+)/.exec(String(location.search || ''));
+        if (hit) return decodeURIComponent(hit[1]);
+      } catch (e0) {}
+      // 跨域时这份 localStorage 是讨论页自己的，读不到刷课页那份；留着只是兜底。
+      try { return String(localStorage.getItem('omitone_return_url') || ''); } catch (e1) { return ''; }
+    },
+
+
+    _discussionReturnWithMarker: function (url, ok, key) {
+      var flag = ok ? 'ok' : 'failed';
+      try {
+        var u = new URL(String(url || ''), location.href);
+        u.searchParams.set('omitoneDisc', flag);
+        u.searchParams.set('omitoneDiscKey', String(key || ''));
+        return u.href;
+      } catch (e0) {
+        var sep = String(url || '').indexOf('?') >= 0 ? '&' : '?';
+        return String(url || '') + sep + 'omitoneDisc=' + flag +
+          '&omitoneDiscKey=' + encodeURIComponent(String(key || ''));
+      }
+    },
+
+
+    /**
+     * 读回讨论页通过**回程网址**带回来的结果（`omitoneDisc=ok|failed`）。
+     * 这条通道不依赖 window.name（会被 groupweb 覆盖），也不依赖 opener（同标签页没有）。
+     * 读完立刻把标记从地址栏抹掉，避免刷新/转发时重复处理。
+     */
+    _consumeDiscussionReturnMarker: function () {
+      var search = '';
+      try { search = String(location.search || ''); } catch (e0) { return; }
+      var hit = /[?&]omitoneDisc=(ok|failed)/.exec(search);
+      if (!hit) return;
+      var key = '';
+      try {
+        var kh = /[?&]omitoneDiscKey=([^&#]*)/.exec(search);
+        if (kh) key = decodeURIComponent(kh[1]);
+      } catch (e1) { key = ''; }
+      try {
+        var u = new URL(location.href);
+        u.searchParams.delete('omitoneDisc');
+        u.searchParams.delete('omitoneDiscKey');
+        u.searchParams.delete('omitoneKey');
+        u.searchParams.delete('omitoneReturn');
+        history.replaceState(null, '', u.pathname + (u.search || '') + (u.hash || ''));
+      } catch (e2) {}
+      if (hit[1] === 'ok') {
+        this._markDiscussionLanded(key, 'return-marker');
+        return;
+      }
+      this._handleDiscussionFailure(key, 'return-marker');
+    },
+
+
     /**
      * 刷课页侧：读回讨论页用 `window.name` 递回来的结果（批次 20-F）。
      *
@@ -12992,18 +13930,19 @@ var OMITONE_CODE_REV = '1c96527e1d';
      * `window.opener` 压根不存在，postMessage 那条路是死的。
      */
     _consumeDiscussionWindowName: function () {
-      if (this._discussionNameRead) return;
-      this._discussionNameRead = true;
       var raw = '';
       try { raw = String(window.name || ''); } catch (e0) { return; }
       if (raw.indexOf('omitoneX|') !== 0 && raw.indexOf('omitoneOK|') !== 0) return;
+      // 不在这里设"只读一次"的闸：首次进页面时 window.name 还是空的，
+      // 设了闸会让**从讨论页回来那一趟**（尤其 bfcache 还原）读不到成功标记。
+      this._discussionNameRead = true;
       var key = raw.slice(9);
       try { window.name = ''; } catch (e1) {}
       if (raw.indexOf('omitoneX|') === 0) {
         this._handleDiscussionFailure(key, 'window-name');
         return;
       }
-      emitRuntimeLog('info', 'discussion reply landed', { key: key.slice(0, 40), source: 'window-name' });
+      this._markDiscussionLanded(key, 'window-name');
     },
 
 
@@ -13022,8 +13961,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
     _announceDiscussionOutcome: function (ok, studyKey) {
       var key = String(studyKey || '');
       try {
-        if (!ok && window.opener && !window.opener.closed) {
-          window.opener.postMessage({ omitoneDiscussion: 'failed', key: key }, '*');
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ omitoneDiscussion: ok ? 'ok' : 'failed', key: key }, '*');
         }
       } catch (eNotify) {}
       try { window.name = (ok ? 'omitoneOK|' : 'omitoneX|') + key; } catch (eName) {}
@@ -13053,6 +13992,34 @@ var OMITONE_CODE_REV = '1c96527e1d';
             hint: '本站记过这条回帖（24 小时内），不再重复发帖；要强制重发清掉 groupweb 这个源里的 omitone_discussion_done'
           });
         }
+        /**
+         * 跳过**不等于沉默**：这条话题的账是上一次真发成功后写的。
+         * 把成功结果递回刷课页（同标签页用 window.name，弹窗用 opener），
+         * 刷课页才能补发 `completeTopic` 并把 `ok|` 那本账补上 ——
+         * 否则平台 `isFinished=false` 时它会永远以为是"发了但没确认"。
+         */
+        var skipStudyKey = this._discussionStudyKeyOfName();
+        if (skipStudyKey) this._announceDiscussionOutcome(true, skipStudyKey);
+        // 跳过也必须**离开这一页**，否则同标签页打开时会永远停在话题页。
+        await sleep(300);
+        try {
+          if (window.opener && !window.opener.closed) {
+            emitRuntimeLog('info', 'discussion done, closing this tab', {});
+            window.close();
+            return;
+          }
+        } catch (eClose) {}
+        var skipReturnTarget = this._discussionReturnTargetUrl();
+        if (skipReturnTarget) {
+          location.href = this._discussionReturnWithMarker(skipReturnTarget, true, skipStudyKey || '');
+          return;
+        }
+        if (history.length > 1) {
+          emitRuntimeLog('info', 'discussion done, going back to study page', {});
+          history.back();
+          return;
+        }
+        emitRuntimeLog('info', 'discussion done, waiting for redirect', {});
         return;
       }
       this._discussionBusy = true;
@@ -13090,7 +14057,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         // ⚠️ 存下**这一块**编辑区：提交后的证据要量"刚填过的那个节点现在空不空"，
         // 而不是"再找一次页面上最大的输入区"（批次 20-B，页面一改版就会挑到别处）。
         this._discussionEditorEl = editor;
-        var content = String(this.configs.discussionReply || '1');
+        var content = String(this.configs.discussionReply || '已学习，感谢分享，内容很有启发。');
         var filledOk = this._fillDiscussionEditor(editor, content) === true;
         if (!filledOk) {
           // 页面可能还没就绪（脚本刚注入），等一拍再试一次
@@ -13171,12 +14138,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
           ev = ev || this._discussionEvidence();
           ev.content = String(content || '').slice(0, 20);
           ev.attempts = attempts;
-          // 20-F：本站这份账在"**确实没发出去**"的三种情形撤回 ——
+          // 20-F：本站这份账在"**确实没发出去**"的四种情形撤回 ——
           // 没填上（filled=false）、平台明说失败（rejectedText=true）、
-          // 或**文字还留在框里**（editorEmpty=false ⇒ 这一下压根没生效）。
-          // 最后一种原先是留着不撤的，理由"大概率已发出" —— 实测恰恰相反：
-          // 23:08 那条就是这么被记成"已发"、再也没重试过，整节卡在讨论任务点上。
-          if (!ev.filled || ev.rejectedText === true || ev.editorEmpty === false) {
+          // **文字还留在框里**（editorEmpty=false ⇒ 这一下压根没生效），
+          // 或**有可信基线、条目没变多、文本也没出现**（平台错误提示消失后编辑区被清空，
+          // 旧实现会把这一格误判成成功）。最后一种必须撤账，否则这一话题 24 小时内不再重试。
+          var noVisiblePost = ev.listPresent && Number(ev.beforeItems) > 0 &&
+            !ev.grew && !ev.hasContent;
+          if (!ev.filled || ev.rejectedText === true || ev.editorEmpty === false || noVisiblePost) {
             this._unmarkDiscussionDone(pageKey);
             ev.pageKeyReleased = true;
           }
@@ -13186,8 +14155,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         this._announceDiscussionOutcome(confirmed, studyKey);
 
         await sleep(600);
-        var returnUrl = '';
-        try { returnUrl = localStorage.getItem('omitone_return_url') || ''; } catch (e0) {}
+        var returnTarget = this._discussionReturnTargetUrl();
 
         try {
           if (window.opener && !window.opener.closed) {
@@ -13197,13 +14165,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
           }
         } catch (e1) {}
 
+        // 同标签页：带着 ok/failed 标记整页导航回刷课页（window.name 被站点覆盖时也能到）
+        if (returnTarget) {
+          location.href = this._discussionReturnWithMarker(returnTarget, confirmed, studyKey);
+          return;
+        }
         if (history.length > 1) {
           emitRuntimeLog('info', 'discussion done, going back to study page', {});
           history.back();
-          return;
-        }
-        if (returnUrl) {
-          location.href = returnUrl;
           return;
         }
         emitRuntimeLog('info', 'discussion done, waiting for redirect', {});
@@ -13340,8 +14309,51 @@ var OMITONE_CODE_REV = '1c96527e1d';
      *    十几条选择器 + 逐个可见性判断。一道控件都答不了的页面必然不是答题页，
      *    先用一次 `querySelector` 挡掉，非答题页的开销与改前持平。
      */
+    /**
+     * 卷面自己说「已截止，不能作答」—— 这份卷子不是待答任务：不抠题、不填、不交。
+     * 现场 2026-11-29：练习卷截止 2026-02-16，页面仍渲染 20 题和可点的选项，
+     * 插件把它当待答，填满 20/20 后点「确认提交」，站点提交处理器把渲染进程按死
+     * （CDP 的 evaluate / 截图 / terminateExecution 全部超时）。任务点本来就已经完成。
+     */
+    _isQuizClosedInDoc: function (doc) {
+      // 卷头（「已截止，不能作答」）不一定在答题帧自己身上：现场 2026-11-29 那份练习卷的
+      // 关门原话在**第三层** `api/work` 帧里（外层卡片帧、二级 work 壳都读不到）。
+      // 所以这里递归扫所有可读文档；2 秒缓存，别每秒把整棵帧树读一遍。
+      var now = Date.now();
+      if (this._quizClosedCacheAt && now - this._quizClosedCacheAt < 2000) return !!this._quizClosedCacheVal;
+      var closed = false;
+      var self = this;
+      var re = /已截止|不能作答|考试已结束|已过期|已结束[，,]\s*不能/;
+      var check = function (d) {
+        if (closed || !d) return false;
+        var body = null;
+        try { body = d.body || d.documentElement; } catch (eB) { body = null; }
+        if (!body) return false;
+        var text = '';
+        try { text = textOf(body); } catch (e2) { text = ''; }
+        if (text && re.test(text)) { closed = true; return true; }
+        return false;
+      };
+      check(doc);
+      try {
+        var main = this._getMainDocument && this._getMainDocument();
+        check(main);
+      } catch (eM) {}
+      try {
+        if (typeof document !== 'undefined' && document) check(document);
+      } catch (eD) {}
+      if (!closed && typeof this._walkDocuments === 'function') {
+        try { this._walkDocuments(check); } catch (eW) {}
+      }
+      this._quizClosedCacheAt = now;
+      this._quizClosedCacheVal = closed;
+      return closed;
+    },
+
     _documentHasQuiz: function (doc) {
       if (!doc || !doc.querySelectorAll) return false;
+      // 已截止的卷子不再算「有待答的题」：它只是把题和选项一起渲染出来，点提交会把站点自己卡死。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(doc)) return false;
       var controlSelector = this._quizAnswerControlSelector;
       try {
         if (!doc.querySelector(controlSelector)) return false;
@@ -13818,10 +14830,70 @@ var OMITONE_CODE_REV = '1c96527e1d';
       this._quizBatchSentAt = 0;
     },
 
+    // #229 · 45 秒退避的**唯一写入口**：先设内存字段（判据 `_isQuizApiUnavailable` 读的就是它），
+    // 再把同一个**绝对时刻**落进 sessionStorage —— 那是「同一标签页、活过 F5、关标签即清」的粒度；
+    // `chrome.storage.local` 是用户的存档，一次事务性退避不许写脏（AGENTS §2 #25 同一口径）。
+    // 键只在这一处定义、读写共用它：两侧各写一份字面量 = 「存进去 A、回来找 B」，
+    // 表现为"退避永远活不过刷新"而一条日志都不打（§2 #18 同一族）。
+    _QUIZ_API_FAIL_KEY: 'omitone:quiz-api-fail-until',
+
+    _setQuizApiFailUntil: function (until) {
+      var stamp = Number(until);
+      if (!isFinite(stamp)) return;
+      // `<= 0` 是**显式清账**而不是"传错了"：调用方说"现在没有退避"，内存与 sessionStorage 要一起清。
+      // 只清内存的话，下一个文档的 `_restoreQuizApiFailUntil` 会把旧窗口原样捡回来 ——
+      // 表现与"根本没修"逐字相同（e2e 那批 `app._quizApiFailUntil=0` 的场景卫生就吃这一格）。
+      if (stamp <= 0) {
+        this._quizApiFailUntil = 0;
+        try {
+          if (typeof sessionStorage !== 'undefined' && sessionStorage) sessionStorage.removeItem(this._QUIZ_API_FAIL_KEY);
+        } catch (eClear) {}
+        return;
+      }
+      // 取大不取新：两个入口（连接失败 / 弹窗里勾了「API 连接失败」）各说 45 秒，
+      // 覆盖成后到的那份会把先到的窗口**缩短**，而存储里必须落**同一个数** ——
+      // 落 `stamp` 而不是 `next`，刷新后就把还在生效的长窗口顶成短的。
+      var next = Math.max(Number(this._quizApiFailUntil) || 0, stamp);
+      this._quizApiFailUntil = next;
+      // ⚠️ 存不住**不改变行为**：字段已经在内存里，这一轮照样退避，只是跨不了刷新。
+      // 这里不像 20-dom.js 那对底座要保护"安全阀在最需要它的浏览器上失效"——
+      // 退避本来就只挡 45 秒，降级成"只挡本次加载"是可接受的，所以不再另发一句 warn。
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+          sessionStorage.setItem(this._QUIZ_API_FAIL_KEY, String(next));
+        }
+      } catch (eStore) {}
+    },
+
+    /**
+     * 刷新后把还没到点的退避捡回来。四格各占一格，谁都不许塌进谁（§2 #12）：
+     * **未来值** → `Math.max` 合并（**只许延长已有窗口、不许由它凭空造一个窗口** ——
+     * 覆盖成"存值"会把这一轮刚设的更长窗口顶短，覆盖成"now+45s"更是把恢复变成续期）；
+     * **过期值** → 删键（留着只会让下一次读它的人多算一格）；
+     * **读不出**（存储抛异常 / 值不是数）→ 什么都不做，**尤其不许删键**：
+     * 把"读不出"实现成"清账"等于替用户宣布"刚才没失败过"；
+     * **压根没有** → 不动内存字段（首次运行与"没退避过"同形，那是真话）。
+     */
+    _restoreQuizApiFailUntil: function () {
+      var stored;
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return;
+        stored = sessionStorage.getItem(this._QUIZ_API_FAIL_KEY);
+      } catch (eRead) { return; }
+      if (stored === null || stored === undefined || stored === '') return;
+      var stamp = Number(stored);
+      if (!isFinite(stamp) || stamp <= 0) return;
+      if (stamp <= Date.now()) {
+        try { sessionStorage.removeItem(this._QUIZ_API_FAIL_KEY); } catch (eDel) {}
+        return;
+      }
+      this._quizApiFailUntil = Math.max(Number(this._quizApiFailUntil) || 0, stamp);
+    },
+
     _markQuizApiConnectionFailed: function (error, who) {
       var message = error && error.message ? error.message : String(error || 'LLM 请求失败');
       // 不再永久写入 storage：改为 45 秒退避，期间跳过答题，之后自动重试并自愈
-      this._quizApiFailUntil = Date.now() + 45000;
+      this._setQuizApiFailUntil(Date.now() + 45000);
       this._quizApiLastError = String(message).slice(0, 300);
       // 「哪家哪个模型」由扩展侧算好随回包带过来（页面那份配置投影里没有渠道字段）。
       // ⚠️ 拿不到时单独占一格，不许压成空串 —— 空串在日志里读起来像"没有渠道这回事"。
@@ -13900,23 +14972,97 @@ var OMITONE_CODE_REV = '1c96527e1d';
     },
 
     _getQuizSubmitAttemptCount: function (preferredDoc) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      if (!this._quizSubmitAttemptMemo) this._quizSubmitAttemptMemo = Object.create(null);
       try {
-        return Number(sessionStorage.getItem(this._getQuizSubmitAttemptKey(preferredDoc)) || 0) || 0;
+        var stored = Number(sessionStorage.getItem(key) || 0) || 0;
+        // 读成功时把内存那份同步成存储里的真值（存储才是跨刷新的事实）
+        this._quizSubmitAttemptMemo[key] = stored;
+        return stored;
       } catch (e) {
-        return 0;
+        // 读不到**不等于没交过**：用本页内存里的账兜底，并单独报一格（每个 key 只报一次）
+        this._noteQuizSubmitAttemptStoreIssue(key, 'read', e);
+        return Number(this._quizSubmitAttemptMemo[key] || 0) || 0;
       }
     },
 
     _setQuizSubmitAttemptCount: function (preferredDoc, count) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      var next = Math.max(0, Number(count) || 0);
+      if (!this._quizSubmitAttemptMemo) this._quizSubmitAttemptMemo = Object.create(null);
+      // 先落内存再试存储：存储写失败时这一页后面的上限判定仍按真数走
+      this._quizSubmitAttemptMemo[key] = next;
       try {
-        sessionStorage.setItem(this._getQuizSubmitAttemptKey(preferredDoc), String(Math.max(0, count || 0)));
-      } catch (e) {}
+        sessionStorage.setItem(key, String(next));
+      } catch (e) {
+        this._noteQuizSubmitAttemptStoreIssue(key, 'write', e);
+      }
     },
 
     _clearQuizSubmitAttemptCount: function (preferredDoc) {
+      var key = this._getQuizSubmitAttemptKey(preferredDoc);
+      if (this._quizSubmitAttemptMemo) {
+        try { delete this._quizSubmitAttemptMemo[key]; } catch (eMemo) {}
+      }
       try {
-        sessionStorage.removeItem(this._getQuizSubmitAttemptKey(preferredDoc));
-      } catch (e) {}
+        sessionStorage.removeItem(key);
+      } catch (e) {
+        this._noteQuizSubmitAttemptStoreIssue(key, 'clear', e);
+      }
+    },
+
+    /**
+     * 提交次数仓储（sessionStorage）读/写失败时留话，每个 `key|op` 只报一次。
+     *
+     * 为什么要单独一格：旧写法在 catch 里 `return 0`，于是「读不到」被当成「一次都没交过」，
+     * 20/2 次上限静默消失，且一条日志都不留。现在计数在内存里继续走，
+     * `fallback=memory` 说明这一轮的数是内存兜底的，不是存储里的真值。
+     */
+    _noteQuizSubmitAttemptStoreIssue: function (key, op, err) {
+      if (!key) return;
+      if (!this._quizSubmitAttemptStoreIssueKeys) this._quizSubmitAttemptStoreIssueKeys = Object.create(null);
+      var issueKey = String(op) + '|' + String(key);
+      if (this._quizSubmitAttemptStoreIssueKeys[issueKey]) return;
+      this._quizSubmitAttemptStoreIssueKeys[issueKey] = true;
+      emitRuntimeLog('warn', 'quiz submit attempt store unreadable', {
+        op: String(op),
+        key: String(key).slice(0, 60),
+        fallback: 'memory',
+        error: String((err && err.message) || err || '').slice(0, 120)
+      });
+    },
+
+    /**
+     * 认不出题型的卷子单独留话（批次 222）。
+     *
+     * `_detectQuestionType` 只有在「容器里既没有可作答控件、也认不出任何选项」时才交 `unknown`；
+     * 这一格以前落 `single`，于是插件会按单选去点一个根本不存在的东西（或干脆空转），
+     * 而日志里一个字都没有。`_handleQuiz` 现在会把整卷 unknown 的卷子停在卷面、不发请求；
+     * 同一卷同一组题号只报一次（`_quizUnknownShapeLogKey`），不会每拍刷屏。
+     */
+    _noteUnknownQuizShape: function (questions, unknownQuestions, preferredDoc) {
+      var all = questions || [];
+      var unknown = unknownQuestions || [];
+      if (!unknown.length) return;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var indexes = unknown.map(function (q) {
+        var i = q && q.index;
+        return i == null ? '?' : String(i);
+      }).join(',');
+      var logKey = paperKey + '|' + indexes + '|' +
+        String((unknown[0] && unknown[0].title) || '').replace(/\s+/g, ' ').slice(0, 20);
+      if (this._quizUnknownShapeLogKey === logKey) return;
+      this._quizUnknownShapeLogKey = logKey;
+      emitRuntimeLog('warn', 'quiz unknown question shape', {
+        count: unknown.length,
+        total: all.length,
+        indexes: indexes,
+        samples: unknown.slice(0, 3).map(function (q) {
+          return String((q && q.title) || '').replace(/\s+/g, ' ').slice(0, 40);
+        }),
+        hint: '这些题的容器里既没有可作答控件、也认不出选项，插件不会按单选去猜；先停在卷面，请把这几个题的 DOM 形状反馈给作者'
+      });
     },
 
     _incrementQuizSubmitAttemptCount: function (preferredDoc) {
@@ -14066,7 +15212,13 @@ var OMITONE_CODE_REV = '1c96527e1d';
       try {
         // 判分结果页优先于 frame 标记判断：作业/考试结果页两套标记都没有，
         // 只有 .Py_answer 那一族（见 _isQuizResultPageFinished 的说明）。
-        if (doc && this._isQuizResultPageFinished(doc)) return true;
+        if (doc && this._isQuizResultPageFinished(doc)) {
+          // 只读判分：有明确得分/及格线时单独说一句（低分给 warn），但**不改完成判定** ——
+          // 任务点是否算完成仍由平台那张结果页决定，拿分数去卡重交只会白耗提交次数。
+          var grade = this._readQuizResultGrade(doc);
+          if (grade) this._noteQuizResultGrade(grade, preferredDoc);
+          return true;
+        }
         // ⚠️「这份文档的卷子已完成」只能对**真是一张卷子的文档**说（批次 13-A）。
         // 现场：`_resolveQuizSubmitDocument(null)` 落在知识卡片那份文档上，
         // 而卡片页每条任务点后面都写着「已完成」—— `_isDocumentFrameFinished` 当场为真，
@@ -14077,9 +15229,58 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (doc && !this._docHasQuizPaperShape(doc)) return false;
         if (doc && this._isDocumentFrameFinished(doc)) return true;
         var text = doc && doc.body ? textOf(doc.body) : '';
-        if (text && !/未达到及格线|未达到通过标准|请重做|很遗憾/.test(text) && /任务点已完成|已通过|通过标准|恭喜/.test(text)) return true;
+        // 「通过标准：60 分」是卷面说明，不是平台宣布通过；把它当完成证据会跳过还没交的卷。
+        // 正面证据只认平台明确的「任务点已完成 / 已通过 / 恭喜」。
+        if (text && !/未达到及格线|未达到通过标准|请重做|很遗憾/.test(text) && /任务点已完成|已通过|恭喜/.test(text)) return true;
       } catch (e) {}
       return false;
+    },
+
+    /**
+     * 结果页的「得分 / 及格线」只读解析（批次 225）。
+     *
+     * 为什么只读：任务点是否算完成由平台那张结果页决定，拿分数去卡重交只会白耗提交次数；
+     * 但「50 / 60 未通过」不该被安静当成通过翻过去。这里只认页面自己写出的标签
+     * （得分 / 分数 / 成绩 / 及格线 / 通过标准 / 明确未通过或恭喜），认不出就交 null。
+     */
+    _readQuizResultGrade: function (preferredDoc) {
+      var doc = this._resolveQuizSubmitDocument(preferredDoc) || preferredDoc || this._getMainDocument();
+      if (!doc || !doc.body) return null;
+      var text = '';
+      try { text = String(textOf(doc.body) || '').replace(/\s+/g, ' ').trim(); } catch (eText) { return null; }
+      if (!text) return null;
+      if (!/已批改|得分|分数|成绩|通过标准|及格线|合格线|未通过|不及格|不合格|恭喜|已通过/.test(text)) return null;
+      var score = null;
+      var pass = null;
+      var ms = text.match(/(?:本次|总|最终)?\s*(?:得分|分数|成绩)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+      if (ms) score = Number(ms[1]);
+      var mp = text.match(/(?:及格线|通过标准|合格线|及格分)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+      if (!mp) mp = text.match(/(\d+(?:\.\d+)?)\s*分\s*(?:及格|合格|通过)/);
+      if (mp) pass = Number(mp[1]);
+      var verdict = 'unknown';
+      if (/未达到及格线|未达到通过标准|不及格|不合格|未通过|请重做|很遗憾/.test(text)) verdict = 'fail';
+      else if (/恭喜|已通过|成绩合格/.test(text)) verdict = 'pass';
+      else if (score != null && pass != null) verdict = score >= pass ? 'pass' : 'fail';
+      if (score == null && pass == null && verdict === 'unknown') return null;
+      return { score: score, pass: pass, verdict: verdict, text: text.slice(0, 140) };
+    },
+
+    _noteQuizResultGrade: function (grade, preferredDoc) {
+      if (!grade) return;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var logKey = paperKey + '|' + grade.verdict + '|' + String(grade.score) + '|' + String(grade.pass);
+      if (this._quizResultGradeLogKey === logKey) return;
+      this._quizResultGradeLogKey = logKey;
+      emitRuntimeLog(grade.verdict === 'fail' ? 'warn' : 'info', 'quiz result graded', {
+        verdict: String(grade.verdict),
+        score: grade.score == null ? null : grade.score,
+        pass: grade.pass == null ? null : grade.pass,
+        text: grade.text,
+        hint: grade.verdict === 'fail'
+          ? '平台明说未通过或分数低于及格线；这一卷仍按任务点完成推进，不会自动重交（避免白耗提交次数）'
+          : ''
+      });
     },
 
     _hasActiveQuizSubmitForm: function (preferredDoc) {
@@ -14288,6 +15489,46 @@ var OMITONE_CODE_REV = '1c96527e1d';
       } catch (e) { console.warn('[Omitone] submit sniffer 安装失败（不影响功能）', e); }
     },
 
+    /**
+     * 提交结果只记一格：accepted / rejected / unknown / redo。
+     * rejected 自带 30 秒窗口，挡住“平台刚说失败、下一拍原样再交”—— 这是 #52 审计 P0 的第二条。
+     * 不在这里改 20/2 次预算与放弃名单：窗口只减少盲目重交，超过窗口仍交给原有停滞预算。
+     */
+    _setQuizSubmitOutcome: function (state, preferredDoc, extra) {
+      var key = '';
+      try { key = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var now = Date.now();
+      var prev = this._quizSubmitOutcome || null;
+      var next = {
+        state: String(state || ''),
+        key: key,
+        at: now,
+        rejectedUntil: state === 'rejected' ? now + 30000 : 0,
+        text: String((extra && extra.text) || '').slice(0, 120)
+      };
+      this._quizSubmitOutcome = next;
+      if (!prev || prev.state !== next.state || prev.key !== next.key ||
+          (next.state === 'rejected' && prev.text !== next.text)) {
+        emitRuntimeLog(next.state === 'rejected' || next.state === 'unknown' ? 'warn' : 'info',
+          'quiz submit outcome', {
+            state: next.state,
+            key: key.slice(0, 60),
+            text: next.text,
+            rejectedUntil: next.rejectedUntil ? next.rejectedUntil - now : 0
+          });
+      }
+      return next;
+    },
+
+    _quizSubmitRejectedBlocksRetry: function (now, preferredDoc) {
+      var o = this._quizSubmitOutcome;
+      if (!o || o.state !== 'rejected') return false;
+      if (!(Number(o.rejectedUntil) > Number(now))) return false;
+      var key = '';
+      try { key = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) { key = ''; }
+      return !!key && key === o.key;
+    },
+
     _monitorQuizSubmit: function (preferredDoc) {
       if (this._prepareQuizRedoIfNeeded(preferredDoc || null)) return true;
       if (!this._quizSubmitPending) return false;
@@ -14296,6 +15537,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         this._quizSubmitPending = false;
         this._quizAnswered = true;
         this._clearQuizSubmitAttemptCount(preferredDoc || null);
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('accepted', preferredDoc, {});
         emitRuntimeLog('info', 'quiz submit finished');
         return false;
       }
@@ -14326,6 +15568,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var waitMs = scaledMs(Number(this.configs.quizSubmitWaitMs || 25000));
       if (this._quizSubmitStartedAt && now - this._quizSubmitStartedAt > waitMs) {
         this._quizSubmitPending = false;
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('unknown', preferredDoc, {});
         // 超时时把「为什么没认出结果页」一并记下来 ——
         // 没有这段的话，日志里只剩一句「等超时了」，缺哪道条件完全靠猜。
         var diag = this._describeQuizResultPage(preferredDoc || null);
@@ -14520,6 +15763,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var now = Date.now();
       var shouldLog = !this._quizHoldLogAt || now - this._quizHoldLogAt > 3000;
       if (this._isQuizRedoRequired(doc)) {
+        if (typeof this._setQuizSubmitOutcome === 'function') this._setQuizSubmitOutcome('redo', doc, {});
         if (this._shouldSkipQuizBySubmitAttempts(doc)) {
           return this._forceSkipQuizAfterMaxAttempts(doc);
         }
@@ -14645,6 +15889,9 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 用户看到的是「题一道没做就说已完成了」。
       // 现在可恢复的阻塞（key 没填 / 网络退避）继续算 pending，让调度器按住这一节。
       if (this._isQuizApiUnavailable()) return this._isQuizBlockedByApi();
+      // 已截止的卷子不是待答任务（现场 2026-11-29：练习卷「已截止，不能作答」被当成待答，
+      // 填满 20/20 后点「确认提交」把渲染进程按死）。放在在飞动作之前：这份卷子压根不该开始。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument())) return false;
       if (this._monitorQuizSubmit(preferredDoc || null)) return true;
       if (this._quizInProgress || this._quizSubmitPending) return true;
 
@@ -14695,6 +15942,34 @@ var OMITONE_CODE_REV = '1c96527e1d';
         emitRuntimeLog('warn', 'quiz in-progress state leaked, reset', { ageMs: Date.now() - this._quizInProgressAt });
         this._quizInProgress = false;
       }
+      // 最终闸：卷面自己说已截止/不能作答时，一个字都不填、不交。
+      // 现场 2026-11-29：关门原话在第三层工作帧里，有的作业入口不经过 `_documentHasQuiz`，
+      // 所以即使检测入口漏了，这里也不许再往下走。
+      try {
+        var closedNowDoc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+        if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(closedNowDoc)) {
+          // 把「这枚叶的卷子已截止」记进索引（zero-task/quiz-closed）：P2 不再点回来。
+          // 优先用上一次补刷的目标叶；没有就退到站点自己标 active 的那一行。
+          try {
+            if (!this._closedQuizLeafIds) this._closedQuizLeafIds = Object.create(null);
+            var closedLeaf = String(this._lastJumpLeafId || '');
+            if (!closedLeaf) {
+              var activeLeaf = document.querySelector('.posCatalog_select.posCatalog_active');
+              if (activeLeaf && activeLeaf.id) closedLeaf = String(activeLeaf.id);
+            }
+            if (closedLeaf) this._closedQuizLeafIds[closedLeaf] = Date.now();
+          } catch (eClosedLeaf) {}
+          var closedKey = '';
+          try { closedKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eCK) {}
+          if (closedKey && this._quizClosedLoggedKey !== closedKey) {
+            this._quizClosedLoggedKey = closedKey;
+            emitRuntimeLog('info', 'quiz closed, skip answering', {
+              hint: '卷面写着已截止/不能作答：不抠题、不填、不交，按不可作答处理并推进'
+            });
+          }
+          return;
+        }
+      } catch (eClosedQuiz) {}
       // ⚠️ 这里必须把 `preferredDoc` 传下去：冷却是按卷子键生效的，而键按文档算 ——
       //   不传 = 读侧算的是另一个文档的键 = 本 bug（见 `_isQuizForceSkipping` 上方注释）。
       var holdForceSkip = this._isQuizForceSkipping(preferredDoc || null);
@@ -14876,6 +16151,21 @@ var OMITONE_CODE_REV = '1c96527e1d';
       // 先解析本文档：「有没有进展」的判断要用它（后面填答用的是同一个表达式，
       // 这份先算好，避免同一个表达式出现两份）。
       var quizDocForProgress = preferredDoc || this._getQuizDocumentFromQuestions(questions) || null;
+      // 题型一个都认不出时不猜单选（批次 222）：整卷都 unknown 就停在卷面、不发请求；
+      // 只要有一题认得出，照旧往下走 —— unknown 那几题在填答链路里本来就没有分支可落。
+      var unknownQuestions = questions.filter(function (q) {
+        return String((q && q.type) || '') === 'unknown';
+      });
+      if (unknownQuestions.length) {
+        this._noteUnknownQuizShape(questions, unknownQuestions, quizDocForProgress);
+        if (unknownQuestions.length === questions.length) {
+          this._quizInProgress = false;
+          this._quizAnswered = false;
+          this._quizReadyToSubmit = false;
+          this._quizReadyWorkKey = '';
+          return;
+        }
+      }
       if (quizDocForProgress) {
         // 「没进展就别每 30 秒把整卷重问一遍」的闸。
         //
@@ -15204,9 +16494,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
           // `paperKind` 只带一个信息：这一卷算考试还是测试。
           // 后台/内容侧看不见卷面标题，三个场景的区间必须由知道标题的这一侧报过去 ——
           // 少了它，考试卷会一路降级成"测试"档，用户给考试单独放开的那点上限就白设了。
+          // 整卷单批最坏 3 道公式题；拉开思考区间后单批可能跑 2 分钟以上。
+          // 90 秒桥超时会在模型仍在回答时把它判死（现场 22 题作业第 5 批），这里单独放宽到 4 分钟。
           result = await bridgeSend('llm_request', {
             questions: payload, kind: 'paper', paperKind: this._paperTierFromTitle()
-          });
+          }, 240000);
         }
         if (!result || !result.success) {
           console.error('quiz llm request failed:', result && result.error ? result.error : 'unknown');
@@ -15428,6 +16720,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var paper = String(cfg.thinkingPaperLevel == null ? '' : cfg.thinkingPaperLevel).trim().toLowerCase();
       if (paper === 'off' || paper === 'low' || paper === 'high') return paper;
       var global = String(cfg.thinkingLevel == null ? '' : cfg.thinkingLevel).trim().toLowerCase();
+      // 没手动设过（新键空、老键 off/空）→ 自动档是 off-low，下限仍是 off；
+      // “不乱猜”闸不靠自动档生效，靠下面的文本答案质量闸拦住 true/略/不会 这类占位。
       return global === 'low' || global === 'high' ? global : 'off';
     },
 
@@ -15664,7 +16958,64 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var dialog = this._findVisibleQuizRedoDialog();
       if (dialog) {
         emitRuntimeLog('warn', 'quiz redo required');
+        this._clickQuizRedoIfPossible(dialog, preferredDoc || null);
         return true;
+      }
+      return false;
+    },
+
+    /**
+     * 重做弹窗里那枚「重新作答」按钮：只在**已经确认是重做弹窗**、且按钮文字精确等于
+     * 白名单（重新作答 / 重新答题 / 再次作答 / 重做）时才点一次。
+     *
+     * 为什么这么窄：现场还没拿到重做弹窗的 DOM（日志环 `quiz redo required` 0 条），
+     * 按想象猜按钮就是 AGENTS §5 那族「夹具和代码自己一致」。所以这里**不猜**：
+     * 认不出按钮就一条 warn 把候选文字交出来，什么都不点；同一卷同一次只记一次。
+     */
+    _clickQuizRedoIfPossible: function (dialog, preferredDoc) {
+      if (!dialog || !dialog.querySelectorAll) return false;
+      var paperKey = '';
+      try { paperKey = String(this._getQuizWorkKey(this._getQuizAccountDocument(preferredDoc || null)) || ''); } catch (eKey) {}
+      var nodes = [];
+      try {
+        nodes = Array.from(dialog.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'));
+      } catch (eNodes) { nodes = []; }
+      var wanted = /^(重新作答|重新答题|再次作答|重做)$/;
+      var target = null;
+      var targetText = '';
+      var texts = [];
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        try { if (!visible(node)) continue; } catch (eVis) { continue; }
+        var t = String(node.value || textOf(node) || '').replace(/\s+/g, '').trim();
+        if (!t) continue;
+        if (texts.length < 5) texts.push(t.slice(0, 12));
+        if (!target && wanted.test(t)) { target = node; targetText = t; }
+      }
+      if (target) {
+        var clickKey = paperKey + '|' + targetText;
+        if (this._quizRedoClickedKey === clickKey) return true;
+        this._quizRedoClickedKey = clickKey;
+        try { target.click(); } catch (eClick) {}
+        emitRuntimeLog('warn', 'quiz redo clicked', {
+          text: targetText,
+          tag: String(target.tagName || '').toLowerCase(),
+          paper: paperKey.slice(0, 60),
+          candidates: texts
+        });
+        return true;
+      }
+      var dialogText = '';
+      try { dialogText = textOf(dialog).replace(/\s+/g, ' ').slice(0, 80); } catch (eTxt) {}
+      var missKey = 'miss|' + paperKey + '|' + dialogText;
+      if (this._quizRedoClickedKey !== missKey) {
+        this._quizRedoClickedKey = missKey;
+        emitRuntimeLog('warn', 'quiz redo dialog without recognized button', {
+          paper: paperKey.slice(0, 60),
+          text: dialogText,
+          buttons: texts,
+          hint: '已确认是重做弹窗，但按钮文字不在白名单（重新作答/重新答题/再次作答/重做）里；不猜、不点，请把 buttons 这一格反馈给作者'
+        });
       }
       return false;
     },
@@ -16524,6 +17875,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
         if (type !== 'single' && type !== 'judge' && type !== 'fill' && type !== 'short') return;
         if (self._isQuizQuestionFilled(doc, question)) return;
 
+        // 测试/考试（标题带作业/考试或章节测验）不再用占位答案糊满表单：
+        // 「不会」「1」这类东西交上去既不对也不可读，用户明确要求宁可按住也不乱填。
+        if ((type === 'fill' || type === 'short') && String(self._paperTierFromTitle() || '') === 'exam') {
+          unfillable.push(index);
+          return;
+        }
         var guess = '';
         if (type === 'fill') guess = self._blankFillPlaceholder(question._element);
         else if (type === 'short') guess = '不会';
@@ -17058,6 +18415,19 @@ var OMITONE_CODE_REV = '1c96527e1d';
           return true;
         });
 
+        // 现场（2026-11-26 作业作答页）：外层是一个 `#fanyaMarking.TiMu` 页面壳，
+        // 里面装着 22 个题单元。若把它当成一道题，整卷只会抠出 1 题 0 选项，
+        // 后面所有题都不会被看见。**壳不是题**：它里面还有多于一个题单元时让给后面的选择器。
+        var unitSel = String(this._questionUnitSelector || '');
+        if (unitSel) {
+          unique = unique.filter(function (item) {
+            try {
+              if (item.matches && item.matches(unitSel)) return true;
+              return item.querySelectorAll(unitSel).length <= 1;
+            } catch (eNested) { return true; }
+          });
+        }
+
         if (unique.length) return unique;
       }
       return [];
@@ -17091,7 +18461,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         var titleEl = el.querySelector(titleSelectors[i]);
         if (!titleEl) continue;
 
-        var candidate = this._cleanQuestionTitle(textOf(titleEl));
+        var candidate = this._cleanQuestionTitle(this._textWithLatex(titleEl));
         // 关键：`.fontLabel` 常常只装了题号（"1."），剥掉序号后就是空串。
         // 旧实现拿到第一个命中的选择器就 break，于是题干最终是空的 ——
         // 模型只看到选项、看不到问题，只能瞎猜。所以这里要求候选足够长，
@@ -17104,7 +18474,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       if (!title) {
         // 所有选择器都不合格时退回整块容器文本。容器里混着选项，
         // 所以先在第一个选项标记处截断，避免把 A/B/C/D 抄进题干。
-        var raw = textOf(el).slice(0, 200);
+        var raw = this._textWithLatex(el).slice(0, 400);
         var firstOption = raw.search(/(?:^|\s)[A-F][.、．)）]\s/);
         if (firstOption > 0) raw = raw.slice(0, firstOption);
         title = this._cleanQuestionTitle(raw);
@@ -17121,7 +18491,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
         // 注意 textOf() 已经把换行压成了空格，所以旧写法 `/[A-F][.、．\s]+[^\n]+/g`
         // 里的 `[^\n]+` 会从第一个选项标记一路吞到字符串末尾 —— 结果是只匹配到一次，
         // 把 A~D 全部塞进同一个"选项"里。改为先定位所有选项标记，再按标记区间切分。
-        var rawText = textOf(el);
+        var rawText = this._textWithLatex(el);
         var marks = [];
         var marker = /[A-F][.、．)）]\s*/g;
         var hit;
@@ -17171,7 +18541,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       if (/多选|多项|不定项|多重/.test(typeName)) return 'multiple';
       if (typeName.indexOf('判断') !== -1) return 'judge';
       if (typeName.indexOf('填空') !== -1) return 'fill';
-      if (/简答|问答|论述|名词解释|计算|分析|作文/.test(typeName)) return 'short';
+      if (/简答|问答|论述|名词解释|计算|分析|作文|证明/.test(typeName)) return 'short';
 
       if (checkboxes.length >= 2) return 'multiple';
       if (textInputs.length >= 1 && !radios.length && !checkboxes.length) return 'fill';
@@ -17189,6 +18559,12 @@ var OMITONE_CODE_REV = '1c96527e1d';
         var qtValue = typedOpt ? String(typedOpt.getAttribute('qtype') || '').trim() : '';
         if (qtValue) return this._mapQuizTypeValue(qtValue);
       } catch (eQt) {}
+      // 「什么信号都没有」不等于单选：容器里既没有可作答控件、也认不出任何选项时，
+      // 按单选去点只会瞎猜（批次 222）。这一格单独交 unknown，由 `_handleQuiz` 停下并留话。
+      var hasAnyControl = (radios.length + checkboxes.length + textInputs.length + textareas.length + richEditors.length) > 0;
+      var optionCount = 0;
+      try { optionCount = this._getOptionItems(el).length; } catch (eOpt) {}
+      if (!hasAnyControl && !optionCount) return 'unknown';
       return 'single';
     },
 
@@ -17342,23 +18718,67 @@ var OMITONE_CODE_REV = '1c96527e1d';
     },
 
 
+    /**
+     * 把一块 DOM 读成文字，并把公式图片还原成 LaTeX（批次 227）。
+     *
+     * 现场（2026-11-26 作业作答页，线性代数）：题干与四个选项全是
+     * `<img class="ans-latex-moudle" data="%22...%22">`，`textOf` 读到的是空串 ——
+     * 单选四个选项全被判成空，整卷永远填不满。`data` 属性里就是站点自己存的 LaTeX
+     * （URL 编码的 JSON 字符串），直接还原成文字交给模型，比发图更便宜也更准。
+     */
+    _textWithLatex: function (el) {
+      if (!el) return '';
+      var out = '';
+      function imgLatex(img) {
+        var raw = '';
+        try { raw = String(img.getAttribute('data') || ''); } catch (e) { raw = ''; }
+        if (!raw) return '[图片]';
+        try {
+          var dec = decodeURIComponent(raw);
+          try {
+            var value = JSON.parse(dec);
+            return String(value == null ? '' : value);
+          } catch (eJson) {
+            return dec;
+          }
+        } catch (eDecode) {
+          return raw;
+        }
+      }
+      function walk(node) {
+        if (!node) return;
+        if (node.nodeType === 3) { out += node.nodeValue || ''; return; }
+        if (node.nodeType !== 1) return;
+        var tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE') return;
+        if (tag === 'IMG') {
+          var cls = String(node.className || '');
+          out += cls.indexOf('ans-latex-moudle') !== -1 ? ' ' + imgLatex(node) + ' ' : ' [图片] ';
+          return;
+        }
+        for (var i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+      }
+      walk(el);
+      return out.replace(/\s+/g, ' ').trim();
+    },
+
     _extractOptionText: function (node) {
       if (!node) return '';
       var text = '';
 
       if (node.querySelector) {
         var chapterAnswer = node.querySelector('.fl.after');
-        if (chapterAnswer) text = textOf(chapterAnswer);
+        if (chapterAnswer) text = this._textWithLatex(chapterAnswer);
         var answer = node.querySelector('.answer_p');
-        if (answer) text = textOf(answer);
+        if (answer) text = this._textWithLatex(answer);
         // 作业/考试页的选项文本包在 <a> 里（cxmooc-tools 用 `a.fl, a` 取）
         if (!text) {
           var link = node.querySelector('a.fl, a');
-          if (link) text = textOf(link);
+          if (link) text = this._textWithLatex(link);
         }
       }
       if (!text) {
-        text = String((node.getAttribute && node.getAttribute('aria-label')) || textOf(node) || '');
+        text = String((node.getAttribute && node.getAttribute('aria-label')) || this._textWithLatex(node) || '');
       }
 
       // 注意：这里原本写作 /^(选择|閫夐」)\s*/ —— 第二个分支是 "选项" 的 GBK 乱码残留
@@ -17408,6 +18828,139 @@ var OMITONE_CODE_REV = '1c96527e1d';
     },
 
 
+    /**
+     * 「这段文字能给人类看吗」—— 只拦明确的占位/真假/原始 LaTeX，不做主观判断。
+     * true/false 只对判断题合法；证明/计算/填空里出现它，基本就是模型没理解题型。
+     */
+    /**
+     * 把模型回的常见 LaTeX 转成人类一眼能读的写法（现场 2026-11-26：提示词说了不写 LaTeX，
+     * 模型仍回 `\frac{a^{n+1}-b^{n+1}}{a-b}\quad(a\ne b)`；直接拒绝会让整卷永远填不满）。
+     * 只处理常见结构；认不出的反斜杠命令保留命令名（不带反斜杠），最后由可读性闸决定收不收。
+     */
+    _latexToReadableText: function (answer) {
+      var s = Array.isArray(answer) ? answer.join('|||') : String(answer == null ? '' : answer);
+      if (!s) return '';
+      function readGroup(text, start) {
+        if (text.charAt(start) !== '{') return null;
+        var depth = 0;
+        for (var i = start; i < text.length; i++) {
+          var ch = text.charAt(i);
+          if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) return { inner: text.slice(start + 1, i), raw: text.slice(start, i + 1) };
+          }
+        }
+        return null;
+      }
+      function replaceFrac(text) {
+        for (var guard = 0; guard < 40; guard++) {
+          var at = text.indexOf('\\frac');
+          if (at < 0) return text;
+          var pos = at + 5;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var num = readGroup(text, pos);
+          if (!num) return text;
+          pos += num.raw.length;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var den = readGroup(text, pos);
+          if (!den) return text;
+          var replacement = '(' + replaceFrac(num.inner) + ')/(' + replaceFrac(den.inner) + ')';
+          text = text.slice(0, at) + replacement + text.slice(pos + den.raw.length);
+        }
+        return text;
+      }
+      function replaceSqrt(text) {
+        for (var guard = 0; guard < 40; guard++) {
+          var at = text.indexOf('\\sqrt');
+          if (at < 0) return text;
+          var pos = at + 5;
+          while (/\s/.test(text.charAt(pos))) pos++;
+          var group = readGroup(text, pos);
+          if (!group) return text;
+          text = text.slice(0, at) + '√(' + group.inner + ')' + text.slice(pos + group.raw.length);
+        }
+        return text;
+      }
+      s = s.replace(/\\left|\\right/g, '');
+      s = s.replace(/\\begin\{[^}]+\}/g, '[').replace(/\\end\{[^}]+\}/g, ']');
+      s = s.replace(/&/g, ' ');
+      s = s.replace(/\\sqrt\s*\[3\]\s*\{([^{}]*)\}/g, '∛($1)');
+      s = s.replace(/\\sqrt\s*\[([^\]]+)\]\s*\{([^{}]*)\}/g, '√[$1]($2)');
+      s = replaceFrac(s);
+      s = replaceSqrt(s);
+      var map = {
+        prod: '∏', sum: '∑', int: '∫', infty: '∞', cdot: '·', times: '×', div: '÷', pm: '±',
+        neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥', approx: '≈',
+        alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π',
+        sigma: 'σ', phi: 'φ', omega: 'ω', to: '→', quad: ' ', qquad: ' ',
+        mathrm: '', mathbf: '', text: '', operatorname: ''
+      };
+      // 矩阵换行是 `\\`；必须在逐命令替换之前吃掉，否则第二根反斜杠会被当成 `\c` 这类命令。
+      s = s.replace(/\\\\/g, '; ');
+      s = s.replace(/\\([a-zA-Z]+)/g, function (_, cmd) {
+        return Object.prototype.hasOwnProperty.call(map, cmd) ? map[cmd] : cmd;
+      });
+      s = s.replace(/\\[,;:!\s]+/g, ' ');
+      s = s.replace(/\^\{([^{}]*)\}/g, '^($1)');
+      s = s.replace(/_\{([^{}]*)\}/g, '_($1)');
+      s = s.replace(/[{}]/g, '');
+      s = s.replace(/\s+/g, ' ').trim();
+      return s;
+    },
+
+    _humanizeQuizAnswerText: function (answer) {
+      var s = Array.isArray(answer) ? answer.join('|||') : String(answer == null ? '' : answer).trim();
+      if (!s) return '';
+      if (s.indexOf('|||') !== -1) return s;
+      // 模型按批次内序号自报“第1题：/1. 答案：”，那不是答案内容，直接剥掉。
+      var prefix = /^\s*(?:第\s*[0-9一二三四五六七八九十百]+\s*题|问题\s*[0-9]+|Q\s*[0-9]+|\d+\s*[.、．)）])\s*[:：、.]?\s*/i;
+      for (var guard = 0; guard < 3 && prefix.test(s); guard++) s = s.replace(prefix, '');
+      s = s.replace(/^\s*(?:答案|答)\s*[:：]\s*/, '');
+      var sup = {
+        '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+        '+': '⁺', '-': '⁻', 'n': 'ⁿ', 'i': 'ⁱ', 'k': 'ᵏ', 'm': 'ᵐ', 'T': 'ᵀ',
+        'a': 'ᵃ', 'b': 'ᵇ', 'c': 'ᶜ', 'd': 'ᵈ', 'e': 'ᵉ', 'f': 'ᶠ', 'g': 'ᵍ', 'h': 'ʰ',
+        'j': 'ʲ', 'l': 'ˡ', 'o': 'ᵒ', 'p': 'ᵖ', 'r': 'ʳ', 's': 'ˢ', 't': 'ᵗ', 'u': 'ᵘ',
+        'v': 'ᵛ', 'w': 'ʷ', 'x': 'ˣ', 'y': 'ʸ', 'z': 'ᶻ'
+      };
+      function toSup(t) {
+        var out = '';
+        for (var i = 0; i < t.length; i++) {
+          var one = sup[t.charAt(i)];
+          if (!one) return null;
+          out += one;
+        }
+        return out;
+      }
+      // 把 `a^2` / `x^{n+1}` / `A^(-1)` 这类源码式幂写成上标符号；认不全就保留原文。
+      s = s.replace(/\^\{([^{}]+)\}|\^\(([^()]+)\)|\^(-?\d+|[A-Za-z])(?![\w])/g, function (m, braced, paren, single) {
+        var raw = braced || paren || single || '';
+        var supText = toSup(raw);
+        return supText == null ? m : supText;
+      });
+      // 现场模型常把整道证明/计算压成一行；按句号断开，并把“证明/计算/解”单独提成一行。
+      s = s.replace(/^(证明|计算|解)\s*[:：]\s*/, '$1：\n');
+      s = s.replace(/。\s*/g, '。\n');
+      s = s.replace(/\s*(结论\s*[:：])/g, '\n$1');
+      s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      return s;
+    },
+
+    _isReadableQuizTextAnswer: function (answer, type) {
+      var s = String(Array.isArray(answer) ? answer.join('|||') : (answer == null ? '' : answer)).trim();
+      if (!s) return false;
+      if (/^(true|false|对|错|正确|错误|是|否|略|证明略|不会|暂无|无)$/i.test(s)) return false;
+      // 填空题的合法答案可能就一个字符（0/1/x）；简答/计算题的数值答案也可能只有一位（0/1/…）。
+      // 现场第 11、12 题正确答案都是 0，旧闸把它当空答案反复重问模型。
+      var compact = s.replace(/\s+/g, '');
+      var minLen = String(type || '') === 'fill' ? 1 : 2;
+      if (compact.length < minLen && !(String(type || '') === 'short' && /^[0-9]$/.test(compact))) return false;
+      // 原始 LaTeX 源码对用户是“乱码”；提示词已要求常用数学符号，这里兜底拦一次。
+      if (/\\[a-zA-Z]+|\\[{}]/.test(s)) return false;
+      return true;
+    },
+
     _fillAnswers: function (answers, questions, preferredDoc) {
       var normalized = [];
       for (var i = 0; i < answers.length; i++) {
@@ -17432,7 +18985,33 @@ var OMITONE_CODE_REV = '1c96527e1d';
           return;
         }
         var finalAnswer = self._avoidKnownWrongAnswer(answerItem.answer, type, question, preferredDoc || null);
+        if (type === 'short' || type === 'fill') {
+          finalAnswer = self._humanizeQuizAnswerText(finalAnswer);
+        }
         console.log('[Omitone] fill question', answerItem.index, 'type', type, 'answer', finalAnswer);
+        // 考试/测试里的简答、证明、计算与填空：模型回 true/略/不会 或原始 LaTeX 时，
+        // 先尝试把常见 LaTeX 转成人类可读写法；转完仍不可读才留空按住（现场 2026-11-26）。
+        if ((type === 'short' || type === 'fill') && !self._isRandomAnswerMode() && self._paperTierFromTitle() !== 'course') {
+          var readableAnswer = self._latexToReadableText(finalAnswer);
+          if (readableAnswer && readableAnswer !== String(finalAnswer == null ? '' : finalAnswer)) {
+            emitRuntimeLog('info', 'quiz answer latex converted to readable text', {
+              index: answerItem.index,
+              from: String(finalAnswer || '').slice(0, 40),
+              to: readableAnswer.slice(0, 60)
+            });
+            finalAnswer = readableAnswer;
+          }
+          if (self._paperTierFromTitle() === 'exam' && !self._isReadableQuizTextAnswer(finalAnswer, type)) {
+            emitRuntimeLog('warn', 'quiz answer rejected: unreadable text answer', {
+              index: answerItem.index,
+              type: type,
+              raw: String(finalAnswer == null ? '' : finalAnswer).slice(0, 40)
+            });
+            self._clearQuizQuestionAnswer(question);
+            self._unmarkQuizQuestionAnsweredThisRun(question);
+            return;
+          }
+        }
         if (finalAnswer === null || finalAnswer === undefined || String(finalAnswer).trim() === '') {
           // 「这一题模型给的是空答案」必须落进日志。它和「填上了但页面没写上」
           // 在用户眼里是同一个症状（答题框空着、卷子却交上去了），
@@ -18169,7 +19748,73 @@ var OMITONE_CODE_REV = '1c96527e1d';
             emptyAnswer: !String(value == null ? '' : value).trim()
           });
         } catch (eLog) {}
-        return this._fillTextarea(el, answer);
+        // 现场（2026-11-26 线性代数作业）：填空题的每个空是一只富文本 textarea，
+        // 旧兜底把整串 `14|||-14|||-11` 写进了**每一只**框，用户看到的是分隔符垃圾。
+        // 这里先把 `|||` 按空切开，再逐框写一条；分不到才退回旧的一整串。
+        try {
+          // 数组答案（模型按多空直接回 JSON 数组）在富文本分支里以前会被 String() 拼成
+          // `14,-14,-11,-11`，既分不进四个框、又不像 `|||` 那样能被拆开。先统一成 `|||`。
+          var richValue = Array.isArray(value)
+            ? value.map(function (part) { return String(part == null ? '' : part).trim(); }).join('|||')
+            : String(value == null ? '' : value);
+          var richTargets = this._collectAnswerEditableNodes(el) || [];
+          var wantedParts = this._splitFillAnswerParts(richValue, 2).parts.length;
+          // 富文本 iframe 常常比题干晚一拍长出来：先写到的框可能只有一只，多空就会漏。
+          // 留一个有界的补写窗口，让 UEditor 把其余空框挂上来后再按空分发一次。
+          if (wantedParts > 1 && richTargets.length < wantedParts) {
+            var richRetry = Number(el._omFillRichRetry || 0);
+            if (richRetry < 3) {
+              el._omFillRichRetry = richRetry + 1;
+              try {
+                emitRuntimeLog('info', 'fill rich blanks waiting for editors', {
+                  qid: String(this._getQuestionIdFromElement(el) || '').slice(0, 24),
+                  targets: richTargets.length,
+                  parts: wantedParts,
+                  retry: richRetry + 1
+                });
+              } catch (eRichLog) {}
+              var retrySelf = this;
+              setTimeout(function () {
+                try { retrySelf._fillText(el, answer); } catch (eRichRetry) {}
+              }, 900);
+            }
+          }
+          if (richTargets.length > 1) {
+            var rawRich = richValue.trim();
+            var splitRich = this._splitFillAnswerParts(rawRich, richTargets.length);
+            if (splitRich.parts.length === richTargets.length) {
+              var richWritten = 0;
+              for (var rt = 0; rt < richTargets.length; rt++) {
+                if (this._writeAnswerText(richTargets[rt], splitRich.parts[rt])) richWritten++;
+              }
+              try {
+                var docRich = el.ownerDocument || document;
+                var qidRich = this._getQuestionIdFromElement(el);
+                var hiddenRich = (qidRich && docRich.getElementById)
+                  ? docRich.getElementById('answer' + qidRich)
+                  : this._findQuizAnswerInput(el, qidRich);
+                if (hiddenRich) {
+                  hiddenRich.value = splitRich.parts.join('');
+                  hiddenRich.dispatchEvent(new Event('input', { bubbles: true }));
+                  hiddenRich.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              } catch (eHiddenRich) {}
+              emitRuntimeLog('info', 'fill rich blanks distributed', {
+                count: richTargets.length,
+                mode: splitRich.mode,
+                qid: String(this._getQuestionIdFromElement(el) || '').slice(0, 24)
+              });
+              return richWritten;
+            }
+          }
+        } catch (eRich) {}
+        // 只有一只富文本框时，多空答案不能再把 `|||` 原样写进去；用中文分号连成一句人话。
+        var oneBoxValue = richValue;
+        try {
+          var oneBoxParts = this._splitFillAnswerParts(oneBoxValue, 2);
+          if (oneBoxParts.parts.length > 1) oneBoxValue = oneBoxParts.parts.join('；');
+        } catch (eOneBox) {}
+        return this._fillTextarea(el, oneBoxValue);
       }
 
       var values = [];
@@ -18442,9 +20087,14 @@ var OMITONE_CODE_REV = '1c96527e1d';
 
     /** 答案文本 → 富文本里的 HTML。转义是必需的：答案里的 `<` 不许被当成标签注进页面。 */
     _answerToHtml: function (value) {
-      return '<p>' + String(value == null ? '' : value)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>') + '</p>';
+      var esc = function (line) {
+        return String(line == null ? '' : line)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      };
+      // UEditor 会把单个 <p> 里的 `\n`/`<br>` 归一成空白；每一步单独一个 <p> 才会真断行。
+      var lines = String(value == null ? '' : value).replace(/\r\n/g, '\n').split('\n');
+      if (lines.length <= 1) return '<p>' + esc(lines[0] || '') + '</p>';
+      return lines.map(function (line) { return line ? '<p>' + esc(line) + '</p>' : '<p><br></p>'; }).join('');
     },
 
     /**
@@ -18454,6 +20104,33 @@ var OMITONE_CODE_REV = '1c96527e1d';
     _writeAnswerText: function (node, value) {
       try {
         var tag = String(node.tagName || '').toLowerCase();
+        // 学习通填空题的每个空常是 UEditor：底层 textarea 只是它的影子域，页面显示与提交读的是
+        // UE 实例的正文。只写 textarea 会“看起来写了、框里却空着”，提交时又被 UE 序列化回空。
+        var ueKey = String(node.id || node.name || '');
+        var ueEditor = null;
+        try {
+          if (ueKey && window.UE && window.UE.instants) {
+            var ueInstants = window.UE.instants;
+            ueEditor = ueInstants[ueKey] || null;
+            if (!ueEditor) {
+              // 现场 UEditor 实例的桶键是 `ueditorInstant1…`，textarea 的 id 才是
+              // `answerEditor…`；必须按编辑器自己的 key/id 找，不能拿桶键当编辑器名。
+              for (var ueName in ueInstants) {
+                var ueCand = ueInstants[ueName];
+                if (String((ueCand && (ueCand.key || ueCand.id)) || '') === ueKey) {
+                  ueEditor = ueCand;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (eUe) { ueEditor = null; }
+        if (ueEditor && typeof ueEditor.setContent === 'function') {
+          try {
+            ueEditor.setContent(this._answerToHtml(value));
+            if (typeof ueEditor.sync === 'function') ueEditor.sync();
+          } catch (eSet) {}
+        }
         if (tag === 'input' || tag === 'textarea') {
           var proto = tag === 'input' ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -18873,6 +20550,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       var auditTextVisible = 0;
       var auditMissing = [];
       var auditTextHidden = [];
+      var auditPartial = [];
       for (var ai = 0; ai < submitQuestions.length; ai++) {
         var aq = submitQuestions[ai];
         var aEl = aq && aq._element;
@@ -18892,7 +20570,27 @@ var OMITONE_CODE_REV = '1c96527e1d';
           // ⚠️ 只有这一条能抓住「长题不答却交了」—— withValue 对它是恒真的。
           auditText++;
           var aTextVisible = false;
-          try { aTextVisible = !!String(this._readVisibleAnswerText(aEl) || '').trim(); } catch (eT) {}
+          var aNodes = [];
+          try { aNodes = this._collectAnswerEditableNodes(aEl) || []; } catch (eNodes) { aNodes = []; }
+          if (aNodes.length > 1) {
+            // 一题多空：整题"有字"不够，必须**每一只可见框**都有字。
+            // 旧审计只看整题的非空拼接，四个空里只写了一个也会报 ok（现场用户看到的就是空格）。
+            var emptyBoxes = 0;
+            for (var an = 0; an < aNodes.length; an++) {
+              var oneText = '';
+              try {
+                var nodeTag = String(aNodes[an].tagName || '').toLowerCase();
+                oneText = (nodeTag === 'input' || nodeTag === 'textarea')
+                  ? String(aNodes[an].value || '')
+                  : String(aNodes[an].innerText || aNodes[an].textContent || '');
+              } catch (eOne) { oneText = ''; }
+              if (!oneText.trim()) emptyBoxes++;
+            }
+            aTextVisible = emptyBoxes === 0;
+            if (emptyBoxes > 0) auditPartial.push(aq.index != null ? aq.index : ai);
+          } else {
+            try { aTextVisible = !!String(this._readVisibleAnswerText(aEl) || '').trim(); } catch (eT) {}
+          }
           if (aTextVisible) auditTextVisible++;
           else auditTextHidden.push(aq.index != null ? aq.index : ai);
           continue;
@@ -18914,9 +20612,11 @@ var OMITONE_CODE_REV = '1c96527e1d';
         }
       }
       var auditBad = auditChecked < auditChoice || auditTextVisible < auditText;
-      var auditLabel = auditTextVisible < auditText
-        ? 'quiz fill audit: text answer not in a visible box'
-        : (auditChecked < auditChoice ? 'quiz fill audit: value without visible selection' : 'quiz fill audit ok');
+      var auditLabel = auditPartial.length
+        ? 'quiz fill audit: text answer leaves blank boxes'
+        : (auditTextVisible < auditText
+          ? 'quiz fill audit: text answer not in a visible box'
+          : (auditChecked < auditChoice ? 'quiz fill audit: value without visible selection' : 'quiz fill audit ok'));
       var meta = {
         total: submitQuestions.length,
         withValue: auditValue,
@@ -18926,7 +20626,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         textVisible: auditTextVisible,
         // 只报"4/5"没法定位是哪一题，下一次照样要人肉数 —— 把题号带上
         missing: auditMissing.slice(0, 8),
-        textHidden: auditTextHidden.slice(0, 8)
+        textHidden: auditTextHidden.slice(0, 8),
+        partial: auditPartial.slice(0, 8)
       };
       emitRuntimeLog(auditBad ? 'warn' : 'info', auditLabel, meta);
       return { label: auditLabel, level: auditBad ? 'warn' : 'info', meta: meta };
@@ -18961,7 +20662,18 @@ var OMITONE_CODE_REV = '1c96527e1d';
         return false;
       }
 
-      this._auditQuizFillBeforeSubmit(submitQuestions, effectiveDoc || submitDoc);
+      var fillAudit = this._auditQuizFillBeforeSubmit(submitQuestions, effectiveDoc || submitDoc);
+      if (fillAudit && fillAudit.meta && fillAudit.meta.partial && fillAudit.meta.partial.length) {
+        var partialKey = String(currentKey || '') + '|' + fillAudit.meta.partial.join(',');
+        if (this._quizPartialBlockedKey !== partialKey) {
+          this._quizPartialBlockedKey = partialKey;
+          emitRuntimeLog('warn', 'block quiz submit because multi-blank answer left blanks', {
+            partial: fillAudit.meta.partial,
+            key: currentKey
+          });
+        }
+        return false;
+      }
 
       if (!this._quizReadyToSubmit || (this._quizReadyWorkKey && this._quizReadyWorkKey !== currentKey)) {
         emitRuntimeLog('warn', 'block quiz submit without ready state', { key: currentKey });
@@ -19020,10 +20732,30 @@ var OMITONE_CODE_REV = '1c96527e1d';
         this._rememberSubmittedQuizAnswers(submitQuestions, effectiveDoc || submitDoc);
       }
       var now = Date.now();
+      // 平台刚说过“提交失败”：30 秒内不再原样重交，先交给 hold/观察；
+      // 窗口过后仍由原有 20/2 次预算与停滞放手接管（不新增永久跳过）。
+      if (typeof this._quizSubmitRejectedBlocksRetry === 'function' &&
+          this._quizSubmitRejectedBlocksRetry(now, effectiveDoc || submitDoc)) return true;
       if (this._quizSubmitPending) return true;
       if (this._quizLastSubmitAttemptAt && now - this._quizLastSubmitAttemptAt < 3000) return true;
 
       var self = this;
+      // 站点确认框不一定在 900ms 内长出来（现场 #popok 在 1.2s 后才可见）。
+      // 两拍都先走真正的确认框识别，再退回按文字找按钮，避免只点一次、错过就永远 pending。
+      var tryConfirm = function () {
+        try {
+          var dlg = self._checkSubmitConfirmDialog();
+          if (dlg) {
+            self._handleSubmitConfirmDialog(dlg);
+            return true;
+          }
+        } catch (eDlg) {}
+        var confirm = self._findButtonByText(['确认', '确定', '提交', '交卷']);
+        if (confirm) {
+          try { confirm.click(); return true; } catch (eBtn) {}
+        }
+        return false;
+      };
       if (submitDoc) {
         try {
           var quizWindow = submitDoc.defaultView || submitDoc.parentWindow;
@@ -19036,18 +20768,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
               try { quizWindow.btnBlueSubmit(); } catch (e) { console.error('[Omitone] btnBlueSubmit failed', e); }
             }, 300);
 
-            setTimeout(function () {
-              try {
-                var maybePop = document.getElementById('workpop');
-                if (maybePop && visible(maybePop)) {
-                  var okBtn = maybePop.querySelector('#popok');
-                  if (okBtn) {
-                    console.log('[Omitone] confirm submit via #popok');
-                    okBtn.click();
-                  }
-                }
-              } catch (e2) {}
-            }, 1200);
+            setTimeout(tryConfirm, 1200);
+            setTimeout(tryConfirm, 2600);
             return true;
           }
         } catch (directErr) {
@@ -19062,12 +20784,8 @@ var OMITONE_CODE_REV = '1c96527e1d';
         try { submit.click(); } catch (e) {}
       }, 300);
 
-      setTimeout(function () {
-        var confirm = self._findButtonByText(['确认', '确定', '提交', '交卷']);
-        if (confirm) {
-          try { confirm.click(); } catch (e2) {}
-        }
-      }, 900);
+      setTimeout(tryConfirm, 900);
+      setTimeout(tryConfirm, 2400);
 
       return true;
     },
@@ -19165,6 +20883,28 @@ var OMITONE_CODE_REV = '1c96527e1d';
     },
 
 
+    // #232b · 站点把「这一发被拒了」说在告知层里，而我们以前只把它静默点掉 ——
+    // 日志环里读不到原话，事后只能靠"提交次数在涨、进度不动"反推。两处入口（本函数与
+    // `_handleSubmitConfirmDialog` 的告知层分支）必须共用这一份口径（§2 #18），
+    // 否则早晚会漂成"只有一处说话"。同一句原话 6 秒内只报一次：这一层会连着来好几拍，
+    // 不加这一格就会把日志环冲空（那 200 条里全是同一句「作业提交失败！」）。
+    _noteQuizSubmitAlert: function (text) {
+      try {
+        var clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!clean) return false;
+        var last = this._quizAlertNote || null;
+        if (last && last.text === clean && Date.now() - Number(last.at || 0) < 6000) return false;
+        this._quizAlertNote = { text: clean, at: Date.now() };
+        emitRuntimeLog('warn', 'quiz submit alert', { text: clean.slice(0, 200), layer: 'alert' });
+        if (typeof this._setQuizSubmitOutcome === 'function') {
+          this._setQuizSubmitOutcome('rejected', null, { text: clean });
+        }
+        return true;
+      } catch (eNote) {
+        return false;
+      }
+    },
+
     _dismissQuizSubmitAlerts: function (verify) {
       try {
         var doc = verify.win.ownerDocument;
@@ -19173,6 +20913,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
           var layer = layers[i];
           if (layer === verify.win || !visible(layer)) continue;
           if (String(layer.innerText || '').indexOf('失败') < 0) continue;
+          this._noteQuizSubmitAlert(layer.innerText);
           var btns = layer.querySelectorAll('a, button');
           for (var j = 0; j < btns.length; j++) {
             if (String(btns[j].textContent || '').trim() === '知道了') {
@@ -19311,6 +21052,7 @@ var OMITONE_CODE_REV = '1c96527e1d';
       if (!verify && /作业提交失败|提交失败|无效的参数|验证码不正确/.test(textOf(dialog)) &&
           /知道了/.test(textOf(dialog))) {
         this._submitConfirmLastClickAt = now;
+        this._noteQuizSubmitAlert(textOf(dialog));
         try { submitBtn.click(); } catch (eKnow) {}
         return true;
       }

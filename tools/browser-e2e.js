@@ -175,6 +175,55 @@ function killTree(proc) {
   });
 }
 
+/**
+ * 收尾先让 Edge 自己退：Edge 的启动器会把真正的浏览器进程派生出去，
+ * 主 PID 一退 `killTree()` 就只看到 exitCode 非空、直接空转，窗口和 9222 留在原地。
+ * Browser.close 走的是浏览器自己的退出路径，不依赖那个已经死掉的启动器 PID。
+ */
+async function closeBrowserByCdp() {
+  var version = null;
+  try { version = await httpGetJson('http://127.0.0.1:' + CDP_PORT + '/json/version'); } catch (e) { return false; }
+  var wsUrl = version && version.webSocketDebuggerUrl;
+  if (!wsUrl) return false;
+  return new Promise(function (resolve) {
+    var ws = null;
+    var done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      try { if (ws) ws.close(); } catch (e) {}
+      resolve(ok);
+    }
+    try { ws = new WebSocket(wsUrl); } catch (e) { return finish(false); }
+    var timer = setTimeout(function () { finish(false); }, 4000);
+    ws.addEventListener('open', function () {
+      try { ws.send(JSON.stringify({ id: 1, method: 'Browser.close' })); } catch (e) { finish(false); }
+    });
+    ws.addEventListener('close', function () { clearTimeout(timer); finish(true); });
+    ws.addEventListener('error', function () { clearTimeout(timer); finish(false); });
+  });
+}
+
+/**
+ * 兜底清扫：只杀命令行里带**本次临时 profile 绝对路径**的 msedge 进程。
+ * 不用 PID、不用进程名，避免碰到用户自己的 Edge 或现场 9334 那台。
+ */
+function killEdgeByProfile(profileDir) {
+  return new Promise(function (resolve) {
+    if (process.platform !== 'win32') return resolve();
+    var needle = String(profileDir).replace(/'/g, "''");
+    var script = "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | " +
+      "Where-Object { $_.CommandLine -and $_.CommandLine.Contains('" + needle + "') } | " +
+      "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+    var killer;
+    try { killer = spawn('powershell', ['-NoProfile', '-Command', script], { stdio: 'ignore', windowsHide: true }); }
+    catch (e) { return resolve(); }
+    var timer = setTimeout(resolve, 5000);
+    killer.on('close', function () { clearTimeout(timer); resolve(); });
+    killer.on('error', function () { clearTimeout(timer); resolve(); });
+  });
+}
+
 // ===========================================================================
 // Mock 页面
 //
@@ -489,6 +538,55 @@ function buildExamWorkHtml() {
     '</body></html>';
 }
 
+/** 老引擎作业页：随机选项字母在 data，交卷验证码只在 addTimes 超过上限后出现。 */
+function buildOldEngineWork232Html() {
+  function option(visible, data, text) {
+    return '      <li class="before-after" qid="2321" qtype="1" onclick="addChoice(this)">' +
+      '<a class="fl after"><span class="num_option choice2321" data="' + data + '">' +
+      visible + '</span> ' + text + '</a></li>';
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>作业 - 学习通</title></head><body>' +
+    '<input type="hidden" id="courseId" value="232"><input type="hidden" id="classId" value="232">' +
+    '<input type="hidden" id="workId" value="232"><input type="hidden" id="jobid" value="job-232">' +
+    '<div class="TiMu" qid="2321"><div class="Pt1"><span class="fontLabel">1.</span>' +
+    '以下哪些属于操作系统核心功能？</div><ul class="Zy_ulTop">' +
+    option('A', 'B', '进程管理') + option('B', 'A', '内存管理') + option('C', 'C', '文件系统管理') +
+    '</ul><input type="hidden" id="answer2321" value="">' +
+    '<input type="hidden" id="answertype2321" value="1"></div>' +
+    '<input type="hidden" id="addTimes" value="0"><input type="hidden" id="limitWorkSubmitTimes" value="0">' +
+    '<a class="btnSubmit workBtnIndex" onclick="btnBlueSubmit()">提交</a>' +
+    '<div id="verifyCodeWin" class="AlertCon02" style="display:none">' +
+    '<input id="inputCode" type="text"><img id="workVerifyImg" src="/verifyCode/stuWork?123" width="120" height="40">' +
+    '<a onclick="workVerifyCode()">看不清</a><a class="bluebtn" onclick="verifyCode()">确定</a></div>' +
+    '<div id="workFailAlert" class="AlertCon02" style="display:none">作业提交失败！' +
+    '<button id="knowFail">知道了</button></div>' +
+    '<script>' +
+    'window.__b232={addTimes:0,submits:0,lastResponse:null,initialImg:document.getElementById("workVerifyImg").src};' +
+    'function addChoice(li){var qid=li.getAttribute("qid");var selected=li.classList.toggle("check_answer_dx");' +
+    '  var values=Array.from(document.querySelectorAll(".choice"+qid+".check_answer_dx")).map(function(n){' +
+    '    return n.getAttribute("data");});document.getElementById("answer"+qid).value=values.join("");}' +
+    'function btnBlueSubmit(){window.__b232.addTimes++;document.getElementById("addTimes").value=String(window.__b232.addTimes);' +
+    '  var add=Number(document.getElementById("addTimes").value);var limit=Number(document.getElementById("limitWorkSubmitTimes").value);' +
+    '  if(add>limit)document.getElementById("verifyCodeWin").style.display="block";}' +
+    'function workVerifyCode(){document.getElementById("workVerifyImg").src="/verifyCode/stuWork?"+Date.now();}' +
+    'function hideWorkVerify(){document.getElementById("verifyCodeWin").style.display="none";}' +
+    'document.getElementById("knowFail").addEventListener("click",function(){' +
+    '  document.getElementById("workFailAlert").style.display="none";});' +
+    'function verifyCode(){var code=document.getElementById("inputCode").value;var body=new URLSearchParams();' +
+    '  body.set("answer2321",document.getElementById("answer2321").value);' +
+    '  body.set("answertype2321",document.getElementById("answertype2321").value);body.set("pyFlag",code);' +
+    '  window.__b232.submits++;fetch("/mooc-ans/work/addStudentWorkNewWeb?workId=232",{method:"POST",' +
+    '    headers:{"Content-Type":"application/x-www-form-urlencoded"},body:body.toString()}).then(function(r){return r.json();})' +
+    '  .then(function(data){window.__b232.lastResponse=data;if(!data.status){' +
+    '      document.getElementById("workFailAlert").style.display="block";' +
+    '      document.getElementById("workVerifyImg").src=data.captchaSrc||("/verifyCode/stuWork?"+Date.now());' +
+    '    }else{document.getElementById("verifyCodeWin").style.display="none";' +
+    '      var s=document.createElement("div");s.className="answerScore";s.textContent="success!";document.body.appendChild(s);}})' +
+    '  .catch(function(e){window.__b232.lastResponse={error:String(e)};});}' +
+    '</script></body></html>';
+}
+
 /**
  * 章节测验页的**现场形状**（批次 23/24，2026-11-12 量出来的，不是拍的）。
  *
@@ -504,6 +602,14 @@ function buildExamWorkHtml() {
  *
  * 题目部分直接复用 `buildQuizHtml()`（含填空题两个空），只换提交层 —— 两份夹具不会各长各的。
  */
+/**
+ * 独立考试/测试 URL 的夹具（`/exam/test`）—— 照 `brief-58.md` 复用作业页卷面，**只换标题**，
+ * 不另画一份想象出来的 DOM（同一先例见下面 `buildQuizRealHtml` 也是 `.replace()` 出来的）。
+ */
+function buildExamTestHtml() {
+  return buildExamWorkHtml().replace('<title>作业 - 学习通</title>', '<title>考试 - 学习通</title>');
+}
+
 function buildQuizRealHtml() {
   return buildQuizHtml().replace(
     '<div class="subBtn"><button id="submitBtn" type="button">提交</button></div>',
@@ -512,24 +618,45 @@ function buildQuizRealHtml() {
     '</form>' +
     '<script>' +
     'window.__omBlueCalls = 0; window.__omOkCalls = 0; window.__submitted = false;' +
-    // 站点自己的提交函数：先弹自己的确认框（#workpop + #popok），点确定才真的交卷。
-    'window.btnBlueSubmit = function(){' +
-    '  window.__omBlueCalls++;' +
+    // 站点确认框不一定在插件第一拍之前就位（现场 #popok 在 1.2s 之后才可见）。
+    // ?late=N 让确认框延迟 N 毫秒才长出来，?blue=0 把站点自己的 btnBlueSubmit 摘掉，
+    // 于是两条交卷链路（点 btnBlueSubmit 与各按文字找提交键）都能演到"确认框晚弹出"那一形。
+    // 两个参数都不给时行为与改动前逐字相同 —— 旧场景读的还是同一份形状。
+    'var _q = String(location.search || "");' +
+    'var _late = Math.max(0, Number((_q.match(/[?&]late=(\\d+)/) || [])[1] || 0) || 0);' +
+    'window.__lateMs = _late; window.__blueFirstAt = 0; window.__popAt = 0; window.__okAt = 0; window.__clicks = [];' +
+    // 抓取阶段记"点到提交键与确定以外的哪枚元素"—— 第二拍之前误点别的东西要靠这里读，不许推。
+    'document.addEventListener("click", function(ev){' +
+    '  var el = ev && ev.target; var id = el ? String(el.id || "") : "";' +
+    '  if (id === "submitBtn" || id === "popok") return;' +
+    '  window.__clicks.push({ at: Date.now(), id: id, tag: String((el && el.tagName) || ""),' +
+    '    text: String((el && (el.innerText || el.value)) || "").slice(0, 16) });' +
+    '}, true);' +
+    'function mkPop(){' +
     '  if (window.__submitted || document.getElementById("workpop")) return;' +
+    '  window.__popAt = Date.now();' +
     '  var pop = document.createElement("div");' +
     '  pop.id = "workpop"; pop.style.display = "block";' +
     '  pop.innerHTML = \'<div id="popcontent">请完成所有题目，确认提交？</div><a id="popok">确定</a>\';' +
     '  document.body.appendChild(pop);' +
     '  document.getElementById("popok").addEventListener("click", function(){' +
-    '    window.__omOkCalls++; window.__submitted = true;' +
+    '    window.__okAt = Date.now(); window.__omOkCalls++; window.__submitted = true;' +
     '    Array.from(document.querySelectorAll("input,textarea")).forEach(function(i){ i.disabled = true; });' +
     '    Array.from(document.querySelectorAll(".TiMu")).forEach(function(q){' +
     '      var d = document.createElement("div"); d.className = "status"; d.textContent = "已完成"; q.appendChild(d);' +
     '    });' +
     '    if (pop.parentNode) pop.parentNode.removeChild(pop);' +
     '  });' +
-    '};' +
-    'document.getElementById("submitBtn").addEventListener("click", function(){ window.btnBlueSubmit(); });' +
+    '}' +
+    'function siteSubmit(){' +
+    '  window.__omBlueCalls++;' +
+    '  if (!window.__blueFirstAt) window.__blueFirstAt = Date.now();' +
+    '  if (window.__submitted || document.getElementById("workpop")) return;' +
+    '  if (_late > 0) { setTimeout(mkPop, _late); } else { mkPop(); }' +
+    '}' +
+    // blue=0：站点没有 btnBlueSubmit，插件只能走"按文字找提交键"那一支（900ms + 2400ms 两拍）。
+    'if (!/[?&]blue=0/.test(_q)) { window.btnBlueSubmit = siteSubmit; }' +
+    'document.getElementById("submitBtn").addEventListener("click", function(){ siteSubmit(); });' +
     '</script>'
   );
 }
@@ -668,6 +795,45 @@ function buildTwoQuizInnerHtml(id, finished) {
     timu(2, '第 ' + id + ' 份卷子的第二题') +
     '<div class="subBtn"><button id="submitBtn" type="button" class="btnSubmit">提交</button></div>' +
     '</body></html>';
+}
+
+/** 重做弹窗夹具：文案是站点那几句，按钮文字由调用方给（用来钉「精确白名单」这一格）。 */
+function buildQuizRedoHtml(buttonText) {
+  var btn = String(buttonText || '重新作答');
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>作业 - 学习通</title></head><body>' +
+    '<div class="layui-layer" style="display:block;position:fixed;left:40px;top:40px;padding:16px;background:#fff;border:1px solid #999">' +
+    '<div class="layui-layer-content">很遗憾，未达到及格线，请重做</div>' +
+    '<button type="button" onclick="window.__redoClicked=(window.__redoClicked||0)+1">' + btn + '</button>' +
+    '</div></body></html>';
+}
+
+/** 现场作业页形状（2026-11-26 线性代数）：外层 .TiMu 是壳，里面 22 个 .questionLi；
+ *  题干与选项是 ans-latex-moudle 图片，LaTeX 存在 data 属性里。 */
+function buildLiveWorkHtml() {
+  function q(n, stemLatex) {
+    var qid = '90' + n;
+    var textOpts = ['A', 'B', 'C', 'D'].map(function (L, i) {
+      var tex = '\\frac{' + n + '}{' + (i + 1) + '}';
+      var data = encodeURIComponent(JSON.stringify(tex));
+      return '<div class="answerBg" role="radio" qid="' + qid + '" qtype="0">' +
+        '<span class="choice' + qid + ' num_option fl" data="' + L + '">' + L + '</span>' +
+        '<div class="fl answer_p"><p><img class="ans-latex-moudle" data="' + data + '"></p></div>' +
+        '</div>';
+    }).join('');
+    var stemData = encodeURIComponent(JSON.stringify('\\left| ' + stemLatex + ' \\right|'));
+    return '<div class="padBom50 questionLi fontLabel singleQuesId" typename="单选题" id="question' + qid + '" data="' + qid + '">' +
+      '<h3 class="mark_name"><span>' + n + '.</span> <span class="colorShallow">(单选题, 5分)</span> 若 <img class="ans-latex-moudle" data="' + stemData + '"> ，则( )。' +
+      '</h3><div class="clear"></div>' +
+      '<input type="hidden" id="answertype' + qid + '" value="0">' +
+      '<input type="hidden" id="answer' + qid + '" value="">' +
+      '<div class="stem_answer qtDetail">' + textOpts + '</div></div>';
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>作业 - 学习通</title></head><body>' +
+    '<div class="fanyaMarking TiMu" id="fanyaMarking">' +
+    q(1, 'a_{11} & a_{12}') + q(2, 'b_{21} & b_{22}') + q(3, 'c_{31} & c_{32}') +
+    '</div><a class="completeBtn fl">提交</a></body></html>';
 }
 
 /**
@@ -1249,6 +1415,37 @@ function buildCourseEndHtml() {
     leaf('9000049303', '6.3 示例小节丙', '6.3', locked) +
     '</div></div>' +
     '<div class="content"><p>这一节只有正文，任务帧一个都没有 —— 正是"点下一节也没反应"那种页。</p></div>' +
+    '</body></html>';
+}
+
+/** 批次 246：平台 next 会整组跳时，目录补刷必须从最前面找未完成叶。 */
+function buildCatalogJump246Html() {
+  function leaf(cid, name, pending) {
+    var marker = pending
+      ? '<input type="hidden" value="1" class="jobUnfinishCount">' +
+        '<span class="catalog_points_yi prevTips"><span class="prevHoverTips">1个待完成任务点<i></i></span></span>'
+      : '<span class="icon_Completed prevTips"><span class="prevHoverTips">已完成<i></i></span></span>';
+    return '<div class="posCatalog_select' + (cid === '900004926' ? ' posCatalog_active' : '') +
+      '" id="cur' + cid + '">' +
+      '<span class="posCatalog_name" title="' + name + '" onclick="getTeacherAjax(\'900000246\',\'900000247\',\'' + cid + '\');">' +
+      name + '</span>' + marker + '</div>';
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>课程学习 - 学习通</title></head><body>' +
+    '<input type="hidden" id="curCourseId" value="900000246">' +
+    '<input type="hidden" id="curChapterId" value="900004926">' +
+    '<div id="curCatalog"><div id="con1">' +
+    leaf('900004921', '2.1.2.1 已完成', false) +
+    leaf('900004922', '2.1.2.2 最前面待完成', true) +
+    leaf('900004923', '2.1.2.3 已完成', false) +
+    leaf('900004924', '2.1.2.4 第二条待完成', true) +
+    leaf('900004926', '2.1.2.6 当前节也待完成', true) +
+    leaf('900004928', '2.1.2.8 当前节后面待完成', true) +
+    '</div></div>' +
+    '<button id="prevNextFocusNext" onclick="window.__catalog246PlatformNext++;">平台下一节</button>' +
+    '<script>window.__catalog246Clicks=[];window.__catalog246PlatformNext=0;' +
+    'function getTeacherAjax(courseId,clazzId,chapterId){window.__catalog246Clicks.push(String(chapterId));' +
+    'var c=document.getElementById("curChapterId");if(c)c.value=String(chapterId);}</script>' +
     '</body></html>';
 }
 
@@ -1997,6 +2194,34 @@ function buildPopupQuizNativeHtml() {
     '  </ul>' +
     '  <div class="pop-quiz-footer"><span class="pop-quiz-submit">提交</span></div>' +
     '</div>' +
+    // brief-240 的「弹题晚出现」开关：?late=N 毫秒才把题目长回来。
+    // ⚠️ 不带 query 时这一段完全惰性 —— 老三个场景看到的 DOM 与事件逐字不变。
+    // ⚠️ 骨架那一串（下面 pop-quiz-loading 的文本）是**合成的**，不是现场形状：
+    //   2026-11-27 17:0x 主会话在 9334 只读量过 —— 当前页与同源 iframe 里 `.ans-pop-quiz` **命中 0 个**，
+    //   所以「站点晚到时容器里到底写着什么」现场**未量**（口径见 board 17:1x 段）。
+    //   这一串只负责把生产那一格**钉住**：可见文本 >5 字（过 `_checkPopupQuiz` 的闸）、
+    //   但 `_popupQuizStem` 读回空串（题号被 `_cleanQuestionTitle` 剥掉、A/B 两个标记之间没有文字），
+    //   于是 `_handlePopupQuiz` 走 `no-stem` 那一支 → `_answerPopupQuizLocally` → `_popupQuizEmptyShellPass`。
+    //   换个说法：本场景证的是「容器先到、题干与选项文字后到」这一族**进了等待那一格**，不证站点就这么渲染。
+    '<script>(function(){' +
+    'var parts=String(location.search||"").split("&");var late=0;' +
+    'for(var i=0;i<parts.length;i++){var kv=parts[i].split("=");' +
+    'if(kv[0]==="?late"||kv[0]==="late"){late=Math.max(0,Number(kv[1])||0);}}' +
+    'window.__lateMs=late;window.__filledAt=0;window.__submitClicks=0;window.__closedAt=0;' +
+    'if(late<=0)return;' +
+    'var host=document.querySelector(".ans-pop-quiz");if(!host)return;' +
+    'var kids=[];for(var j=0;j<host.children.length;j++){kids.push(host.children[j].outerHTML);}' +
+    'while(host.firstChild){host.removeChild(host.firstChild);}' +
+    'window.__held=kids.join("");' +
+    'var hint=document.createElement("div");hint.className="pop-quiz-loading";' +
+    'hint.textContent="1. A、 B、";host.appendChild(hint);' +
+    'host.addEventListener("click",function(ev){var t=ev&&ev.target;if(!t)return;' +
+    'var txt=String(t.innerText||t.textContent||"");' +
+    'if(txt!=="提交"&&txt!=="确定"&&txt!=="确认")return;' +
+    'window.__submitClicks++;' +
+    'setTimeout(function(){window.__closedAt=Date.now();if(host.parentNode){host.parentNode.removeChild(host);}},40);},true);' +
+    'setTimeout(function(){host.innerHTML=window.__held;window.__filledAt=Date.now();},late);' +
+    '})();</script>' +
     '</body></html>';
 }
 
@@ -2578,6 +2803,8 @@ var MOCK_PAGES = {
   '/chapter-quiz': buildChapterQuizShellHtml,
   '/quiz-inner': buildChapterQuizInnerHtml,
   '/exam-work': buildExamWorkHtml,
+  '/exam/test': buildExamTestHtml,
+  '/mooc-ans/work/doHomeWorkNew': buildOldEngineWork232Html,
   '/quiz-result': buildQuizResultHtml,
   '/weird': buildWeirdHtml,
   '/media': buildMediaHtml,
@@ -2618,6 +2845,8 @@ var MOCK_PAGES = {
   '/catalog-cards': buildCatalogCardsHtml,
   // 批次 82-A/B：目录里还剩两节没做完的刷课页（认尽头 + 回用户中心）
   '/course-end': buildCourseEndHtml,
+  // 批次 246：当前节靠后，平台 next 会跳组，目录补刷应从最前面接管
+  '/catalog-246-jump': buildCatalogJump246Html,
   // 批次 82-C：用户中心那一页 —— 顶层一枚卡片都没有，卡片全在 #frame_content 里（现场形状）
   '/course-pick': buildUserCenterTopHtml,
   '/course-pick-inner': buildUserCenterCardsHtml,
@@ -2649,6 +2878,8 @@ var MOCK_PAGES = {
   '/vote-wid-cards': buildVoteWidCardsHtml,
   '/vote-wid-cover': buildVoteWidCoverHtml,
   '/unfinished-prompt': buildUnfinishedPromptHtml,
+  '/quiz-redo': function () { return buildQuizRedoHtml('重新作答'); },
+  '/live-work': buildLiveWorkHtml,
   '/two-quizzes': buildTwoQuizTopHtml,
   '/two-quizzes-divjob': buildTwoQuizzesDivJobIdTopHtml,
   '/wq-card-divjob': buildTwoQuizCardDivJobIdHtml,
@@ -3109,6 +3340,8 @@ function startMockServer() {
   };
   // 场景按这一格数「站点到底收到过几发」，与 `requests`（模型那几发 = 钱）分开记
   var quizValidations = [];
+  // 老引擎作业交卷：记录表单原样字段，空 pyFlag 与成功 pyFlag 各走一支。
+  var oldEngineSubmits = [];
   // 场景用它让接口返回指定状态码（401 / 403 / 500 …）。
   // 不改它时一律 200 —— 否则所有"正常答题"场景会一起挂掉。
   var forcedStatus = 0;
@@ -3161,6 +3394,43 @@ function startMockServer() {
       scanFixture(urlPath, workHtml);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(workHtml);
+    }
+
+    if (urlPath === '/verifyCode/stuWork') {
+      res.writeHead(200, {
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">' +
+        '<rect width="120" height="40" fill="#eef3ff"/>' +
+        '<text x="16" y="27" font-family="monospace" font-size="22" fill="#1c1f26">7X2K</text></svg>');
+    }
+
+    if (urlPath === '/mooc-ans/work/addStudentWorkNewWeb' && req.method === 'POST') {
+      var oldChunks = [];
+      req.on('data', function (chunk) { oldChunks.push(chunk); });
+      req.on('end', function () {
+        var raw = Buffer.concat(oldChunks).toString('utf8');
+        var form = new URLSearchParams(raw);
+        var fields = {};
+        form.forEach(function (value, key) { fields[key] = value; });
+        var accepted = String(fields.pyFlag || '').trim().length > 0;
+        oldEngineSubmits.push({
+          raw: raw,
+          fields: fields,
+          accepted: accepted,
+          msg: accepted ? 'success!' : '作业提交失败！'
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store'
+        });
+        return res.end(JSON.stringify(accepted
+          ? { msg: 'success!', status: true }
+          : { msg: '作业提交失败！', status: false, captchaSrc: '/verifyCode/stuWork?' + Date.now() }));
+      });
+      return;
     }
 
     /**
@@ -3249,7 +3519,10 @@ function startMockServer() {
         var content = JSON.stringify(answers);
         var finishReason = 'stop';
 
-        if (responseMode === 'flat-multi') {
+        if (responseMode === 'old-engine-order') {
+          // 位置答案 A/C/B 依次点到 data B/A/C，旧实现会落 BAC；生产必须收敛成 ABC。
+          content = JSON.stringify([['A', 'C', 'B']]);
+        } else if (responseMode === 'flat-multi') {
           // 现场实测的形状：模型答多选时**把选项字母摊平**成一项一个字母。
           // 5 题（3 多选 + 2 填空）会回成 13 项：
           //   ["A","B","C","D","A","B","C","D","A","B","C","人工智能通识","人工智能"]
@@ -3310,6 +3583,7 @@ function startMockServer() {
         requests: requests,
         // 批次 78：站点那几发交卷请求（与 `requests` = 模型那几发 = 钱，分开数）
         quizValidations: quizValidations,
+        oldEngineSubmits: oldEngineSubmits,
         setStatus: function (code) { forcedStatus = code || 0; },
         setResponseMode: function (mode) { responseMode = mode || ''; }
       });
@@ -6820,7 +7094,7 @@ SCENARIOS.push({
     var idle = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,hasApiKey:true,randomAnswer:false});' +
-      'app._quizApiFailUntil=0; app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0); app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
       'app._quizInProgress=false; app._quizSubmitPending=false; app._quizAnswered=false;' +
       'var doc=app._resolveQuizSubmitDocument(null);' +
       'return {detect:app._detectQuiz(),pending:app._isQuizLearningPending(),' +
@@ -6946,7 +7220,7 @@ SCENARIOS.push({
     var idle = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,hasApiKey:true,randomAnswer:false});' +
-      'app._quizApiFailUntil=0; app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0); app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
       'app._quizInProgress=false; app._quizSubmitPending=false; app._quizAnswered=false;' +
       'var doc=app._resolveQuizSubmitDocument(null);' +
       'return {detect:app._detectQuiz(),pending:app._isQuizLearningPending(),' +
@@ -6990,7 +7264,7 @@ SCENARIOS.push({
       '(async function(){' +
       'var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,' + JSON.stringify(cfg) + ');' +
-      'app._quizApiFailUntil=0; app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0); app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
       'app._quizInProgress=false; app._quizInProgressAt=0; app._quizSubmitPending=false;' +
       'app._quizAnswered=false; app._quizRunPaperKey=""; app._quizCurrentQuestions=null;' +
       'app._isTaskGivenUp=function(){return false;};' +
@@ -7065,7 +7339,7 @@ SCENARIOS.push({
       '(function(){var app=window._xxtApp;' +
       'window.attachments=[{jobid:"ppt-9002",property:{_jobid:"ppt-9002",jobid:"ppt-9002",' +
       'mid:"mid-ppt-9002",name:"轮盘课件",module:"ppt",type:"ppt",job:true}}];' +
-      'app._quizApiFailUntil=0; app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0); app._quizForceSkipUntil=0; app._quizForceSkipPaperKey="";' +
       'app._quizInProgress=false; app._quizSubmitPending=false; app._quizAnswered=false;' +
       'var doc=app._resolveQuizSubmitDocument(null);' +
       'var mainDoc=app._getMainDocument();' +
@@ -7596,6 +7870,209 @@ SCENARIOS.push({
     );
     check('作业页诊断能数到 .Cy_TItle 容器（大小写写错会数成 0）',
       diagCy && diagCy.containers > 0, JSON.stringify(diagCy));
+  }
+});
+
+/**
+ * ---- 1c-bis. 独立考试/测试 URL（`/exam/test`）：那条 URL 谓词到底有没有人验收过 ----
+ *
+ * `exam-52.md` 缺口 #5：`src/page/70-quiz-flow.js:212` 认 `exam/test` / `testpaper` /
+ * `reVersionTestStartNew`，而改动之前 `tools/` 全目录对它 **0 命中** —— 正则整条删掉也不会有测试变红。
+ *
+ * ⚠️ 只断 `_detectQuiz() === true` **证不到 URL 那一支**：这一页有真题形，
+ *    走到最后那段 DOM 兜底（`_quizContainerSelector` × `_quizAnswerControlSelector`）同样会判真。
+ *    真正承重的是最后一格：先挂上 `.prev_title`（生产认的标题条）把**标题门**打开，
+ *    再把卷面整块 `display:none` —— 容器**还在**（`querySelectorAll` 数得到）但一枚都没被排版出来，
+ *    DOM 兜底与任务帧那一支都拿不到东西；此时 `detect` 仍为真，才只能是
+ *    「标题命中 → `onWorkPage` 命中 `/exam/test` → 早退 `return true`」那一条路径。
+ *    （`_detectQuiz` 里标题命中本身不算，必须 URL 佐证才 `return true`。）
+ *
+ * ⚠️ **`brief-58.md` 第 3 条断言的前提按实测不成立**（13:22 这一跑量出来的，两条红）：
+ *    `_paperTierFromTitle()` 走的是 `_getCurrentTitle()`，而它读 `document.querySelector('.prev_title')`
+ *    （`src/page/20-dom.js:42`）—— **不是 `document.title`**。本夹具的 `<title>考试 - 学习通</title>`
+ *    在生产判据里读回**空串**，于是 `tier` 是 `quiz`、标题门根本进不去、URL 那一支一步都没走。
+ *    所以这里不迁就那句，而是把「真源是 `.prev_title`」本身钉成一格（④），再拿它做阳性对照（⑤）。
+ *    两枚选择器都从页面里读回真源，不在这里手抄清单（手抄漏 `.Cy_TItle` 那次是既有教训）。
+ */
+SCENARIOS.push({
+  name: '独立考试页 /exam/test 认得出是卷子（URL 那一支单独承重）',
+  path: '/exam/test',
+  run: async function (ctx) {
+    var shape = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var cs=String(app._quizContainerSelector||""),ks=String(app._quizAnswerControlSelector||"");' +
+      'var n=Array.prototype.slice.call(document.querySelectorAll(cs));' +
+      'function laidOut(el){try{var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}catch(e){return false;}}' +
+      'return {title:String(document.title||""),path:String(location.pathname||""),' +
+      'href:String(location.href||""),containerSel:cs,controlSel:ks,' +
+      'containers:n.length,boxes:n.filter(laidOut).length,' +
+      'detect:app._detectQuiz(),cur:String(app._getCurrentTitle()||""),' +
+      'tier:String(app._paperTierFromTitle()||"")};})()'
+    );
+    var urlHit = /exam\/test/i.test(shape.href);
+
+    check('夹具自证：这一页确实挂在 /exam/test（href 命中生产那条 URL 谓词的关键词）',
+      shape.path === '/exam/test' && shape.title.indexOf('考试') !== -1 && urlHit === true,
+      JSON.stringify({ path: shape.path, title: shape.title, href: shape.href }));
+
+    check('形状自证：卷面在场（容器与排版都不是 0，选择器是从页面读回的真源）',
+      shape.containers > 0 && shape.boxes > 0,
+      JSON.stringify({ containers: shape.containers, boxes: shape.boxes,
+        containerSel: shape.containerSel, controlSel: shape.controlSel }));
+
+    check('/exam/test 上 `_detectQuiz()` 为 true',
+      shape.detect === true, JSON.stringify({ detect: shape.detect, boxes: shape.boxes }));
+
+    // ④ 批次 224：独立页没有 `.prev_title` 时，`<title>` 里的「考试」要兜底进来 ——
+    //    否则标题门永远关着，上面那条 `/exam/test` 的 URL 支路根本走不到。
+    check('独立页没有 `.prev_title` 时，`<title>` 里的卷面词要兜底（cur 含考试、tier=exam）',
+      shape.cur.indexOf('考试') !== -1 && shape.tier === 'exam',
+      JSON.stringify({ currentTitle: shape.cur, docTitle: shape.title, tier: shape.tier }));
+
+    // ⑤ 阳性对照：挂上生产认的那枚标题条（同一先例见本文件 20945 那格），标题门必须打开、tier 变 exam。
+    var withTitle = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var t=document.createElement("div");t.className="prev_title";t.textContent="第三章 期末考试";' +
+      'document.body.appendChild(t);' +
+      'return {added:!!document.querySelector(".prev_title"),' +
+      'cur:String(app._getCurrentTitle()||""),tier:String(app._paperTierFromTitle()||"")};})()'
+    );
+    check('阳性对照：多一枚含「考试」的 .prev_title，tier 就从 quiz 翻成 exam',
+      withTitle.added === true && withTitle.tier === 'exam' && withTitle.cur.indexOf('考试') !== -1,
+      JSON.stringify(withTitle));
+
+    // ⑥ 承重那一格：卷面整块 display:none 之后 DOM 兜底拿不到东西，detect 仍为真才等于"URL 认得出来"。
+    //    `hidden` / `containers` / `boxes` / `titleStillThere` 全是页面里读回来的，不是测试自己设的常量。
+    var after = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var box=document.getElementById("Zyapl");' +
+      'if(box){box.style.display="none";}' +
+      'var cs=String(app._quizContainerSelector||""),ks=String(app._quizAnswerControlSelector||"");' +
+      'var n=Array.prototype.slice.call(document.querySelectorAll(cs));' +
+      'function laidOut(el){try{var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}catch(e){return false;}}' +
+      'var t=document.querySelector(".prev_title");' +
+      'return {hidden:!!box&&box.style.display==="none",containers:n.length,' +
+      'boxes:n.filter(function(el){return laidOut(el)&&!!el.querySelector(ks);}).length,' +
+      'titleStillThere:!!t&&laidOut(t),detect:app._detectQuiz(),href:String(location.href||"")};})()'
+    );
+    check('挂上标题条再把卷面 display:none 后 `_detectQuiz()` 仍为 true（只有 URL 那一支做得到）',
+      after.hidden === true && after.containers > 0 && after.boxes === 0 &&
+      after.titleStillThere === true && after.detect === true,
+      JSON.stringify(after));
+  }
+});
+
+/**
+ * ---- 1c-ter. 「课程考试」这类章节名：标题命中而网址不匹配佐证正则时**不许**判成卷子 ----
+ *
+ * 1c-bis 只从正面证了那条 URL 谓词（网址对得上就判真），而 `src/page/70-quiz-flow.js:212`
+ * 那句 `if (onWorkPage) return true;` 的**反面**历来零证人。本轮实测（不是推的）：
+ * `tools/browser-e2e.js` 与 `tools/integration-test.js` 里 `课程考试` 各 **0 处**命中、
+ * `onWorkPage` **0 处**命中 —— 把那整行删掉，一条测试都不会红。而它挡的正是那条现场事故：
+ * 课程目录里名为「课程考试」的章节被认成"这一节有测验"→ 完成检查被否决 → 永不跳过 →
+ * study 循环每 5 秒空转刷 "quiz scan found 0 questions"。
+ *
+ * ⚠️ 负向格子要真敏感，得先把**另外两支**按死（§5「断言绿有两种：走到了、根本没走到那一层」）：
+ *    ① 夹具用 `/mycourse/studentstudy-blank`（网址不含任何佐证关键词，页面也没有卷形），
+ *       并声明 `noAutoResume` —— 前提写成「这一页本来没有 X」就得按掉自动续跑（批次 69 那一族）；
+ *    ② **标题门要人为打开**（挂一枚「第三章 课程考试」的 `.prev_title`）：
+ *       否则"判假"可能只是标题门根本没进，量的压根不是佐证闸；
+ *    ③ `containers` / `boxes` / `_collectVisibleTaskFrames()` 里的未完成 quiz 数**全从页面读回并钉成 0**，
+ *       DOM 兜底与任务帧那两支都拿不到东西，此时"判假"才只剩佐证正则这一条出路；
+ *    ④ 镜像阳性对照只改**一件事**：把 `#iframe` 那枚 div 换成 src 命中关键词的真 iframe，
+ *       标题条一个字不动。src 指向**没注册**的 `/ananas/modules/work/index.html`
+ *       （服务端走到本文件 3401 那格回 404 `not found`，里面没有任何可作答形状）——
+ *       同一页、同一标题，只因为网址就从假翻真，才把 ③ 那句"假"归因到佐证正则本身。
+ *       不需要等 iframe 加载：`onWorkPage` 读的是 `#iframe` 的 `src`，而 `quizUnfinished === 0`
+ *       由生产自己的那一趟走帧读回来钉住。
+ *    （`mainTag` / `mainSrc` / `cur` / `containers` / `boxes` / `quizUnfinished` / `detect`
+ *      全部经生产自己的访问器读回，`mainSrc` 还是浏览器解析后的绝对地址，不是测试写的字面量。）
+ */
+SCENARIOS.push({
+  name: '学习页挂着「课程考试」标题：网址不匹配佐证正则就不许判成卷子',
+  path: '/mycourse/studentstudy-blank',
+  noAutoResume: true,
+  run: async function (ctx) {
+    // ① 夹具自证：这一页自己什么都给不出来（标题门关着、没有卷形、没有未完成测验任务）
+    var base = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var cs=String(app._quizContainerSelector||""),ks=String(app._quizAnswerControlSelector||"");' +
+      'var n=Array.prototype.slice.call(document.querySelectorAll(cs));' +
+      'function laidOut(el){try{var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}catch(e){return false;}}' +
+      'var tasks=app._collectVisibleTaskFrames()||[];var mf=app._getMainFrame()||{};' +
+      'return {href:String(location.href||""),hasPrev:!!document.querySelector(".prev_title"),' +
+      'mainTag:String(mf.tagName||""),mainSrc:String(mf.src||""),' +
+      'containers:n.length,boxes:n.filter(function(el){return laidOut(el)&&!!el.querySelector(ks);}).length,' +
+      'quizUnfinished:tasks.filter(function(t){return t&&t.type==="quiz"&&!t.finished;}).length,' +
+      'cur:String(app._getCurrentTitle()||""),detect:app._detectQuiz()};})()'
+    );
+    check('夹具自证：空白学习页没有标题条、没有卷形、任务帧里也没有未完成测验，detect 为 false',
+      base.hasPrev === false && base.cur === '' && base.containers === 0 &&
+      base.mainTag === 'DIV' && base.mainSrc === '' && base.quizUnfinished === 0 &&
+      base.detect === false,
+      JSON.stringify(base));
+
+    // ② 把标题门打开：这一格只证"门开了"，好让 ③ 量的确实是佐证闸而不是标题门
+    var mounted = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var t=document.createElement("div");t.className="prev_title";t.textContent="第三章 课程考试";' +
+      'document.body.appendChild(t);' +
+      'return {added:!!document.querySelector(".prev_title"),' +
+      'cur:String(app._getCurrentTitle()||""),href:String(location.href||"")};})()'
+    );
+    check('打开标题门：挂上「第三章 课程考试」这枚 .prev_title 后 `_getCurrentTitle()` 认得出考试',
+      mounted.added === true && mounted.cur.indexOf('考试') !== -1,
+      JSON.stringify(mounted));
+
+    // ③ 承重那一格：门开着，但网址不匹配佐证正则，且另外两支都拿不到东西 —— 必须仍是 false
+    var titled = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var cs=String(app._quizContainerSelector||""),ks=String(app._quizAnswerControlSelector||"");' +
+      'var n=Array.prototype.slice.call(document.querySelectorAll(cs));' +
+      'function laidOut(el){try{var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}catch(e){return false;}}' +
+      'var tasks=app._collectVisibleTaskFrames()||[];var mf=app._getMainFrame()||{};' +
+      'return {href:String(location.href||""),hasPrev:!!document.querySelector(".prev_title"),' +
+      'mainTag:String(mf.tagName||""),mainSrc:String(mf.src||""),' +
+      'containers:n.length,boxes:n.filter(function(el){return laidOut(el)&&!!el.querySelector(ks);}).length,' +
+      'quizUnfinished:tasks.filter(function(t){return t&&t.type==="quiz"&&!t.finished;}).length,' +
+      'cur:String(app._getCurrentTitle()||""),detect:app._detectQuiz()};})()'
+    );
+    check('标题命中「课程考试」而网址不匹配佐证正则时 `_detectQuiz()` 仍为 false（佐证闸单独承重）',
+      titled.hasPrev === true && titled.cur.indexOf('考试') !== -1 && titled.containers === 0 &&
+      titled.boxes === 0 && titled.quizUnfinished === 0 && titled.mainSrc === '' &&
+      titled.detect === false,
+      JSON.stringify(titled));
+
+    // ④ 镜像阳性对照：只动 `#iframe` 的 src，标题与形状一个字都不改
+    var swapped = await ctx.client.evaluate(
+      '(function(){var old=document.getElementById("iframe");' +
+      'if(old&&old.parentNode){old.parentNode.removeChild(old);}' +
+      'var f=document.createElement("iframe");f.id="iframe";' +
+      'f.setAttribute("src","/ananas/modules/work/index.html");' +
+      'document.body.appendChild(f);' +
+      'var now=document.getElementById("iframe");' +
+      'return {swapped:!!now&&now.tagName==="IFRAME"};})()'
+    );
+    check('对照前提：`#iframe` 已从那枚 div 换成一枚真 iframe',
+      swapped.swapped === true, JSON.stringify(swapped));
+
+    var flipped = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var cs=String(app._quizContainerSelector||""),ks=String(app._quizAnswerControlSelector||"");' +
+      'var n=Array.prototype.slice.call(document.querySelectorAll(cs));' +
+      'function laidOut(el){try{var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}catch(e){return false;}}' +
+      'var tasks=app._collectVisibleTaskFrames()||[];var mf=app._getMainFrame()||{};' +
+      'return {href:String(location.href||""),hasPrev:!!document.querySelector(".prev_title"),' +
+      'mainTag:String(mf.tagName||""),mainSrc:String(mf.src||""),' +
+      'containers:n.length,boxes:n.filter(function(el){return laidOut(el)&&!!el.querySelector(ks);}).length,' +
+      'quizUnfinished:tasks.filter(function(t){return t&&t.type==="quiz"&&!t.finished;}).length,' +
+      'cur:String(app._getCurrentTitle()||""),detect:app._detectQuiz()};})()'
+    );
+    check('同一页只把 `#iframe` 的 src 换成命中佐证正则的地址，`_detectQuiz()` 立刻翻真',
+      flipped.mainTag === 'IFRAME' && flipped.mainSrc.indexOf('ananas/modules/work') !== -1 &&
+      flipped.hasPrev === true && flipped.cur.indexOf('考试') !== -1 &&
+      flipped.containers === 0 && flipped.boxes === 0 && flipped.quizUnfinished === 0 &&
+      flipped.detect === true,
+      JSON.stringify(flipped));
   }
 });
 
@@ -8897,7 +9374,7 @@ SCENARIOS.push({
     // 批次 146：弹窗那根「播放速度」滑条删了 —— 没有量到的上限就按原速，不替用户猜一个倍速。
     // 断言反过来写才有牙：**先把播放器摁在 2x**，插件必须把它拉回 1x（旧写法在这一步会写成 1.5）。
     check('关掉自动倍速后回到原速（滑条已删，不再有人为倍速）', rate.rateApplied === 1, JSON.stringify(rate));
-    check('静音按配置应用', rate.muted === true, JSON.stringify(rate.muted));
+    check('静音开关退役：旧配置 muted:true 也不再让插件改媒体静音', rate.muted === false, JSON.stringify(rate.muted));
 
     // 自动最大倍速的**夹紧**这一支以前是零覆盖：打桩播放器探测不到倍速菜单，
     // `_getTargetPlaybackRate` 里 `Number(_detectedMaxRate) > 0` 不成立，于是永远走"回落到原速"，
@@ -9088,8 +9565,8 @@ SCENARIOS.push({
     );
     check('没有量到上限时音频与视频都被拉回原速（滑条已删，倍速只有一个来源）',
       audioRate.rate === 1 && audioRate.videoRate === 1, JSON.stringify(audioRate));
-    check('用户开了静音时：音频仍不归插件管（只有视频被静音）—— 旧写法把 muted 设成 false，这条恒真',
-      audioRate.audioMuted === false && audioRate.videoMuted === true, JSON.stringify(audioRate));
+    check('静音开关退役后：音频和视频都不由插件静音（旧配置 true 也不碰媒体）',
+      audioRate.audioMuted === false && audioRate.videoMuted === false, JSON.stringify(audioRate));
 
     // ---- 进度快照：整个"做不完就放弃"机制的安全阀
     // 静止的媒体 → 快照恒定 → 才允许判"卡住"；推进中的媒体 → 快照变化 → 绝不判卡住
@@ -10099,6 +10576,168 @@ SCENARIOS.push({
     check('71 换任务点之后重新给额度：这一发是花钱的（否则上一节的放弃会永久静音后面所有判断题）',
       ctx.mock.requests.length > beforeJobSwitch,
       '请求数 +' + (ctx.mock.requests.length - beforeJobSwitch));
+  }
+});
+
+/** ---- 6c-1a2. 任务 240：站点把弹题**晚**送回来（容器先到、题目后到） ----
+ *
+ * 现场形状见 `_popupQuizEmptyShellPass` 头上那段：「一个选项都没有」有两件不同的事 ——
+ *   · 站点收下答案后把题干与选项那一层摘掉了（这一道**过去了**）；
+ *   · 题目还没长出来（这一道**还没到**）。
+ * 旧写法把两者并成一句 `no-options-*` 的 error + 60 秒静音，于是"晚到几秒"这一族
+ * 在选项真拼回来**之前**就被判死，用户看到的是"弹题卡住、刷新还是它"；
+ * 而另一头的错法（每拍都问模型）更贵：空题干发出去只能瞎猜，**每一发都白花钱**。
+ *
+ * 夹具开关：`?late=N` 毫秒后才把 `.ans-pop-quiz` 里的内容长回来。
+ * ⚠️ 不带 query 时那一段惰性 —— 老三个 `/popup-quiz-native` 场景看到的 DOM 与事件逐字不变，
+ *    所以这里复用现成夹具，不新增 MOCK_PAGES 那一页（夹具表计数另有账）。
+ */
+SCENARIOS.push({
+  name: '视频弹题晚出现（等到选项长回来才问，全程只问一次）',
+  path: '/popup-quiz-native',
+  url: '/popup-quiz-native?late=6000',
+  run: async function (ctx) {
+    var LATE_MS = 6000;
+    var cfg = {
+      apiType: 'openai',
+      apiUrl: 'http://127.0.0.1:' + PORT,
+      apiKey: 'e2e-key',
+      model: 'e2e-model',
+      enableQuiz: true,
+      enableCaptcha: false,
+      enableDiscussion: false,
+      autoNext: false
+    };
+    await writeConfig(ctx.extensionId, cfg);
+    await sleep(600);
+
+    // 读数一律从页面里取回来再比（断言不许把夹具常量当证据）
+    var PROBE_CORE = 'var b=app._popupQuizSpend||{};' +
+      'var es=b.emptyShell||null;var ls=window.__b240||[];var cnt={};' +
+      'for(var i=0;i<ls.length;i++){cnt[ls[i].msg]=(cnt[ls[i].msg]||0)+1;}' +
+      'var ans=null;for(var j=ls.length-1;j>=0;j--){if(ls[j].msg==="popup quiz answered"){ans=ls[j];break;}}' +
+      'return {' +
+      'shell:!!document.querySelector(".ans-pop-quiz"),' +
+      'radios:document.querySelectorAll(".ans-pop-quiz input[type=radio]").length,' +
+      'hint:!!document.querySelector(".ans-pop-quiz .pop-quiz-loading"),' +
+      // 下面三格都是**从生产自己的读数里**取的，不是夹具常量：
+      //   popItems = `_getOptionItems(容器)` 的真实条数（0 → 才走得到空壳那一格）
+      //   popStem  = `_popupQuizStem(...)` 读回的长度（0 → 走的是 `no-stem` 那一支）
+      //   popLen   = 容器可见文本长度（只当取证；「>5 字闸过了」由 beat.found 说话）
+      'popItems:(function(){var pe=document.querySelector(".ans-pop-quiz");if(!pe)return -1;' +
+      'try{var its=app._getOptionItems(pe)||[];return its.length;}catch(e1){return -2;}})(),' +
+      'popStem:(function(){var pe=document.querySelector(".ans-pop-quiz");if(!pe)return -1;' +
+      'var its=[];try{its=app._getOptionItems(pe)||[];}catch(e2){its=[];}' +
+      'try{return String(app._popupQuizStem(pe,its)||"").length;}catch(e3){return -2;}})(),' +
+      'popLen:(function(){var pe=document.querySelector(".ans-pop-quiz");if(!pe)return -1;' +
+      'try{return String(pe.innerText||pe.textContent||"").length;}catch(e4){return -2;}})(),' +
+      'late:Number(window.__lateMs===undefined?-1:window.__lateMs),' +
+      'filledAt:Number(window.__filledAt||0),submitClicks:Number(window.__submitClicks||0),' +
+      'closedAt:Number(window.__closedAt||0),' +
+      'shellAt:(es&&Number(es.at))||0,shellKey:(es?String(es.key||""):""),' +
+      'blocked:(Date.now()<(Number(app._popupQuizBlockedUntil)||0))?1:0,' +
+      'blocks:!!app._popupQuizBlocksPlayback(),' +
+      'waiting:(cnt["popup quiz has no options yet, waiting a beat"]||0),' +
+      'stayed:(cnt["popup quiz shell stayed empty"]||0),' +
+      'giveUp:(cnt["popup quiz unanswerable, stop asking model"]||0),' +
+      // 「等一拍」那条日志自己点名的原因 —— 只有 reason 是 `no-stem` 才说明进的是
+      // 「题目还没长出来」那一格，而不是「站点把那一层摘掉了/这道真答不了」那一族。
+      'waitReason:(function(){for(var k=0;k<ls.length;k++){' +
+      'if(ls[k].msg==="popup quiz has no options yet, waiting a beat")return String(ls[k].reason);}' +
+      'return "";})(),' +
+      // 自动续跑的循环每一拍都会自己去弹字段：它要是活着，下面的请求增量与记账就不是我拨的
+      'loop:!!app._tickLoopInterval,checkInterval:!!app._checkInterval,' +
+      'api:app._isQuizApiUnavailable()===false,max:app._getPopupQuizMaxAttempts(),' +
+      'msgs:ls.map(function(v){return v.msg+(v.optionCount>=0?"/"+v.optionCount:"")+(v.reason?"/"+v.reason:"");}),' +
+      'answered:ans};';
+    var POPUP_READ = '(function(){var app=window._xxtApp;' + PROBE_CORE + '})()';
+    // 走**循环真正用的那个入口**：`_activePopupBlock` 的注释明写"所有『有弹窗就别动』的判断
+    // 都必须走这里，不能直接用 _checkPopupQuiz" —— 绕过它就绕过了 60 秒冷却，
+    // "被判死"那一格根本测不到（静默期与冷却都是它管的）。
+    var DRIVE = '(function(){var app=window._xxtApp;var n=app._activePopupBlock();' +
+      'if(n)app._handlePopupQuiz(n);return {found:!!n};})()';
+
+    var setup = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app.configs = Object.assign({}, app.configs, ' + JSON.stringify(cfg) + ');' +
+      // 前提自钉（批次 69 同一族）：上一支场景的 run() 会把 xxtRunning 写进整轮共用的扩展存储，
+      // 这一页一加载就有一个 250ms 的循环在自动弹字段 —— 不清掉的话下面每一拍的
+      // 请求增量与 emptyShell 记账都不再是我这一轮拨的。
+      'app._clearTickLoop();app._clearCheckInterval();' +
+      'window.__b240=[];window.addEventListener("message",function(ev){var d=ev&&ev.data;' +
+      'if(d&&d.source==="xxt_app"&&d.type==="runtime_log"){' +
+      'var m=d.meta||{};' +
+      'window.__b240.push({level:String(d.level||""),msg:String(d.message||""),' +
+      'reason:String(m.reason||""),' +
+      // 拿不到写 -1，不许被 `||0` 洗成"选项数为 0"这一格合法读数
+      'optionCount:(m.optionCount===undefined?-1:Number(m.optionCount)),' +
+      'fromPaid:(m.fromPaidCache===undefined?"":String(m.fromPaidCache)),' +
+      'type:String(m.type||"")});' + '}});' +
+      'app._popupQuizSpend=null;app._popupQuizKey="";app._popupQuizAttempts=0;' +
+      'app._popupQuizWrongAnswers=[];app._popupQuizLastFilled="";app._popupQuizSolvedKey="";' +
+      'app._popupQuizSolvedAt=0;app._popupQuizQuietUntil=0;app._popupQuizBlockedUntil=0;' +
+      'app._popupBlockCheckedAt=0;app._popupBlockCached=null;' +
+      'app._activeJobId="b240-job-a";' + PROBE_CORE + '})()'
+    );
+    check('240 前提：?late 开关真生效（容器在、可见文本过了那句"大于 5 字"的闸、但生产读到 0 个选项与空题干），且这一页只剩我这一个驱动',
+      setup.late === LATE_MS && setup.shell === true && setup.radios === 0 && setup.hint === true &&
+      setup.popItems === 0 && setup.popStem === 0 && setup.popLen > 5 &&
+      setup.filledAt === 0 && setup.loop === false && setup.checkInterval === false && setup.api === true,
+      JSON.stringify(setup));
+
+    var reqStart = ctx.mock.requests.length;
+    var beat1 = await ctx.client.evaluate(DRIVE);
+    await sleep(500);
+    var state1 = await ctx.client.evaluate(POPUP_READ);
+    var req1 = ctx.mock.requests.length - reqStart;
+
+    var beat2 = await ctx.client.evaluate(DRIVE);
+    await sleep(500);
+    var state2 = await ctx.client.evaluate(POPUP_READ);
+    var req2 = ctx.mock.requests.length - reqStart;
+
+    check('240 晚到的第一拍不花钱（一个请求都不发 —— 拿没题干的弹窗问模型只能瞎猜，那一发是纯浪费）',
+      beat1.found === true && req1 === 0,
+      'found=' + beat1.found + ' · 请求 +' + req1 + ' · ' + JSON.stringify(state1));
+    check('240 晚到的第一拍不判死：记的是「等一拍」（原因点名 no-stem），不是「答不了」，也不进 60 秒冷却',
+      state1.waiting === 1 && state1.waitReason === 'no-stem' && state1.shellAt > 0 &&
+      state1.giveUp === 0 &&
+      state1.stayed === 0 && state1.blocked === 0, JSON.stringify(state1));
+    check('240 第二拍仍在等同一次目击（跨拍累积才生效：既没把那一格清零、也没每拍刷一句"再等等"，' +
+      '更没半路判死）',
+      beat2.found === true && state2.waiting === 1 && state2.shellAt === state1.shellAt &&
+      state2.shellAt > 0 && state2.giveUp === 0 && state2.stayed === 0 &&
+      state2.blocked === 0 && req2 === 0,
+      JSON.stringify({first: state1, second: state2, req: req2}));
+
+    // 等夹具自己把题目长回来 —— 6 秒是这一族唯一钉得住的时钟（20 秒那格故意不去够）
+    var arrived = 0;
+    for (var w = 0; w < 30 && !arrived; w++) {
+      var t0 = await ctx.client.evaluate('Number(window.__filledAt||0)');
+      arrived = Number(t0) || 0;
+      if (!arrived) await sleep(400);
+    }
+    var withOpts = await ctx.client.evaluate(POPUP_READ);
+    check('240 晚到的题目真的长回来了（夹具自证：选项数与题干都从生产读数里回来，等的时候一次提交都没点过）',
+      arrived > 0 && withOpts.radios === 3 && withOpts.popItems === withOpts.radios &&
+      withOpts.popStem > 0 && withOpts.submitClicks === 0 &&
+      withOpts.answered === null, JSON.stringify(withOpts));
+
+    await ctx.client.evaluate(DRIVE);
+    await sleep(2500);
+    var done = await ctx.client.evaluate(POPUP_READ);
+    var reqTotal = ctx.mock.requests.length - reqStart;
+
+    check('240 选项长回来之后仍能抠到题（答完那条日志里的选项数，就是生产从这一页读到的那一格）',
+      !!done.answered && done.answered.optionCount === withOpts.popItems &&
+      done.answered.optionCount > 0,
+      JSON.stringify({answered: done.answered, popItems: withOpts.popItems, radios: withOpts.radios}));
+    check('240 从进门到答完只问一次（等待期每拍都问是重复烧钱，判死之后重来是第二发 —— 两种错法都落在这格）',
+      reqTotal === 1, '请求 +' + reqTotal + ' · answered=' + JSON.stringify(done.answered));
+    check('240 答完继续播放（提交点下去了、弹窗被收走，且不再拦住恢复播放）',
+      done.submitClicks === 1 && done.closedAt > 0 && done.blocks === false && done.blocked === 0,
+      JSON.stringify({submit: done.submitClicks, closedAt: done.closedAt,
+        blocks: done.blocks, blocked: done.blocked}));
   }
 });
 
@@ -13332,9 +13971,11 @@ SCENARIOS.push({
       }),
       JSON.stringify(ui.thinkCells));
     var fresh = await ctx.client.evaluate(setThinkingStorage({}));
-    check('全新安装（新老键都没写过）六格全落在「关闭—关闭」= 升级前行为，一个请求都不该变',
+    check('全新安装（新老键都没写过）自动档：刷课 off-off，测试/考试 off-low（成本封顶）',
       !fresh.error && !!fresh.cells && fresh.cells.length === 3
-      && fresh.cells.every(function (c) { return c.min === 'off' && c.max === 'off'; }),
+      && fresh.cells[0].min === 'off' && fresh.cells[0].max === 'off'
+      && fresh.cells[1].min === 'off' && fresh.cells[1].max === 'low'
+      && fresh.cells[2].min === 'off' && fresh.cells[2].max === 'low',
       JSON.stringify(fresh));
     // 这条是影子 bug 的正面判据：弹窗 DEFAULTS 里只要给这三格写了非空默认值，
     // load() 的 `{...DEFAULTS, ...存储}` 就永远盖住"由老键推导"那一支，
@@ -13390,8 +14031,8 @@ SCENARIOS.push({
     );
     check('拉开刷课那一行落盘的是 off-high（下限没被当成"这一档"写死）',
       autoPersist.course === 'off-high', JSON.stringify(autoPersist));
-    check('保存时三行一起显式落盘（没动过的测试/考试也要写出 off-off）—— 留空串页面会退回老键，与界面显示不一致',
-      autoPersist.quiz === 'off-off' && autoPersist.exam === 'off-off', JSON.stringify(autoPersist));
+    check('保存时三行一起显式落盘（没动过的测试/考试写出自动档 off-low）—— 留空串页面会退回老键，与界面显示不一致',
+      autoPersist.quiz === 'off-low' && autoPersist.exam === 'off-low', JSON.stringify(autoPersist));
 
     // 换渠道 → 说明必须跟着换（先把刷课那行收回 off-off，Kimi 那一格才该说"关不掉"）
     var kimi = await ctx.client.evaluate(
@@ -13420,17 +14061,19 @@ SCENARIOS.push({
       'var z=(q&&q.config)||{};' +
       'res({left:want.filter(function(k){return k in z;}),cells:window.__thinkCells()});});});});});})()'
     );
-    check('收尾把五格思考键清干净并回到 off-off（脏存储会毒化后面的答题场景）',
-      teardown.left.length === 0 && teardown.cells.every(function (c) { return c.min === 'off' && c.max === 'off'; }),
+    check('收尾把五格思考键清干净并回到自动档（刷课 off-off，测试/考试 off-low）',
+      teardown.left.length === 0 && teardown.cells[0].min === 'off' && teardown.cells[0].max === 'off'
+      && teardown.cells[1].min === 'off' && teardown.cells[1].max === 'low'
+      && teardown.cells[2].min === 'off' && teardown.cells[2].max === 'low',
       JSON.stringify(teardown));
     check('开关控件已渲染', ui.toggleCount >= 8, 'toggles=' + ui.toggleCount);
 
     // 开关**清单**守卫：上面那条 `>= 8` 是弱下限，抓不住"某个开关被误删"。
     // 这里逐个点名 —— 少一个就红。**新增开关时要同步加进这个列表。**
-    // ⚠️ 批次 138 补进 `advanceAtNinetyPercent`：它和 `enableSeek` 现在是一对有先后关系的开关，
-    //    只点名上面那一枚的话，被人摘掉下面那枚（连带那句依赖说明成了孤儿）照样绿。
+    // ⚠️ #196（1.3.2 预览线）：`enableSeek` / `advanceAtNinetyPercent` 已退役，从清单移除；
+    //    下面另有 `retiredSeekUi` 一条要求弹窗里**没有**这两枚。
     var wantToggleIds = ['enableQuiz', 'randomAnswer', 'enableCaptcha', 'enableDiscussion',
-                         'autoNext', 'restudy', 'muted', 'enableSeek', 'advanceAtNinetyPercent'];
+                         'autoNext', 'restudy'];
     var uiToggles = await ctx.client.evaluate(
       '(function(){var ids=' + JSON.stringify(wantToggleIds) + ';var miss=[];' +
       'for(var i=0;i<ids.length;i++){if(!document.getElementById(ids[i])) miss.push(ids[i]);}' +
@@ -13454,98 +14097,16 @@ SCENARIOS.push({
     check('每个开关都能被键盘聚焦且状态可播报（role/tabindex/aria-checked）',
       a11y.count >= 8 && a11y.bad.length === 0, JSON.stringify(a11y));
 
-    // ---- 批次 138（会话任务 #185）：这两枚开关有先后关系，界面上要当场说出口 ----
-    // 为什么必须从**点击**走：那句说明的全部价值在于"用户真动了开关它跟着改口"。
-    // 手搓 innerHTML 只能证明函数存在，证不了 setter 里那两条接线；只测点击又证不了
-    // `load()` 尾部那一发 —— 少了它，重开弹窗看到的是出厂那句旧话（AGENTS §5「谁在读这一栏」）。
-    // ⚠️ 存储整轮共用：两格每步都先钉成想要的形状再读，收尾**原样交回**（原本没写过就删掉）。
-    var SEEK_CHAIN_KEYS = ['enableSeek', 'advanceAtNinetyPercent'];
-    var seekSaved = await ctx.client.evaluate(
-      '(function(){return new Promise(function(res){chrome.storage.local.get("config",function(r){' +
-      'var c=(r&&r.config)||{},o={};' + JSON.stringify(SEEK_CHAIN_KEYS) +
-      '.forEach(function(k){o[k]=(k in c)?c[k]:null;});res(o);});});})()');
-    // 钉存储 → 走 popup 自己的 load() → 读回说明与两枚开关的无障碍状态。
-    function seekPinAndLoad(pin) {
-      var src = '(function(){return new Promise(function(res){' +
-        'var pin=' + JSON.stringify(pin) + ';' +
-        'chrome.storage.local.get("config",function(r){var c=(r&&r.config)||{};' +
-        'Object.keys(pin).forEach(function(k){if(pin[k]===null)delete c[k];else c[k]=pin[k];});' +
-        'chrome.storage.local.set({config:c},function(){' +
-        'var done=function(o){try{res(o);}catch(e){res({error:String(e&&e.message)});}};' +
-        'Promise.resolve(load()).then(function(){' +
-        'var h=document.getElementById("seekChainHint");' +
-        'var a=document.getElementById("enableSeek"),b=document.getElementById("advanceAtNinetyPercent");' +
-        'done({hint:h?String(h.textContent):null,hintHtml:h?String(h.innerHTML):null,' +
-        'seekAria:a?a.getAttribute("aria-checked"):null,ninetyAria:b?b.getAttribute("aria-checked"):null});' +
-        '},function(e){done({error:String(e&&e.message)});});' +
-        '});});});})()';
-      new Function('return ' + src);
-      return src;
-    }
-    // 真点那一枚开关（经 popup 自己的 click → setter → saveToggleConfig 那条链）
-    function seekClick(id) {
-      var src = '(function(){return new Promise(function(res){' +
-        'var id=' + JSON.stringify(id) + ';' +
-        'var el=document.getElementById(id);' +
-        'if(!el){res({missing:id});return;}' +
-        'el.click();' +
-        'setTimeout(function(){' +
-        'chrome.storage.local.get("config",function(r){var c=(r&&r.config)||{};' +
-        'var h=document.getElementById("seekChainHint");' +
-        'var a=document.getElementById("enableSeek"),b=document.getElementById("advanceAtNinetyPercent");' +
-        'res({hint:h?String(h.textContent):null,' +
-        'seekAria:a?a.getAttribute("aria-checked"):null,ninetyAria:b?b.getAttribute("aria-checked"):null,' +
-        'storedSeek:c.enableSeek,storedNinety:c.advanceAtNinetyPercent});});},700);});})()';
-      new Function('return ' + src);
-      return src;
-    }
-    var bothOn = await ctx.client.evaluate(seekPinAndLoad({ enableSeek: true, advanceAtNinetyPercent: true }));
-    check('说明元素与两枚开关都在，且 load() 之后两枚都亮着（采集器先自证，否则下面读的全是 null）',
-      !bothOn.error && bothOn.hint !== null && bothOn.seekAria === 'true' && bothOn.ninetyAria === 'true',
-      JSON.stringify(bothOn));
-    check('两枚都开着时，说明把**判据本身**讲出来：三条来源都点名（站点写的「不可拖拽」、真被弹回两次、' +
-      '同一门课认过一回），且不谎称"不会生效"',
-      /三个各自独立的来源/.test(bothOn.hint) && /弹回两次/.test(bothOn.hint) &&
-      /同一门课里已经认过一回/.test(bothOn.hint) &&
-      /不可拖拽/.test(bothOn.hint) && /不会生效/.test(bothOn.hint) === false, String(bothOn.hint));
-    var offSeek = await ctx.client.evaluate(seekClick('enableSeek'));
-    check('点掉上面那枚，那句**当场改口**：动手试那一路没了，只剩站点标语与同一门课那一本账' +
-      '（不再谎称"现在不会生效"），并指回该打开哪一枚',
-      /只剩两个来源/.test(offSeek.hint) && /不可拖拽/.test(offSeek.hint) &&
-      /同一门课里已经认过一回/.test(offSeek.hint) &&
-      /把上面那枚打开/.test(offSeek.hint) && /现在不会生效/.test(offSeek.hint) === false &&
-      offSeek.seekAria === 'false' && offSeek.ninetyAria === 'true', JSON.stringify(offSeek));
-    check('反向不许写：点掉「直接拖到结尾」时，`advanceAtNinetyPercent` 存储照旧是 true' +
-      '（悄悄替用户关掉另一枚=把他下次打开时的选择也换掉了）',
-      offSeek.storedSeek === false && offSeek.storedNinety === true,
-      JSON.stringify({ s: offSeek.storedSeek, n: offSeek.storedNinety }));
-    var onSeek = await ctx.client.evaluate(seekClick('enableSeek'));
-    check('再点回来那句立刻回到判据本身（两个方向都刷新，不是只在关的时候改一次口）',
-      /三个各自独立的来源/.test(onSeek.hint) && /不会生效/.test(onSeek.hint) === false &&
-      onSeek.seekAria === 'true', JSON.stringify(onSeek));
-    var offNinety = await ctx.client.evaluate(seekClick('advanceAtNinetyPercent'));
-    check('是用户自己关掉「90% 提前收尾」时，那句改成讲后果、**不再劝他打开上面那枚**',
-      /原速播完整支/.test(offNinety.hint) && /不会生效/.test(offNinety.hint) === false &&
-      /这一枚已关闭/.test(offNinety.hint) && /只剩两个来源/.test(offNinety.hint) === false &&
-      /三个各自独立的来源/.test(offNinety.hint) === false &&
-      offNinety.ninetyAria === 'false' && offNinety.storedSeek === true, JSON.stringify(offNinety));
-    var loadOnly = await ctx.client.evaluate(
-      seekPinAndLoad({ enableSeek: false, advanceAtNinetyPercent: true }));
-    check('只走 load() 那一路（一次都不点）也要说真话 —— 这一格钉的是 `load()` 尾部那一发，' +
-      '少了它重开弹窗看到的是出厂那句旧话，而 setter 路径测不到',
-      /只剩两个来源/.test(loadOnly.hint) && loadOnly.seekAria === 'false' &&
-      loadOnly.ninetyAria === 'true', JSON.stringify(loadOnly));
-    // 收尾：两格原样交回（原本没写过的删掉，让后面的场景读到"从没写过"那一支）
-    var seekBack = await ctx.client.evaluate(
-      '(function(){return new Promise(function(res){var want=' + JSON.stringify(seekSaved) + ';' +
-      'chrome.storage.local.get("config",function(r){var c=(r&&r.config)||{};' +
-      'Object.keys(want).forEach(function(k){if(want[k]===null)delete c[k];else c[k]=want[k];});' +
-      'chrome.storage.local.set({config:c},function(){chrome.storage.local.get("config",function(q){' +
-      'var s=(q&&q.config)||{},o={};' + JSON.stringify(SEEK_CHAIN_KEYS) +
-      '.forEach(function(k){o[k]=(k in s)?s[k]:null;});res(o);});});});});})()');
-    check('收尾把这两格原样交回（脏存储会毒化后面的场景，而日志说不清是谁改的）',
-      JSON.stringify(seekBack) === JSON.stringify(seekSaved),
-      JSON.stringify({ back: seekBack, saved: seekSaved }));
+    // ---- #196：两枚拖拽开关已退役（1.3.2 预览线）----
+    var retiredSeekUi = await ctx.client.evaluate(
+      '(function(){return {seek:!!document.getElementById("enableSeek"),' +
+      'ninety:!!document.getElementById("advanceAtNinetyPercent"),' +
+      'hint:!!document.getElementById("seekChainHint"),mute:!!document.getElementById("muted")};})()'
+    );
+    check('三枚开关已退役：弹窗里没有两枚拖拽开关与那个联动说明，也没有 #muted（页面本身能静音）',
+      retiredSeekUi.seek === false && retiredSeekUi.ninety === false &&
+      retiredSeekUi.hint === false && retiredSeekUi.mute === false,
+      JSON.stringify(retiredSeekUi));
 
     // 运行状态指示：content.js 一直读 xxtRunning 决定要不要自动跑，但弹窗以前**从来不读** ——
     // 打开后完全看不出是不是已开启。这里不只查「有没有这个元素」，
@@ -13633,29 +14194,27 @@ SCENARIOS.push({
       JSON.stringify(startChain && { afterDenied: startChain.afterDenied, toast: startChain.toast }));
 
     // ---- 开场那一段（任务 #164：文案精简）----
-    // 这里钉的是「两句口径都在场 + 顶部字数收得住」，不是具体措辞。
-    // ⚠️ 批次 68 说过「别把『没 Key 就跳过』那一半删回去换简洁」，而本轮干的正是"换简洁" ——
-    //    两条要求撞在一起，只能靠断言钉边界：可以短，短到看不见那一半就不行。
-    //    上界 150 是量出来的：旧那份可见 199 字、新这份 119 字（node 剥标签数过）。
-    //    ⚠️ 正则跑在原文上，去空白那份只用来数长度：否则「API Key」被压成「APIKey」，红的是尺不是界面。
+    // 顶部只留「实验版 · 公益免费」一句；哪几族不花钱、没 Key 会跳过，折进下面那行 details。
+    // 两条口径仍必须都在场（批次 68 的边界），但不再要求它挤在开场可见区域。
     var opener = await ctx.client.evaluate(
       '(function(){var p=document.getElementById("introHint");' +
       'var d=document.getElementById("introMore");' +
       'var s=d?d.querySelector("summary"):null;' +
       'var raw=p?p.textContent:"",t=raw.replace(/\\s+/g,"");' +
+      'var more=d?d.textContent:"";' +
       'var sRaw=s?s.textContent:"",sText=sRaw.replace(/\\s+/g,"");' +
       'return {hasP:!!p,hasD:!!d,open:d?d.open:null,sum:sText,vis:t.length,' +
-      'noCost:/不花钱/.test(raw),skip:/跳过不答/.test(raw),needKey:/API\\s*Key/.test(raw),' +
+      'moreNoCost:/不花钱/.test(more),moreSkip:/跳过不答/.test(more),moreNeedKey:/API\\s*Key/.test(more),' +
       'free:/永久免费/.test(raw),foldOnly:/^\\s*不填\\s*Key/.test(sRaw)};})()'
     );
-    check('开场可见那一段把两句口径说全了：哪几族不花钱、要 Key 没填就跳过不答，外加永久免费',
-      opener.hasP === true && opener.noCost === true && opener.skip === true &&
-      opener.needKey === true && opener.free === true, JSON.stringify(opener));
-    check('开场其余细节折进一行小字：元素存在、默认是关的、小标题自己有话、且点明讲的是 Key 与乱选',
+    check('顶部只保留「永久免费」；「哪几族不花钱 / 没 Key 跳过不答」完整折进下面的说明',
+      opener.hasP === true && opener.free === true && opener.moreNoCost === true &&
+      opener.moreSkip === true && opener.moreNeedKey === true, JSON.stringify(opener));
+    check('说明默认收起、小标题自己有话、且点明讲的是 Key / 哪些不花钱 / 乱选',
       opener.hasD === true && opener.open === false && opener.sum.length > 0 &&
       opener.foldOnly === true, JSON.stringify(opener));
-    check('开场可见字数收在 150 字以内（旧版实测 199 字，超界就是把话又堆回顶部）',
-      opener.vis > 0 && opener.vis <= 150, '可见 ' + opener.vis + ' 字');
+    check('开场可见字数收在 80 字以内（详细说明已折进下面，不再堆在顶部）',
+      opener.vis > 0 && opener.vis <= 80, '可见 ' + opener.vis + ' 字');
 
     // 上一组只钉了 d.open 这一个**属性**，而「精简」这件事真正的承诺是几何与交互：
     // 折进去的那段要**当下不占地方**，点标题要**真撑得开**、再点要收回原位。
@@ -14674,6 +15233,144 @@ SCENARIOS.push({
   }
 });
 
+SCENARIOS.push({
+  name: '232 老引擎随机选项按字母序交卷且空验证码不重提',
+  path: '/mooc-ans/work/doHomeWorkNew',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var baseConfig = await ctx.client.evaluate('JSON.parse(JSON.stringify(window._xxtApp.configs || {}))');
+    var baseGiveUp = await ctx.client.evaluate(
+      '(function(){try{return localStorage.getItem(window._xxtApp._taskGiveUpStoreKey);}catch(e){return null;}})()'
+    );
+    var cfg = {
+      apiType: 'openai',
+      apiUrl: 'http://127.0.0.1:' + PORT,
+      apiKey: 'e2e-key',
+      model: 'e2e-model',
+      enableQuiz: true,
+      enableCaptcha: true,
+      enableDiscussion: false,
+      autoNext: false,
+      randomAnswer: false,
+      quizRejectGiveUp: false
+    };
+    await writeConfig(ctx.extensionId, cfg);
+    await sleep(600);
+    await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;a.configs=Object.assign({},a.configs,' + JSON.stringify(cfg) + ');' +
+      'a._clearTickLoop();a._clearCheckInterval();a._resetRuntimeState();a._setQuizApiFailUntil(0);' +
+      'try{sessionStorage.clear();}catch(e){}' +
+      'try{localStorage.removeItem(a._taskGiveUpStoreKey);}catch(e2){}return true;})()'
+    );
+
+    try {
+    var shape = await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;var q=document.querySelector(".TiMu[qid=\\"2321\\"]");' +
+      'var lis=q?Array.from(q.querySelectorAll("li.before-after[qid][qtype][onclick*=\\"addChoice\\"]")):[];' +
+      'var badges=lis.map(function(li){return li.querySelector(".num_option");});' +
+      'return {question:!!q,type:q?a._detectQuestionType(q):"",lis:lis.length,' +
+      '  visible:badges.map(function(b){return b?b.textContent.trim():"";}),' +
+      '  data:badges.map(function(b){return b?b.getAttribute("data"):"";}),' +
+      '  answer:!!document.getElementById("answer2321"),answertype:!!document.getElementById("answertype2321"),' +
+      '  submit:!!document.querySelector(".btnSubmit.workBtnIndex[onclick*=\\"btnBlueSubmit\\"]"),' +
+      '  verify:!!document.querySelector("#verifyCodeWin.AlertCon02 #inputCode"),' +
+      '  img:!!document.querySelector("#verifyCodeWin.AlertCon02 #workVerifyImg"),' +
+      '  verifyFn:typeof window.verifyCode==="function",refreshFn:typeof window.workVerifyCode==="function"};})()'
+    );
+    check('232-A 老引擎形状自证：li.before-after 带 qid/qtype/addChoice，徽标可见字母与 data 不同，' +
+      '隐藏域、workBtnIndex 提交键、AlertCon02 验证码窗与两个站点函数都在', !!shape && shape.question === true &&
+      shape.type === 'multiple' && shape.lis === 3 && shape.visible.join(',') === 'A,B,C' &&
+      shape.data.join(',') === 'B,A,C' && shape.answer === true && shape.answertype === true &&
+      shape.submit === true && shape.verify === true && shape.img === true &&
+      shape.verifyFn === true && shape.refreshFn === true, JSON.stringify(shape));
+
+    var initialImg = await ctx.client.evaluate('window.__b232.initialImg');
+    await ctx.client.evaluate('window.verifyCode(); true');
+    var waitOldEngine = async function (count, timeoutMs) {
+      var deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (ctx.mock.oldEngineSubmits.length >= count) return true;
+        await sleep(100);
+      }
+      return false;
+    };
+    var failedPosted = await waitOldEngine(1, 5000);
+    // mock 已记账，页面 fetch 的 .then 还要一拍才把 lastResponse 翻成失败回执。
+    await waitFor(ctx.client, 'window.__b232.lastResponse && window.__b232.lastResponse.status === false', 5000);
+    var failed = ctx.mock.oldEngineSubmits[0] || null;
+    var failedState = await ctx.client.evaluate(
+      '(function(){return {response:window.__b232.lastResponse,img:document.getElementById("workVerifyImg").src,' +
+      '  alert:document.getElementById("workFailAlert").style.display};})()'
+    );
+    check('232-B 空 pyFlag 真发 POST 后被平台精确回「作业提交失败！」并重发验证码图', failedPosted === true &&
+      !!failed && failed.accepted === false && failed.fields.pyFlag === '' && failed.fields.answer2321 === '' &&
+      failedState.response && failedState.response.status === false &&
+      failedState.response.msg === '作业提交失败！' && failedState.img !== initialImg &&
+      failedState.alert === 'block', JSON.stringify({ failed: failed, state: failedState }));
+
+    ctx.mock.setResponseMode('old-engine-order');
+    await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;a._recognizeCaptchaImage=function(){' +
+      '  return Promise.resolve({ok:true,code:"7X2K"});};a._handleQuiz(null);return true;})()'
+    );
+    var answered = await waitFor(ctx.client,
+      'window._xxtApp._quizReadyToSubmit === true && window.__b232.addTimes === 1', 20000);
+    var filled = await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;return {ready:a._quizReadyToSubmit===true,' +
+      '  answer:document.getElementById("answer2321").value,' +
+      '  selected:document.querySelectorAll(".choice2321.check_answer_dx").length,' +
+      '  addTimes:window.__b232.addTimes,verify:document.getElementById("verifyCodeWin").style.display};})()'
+    );
+    check('232-C 真实答题链把位置答案 A/C/B 落到随机 data 选项，最终隐藏域按字母序写成 ABC', answered === true &&
+      filled.ready === true && filled.answer === 'ABC' && filled.selected === 3 &&
+      filled.addTimes === 1 && filled.verify === 'block' && ctx.mock.oldEngineSubmits.length === 1,
+      JSON.stringify({ answered: answered, filled: filled }));
+
+    await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;a._handleSubmitConfirmDialog(document.getElementById("verifyCodeWin"));return true;})()'
+    );
+    var codeFilled = await waitFor(ctx.client, 'document.getElementById("inputCode").value === "7X2K"', 5000);
+    var held = await ctx.client.evaluate(
+      '(function(){return {code:document.getElementById("inputCode").value,submits:window.__b232.submits,' +
+      '  alert:document.getElementById("workFailAlert").style.display};})()'
+    );
+    check('232-D 空验证码窗先识别填码，不点确定；填码前 POST 仍只有空 pyFlag 那一发', codeFilled === true &&
+      held.code === '7X2K' && held.submits === 1 && ctx.mock.oldEngineSubmits.length === 1 &&
+      held.alert === 'none', JSON.stringify(held));
+
+    await ctx.client.evaluate(
+      '(function(){var a=window._xxtApp;a._submitConfirmLastClickAt=0;' +
+      'a._handleSubmitConfirmDialog(document.getElementById("verifyCodeWin"));return true;})()'
+    );
+    var successPosted = await waitOldEngine(2, 5000);
+    // 夹具只记到 POST；页面 fetch 的 .then 还要一拍才把 lastResponse 翻成 success。
+    await waitFor(ctx.client, 'window.__b232.lastResponse && window.__b232.lastResponse.status === true', 5000);
+    var success = ctx.mock.oldEngineSubmits[1] || null;
+    var successState = await ctx.client.evaluate(
+      '(function(){return {response:window.__b232.lastResponse,submits:window.__b232.submits,' +
+      '  answer:document.getElementById("answer2321").value,score:document.querySelector(".answerScore")?' +
+      '    document.querySelector(".answerScore").textContent:""};})()'
+    );
+    check('232-E 确定键真提交：pyFlag 非空、answer2321=ABC、answertype=1，平台回 success!', successPosted === true &&
+      !!success && success.accepted === true && success.fields.pyFlag === '7X2K' &&
+      success.fields.answer2321 === 'ABC' && success.fields.answertype2321 === '1' &&
+      successState.response && successState.response.status === true && successState.response.msg === 'success!' &&
+      successState.submits === 2 && successState.answer === 'ABC' && successState.score === 'success!',
+      JSON.stringify({ success: success, state: successState }));
+    } finally {
+      ctx.mock.setResponseMode('');
+      await ctx.client.evaluate(
+        '(function(){var a=window._xxtApp;a._clearTickLoop();a._clearCheckInterval();a._resetRuntimeState();' +
+        'a.configs=' + JSON.stringify(baseConfig) + ';' +
+        'try{var raw=' + JSON.stringify(baseGiveUp) + ';if(raw===null){' +
+        '  localStorage.removeItem(a._taskGiveUpStoreKey);}else{' +
+        '  localStorage.setItem(a._taskGiveUpStoreKey,raw);}}catch(e){}return true;})()'
+      );
+      await writeConfig(ctx.extensionId, baseConfig);
+    }
+  }
+});
+
 
 /**
  * ---- 对照：500 仍然要进 45 秒退避 ----
@@ -14895,7 +15592,7 @@ SCENARIOS.push({
     var probe = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,apiKey:"e2e-key",randomAnswer:false});' +
-      'app._quizApiFailUntil=0;' +
+      'app._setQuizApiFailUntil(0);' +
       'var reason=app._getQuizApiUnavailableReason();' +
       'var cardDoc=app._safeWinDoc(app._getMainWindow());' +
       'var frames=app._searchIFramesOcs(cardDoc).map(function(f){' +
@@ -14946,7 +15643,7 @@ SCENARIOS.push({
     var switched = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,apiKey:"e2e-key",randomAnswer:false});' +
-      'app._quizApiFailUntil=0;' +
+      'app._setQuizApiFailUntil(0);' +
       'app._quizAnswered=true; app._quizRunPaperKey="work-A";' +
       'app._quizCurrentQuestions=[{title:"上一份卷子的题"}];' +
       'var jobB=app._searchChaoxingJobOcs([]);' +
@@ -15084,7 +15781,7 @@ SCENARIOS.push({
     var probe = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,apiKey:"e2e-key",randomAnswer:false});' +
-      'app._quizApiFailUntil=0;' +
+      'app._setQuizApiFailUntil(0);' +
       'var cardDoc=app._safeWinDoc(app._getMainWindow());' +
       'var frames=app._searchIFramesOcs(cardDoc).map(function(f){' +
       '  var aid="";try{aid=app._findJobIdInAncestorFrames(f.contentWindow);}catch(e){aid="(抛错)";}' +
@@ -15139,6 +15836,216 @@ SCENARIOS.push({
   }
 });
 
+/** ---- 56. 现场作业页：外层 .TiMu 壳 + 多个 .questionLi + LaTeX 图片选项（2026-11-26 线性代数）---- */
+SCENARIOS.push({
+  name: '现场作业页：外壳内多题与 LaTeX 图片选项都能抠出来',
+  path: '/live-work',
+  run: async function (ctx) {
+    var shape = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var qs=null;try{qs=app._extractQuestions(null)||[];}catch(e){qs="throw:"+e.message;}' +
+      'var arr=Array.isArray(qs)?qs:[];var first=arr[0]||null;' +
+      'return {outer:!!document.querySelector("#fanyaMarking"),' +
+      'questionLi:document.querySelectorAll(".questionLi").length,' +
+      'extracted:Array.isArray(qs)?arr.length:String(qs),' +
+      'firstType:first&&first.type,firstOptions:first?(first.options||[]).length:0,' +
+      'firstOption0:first?String((first.options||[])[0]||""):"",' +
+      'firstTitle:first?String(first.title||"").slice(0,100):"",' +
+      'hidden:document.querySelectorAll("input[id^=answer]").length};})()'
+    );
+    check('夹具自证：外层 .TiMu 壳里装着 3 个 .questionLi',
+      !!shape && shape.outer === true && shape.questionLi === 3, JSON.stringify(shape));
+    check('外壳不再被当成一道题：抠出 3 道（旧实现只会抠出 1 道 0 选项）',
+      !!shape && shape.extracted === 3, JSON.stringify(shape));
+    check('LaTeX 图片选项还原成文字：第一题 4 个选项且含 \\frac',
+      !!shape && shape.firstOptions === 4 && /frac/.test(shape.firstOption0), JSON.stringify(shape));
+    check('题干里的公式图片也还原（title 含 \\left 或 \\frac）',
+      !!shape && /left|frac/.test(shape.firstTitle), JSON.stringify(shape));
+    check('六枚隐藏答案域都在（每题 2 枚）', !!shape && shape.hidden === 6, JSON.stringify(shape));
+  }
+});
+
+/** ---- 55. 重做弹窗：确认是重做才点白名单按钮；认不出只留候选（#52 P1）---- */
+SCENARIOS.push({
+  name: '重做弹窗：白名单按钮点一次，认不出只记录',
+  path: '/quiz-redo',
+  run: async function (ctx) {
+    var cfg = { enableQuiz: true, autoNext: false, enableCaptcha: false, enableDiscussion: false };
+    await writeConfig(ctx.extensionId, cfg);
+    await sleep(300);
+
+    var st = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;window.__redoClicked=0;' +
+      'app._setQuizSubmitAttemptCount(null,0);' +
+      'app._quizAnswered=true;app._quizSubmitPending=true;app._quizSubmitStartedAt=Date.now();' +
+      'app._quizCurrentQuestions=[{title:"旧题"}];app._quizReadyToSubmit=true;app._quizReadyWorkKey="old";' +
+      'app._quizRedoClickedKey="";' +
+      'var before=app._getQuizSubmitAttemptCount(null);' +
+      'var ret=app._prepareQuizRedoIfNeeded(null);' +
+      'return {ret:ret,clicked:window.__redoClicked,answered:app._quizAnswered,pending:app._quizSubmitPending,' +
+      'questions:app._quizCurrentQuestions,ready:app._quizReadyToSubmit,key:app._quizRedoClickedKey,' +
+      'attempts:app._getQuizSubmitAttemptCount(null),before:before};})()'
+    );
+    check('确认是重做弹窗后点中「重新作答」一次', !!st && st.ret === true && st.clicked === 1, JSON.stringify(st));
+    check('重做状态被清空（不会拿旧卷子继续交）',
+      !!st && st.answered === false && st.pending === false && st.questions === null && st.ready === false,
+      JSON.stringify(st));
+    check('重做动作不消耗提交次数', !!st && st.attempts === st.before, JSON.stringify(st));
+
+    var again = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;window.__redoClicked=0;app._quizAnswered=true;' +
+      'var ret=app._prepareQuizRedoIfNeeded(null);' +
+      'return {ret:ret,clicked:window.__redoClicked,key:app._quizRedoClickedKey};})()'
+    );
+    check('同一卷同一次不重复点（第二拍不再增加点击）',
+      !!again && again.ret === true && again.clicked === 0, JSON.stringify(again));
+
+    var miss = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var btn=document.querySelector(".layui-layer button");' +
+      'btn.textContent="确定";btn.setAttribute("onclick","");window.__redoClicked=0;' +
+      'app._quizAnswered=true;app._quizRedoClickedKey="";' +
+      'var ret=app._prepareQuizRedoIfNeeded(null);' +
+      'return {ret:ret,clicked:window.__redoClicked,key:app._quizRedoClickedKey};})()'
+    );
+    check('按钮不在白名单时只留候选、不点（key 以 miss| 开头）',
+      !!miss && miss.ret === true && miss.clicked === 0 && String(miss.key).indexOf('miss|') === 0,
+      JSON.stringify(miss));
+  }
+});
+
+/** ---- 54. 同一卡片两份卷子 A→B 完整串行交卷（#52 P1）---- */
+SCENARIOS.push({
+  name: '同一卡片两份卷子 A→B 完整串行交卷',
+  path: '/two-quizzes',
+  run: async function (ctx) {
+    var cfg = {
+      apiType: 'openai', apiUrl: 'http://127.0.0.1:' + PORT, apiKey: 'e2e-key', model: 'e2e-model',
+      enableQuiz: true, randomAnswer: false,
+      autoNext: false, autoNextCourse: false, enableCaptcha: false, enableDiscussion: false
+    };
+    await writeConfig(ctx.extensionId, cfg);
+    await sleep(400);
+    await ctx.client.evaluate(
+      'window._xxtApp.configs=Object.assign({},window._xxtApp.configs,' + JSON.stringify(cfg) + ');true'
+    );
+
+    var prep = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var docs=[];' +
+      'function walk(win,d){if(!win||d>5)return;var doc=app._safeWinDoc(win);if(!doc)return;' +
+      'if(doc.querySelectorAll(".TiMu").length)docs.push(doc);' +
+      'var fs=doc.querySelectorAll("iframe");for(var i=0;i<fs.length;i++){try{walk(fs[i].contentWindow,d+1);}catch(e){}}}' +
+      'walk(window,0);' +
+      'docs.forEach(function(d){var w=d.defaultView;if(!w)return;w.__omSubmitted=0;' +
+      'var jid="";try{jid=String(app._findJobIdInAncestorFrames(w)||"");}catch(e){}w.__omJob=jid;' +
+      // 真站点的内层卷子带 qid + #answer{n} + #answertype{n}（平台提交读的就是隐藏域；
+      // 插件的「填没填」也认这一族）。这份通用夹具原先只画了题形，补上这一层才算现场形状 ——
+      // 少了它 `_getQuizQuestionFilledValue` 恒空 → `_areQuizAnswersFilled` 恒 false → 整卷永不提交。
+      'var timus=d.querySelectorAll(".TiMu");' +
+      'for(var ti=0;ti<timus.length;ti++){var qid=String(8000+ti);timus[ti].setAttribute("qid",qid);' +
+      'var h=d.createElement("input");h.type="hidden";h.id="answer"+qid;h.value="";timus[ti].appendChild(h);' +
+      'var ht=d.createElement("input");ht.type="hidden";ht.id="answertype"+qid;ht.value="0";timus[ti].appendChild(ht);}' +
+      'w.btnBlueSubmit=function(){w.__omSubmitted=(w.__omSubmitted||0)+1;' +
+      'Array.from(d.querySelectorAll("input,textarea")).forEach(function(i){i.disabled=true;});' +
+      'var p=d.createElement("div");p.className="Py_answer";p.textContent="我的答案：A";d.body.appendChild(p);' +
+      'var s=d.createElement("div");s.className="answerScore";s.textContent="本次作业得分 100 分";d.body.appendChild(s);};' +
+      'var f=d.querySelector(".ans-job-finished");if(f&&f.parentNode)f.parentNode.removeChild(f);});' +
+      'return {docs:docs.length,jobs:docs.map(function(d){return String(d.defaultView&&d.defaultView.__omJob||"");})};})()'
+    );
+    check('夹具自证：找到两份带题目的内层文档，A/B 身份都认得出来',
+      !!prep && prep.docs === 2 && prep.jobs.indexOf('work-A') >= 0 && prep.jobs.indexOf('work-B') >= 0,
+      JSON.stringify(prep));
+
+    // ⚠️ 不要把整条答题链塞进**一次** evaluate：`_handleQuiz` 是 async，
+    //    而 CDP 那一发有 30 秒硬超时（`CdpClient` 3420 行），一旦超时就只报
+    //    「CDP 超时」——「交没交出去」一个字都读不到（本场景第一版就撞在这上面）。
+    //    照 1d「作业页提交后认出已完成」的写法：**起跑不 await**，再用外部的
+    //    `waitFor` 分次轮询；每一次 evaluate 都是秒级返回。
+    var first = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var j=app._searchChaoxingJobOcs([]);' +
+      'return {id:j&&j.jobid,kind:j&&j.kind,hasFunc:!!(j&&j.func)};})()'
+    );
+    check('前置：两份都未完成时，第一个被挑中的是 A',
+      !!first && first.id === 'work-A' && first.kind === 'quiz' && first.hasFunc === true,
+      JSON.stringify(first));
+
+    var startA = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var a=app._searchChaoxingJobOcs([]);' +
+      'window.__omJobErr="";' +
+      'if(a&&a.func){Promise.resolve().then(a.func).catch(function(e){window.__omJobErr=String(e&&e.message||e);});}' +
+      'return {id:a&&a.jobid};})()'
+    );
+    check('A 卷被接上（拿到可执行的答题任务）', !!startA && startA.id === 'work-A', JSON.stringify(startA));
+
+    var countExpr = function (job) {
+      return '(function(){var app=window._xxtApp;var n=0;' +
+        'function walk(w,d){if(!w||d>5)return;var doc=app._safeWinDoc(w);if(!doc)return;' +
+        'if(String(w.__omJob||"")==="' + job + '")n+=Number(w.__omSubmitted||0);' +
+        'var fs=doc.querySelectorAll("iframe");for(var i=0;i<fs.length;i++){try{walk(fs[i].contentWindow,d+1);}catch(e){}}}' +
+        'walk(window,0);return n;})()';
+    };
+    var aSubmitted = await waitFor(ctx.client, countExpr('work-A') + ' >= 1', 25000);
+    var aState = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var j=app._searchChaoxingJobOcs([]);' +
+      'return {err:String(window.__omJobErr||""),nowId:j&&j.jobid,' +
+      '  ready:app._quizReadyToSubmit,answered:app._quizAnswered,inProgress:app._quizInProgress,' +
+      '  qlen:(app._quizCurrentQuestions||[]).length,pending:app._quizSubmitPending,' +
+      '  zeroRounds:app._quizZeroFillRounds,apiFailUntil:app._quizApiFailUntil||0,' +
+      '  apiReason:app._getQuizApiUnavailableReason()};})()'
+    );
+    check('A 卷真实交出（走 _handleQuiz → _maybeSubmitQuiz → btnBlueSubmit，不是只清了 _quizAnswered）',
+      aSubmitted === true,
+      JSON.stringify({ submitted: aSubmitted, state: aState, mockRequests: ctx.mock.requests.length }));
+    check('A 交完后平台侧不再把它当等待中的任务（下一份才有机会被接手）',
+      !!aState && aState.nowId !== 'work-A', JSON.stringify(aState));
+
+    await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var card=app._getMainDocument();' +
+      'var box=card&&card.querySelector("#tp-a");if(box&&box.parentNode)box.parentNode.removeChild(box);return true;})()'
+    );
+
+    var startB = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var b=app._searchChaoxingJobOcs([]);' +
+      'window.__omJobErr="";' +
+      'if(b&&b.func){Promise.resolve().then(b.func).catch(function(e){window.__omJobErr=String(e&&e.message||e);});}' +
+      'return {id:b&&b.jobid,kind:b&&b.kind,hasFunc:!!(b&&b.func)};})()'
+    );
+    check('A 走后 B 被接手（同一卡片里的第二份卷子）',
+      !!startB && startB.id === 'work-B' && startB.kind === 'quiz' && startB.hasFunc === true,
+      JSON.stringify(startB));
+
+    // B 填好之后不一定会当场交：`_maybeSubmitQuiz` 有一道「距上次提交 <3 秒先别动」的闸
+    // （A 刚交完就在这个窗口里）。生产里它由 tick **每秒重入**，窗口过了自然就交了；
+    // 这里没有 tick，所以照那个节奏补一段有界的重入 —— 测的仍是生产同一个方法。
+    var bReady = await waitFor(ctx.client,
+      '(function(){var app=window._xxtApp;return app._quizRunPaperKey==="work-B" && app._quizReadyToSubmit===true;})()',
+      25000);
+    await ctx.client.evaluate(
+      '(async function(){var app=window._xxtApp;' +
+      'function nap(ms){return new Promise(function(r){setTimeout(r,ms);});}' +
+      'for(var i=0;i<20;i++){try{app._maybeSubmitQuiz(null);}catch(e){}await nap(300);}return true;})()'
+    );
+    var bSubmitted = await waitFor(ctx.client, countExpr('work-B') + ' >= 1', 10000);
+    var final = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var bd=null;' +
+      'function walk(w,d){if(!w||d>5)return;var doc=app._safeWinDoc(w);if(!doc)return;' +
+      'if(String(w.__omJob||"")==="work-B")bd=doc;' +
+      'var fs=doc.querySelectorAll("iframe");for(var i=0;i<fs.length;i++){try{walk(fs[i].contentWindow,d+1);}catch(e){}}}walk(window,0);' +
+      'return {err:String(window.__omJobErr||""),' +
+      '  bResult:!!(bd&&bd.querySelector(".Py_answer")&&bd.querySelector(".answerScore")),' +
+      '  bFinished:bd?app._isQuizPassedOrFinished(bd):false,key:app._quizRunPaperKey,' +
+      '  ready:app._quizReadyToSubmit,answered:app._quizAnswered,inProgress:app._quizInProgress,' +
+      '  qlen:(app._quizCurrentQuestions||[]).length,pending:app._quizSubmitPending,' +
+      '  forceSkip:app._isQuizForceSkipping?app._isQuizForceSkipping(bd):"?"};})()'
+    );
+    check('B 也真实交出（换卷子时 _quizAnswered 被清掉，否则第二份永远不答）',
+      bReady === true && bSubmitted === true,
+      JSON.stringify({ ready: bReady, submitted: bSubmitted, final: final, mockRequests: ctx.mock.requests.length }));
+    check('B 的结果页真的落到 DOM，且生产判据认它是已完成',
+      !!final && final.bResult === true && final.bFinished === true && final.key === 'work-B',
+      JSON.stringify(final));
+  }
+});
+
 /**
  * ---- 模块页 <script> 里含「任务点已完成」时，卷子不能被误判成已完成 ----
  *
@@ -15173,7 +16080,7 @@ SCENARIOS.push({
     var probe = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,apiKey:"e2e-key",randomAnswer:false});' +
-      'app._quizApiFailUntil=0;' +
+      'app._setQuizApiFailUntil(0);' +
       'var cardDoc=app._safeWinDoc(app._getMainWindow());' +
       'var frames=app._searchIFramesOcs(cardDoc);' +
       'var paper=null;' +
@@ -15346,12 +16253,60 @@ SCENARIOS.push({
       'reset();r.p3=app._discussionPendingInfo();r.h3=app._shouldHoldDiscussionBeforeFinish();' +
       'var task=await app._findDiscussionTask();' +
       'r.taskKey=task?String(task.key):null;' +
-      // ④ 额度烧尽（3 次）后不再无限自愈：这时才允许放走，且理由要说得出口
+      // ③-bis 把平台 class 翻成"已完成"，找帖侧必须跟着读不到这张卡；摘回来又找得到。
+      //       必须排在 ④ 之前：65:819 的 `t.finished` 走在 heal/bump 前面，而 ④ 烧满 3 次后
+      //       翻／不翻都是 null（T-B 交接台账量到的"不可判"），那一格区分不出是谁挡的。
+      'r.triedBeforeFlip=todo?app._getDiscussionTries(todo.key):null;' +
+      'r.flipFind=flipBox(true);' +
+      'reset();var tFlip=await app._findDiscussionTask();' +
+      'r.taskKeyFlip=tFlip?String(tFlip.key):null;' +
+      'r.uFlip=app._collectDiscussionTargets().filter(function(t){return !t.finished;}).length;' +
+      'r.triedAfterFlip=todo?app._getDiscussionTries(todo.key):null;' +
+      'r.unflipFind=flipBox(false);' +
+      'reset();var tBack=await app._findDiscussionTask();' +
+      'r.taskKeyBack=tBack?String(tBack.key):null;' +
+      'r.uBack=app._collectDiscussionTargets().filter(function(t){return !t.finished;}).length;' +
+      'r.triedAfterBack=todo?app._getDiscussionTries(todo.key):null;' +
+      // ④ 额度烧尽（3 次）后不再无限自愈；但平台仍说没做完，这一节按住并点名 blocked（不可跳过）
       'if(todo){try{var mm=app._discussionDoneMap();mm[todo.key]=Date.now()-180000;' +
       '  localStorage.setItem(app._discussionStoreKey,JSON.stringify(mm));}catch(e){}' +
       '  for(var q=0;q<3;q++){app._bumpDiscussionTry(todo.key);}}' +
       'r.healSpent=todo?app._discussionHealEligible(todo):null;' +
-      'reset();r.p4=app._discussionPendingInfo();' +
+      'reset();r.p4=app._discussionPendingInfo();r.h4=app._shouldHoldDiscussionBeforeFinish();' +
+      'try{var sw=0,old=app._switchToNextLearningCard;app.configs=Object.assign({},app.configs,{autoNext:true});' +
+      'app._assertActive=function(){return true;};app._isActiveMediaPending=function(){return false;};' +
+      'app._isQuizSkipWindowLive=function(){return false;};app._shouldHoldQuizBeforeNext=function(){return false;};' +
+      'app._switchToNextLearningCard=function(){sw++;return true;};app.nextUnit();app._switchToNextLearningCard=old;r.nextGate=sw;' +
+      '}catch(eN){r.nextError=String(eN&&eN.message||eN);}' +
+      // T-B（批次 20-G 的反向）：ledger 一个字不改，只把平台那一枚 class 补上 ——
+      // 「不可跳过」的另一半是「平台一旦改口，这一节立刻放行」，否则 blocked 就成了永久锁。
+      // 只加缺 class 又带任务点图标那一只（夹具里另两只本来就有），命中数自证翻的是谁。
+      'function flipBox(add){var hit=0;' +
+      '  function w(doc,d){if(!doc||d>4)return;' +
+      '    try{Array.prototype.forEach.call(doc.querySelectorAll(".ans-attach-ct"),function(b){' +
+      '      if(!/讨论/.test(String(b.innerText||"")))return;' +
+      '      var ic=null;try{ic=b.querySelector(".ans-job-icon");}catch(e){}if(!ic)return;' +
+      '      if(add&&String(b.className||"").indexOf("ans-job-finished")<0){' +
+      '        b.setAttribute("data-tb-flip",String(b.className||""));' +
+      '        b.className=(String(b.className||"")+" ans-job-finished").trim();hit++;' +
+      '      }else if(!add&&b.hasAttribute("data-tb-flip")){' +
+      '        b.className=String(b.getAttribute("data-tb-flip")||"");b.removeAttribute("data-tb-flip");hit++;}' +
+      '    });}catch(e){}' +
+      '    try{Array.prototype.forEach.call(doc.querySelectorAll("iframe"),function(f){' +
+      '      try{w(f.contentDocument,d+1);}catch(e){}});}catch(e){}}' +
+      '  w(document,0);return hit;}' +
+      'r.flipped=flipBox(true);' +
+      'reset();r.p5=app._discussionPendingInfo();r.h5=app._shouldHoldDiscussionBeforeFinish();' +
+      // 放行要量在同一个漏斗上：nextUnit 只读 blocked（64 片段那条注释），不调 hold 谓词
+      'try{var sw3=0,old3=app._switchToNextLearningCard;app._switchToNextLearningCard=function(){sw3++;return true;};' +
+      'app.nextUnit();app._switchToNextLearningCard=old3;r.flipGate=sw3;}catch(eF){r.flipError=String(eF&&eF.message||eF);}' +
+      // 翻回来：下面那枚正控必须读的还是 HEAD 那个形状（只有 ledger 那一格是变量）
+      'r.reverted=flipBox(false);' +
+      'reset();r.p6=app._discussionPendingInfo();' +
+      // 正控：把本地 done/try 清掉、缓存失效后，同一个 nextUnit 必须真翻页；否则 T-A 可能只是“上游早退”
+      'try{if(todo){try{var md=app._discussionDoneMap();delete md[todo.key];delete md["try|"+todo.key];localStorage.setItem(app._discussionStoreKey,JSON.stringify(md));}catch(eD){}' +
+      'app._discussionPendingCache=null;var sw2=0;app._switchToNextLearningCard=function(){sw2++;return true;};' +
+      'app.nextUnit();app._switchToNextLearningCard=old;r.nextRelease=sw2;}}catch(eR){r.nextReleaseError=String(eR&&eR.message||eR);}' +
       'return r;})()'
     );
 
@@ -15372,8 +16327,33 @@ SCENARIOS.push({
     check('"重开发帖"与"按住这一节"同口径：pending=1、hold=true、找到的就是那张卡',
       !!probe && probe.p3 && probe.p3.pending === 1 && probe.h3 && probe.h3.hold === true &&
       probe.taskKey === probe.todoKey, JSON.stringify(probe && [probe.p3, probe.h3, probe.taskKey, probe.todoKey]));
-    check('额度烧尽（3 次）后不再无限自愈，放走时 pending 归 0',
-      !!probe && probe.healSpent === false && probe.p4 && probe.p4.pending === 0, JSON.stringify(probe && [probe.healSpent, probe.p4]));
+    check('平台补上 ans-job-finished 时找帖侧立刻读不到这张卡，摘回 class 又读得到（只动 class、ledger 一字未改）',
+      !!probe && probe.flipFind === 1 && probe.unflipFind === 1 && probe.taskKeyFlip === null &&
+      probe.taskKeyBack === probe.todoKey && probe.uFlip === 0 && probe.uBack === 1,
+      JSON.stringify(probe && { flipFind: probe.flipFind, taskKeyFlip: probe.taskKeyFlip, unflipFind: probe.unflipFind,
+        taskKeyBack: probe.taskKeyBack, todoKey: probe.todoKey, uFlip: probe.uFlip, uBack: probe.uBack }));
+    check('找帖扫描本身不烧自愈额度（旧实现扫三次就烧光；额度只在实际打开话题页时记）',
+      !!probe && probe.triedBeforeFlip === 0 &&
+      probe.triedAfterFlip === probe.triedBeforeFlip && probe.triedAfterBack === probe.triedBeforeFlip,
+      JSON.stringify(probe && [probe.triedBeforeFlip, probe.triedAfterFlip, probe.triedAfterBack]));
+    check('额度烧尽（3 次）后不再无限自愈，但也不许跳过：pending 仍为 1、整节按住并点名 blocked',
+      !!probe && probe.healSpent === false && probe.p4 && probe.p4.pending === 1 && probe.p4.blocked === 1
+      && probe.h4 && probe.h4.hold === true && probe.h4.reason === 'discussion-blocked',
+      JSON.stringify(probe && [probe.healSpent, probe.p4, probe.h4]));
+    check('blocked 时直调 nextUnit 不翻页（唯一漏斗挡住）',
+      !!probe && probe.nextGate === 0 && !probe.nextError,
+      JSON.stringify(probe && { nextGate: probe.nextGate, nextError: probe.nextError }));
+    check('平台把那只未完成讨论盒补上 ans-job-finished 后：blocked 归 0、整节不再按住、同一个 nextUnit 真翻页（ledger 一字未改）',
+      !!probe && probe.flipped === 1 && probe.p5 && probe.p5.pending === 0 && probe.p5.blocked === 0 &&
+      probe.p5.total === 3 && probe.h5 && probe.h5.hold === false && probe.h5.reason === 'all-recorded' &&
+      probe.flipGate === 1 && !probe.flipError,
+      JSON.stringify(probe && { flipped: probe.flipped, p5: probe.p5, h5: probe.h5, flipGate: probe.flipGate, flipError: probe.flipError }));
+    check('摘掉刚加的那枚 class 后 blocked 又回到 1：上面那条只由平台 class 驱动，交给正控的仍是原形状',
+      !!probe && probe.reverted === 1 && probe.p6 && probe.p6.blocked === 1 && probe.p6.pending === 1 &&
+      probe.p6.total === 3, JSON.stringify(probe && { reverted: probe.reverted, p6: probe.p6 }));
+    check('正控：解除 blocked（清本地 done/try）后同一个 nextUnit 真的翻页，T-A 不是上游早退造成的假绿',
+      !!probe && probe.nextRelease === 1 && !probe.nextReleaseError,
+      JSON.stringify(probe && { nextRelease: probe.nextRelease, nextReleaseError: probe.nextReleaseError }));
   }
 });
 
@@ -15957,24 +16937,30 @@ SCENARIOS.push({
       'var targets=app._collectDiscussionTargets();' +
       'if(!targets.length) return {targets:0};' +
       'var key=String(targets[0].key);' +
-      // 模拟"旧版本留下的标记"：2 分钟前记成已发，而平台（mock）仍说未完成
-      'var map=app._discussionDoneMap(); map[key]=Date.now()-120000;' +
+      // 模拟"旧版本留下的标记"：2 分钟前记成已发、还带着被扫描烧出来的 try|2，
+      // 而平台（mock）仍说未完成。schema 3 的口径是**只清 try、保留 done**。
+      'var map=app._discussionDoneMap(); map[key]=Date.now()-120000; map["try|"+key]=2;' +
       'localStorage.setItem(app._discussionStoreKey, JSON.stringify(map));' +
+      'try{localStorage.removeItem(app._discussionStoreKey+"_schema");}catch(eS){}' +
       'var before=app._isDiscussionDone(key);' +
       'var task=await app._findDiscussionTask();' +
       'var healed=!!task && String(task.key)===key;' +
-      // 升级迁移：schema 没记录过 → 旧名单整体作废
       'app._migrateDiscussionDoneOnce();' +
-      'var afterMigrate=Object.keys(app._discussionDoneMap()).length;' +
-      'return {targets:targets.length, before:before, healed:healed, afterMigrate:afterMigrate};' +
+      'var mapAfter=app._discussionDoneMap();' +
+      'var afterMigrate=Object.keys(mapAfter).length;' +
+      'var doneKept=!!mapAfter[key], tryLeft=!!mapAfter["try|"+key];' +
+      'var schema=String(localStorage.getItem(app._discussionStoreKey+"_schema")||"");' +
+      'return {targets:targets.length, before:before, healed:healed, afterMigrate:afterMigrate,' +
+      '  doneKept:doneKept, tryLeft:tryLeft, schema:schema};' +
       '})()'
     );
     check('前置条件：这一页有讨论候选', !!probe && probe.targets >= 1, JSON.stringify(probe));
     check('前置条件：那条"已发过"标记确实还在', !!probe && probe.before === true, JSON.stringify(probe));
     check('平台说没完成 + 标记已过期 → 仍能重新排进待做（旧实现会被它永久挡住）',
       !!probe && probe.healed === true, JSON.stringify(probe));
-    check('升级后旧名单被整体作废一次（不需要用户手敲命令）',
-      !!probe && probe.afterMigrate === 0, JSON.stringify(probe));
+    check('升级只清重试计数、保留已发标记（schema 3：让平台仍 false 的讨论能核对一次，已发过的不会重复发）',
+      !!probe && probe.afterMigrate === 1 && probe.doneKept === true &&
+      probe.tryLeft === false && probe.schema === '3', JSON.stringify(probe));
   }
 });
 
@@ -15998,21 +16984,27 @@ SCENARIOS.push({
       '(function(){var app=window._xxtApp;' +
       'var ed=app._findDiscussionEditor();' +
       'if(!ed) return {noEditor:true};' +
+      // 造一条"提交前就存在"的旧回复：这一格旧实现会走 ④「编辑区空了 + 列表非空」判成功，
+      // 而现场的真因恰恰是**有 19 条旧回复、点了没发出去**。只有一个空列表时量不到它。
+      'var list=document.querySelector(".topicDetail_replyList");' +
+      'if(list && list.querySelectorAll(".topicDetail_replyItem").length<1){' +
+      '  var old=document.createElement("div");old.className="topicDetail_replyItem";old.textContent="旧回复";list.appendChild(old);}' +
       'ed.value="";' +
       'app._discussionBefore=app._discussionBaseline();' +
       'app._discussionFilledOk=false;' +          // 模拟"填不进去"
       'var withoutFill=app._discussionSuccessHint();' +
       'app._discussionFilledOk=true;' +           // 正常路径：确认填过
       'var withFill=app._discussionSuccessHint();' +
-      'return {noEditor:false, withoutFill:withoutFill, withFill:withFill};})()'
+      'return {noEditor:false, withoutFill:withoutFill, withFill:withFill,' +
+      '  items:list?list.querySelectorAll(".topicDetail_replyItem").length:-1};})()'
     );
     check('前置条件：讨论页找得到回复编辑器', !!probe && probe.noEditor !== true, JSON.stringify(probe));
     check('内容没填进去过 → 空编辑区**不能**算成功（旧实现会误判 → 这条讨论被记成已做却从没发出）',
       !!probe && probe.withoutFill === false, JSON.stringify(probe));
     // 这条是本次的真因：页面有回复列表、条目却没多出来，而只是"编辑区空了" ——
     // 旧实现会判成功（默认回复是 "1"，文本匹配也近乎恒真），于是发失败也被记成已做。
-    check('有回复列表但条目没多 → 即使填过、编辑区也空了，仍**不能**算成功（旧实现会误判）',
-      !!probe && probe.withFill === false, JSON.stringify(probe));
+    check('有旧回复且条目没多 → 即使填过、编辑区也空了，仍**不能**算成功（旧实现会误判）',
+      !!probe && probe.withFill === false && probe.items >= 1, JSON.stringify(probe));
   }
 });
 
@@ -16562,7 +17554,7 @@ SCENARIOS.push({
     var probe = await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,apiKey:"e2e-key",randomAnswer:false});' +
-      'app._quizApiFailUntil=0;' +
+      'app._setQuizApiFailUntil(0);' +
       'var doc=app._resolveQuizSubmitDocument(null)||app._getMainDocument();' +
       'app._quizAnswered=false; app._quizInProgress=false; app._quizSubmitPending=false;' +
       'var before=app._isQuizLearningPending(doc);' +
@@ -18697,7 +19689,7 @@ SCENARIOS.push({
       '(function(){var app=window._xxtApp;' +
       'app.configs=Object.assign({},app.configs,' + JSON.stringify(cfg) + ');' +
       'app.configs.hasApiKey=true;' +
-      'app._quizApiFailUntil=0;app._quizForceSkipUntil=0;app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0);app._quizForceSkipUntil=0;app._quizForceSkipPaperKey="";' +
       'app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
       'app._quizCurrentQuestions=null;app._quizReadyWorkKey="";app._quizReadyToSubmit=false;' +
       'app._handleQuiz(null);return true;})()'
@@ -19056,7 +20048,7 @@ SCENARIOS.push({
       'try{app._clearTickLoop();}catch(e){}' +
       'app.configs=Object.assign({},app.configs,' + JSON.stringify(cfg) + ');' +
       'app.configs.hasApiKey=true;' +
-      'app._quizApiFailUntil=0;app._quizForceSkipUntil=0;app._quizForceSkipPaperKey="";' +
+      'app._setQuizApiFailUntil(0);app._quizForceSkipUntil=0;app._quizForceSkipPaperKey="";' +
       // 同一台 mock 服务器上，前面场景写下的按卷计数会让 `_shouldSkipQuizBySubmitAttempts`
       // 在解密闸门**之前**就把这一卷跳掉 —— 夹具先把这些账清干净
       'var drop=[];for(var qi=0;qi<sessionStorage.length;qi++){var qk=sessionStorage.key(qi);' +
@@ -20890,7 +21882,7 @@ SCENARIOS.push({
       'var nap=function(ms){return new Promise(function(r){setTimeout(r,ms);});};' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,randomAnswer:true,apiKey:"",hasApiKey:false,' +
       'autoNext:false,enableCaptcha:false,enableDiscussion:false,randomAnswerReviewSec:10});' +
-      'app._quizApiFailUntil=0;app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
+      'app._setQuizApiFailUntil(0);app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
       'app._quizReadyToSubmit=false;app._quizReadyWorkKey="";app._quizCurrentQuestions=null;' +
       'app._quizReviewPaperKey="";app._quizReviewUntil=0;' +
       'window.__b24=[];' +
@@ -21016,7 +22008,7 @@ SCENARIOS.push({
       'var nap=function(ms){return new Promise(function(r){setTimeout(r,ms);});};' +
       'app.configs=Object.assign({},app.configs,{enableQuiz:true,randomAnswer:true,apiKey:"",hasApiKey:false,' +
       'autoNext:false,enableCaptcha:false,enableDiscussion:false,randomAnswerReviewSec:0});' +
-      'app._quizApiFailUntil=0;app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
+      'app._setQuizApiFailUntil(0);app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
       'app._quizReadyToSubmit=false;app._quizReadyWorkKey="";app._quizCurrentQuestions=null;' +
       'app._quizReviewPaperKey="";app._quizReviewUntil=0;window.__b24=[];' +
       'var out={};' +
@@ -21079,6 +22071,159 @@ SCENARIOS.push({
       diffStoreKeys(cfgStoreBefore, cfgBack, ['config']).length === 0,
       JSON.stringify({ differ: diffStoreKeys(cfgStoreBefore, cfgBack, ['config']),
         hasBefore: cfgStoreBefore.has.config, hasAfter: cfgBack.has.config }).slice(0, 200));
+  }
+});
+
+// ── 专项：站点确认框晚弹出，第二拍仍要点掉它（近期那次修复的回归）──────────────
+// 现场：`#popok` 不一定在插件第一拍之前就位（实测 1.2s 之后才可见），只补 900ms 那一拍
+// 等于"点了个空"—— 卷子在站点那一侧根本没交出去，而日志看起来一切正常。
+// 生产侧现在两条交卷链路各排两拍（真源 src/page/75-quiz-dom.js:2432-2433 与 :2448-2449）：
+//   · 页面有 btnBlueSubmit → 1200ms + 2600ms
+//   · 只能按文字找提交键 → 900ms + 2400ms
+// 这一场把确认框推迟到 1500ms 才长出来（第一拍必然扑空），要求**第二拍**把它点掉、
+// 页面真的进入已提交状态；两条链路各演一次，另加一条"不延迟仍能点掉"的负控。
+// ⚠️ 摘掉第二拍（把那行 setTimeout 删掉）应当只红"第二拍点掉"那一格，负控照旧绿 ——
+//    第一拍仍会在 late=0 那一形上兜住，这正是"两拍各承重"的证据。
+var LATE_POP_BEAT = { blue: { first: 1200, second: 2600 }, submit: { first: 900, second: 2400 } };
+SCENARIOS.push({
+  name: '确认框晚 1.5 秒才长出来：两条交卷链路的第二拍都还点得到 #popok',
+  path: '/quiz-real',
+  run: async function (ctx) {
+    var writer = await initConfigWriter(ctx.extensionId);
+    var cfgStoreBefore = await readPopupStore(writer, ['config']);
+    await writeConfig(ctx.extensionId, Object.assign({}, (cfgStoreBefore.val && cfgStoreBefore.val.config) || {}, {
+      enableQuiz: true, randomAnswer: true, apiKey: '', hasApiKey: false,
+      autoNext: false, enableCaptcha: false, enableDiscussion: false,
+      randomAnswerReviewSec: 2
+    }));
+
+    // 把这一页送去指定形状（?late= / ?blue=0）并等它自己交回 ready + app。
+    // ⚠️ location.search 赋值是**整页导航**，执行上下文会被掀掉 —— 那条 rejection 是预期内的，
+    //    所以只能"发完再轮询"，不许在同一次 evaluate 里等（批次 48 同款写法）。
+    var gotoShape = async function (search) {
+      try {
+        await ctx.client.evaluate('(async function(){ location.search = "' + search + '"; return 1; })()');
+      } catch (e) { /* 导航掀掉上下文：预期 */ }
+      var st = null;
+      for (var f = 0; f < 40; f++) {
+        await sleep(250);
+        try {
+          st = await ctx.client.evaluate('(function(){return {ready:document.readyState,' +
+            'app:!!window._xxtApp,late:(typeof window.__lateMs==="number"?window.__lateMs:-1),' +
+            'blue:typeof window.btnBlueSubmit};})()');
+        } catch (e) { continue; }
+        if (st && st.ready === 'complete' && st.app === true) break;
+      }
+      return st;
+    };
+
+    // 跑一轮：抠题 → 留检查窗口 → 窗口过完自己调一次提交，再按两拍各采样一次。
+    // marks 由外面算好送进去（"第一拍之后"与"第二拍之后"各一格），读数全部来自页面。
+    var drive = async function (search, beat) {
+      var st = await gotoShape(search);
+      var ev = await ctx.client.evaluate(
+        '(async function(){var app=window._xxtApp;' +
+        'if(!app) return {noApp:true};' +
+        'var nap=function(ms){return new Promise(function(r){setTimeout(r,ms);});};' +
+        'app.configs=Object.assign({},app.configs,{enableQuiz:true,randomAnswer:true,apiKey:"",hasApiKey:false,' +
+        'autoNext:false,enableCaptcha:false,enableDiscussion:false,randomAnswerReviewSec:2});' +
+        'app._setQuizApiFailUntil(0);' +
+        'app._quizAnswered=false;app._quizInProgress=false;app._quizSubmitPending=false;' +
+        'app._quizReadyToSubmit=false;app._quizReadyWorkKey="";app._quizCurrentQuestions=null;' +
+        'app._quizReviewPaperKey="";app._quizReviewUntil=0;' +
+        'window.__omBlueCalls=0;window.__omOkCalls=0;window.__submitted=false;' +
+        'window.__blueFirstAt=0;window.__popAt=0;window.__okAt=0;window.__clicks=[];' +
+        'var out={lateMs:window.__lateMs,blueType:typeof window.btnBlueSubmit};' +
+        'await app._handleQuiz(null);' +
+        'out.ready=false;' +
+        'for(var i=0;i<40;i++){if(app._quizReadyToSubmit===true){out.ready=true;break;}await nap(300);}' +
+        'var w=0;while((app._quizReviewUntil||0)-Date.now()>0&&w<40){await nap(200);w++;}' +
+        'out.t0=Date.now();' +
+        'app._maybeSubmitQuiz(null);' +
+        'var marks=' + JSON.stringify([beat.first + 250, beat.second + 350]) + ';' +
+        'out.beats=[];var prev=0;' +
+        'for(var s=0;s<marks.length;s++){await nap(marks[s]-prev);prev=marks[s];' +
+        '  out.beats.push({at:Date.now()-out.t0,ok:window.__omOkCalls||0,blue:window.__omBlueCalls||0,' +
+        '    sub:window.__submitted===true,popAt:window.__popAt?(window.__popAt-out.t0):-1});}' +
+        'out.popAt=window.__popAt?(window.__popAt-out.t0):-1;' +
+        'out.okAt=window.__okAt?(window.__okAt-out.t0):-1;' +
+        'out.blueFirst=window.__blueFirstAt?(window.__blueFirstAt-out.t0):-1;' +
+        'out.ok=window.__omOkCalls||0;out.submitted=window.__submitted===true;' +
+        // "不误点"只能量"从调提交到点掉确定"这一窗：更早的那批点击是**回填答案**（本来就该点）——
+        // 第一版拿 popAt 之前全部点击当判据，读到的是选项 LI/LABEL，红的就是这条口径。
+        'var _ck=window.__clicks||[];' +
+        'out.beforeCall=_ck.filter(function(c){return c.at<=out.t0;}).length;' +
+        'out.inGap=_ck.filter(function(c){return c.at>out.t0&&window.__popAt&&c.at<=window.__popAt;})' +
+        '  .map(function(c){return c.tag+"#"+c.id+":"+c.text;});' +
+        'out.toOk=_ck.filter(function(c){return c.at>out.t0&&window.__okAt&&c.at<=window.__okAt;})' +
+        '  .map(function(c){return c.tag+"#"+c.id+":"+c.text;});' +
+        'return out;})()');
+      return { st: st, ev: ev };
+    };
+    var brief = function (r) {
+      var ev = r.ev || {};
+      return JSON.stringify({ late: ev.lateMs, blue: ev.blueType, ready: ev.ready, pop: ev.popAt,
+        okAt: ev.okAt, ok: ev.ok, sub: ev.submitted, first: ev.blueFirst,
+        b0: (ev.beats || [])[0], b1: (ev.beats || [])[1],
+        inGap: (ev.inGap || []).slice(0, 3), toOk: (ev.toOk || []).slice(0, 3),
+        beforeCall: ev.beforeCall, clicks: (ev.beforeCall || 0) + (ev.toOk || []).length }).slice(0, 460);
+    };
+
+    // ① 负控：确认框立刻就位 —— 第一拍就该点掉（这一形证明"这一页本来就能交卷"）
+    var ctrl = await drive('?late=0', LATE_POP_BEAT.blue);
+    check('前提（负控）：不延迟时确认框在第一拍之前就位',
+      !!ctrl.st && ctrl.st.blue === 'function' && ctrl.ev && ctrl.ev.lateMs === 0 &&
+      ctrl.ev.ready === true && ctrl.ev.popAt >= 0 &&
+      ctrl.ev.popAt < LATE_POP_BEAT.blue.first,
+      brief(ctrl));
+    check('负控：不延迟时第一拍（1200ms）就点掉 #popok，卷子真的交出去了',
+      !!ctrl.ev && ctrl.ev.ok === 1 && ctrl.ev.submitted === true &&
+      ctrl.ev.okAt > ctrl.ev.popAt &&
+      ctrl.ev.okAt <= LATE_POP_BEAT.blue.first + 900,
+      brief(ctrl));
+
+    // ② 有 btnBlueSubmit 那一形：确认框 1500ms 才长出来 → 第一拍（1200）必然扑空，靠第二拍（2600）
+    var beatB = LATE_POP_BEAT.blue;
+    var lateBlue = await drive('?late=1500', beatB);
+    check('前提：站点确认框比第一拍（1200ms）晚才长出来',
+      !!lateBlue.st && lateBlue.st.blue === 'function' && lateBlue.ev &&
+      lateBlue.ev.lateMs === 1500 && lateBlue.ev.ready === true &&
+      lateBlue.ev.popAt > beatB.first,
+      brief(lateBlue));
+    check('★ 第一拍扑空之后，第二拍（2600ms）仍把 #popok 点掉',
+      !!lateBlue.ev && lateBlue.ev.ok === 1 && lateBlue.ev.submitted === true &&
+      lateBlue.ev.okAt > lateBlue.ev.popAt &&
+      lateBlue.ev.okAt >= beatB.second - 300 && lateBlue.ev.okAt <= beatB.second + 900,
+      brief(lateBlue));
+    check('第一拍之后确实还什么都没点到（不是"两拍都点到、只是记录晚了"）',
+      !!lateBlue.ev && (lateBlue.ev.beats || []).length === 2 &&
+      lateBlue.ev.beats[0].ok === 0 && lateBlue.ev.beats[0].sub === false &&
+      lateBlue.ev.beats[1].ok >= 1 && lateBlue.ev.beats[1].sub === true,
+      brief(lateBlue));
+    check('第二拍之前没有误点提交键与确定之外的元素',
+      !!lateBlue.ev && (lateBlue.ev.inGap || []).length === 0 && (lateBlue.ev.toOk || []).length === 0,
+      brief(lateBlue));
+
+    // ③ 没有 btnBlueSubmit 那一形：走"按文字找提交键"，两拍是 900 与 2400
+    var beatS = LATE_POP_BEAT.submit;
+    var lateSub = await drive('?late=1500&blue=0', beatS);
+    check('前提：摘掉 btnBlueSubmit 后确认框仍晚于第一拍（900ms）',
+      !!lateSub.st && lateSub.st.blue === 'undefined' && lateSub.ev &&
+      lateSub.ev.lateMs === 1500 && lateSub.ev.ready === true &&
+      lateSub.ev.popAt > beatS.first,
+      brief(lateSub));
+    check('★ 按文字找提交键那一支：第二拍（2400ms）也点得到 #popok',
+      !!lateSub.ev && lateSub.ev.ok === 1 && lateSub.ev.submitted === true &&
+      lateSub.ev.okAt > lateSub.ev.popAt &&
+      lateSub.ev.okAt >= beatS.second - 300 && lateSub.ev.okAt <= beatS.second + 900,
+      brief(lateSub));
+
+    // 交回进门那份存储（同批次 24 那场的纪律：改过存储就要自己收）
+    await handBackPopupStore(writer, cfgStoreBefore, ['config']);
+    var cfgBack = await readPopupStore(writer, ['config']);
+    check('这一场把存储里的 config 交回进门那份',
+      diffStoreKeys(cfgStoreBefore, cfgBack, ['config']).length === 0,
+      JSON.stringify({ differ: diffStoreKeys(cfgStoreBefore, cfgBack, ['config']) }).slice(0, 200));
   }
 });
 
@@ -24028,7 +25173,10 @@ SCENARIOS.push({
       //    这里种的"40 秒前"永远够不到，`_leaveFinishedCourse` 一次都不会被问到，
       //    表现恰好是"日志一条都没有"。`'off'` 让 `perfFactor()` 直接返回 1，
       //    顺带挡掉另一条同形 poison：全量跑机器忙，`auto` 会因 fps<45 自己升到 1.5/2。
-      'app.configs.autoNext=true;app.configs.autoNextCourse=true;app.configs.slowMachineMode="off";return 1;})()'
+      'app.configs.autoNext=true;app.configs.autoNextCourse=true;app.configs.slowMachineMode="off";' +
+      // 这一场测的是“目录全勾 → 回用户中心”，课程首页探针预置成 done，别让 pending 抢走第一拍。
+      'app._courseProbeCache={scope:"current",answered:true,ok:true,asked:1,ms:1,rows:{"900000001:900000002":{verdict:"done",jobs:"3/3",why:"jobs-all-done"}}};' +
+      'return 1;})()'
     );
 
     async function snap() {
@@ -24123,6 +25271,40 @@ SCENARIOS.push({
       s4.leaves === 3 && s4.unfinished === 0 && s4.activeLeft === 'NaN' && s4.atEnd === true,
       JSON.stringify(s4));
 
+    // ③-b 目录全勾不等于这一门没有事：当前章节的必做作业还没交时不许换课。
+    // 附件用站点自己的 `window.attachments` 形状，`nodeId_` 与这一页 chapterId 对齐。
+    var s4b = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var before=window.__b82nav.length;' +
+      'window.attachments=[{jobid:"work-1",isPassed:false,job:true,' +
+      'property:{module:"work",type:"work",_jobid:"work-1"},otherInfo:"nodeId_9000049302"}];' +
+      'var sc=app._catalogCourseScan();var atEnd=app._isCourseAtEnd(sc);' +
+      'var left=app._leaveFinishedCourse("probe");var nav=window.__b82nav.length-before;' +
+      'delete window.attachments;' +
+      'return JSON.stringify({atEnd:atEnd,left:left,nav:nav,attachments:0});})()'
+    ));
+    check('目录全勾 + 当前章节还有未交作业：_isCourseAtEnd=false，换课出口一次导航都不发',
+      s4b.atEnd === false && s4b.left === false && s4b.nav === 0, JSON.stringify(s4b));
+
+    // ③-c 当前章附件看不到前章时，课程首页 X/Y 仍能兜住：站点说没做完就不许换课。
+    var s4c = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var key="900000001:900000002";' +
+      'app._courseProbeCache={scope:"current",answered:true,ok:true,asked:1,ms:1,' +
+      'rows:{}};app._courseProbeCache.rows[key]={verdict:"need",jobs:"2/3",why:"jobs"};' +
+      'var before=window.__b82nav.length;var left=app._leaveFinishedCourse("probe");' +
+      'var nav=window.__b82nav.length-before;' +
+      'app._courseProbeCache={scope:"current",answered:true,ok:true,asked:1,ms:1,' +
+      'rows:{}};app._courseProbeCache.rows[key]={verdict:"done",jobs:"3/3",why:"jobs-all-done"};' +
+      'return JSON.stringify({left:left,nav:nav});})()'
+    ));
+    var l4c = await snap();
+    check('目录全勾 + 课程首页 X/Y 没满：_leaveFinishedCourse 返回 false，一次导航都不发',
+      s4c.left === false && s4c.nav === 0, JSON.stringify(s4c));
+    check('被课程首页挡住时点名说清是 X/Y 没满，不退回误导的 study stuck',
+      cnt(l4c, 'course leave blocked by course-home unfinished') === 1 &&
+      cnt(l4c, 'study stuck') === 0, JSON.stringify({ names: l4c.names.slice(-8) }));
+
     // ④ 走真那条链：空转 30 秒 + 上一次已经点过前进 → 原来这里打的是误导的 error
     var s5 = JSON.parse(await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
@@ -24142,11 +25324,12 @@ SCENARIOS.push({
       s5.guards.video === false && String(s5.guards.keyHead || '').length > 3 &&
       s5.guards.slow === 'off', JSON.stringify(s5));
     check('到尽头这一拍：接管（handled=true）、发**且只发**一次导航，地址是用户中心那一条，' +
-      '带着 omitonePick=1 与刚刷完的课程号 omitoneDone=900000001',
+      '带着 omitonePick=1、刚刷完的课程号 omitoneDone=900000001 与原因 omitoneWhy=…（真导航会把上一页那条日志掐掉，原因得跟着地址走）',
       s5.handled === true && s5.nav.length === 1 &&
       s5.nav[0].indexOf('https://i.mooc.chaoxing.com/space/index?ws=2') === 0 &&
       s5.nav[0].indexOf('omitonePick=1') !== -1 &&
-      s5.nav[0].indexOf('omitoneDone=900000001') !== -1, JSON.stringify(s5));
+      s5.nav[0].indexOf('omitoneDone=900000001') !== -1 &&
+      s5.nav[0].indexOf('omitoneWhy=') !== -1, JSON.stringify(s5));
     check('换课那一拍不点「下一节」也不切学习卡片（unit=0 / card=0），并把"空够 30 秒"的计时清零',
       s5.unit === 0 && s5.card === 0 && s5.emptySince === 0, JSON.stringify(s5));
 
@@ -24191,6 +25374,64 @@ SCENARIOS.push({
     check('整条「认尽头 → 回用户中心」零模型请求（换课不花钱，问模型才是花钱的那一步）',
       ctx.mock.requests.length === reqBefore,
       JSON.stringify({ before: reqBefore, after: ctx.mock.requests.length }));
+  }
+});
+
+SCENARIOS.push({
+  name: '批次246 平台下一节跳组：目录补刷选最前面待完成叶，当前节不选自己',
+  path: '/catalog-246-jump?chapterId=900004926&courseId=900000246&clazzid=900000247&cpi=900000248',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var shape = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var rows=document.querySelectorAll(".posCatalog_select:not(.firstLayer)");' +
+      'var ids=[],pending=[],clickable=0,current=String((document.getElementById("curChapterId")||{}).value||"");' +
+      'for(var i=0;i<rows.length;i++){var id=String(rows[i].id||"").replace(/^cur/,"");ids.push(id);' +
+      '  if(app._catalogUnfinishedCount(rows[i])>0)pending.push(id);' +
+      '  if(rows[i].querySelector(".posCatalog_name[onclick*=getTeacherAjax]"))clickable++;}' +
+      'var ci=ids.indexOf(current),after="";for(var j=ci+1;j<rows.length;j++){' +
+      '  if(app._catalogUnfinishedCount(rows[j])>0){after=ids[j];break;}}' +
+      'return JSON.stringify({ids:ids,current:current,currentPending:pending.indexOf(current)!==-1,' +
+      'firstPending:pending[0]||"",afterCurrent:after,clickable:clickable,' +
+      'platformButton:!!document.getElementById("prevNextFocusNext"),platformNext:window.__catalog246PlatformNext});})()'
+    ));
+    check('夹具自证：当前节 2.1.2.6 靠后且自己也有未完成计数，前面有 2.1.2.2/2.1.2.4，' +
+      '后面有 2.1.2.8；六条目录叶都可点，平台 next 按钮在场但尚未点击',
+      shape.ids.length === 6 && shape.currentPending === true && !!shape.firstPending &&
+      shape.ids.indexOf(shape.firstPending) < shape.ids.indexOf(shape.current) &&
+      shape.ids.indexOf(shape.afterCurrent) > shape.ids.indexOf(shape.current) &&
+      shape.clickable === 6 && shape.platformButton === true && shape.platformNext === 0,
+      JSON.stringify(shape));
+
+    var fired = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;app._clearTickLoop();app._clearCheckInterval();' +
+      'app.configs.autoNext=true;app.configs.restudy=false;' +
+      'window.__catalog246Logs=[];if(!window.__catalog246Bound){window.__catalog246Bound=true;' +
+      '  window.addEventListener("message",function(e){var m=e.data;' +
+      '    if(m&&m.source==="xxt_app"&&m.type==="runtime_log")window.__catalog246Logs.push(m);});}' +
+      'var claimed=app._gotoNextUnfinishedCatalogLeaf("test");' +
+      'return JSON.stringify({claimed:claimed,clicks:(window.__catalog246Clicks||[]).slice(),' +
+      'platformNext:window.__catalog246PlatformNext});})()'
+    ));
+    await sleep(350);
+    var logs = JSON.parse(await ctx.client.evaluate(
+      '(function(){return JSON.stringify((window.__catalog246Logs||[]).map(function(m){' +
+      'return {message:String(m.message||""),meta:(m&&m.meta)||{}};}));})()'
+    ));
+
+    check('目录补刷接管：真实调用生产方法后选中的是目录最前面那条 pending，' +
+      '不是当前节后面的 2.1.2.8，而且只点一发',
+      fired.claimed === true && fired.clicks.length === 1 &&
+      fired.clicks[0] === shape.firstPending && fired.clicks[0] !== shape.afterCurrent,
+      JSON.stringify({ shape: shape, fired: fired }));
+    check('当前节自己不选：即使当前叶自己也有 jobUnfinishCount>0，点击清单里也没有当前 chapterId',
+      fired.clicks.indexOf(shape.current) === -1, JSON.stringify({ current: shape.current, clicks: fired.clicks }));
+    check('平台 next 没有接手：目录补刷这一发不点击 #prevNextFocusNext',
+      fired.platformNext === 0, JSON.stringify(fired));
+    check('补刷日志与实际点击一致：reason=test，chapterId 逐字等于这一发真点下去的目录叶',
+      logs.length === 1 && logs[0].message === 'jump to unfinished catalog leaf' &&
+      logs[0].meta.reason === 'test' && logs[0].meta.chapterId === fired.clicks[0],
+      JSON.stringify({ logs: logs, clicks: fired.clicks }));
   }
 });
 
@@ -24334,7 +25575,7 @@ SCENARIOS.push({
     // ④ 打上标记（用 history.replaceState，让生产那条 `_coursePickRequested()` 谓词真跑）
     var s4 = JSON.parse(await ctx.client.evaluate(
       '(function(){var app=window._xxtApp;' +
-      'history.replaceState(null,"",location.pathname+"?ws=2&omitonePick=1&omitoneDone=900000013");' +
+      'history.replaceState(null,"",location.pathname+"?ws=2&omitonePick=1&omitoneDone=900000013&omitoneWhy=expired");' +
       'app._coursePickDone=false;window.__b83nav.length=0;' +
       'try{sessionStorage.removeItem("omitone:course-switch");}catch(e){}' +
       'var d=document.getElementById("frame_content").contentDocument;' +
@@ -24369,12 +25610,13 @@ SCENARIOS.push({
     check('换过一次的账落在这一页自己的 sessionStorage：sw=1，tried 里带着刚从 URL 读回来的那门 900000013',
       s4.sw === 1 && (s4.tried || []).indexOf('900000013') !== -1, JSON.stringify(s4));
     check('挑成一次出「course switch picked next」，取证里带上 sw / cards / noProg / unknown / noClazz / limit，' +
-      '并且 blind=0（这一门是**读得到进度**挑中的，不是兜底那一路）',
+      '并且 blind=0；同时带着 from-URL 的回执 done=刚刷完那门、why=上一门为什么结束（真导航掐掉上一页那条日志时靠它）',
       cnt(l4, 'course switch picked next') === 1 &&
       (l4.metas.filter(function (m) {
         return String(m && m.cards) === '3' && Number(m && m.noProg) === 2 &&
           Number(m && m.unknown) === 1 && Number(m && m.noClazz) === 1 &&
-          Number(m && m.limit) === 30 && Number(m && m.blind) === 0;
+          Number(m && m.limit) === 30 && Number(m && m.blind) === 0 &&
+          String(m && m.done) === '900000013' && String(m && m.why) === 'expired';
       })).length >= 1,
       JSON.stringify({ names: l4.names.slice(-5), metas: l4.metas.slice(-2) }));
 
@@ -24773,6 +26015,115 @@ SCENARIOS.push({
     // 收尾：把地址恢复成打开时那样，别把标记留给下一个场景（整轮共用同一个标签）
     await ctx.client.evaluate('(function(){history.replaceState(null,"",location.pathname);return 1;})()');
     check('整条「挑下一门」零模型请求（换课这一步不花钱，进去之后才轮到原来那套管线）',
+      ctx.mock.requests.length === reqBefore,
+      JSON.stringify({ before: reqBefore, after: ctx.mock.requests.length }));
+  }
+});
+
+/** ---- 批次 240b：课程首页探针 ended 不入选，need 阳性对照 ---- */
+SCENARIOS.push({
+  name: '课程首页探针 ended 不入选，need 阳性对照',
+  path: '/course-pick?ws=2',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var reqBefore = ctx.mock.requests.length;
+    await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'window.__b240=[];window.__b240nav=[];' +
+      'if(!window.__b240bound){window.__b240bound=true;window.addEventListener("message",function(e){' +
+      '  var m=e.data;if(m&&m.source==="xxt_app"&&m.type==="runtime_log")window.__b240.push(m);});}' +
+      'app._gotoUrl=function(u){window.__b240nav.push(String(u||""));};' +
+      'app.configs.autoNextCourse=true;' +
+      'history.replaceState(null,"",location.pathname+"?ws=2&omitonePick=1&omitoneDone=900000013");' +
+      'try{sessionStorage.removeItem("omitone:course-switch");}catch(e){}' +
+      'app._coursePickDone=false;app._courseProbeSpokeAt=0;' +
+      'var d=document.getElementById("frame_content").contentDocument;' +
+      'var ended=d.getElementById("c_900000014");' +
+      'ended.querySelector(".l-txt").textContent="课程丁 首页探针 ended";' +
+      'var need=ended.cloneNode(true);need.id="c_900000016";' +
+      'need.querySelector(".courseId").value="900000016";' +
+      'need.querySelector(".clazzId").value="900000026";' +
+      'need.querySelector("a[href*=stucoursemiddle]").setAttribute("href",' +
+      '  "https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=900000016&clazzid=900000026&cpi=900000003&ismooc2=1&v=2");' +
+      'need.querySelector(".l-txt").textContent="课程己 首页探针 need";' +
+      'ended.parentNode.appendChild(need);return true;})()'
+    );
+
+    async function snap() {
+      await sleep(420);
+      return JSON.parse(await ctx.client.evaluate(
+        '(function(){return JSON.stringify({names:(window.__b240||[]).map(function(m){return String(m.message||"");}),' +
+        'metas:(window.__b240||[]).map(function(m){return (m&&m.meta)||{};}),nav:window.__b240nav||[]});})()'
+      ));
+    }
+    function cnt(s, needle) {
+      var n = 0;
+      for (var i = 0; i < s.names.length; i++) if (s.names[i].indexOf(needle) === 0) n++;
+      return n;
+    }
+
+    var shape = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var c=app._readCourseCards();' +
+      'var d=document.getElementById("frame_content").contentDocument;' +
+      'return JSON.stringify({picked:c.picked.length,unknown:c.unknown.length,noClazz:c.noClazz,ended:c.ended,' +
+      'ids:c.unknown.map(function(x){return x.courseId;}).sort(),' +
+      'dateEnded:app._courseCardEndedByText("课程丁 首页探针 ended"),' +
+      'needHasProgress:/任务点进度/.test(d.getElementById("c_900000016").innerText)});})()'
+    ));
+    check('240b-A 夹具自证：两张无进度卡都在子帧，卡片日期 ended=0（不是日期闸），' +
+      '一张探针 ended、一张探针 need，班号各自独立',
+      shape.picked === 3 && shape.unknown === 2 && shape.noClazz === 1 && shape.ended === 0 &&
+      shape.ids.join(',') === '900000014,900000016' && shape.dateEnded === false && shape.needHasProgress === false,
+      JSON.stringify(shape));
+
+    var first = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var rows={};' +
+      'rows["900000014:900000024"]={verdict:"ended",why:"site-says-course-ended"};' +
+      'rows["900000016:900000026"]={verdict:"need",jobs:"2/3",jobsDone:2,jobsAll:3,why:"jobs"};' +
+      'app._courseProbeCache={scope:"pick",pendingAt:0,at:Date.now(),answered:true,ok:true,rows:rows,asked:2,ms:1,why:""};' +
+      'sessionStorage.setItem("omitone:course-switch",JSON.stringify({sw:3,tried:["900000011","900000012","900000013"],at:Date.now()}));' +
+      'app._coursePickDone=false;window.__b240nav.length=0;' +
+      'var ordered=app._orderBlindByProbe(app._readCourseCards().unknown).map(function(x){' +
+      '  return {cid:x.card.courseId,verdict:x.row&&x.row.verdict,weight:x.weight};});' +
+      'var before=(window.__b240||[]).length;var claimed=app._pickNextCourseFromUserCenter();' +
+      'return JSON.stringify({claimed:claimed,nav:window.__b240nav[0]||"",navCount:window.__b240nav.length,' +
+      'ordered:ordered,logBefore:before,counts:app._courseProbeCounts()});})()'
+    ));
+    var l1 = await snap();
+    var l1New = { names: l1.names.slice(first.logBefore), metas: l1.metas.slice(first.logBefore) };
+    check('240b-B ended + need：真实挑课选 need（900000016），不选 ended（900000014）；' +
+      '排序把 need 排前，日志 blind=1 / probeVerdict=need / pEnded=1',
+      first.claimed === true && first.navCount === 1 &&
+      String(first.nav).indexOf('courseid=900000016') !== -1 &&
+      String(first.nav).indexOf('courseid=900000014') === -1 &&
+      first.ordered[0].cid === '900000016' && first.ordered[0].verdict === 'need' &&
+      first.counts.pNeed === 1 && first.counts.pEnded === 1 &&
+      cnt(l1New, 'course switch picked next') === 1 &&
+      l1New.metas.some(function (m) { return Number(m.blind) === 1 && String(m.probeVerdict) === 'need' && Number(m.pEnded) === 1; }),
+      JSON.stringify({ first: first, names: l1New.names, metas: l1New.metas }));
+
+    var second = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'sessionStorage.setItem("omitone:course-switch",JSON.stringify({sw:4,' +
+      'tried:["900000011","900000012","900000013","900000016"],at:Date.now()}));' +
+      'app._coursePickDone=false;window.__b240nav.length=0;' +
+      'var before=(window.__b240||[]).length;var claimed=app._pickNextCourseFromUserCenter();' +
+      'return JSON.stringify({claimed:claimed,navCount:window.__b240nav.length,logBefore:before,counts:app._courseProbeCounts()});})()'
+    ));
+    var l2 = await snap();
+    var l2New = { names: l2.names.slice(second.logBefore), metas: l2.metas.slice(second.logBefore) };
+    var decline = l2New.metas.filter(function (m, i) {
+      return String(l2New.names[i] || '').indexOf('course switch declined: no course') === 0;
+    })[0] || null;
+    check('240b-C 只剩 ended：不导航、不 picked，decline 的 pEnded=1 且提示逐字点名跳过已结束课程',
+      second.claimed === true && second.navCount === 0 && second.counts.pEnded === 1 &&
+      cnt(l2New, 'course switch picked next') === 0 &&
+      cnt(l2New, 'course switch declined: no course') === 1 && !!decline &&
+      Number(decline.pEnded) === 1 && String(decline.hint || '').indexOf('课程首页明说「课程已结束」') !== -1,
+      JSON.stringify({ second: second, names: l2New.names, metas: l2New.metas }));
+
+    await ctx.client.evaluate('(function(){history.replaceState(null,"",location.pathname);return 1;})()');
+    check('整条 ended 拦截零模型请求（探针结论直接喂生产排序，换课本身不花钱）',
       ctx.mock.requests.length === reqBefore,
       JSON.stringify({ before: reqBefore, after: ctx.mock.requests.length }));
   }
@@ -26479,7 +27830,12 @@ async function main() {
       }
     }
   } finally {
+    // 顺序：先让浏览器自己退，再对启动器 PID 补刀，最后按临时 profile 清掉派生进程。
+    // 少最后一层时，Edge 启动器先退 → killTree 空转 → 窗口/9222 留下，Node 也挂着等不到收尾。
+    await closeBrowserByCdp();
+    await sleep(300);
     await killTree(edgeProc);
+    await killEdgeByProfile(profileDir);
     // 等端口真正释放再退出，否则紧接着的下一次运行会连到正在退出的旧实例上
     await waitForPortFree(12000);
     try { mock.server.close(); } catch (e) {}

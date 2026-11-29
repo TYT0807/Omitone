@@ -10,7 +10,7 @@
  * **全部非方法属性都在这里**（configs、所有 `_xxx` 状态字段、_cellData、_questionSelectors 等）——
  * 这条规则很好记：找状态字段就来这个文件，不用在别处翻
  *
- * 本段的状态字段（177 个）：configs、_videoEl、_videoCount、_currentVideoIndex、_isPlaying、_checkInterval、_tickLoopInterval、_tickRunning、_tickStartedAt、_tickEpoch、_tickProgressAt、_tickProgressNote、_tickProgressLogAt、_quizInProgress、_quizInProgressAt、_quizAnswered、_quizSubmitPending、_quizSubmitStartedAt、_quizSubmitLogAt、_quizLastSubmitAttemptAt、_quizHoldLogAt、_quizCorrectAnswerCache、_quizCurrentAnsweredKeys、_quizCurrentAnswerValues、_quizCurrentQuestions、_quizReadyToSubmit、_quizReadyWorkKey、_quizForceSkipUntil、_quizForceSkipPaperKey、_quizSubmitNet、_quizSubmitStallKey、_quizSubmitStallCount、_quizSubmitStallAt、_submitSnifferInstalled、_submitSnifferFetch、_submitSnifferCoverage、_quizReviewPaperKey、_quizReviewUntil、_quizGarbledRoundAt、_quizApiSkipLogAt、_quizBlockedByApiAt、_quizBlockedSinceAt、_quizBlockedHoldLogAt、_quizBlockedGiveUpLogAt、_quizHoldReasonLogAt、_quizLocalMultiplePapers、_quizScanDiagAt、_popupQuizKey、_popupQuizAttempts、_popupQuizBlockedUntil、_popupQuizLogAt、_popupQuizSolvedKey、_popupQuizSolvedAt、_popupQuizWrongAnswers、_popupQuizLastFilled、_popupQuizQuietUntil、_popupQuizSpend、_popupBlockCheckedAt、_popupBlockCached、_quizBatchSentKey、_quizBatchSentAt、_continueStudyAt、_continueStudyScanAt、_continueStudyKey、_continueStudyClicks、_continueStudyBlockedUntil、_taskAttempts、_taskProgress、_detectedMaxRate、_rateDetectVideo、_rateDetectBusy、_rateProbing、_rateUnknownVideo、_rateUnknownTries、_bgWorker、_bgWorkerUrl、_workerDelayCallbacks、_workerDelaySeq、_audioKeepalive、_mediaRepaired、_mediaReloadKeys、_mediaQuarantine、_startNudgeKeys、_pauseResumePending、_pauseResumeLogAt、_pauseResumeSuppressed、_visibilityBound、_captchaActive、_captchaBusy、_captchaAttempts、_captchaFailCount、_captchaLastCheckAt、_captchaLastResult、_captchaDialogAbsentAt、_captchaDialogPauseLogged、_ledgerSessionOk、_ledgerMemory、_discussionWindow、_discussionOpenedAt、_discussionScanAt、_discussionBusy、_discussionPosted、_discussionExpanded、_discussionBefore、_discussionScrollAt、_discussionCardOpened、_discussionPageUrl、_discussionPageAt、_discussionPageResult、_studyDeclineAnnounced、_discussionEditorEl、_discussionNameRead、_discussionPendingCache、_discussionHoldSinceAt、_discussionHoldKey、_discussionHoldSpent、_discussionDupLogAt、_discussionSettledLogAt、_unfinishedPromptClickedAt、_voteTryMap、_quizApiFailUntil、_quizApiLastError、_quizApiLastWho、_stepNavigationBound、_stepSwitchPending、_stepSwitchAt、_skipChainCount、_lastChapterKey、_delayedNextUnitTimer、_guardLastTime、_guardLastWallTs、_guardLastResumeTs、_resumeWindowStart、_resumeAttemptCount、_activeMediaJobPending、_activeMediaJobManaged、_activeDocumentJobPending、_activeDocumentJobManaged、_activeDocumentJobDoc、_mediaWaitLogAt、_mediaWaitLogSig、_mediaNoSourceSince、_mediaBrokenSince、_foreignExtScan、_foreignExtHintAt、_documentWaitLogAt、_lastLearningTabSwitchAt、_lastLearningCardKey、_docTaskState、_treeContainerEl、_taskDiscoverStartedAt、_taskWaitLogAt、_pendingTaskKey、_pendingTaskStartedAt、_pendingTaskLogAt、_submitConfirmLastClickAt、_activeJobId、_cellData、_unsupportedJobLogged、_visionBudgetWarnedKey、_discussionStoreKey、_taskGiveUpStoreKey、_quizContainerSelector、_questionSelectors、_quizDetectorSelector、_quizAnswerControlSelector、_questionTitleSelectors、_optionListSelectors、_quizRunPaperKey、_quizParseRetryUntil、_quizParseRetryScope、_quizParseRetryWarnAt、_taskFrameLoadingUntil、_taskFrameLoadingScope、_catalogVetoUntil、_catalogVetoScope、_catalogVetoWarnAt
+ * 本段的状态字段（184 个）：configs、_videoEl、_videoCount、_currentVideoIndex、_isPlaying、_checkInterval、_tickLoopInterval、_tickRunning、_tickStartedAt、_tickEpoch、_tickProgressAt、_tickProgressNote、_tickProgressLogAt、_quizInProgress、_quizInProgressAt、_quizAnswered、_quizSubmitPending、_quizSubmitStartedAt、_quizSubmitLogAt、_quizLastSubmitAttemptAt、_quizHoldLogAt、_quizCorrectAnswerCache、_quizCurrentAnsweredKeys、_quizCurrentAnswerValues、_quizCurrentQuestions、_quizReadyToSubmit、_quizReadyWorkKey、_quizForceSkipUntil、_quizForceSkipPaperKey、_quizSubmitNet、_quizSubmitStallKey、_quizSubmitStallCount、_quizSubmitStallAt、_submitSnifferInstalled、_submitSnifferFetch、_submitSnifferCoverage、_quizReviewPaperKey、_quizReviewUntil、_quizGarbledRoundAt、_quizApiSkipLogAt、_quizBlockedByApiAt、_quizBlockedSinceAt、_quizBlockedHoldLogAt、_quizBlockedGiveUpLogAt、_quizHoldReasonLogAt、_quizLocalMultiplePapers、_quizScanDiagAt、_popupQuizKey、_popupQuizAttempts、_popupQuizBlockedUntil、_popupQuizLogAt、_popupQuizSolvedKey、_popupQuizSolvedAt、_popupQuizWrongAnswers、_popupQuizLastFilled、_popupQuizQuietUntil、_popupQuizSpend、_popupBlockCheckedAt、_popupBlockCached、_quizBatchSentKey、_quizBatchSentAt、_continueStudyAt、_continueStudyScanAt、_continueStudyKey、_continueStudyClicks、_continueStudyBlockedUntil、_taskAttempts、_taskProgress、_detectedMaxRate、_rateDetectVideo、_rateDetectBusy、_rateProbing、_rateUnknownVideo、_rateUnknownTries、_bgWorker、_bgWorkerUrl、_workerDelayCallbacks、_workerDelaySeq、_audioKeepalive、_mediaRepaired、_mediaReloadKeys、_mediaQuarantine、_startNudgeKeys、_pauseResumePending、_pauseResumeLogAt、_pauseResumeSuppressed、_visibilityBound、_captchaActive、_captchaBusy、_captchaAttempts、_captchaFailCount、_captchaLastCheckAt、_captchaLastResult、_captchaDialogAbsentAt、_captchaDialogPauseLogged、_ledgerSessionOk、_ledgerMemory、_discussionWindow、_discussionOpenedAt、_discussionScanAt、_discussionBusy、_discussionPosted、_discussionExpanded、_discussionBefore、_discussionScrollAt、_discussionCardOpened、_discussionPageUrl、_discussionPageAt、_discussionPageResult、_studyDeclineAnnounced、_discussionEditorEl、_discussionNameRead、_discussionPendingCache、_discussionHoldSinceAt、_discussionHoldKey、_discussionHoldSpent、_discussionDupLogAt、_discussionSettledLogAt、_unfinishedPromptClickedAt、_voteTryMap、_quizApiFailUntil、_quizApiLastError、_quizApiLastWho、_stepNavigationBound、_stepSwitchPending、_stepSwitchAt、_skipChainCount、_lastChapterKey、_delayedNextUnitTimer、_guardLastTime、_guardLastWallTs、_guardLastResumeTs、_resumeWindowStart、_resumeAttemptCount、_activeMediaJobPending、_activeMediaJobManaged、_activeDocumentJobPending、_activeDocumentJobManaged、_activeDocumentJobDoc、_mediaWaitLogAt、_mediaWaitLogSig、_mediaNoSourceSince、_mediaBrokenSince、_foreignExtScan、_foreignExtHintAt、_documentWaitLogAt、_lastLearningTabSwitchAt、_lastLearningCardKey、_docTaskState、_treeContainerEl、_taskDiscoverStartedAt、_taskWaitLogAt、_pendingTaskKey、_pendingTaskStartedAt、_pendingTaskLogAt、_submitConfirmLastClickAt、_activeJobId、_cellData、_unsupportedJobLogged、_visionBudgetWarnedKey、_discussionStoreKey、_taskGiveUpStoreKey、_quizContainerSelector、_questionSelectors、_quizDetectorSelector、_quizAnswerControlSelector、_questionTitleSelectors、_optionListSelectors、_quizRunPaperKey、_quizParseRetryUntil、_quizParseRetryScope、_quizParseRetryWarnAt、_taskFrameLoadingUntil、_taskFrameLoadingScope、_catalogVetoUntil、_catalogVetoScope、_catalogVetoWarnAt、_quizSubmitOutcome、_quizSubmitAttemptMemo、_quizSubmitAttemptStoreIssueKeys、_quizUnknownShapeLogKey、_quizRedoClickedKey、_quizResultGradeLogKey、_questionUnitSelector
  *
  * 本段的方法（4 个）：
  *   _assertActive、run、play、_resetRuntimeState
@@ -149,6 +149,18 @@
     _quizSubmitStallKey: '',
     _quizSubmitStallCount: 0,
     _quizSubmitStallAt: 0,
+    // 最近一次提交结果：{ state: accepted|rejected|unknown|redo, key, at, rejectedUntil, text }
+    _quizSubmitOutcome: null,
+    // 提交次数的内存兜底：存储读/写失败时仍能按同一份卷子数下去（不能把「读不到」当「没交过」）
+    _quizSubmitAttemptMemo: null,
+    // 提交次数存储故障「这一格已经报过」的账，按 key|op 去重，避免每拍刷一条 warn
+    _quizSubmitAttemptStoreIssueKeys: null,
+    // 认不出题型的卷子「这一种形状已经说过」的账（卷子键 + 题号集合），避免每拍刷屏
+    _quizUnknownShapeLogKey: '',
+    // 重做弹窗那一次动作的账（卷子键 + 按钮文字 / 无按钮时的弹窗原文），防重复点击与刷屏
+    _quizRedoClickedKey: '',
+    // 结果页得分/及格线读数「这一卷这一种读数已经说过」的账，防每拍重播
+    _quizResultGradeLogKey: '',
 
     // 交卷旁路观测器的安装状态（`_installSubmitSniffer` 里写）：
     //   _submitSnifferInstalled  这一份顶层页里是否已经包过 XHR/fetch（只许装一次）
@@ -515,6 +527,10 @@
       this.configs = mergeConfig(this.configs);
       this._initCellData();
       this._resetRuntimeState();
+      // #229 · 45 秒退避要活过 F5：`_resetRuntimeState` 只管"本次加载的账"（它从不碰
+      // `_quizApiFailUntil`），这一行紧跟其后，把跨加载的那一格捡回来。
+      // 放在复位**之后**是有意的 —— 复位是"抹掉运行时状态"的那个入口，在它之前恢复等于让恢复有机会被抹掉。
+      this._restoreQuizApiFailUntil();
       this._clearTickLoop();
       this._bindStepNavigation();
       // 保活音轨要在「切到后台」那一刻就被点起来，而不是等下一拍 tick：
@@ -788,6 +804,8 @@
      * 现在三处统一读这里：**改选择器只改这一行** —— 手抄的那份必然漂移，别再抄第四份。
      */
     _quizContainerSelector: '.TiMu, .Cy_TItle, .questionLi, .singleQuesId, .questionItem, .mark_item, .questionBox',
+    // 「一道题自己的单元」——外壳里有多于一个这种单元时，外壳只是页面壳（现场 fanyaMarking.TiMu）。
+    _questionUnitSelector: '.questionLi, .singleQuesId',
 
     /**
      * 「题目容器里有没有能作答的控件」—— 判「这是不是答题页」的**必要条件**真源。

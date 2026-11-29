@@ -8,9 +8,6 @@ const DEFAULTS = {
   enablePPT: true,
   enableHyperlink: true,
   blockedReload: true,
-  enableSeek: true,
-  advanceAtNinetyPercent: true,
-  muted: false,
   autoNext: true,
   autoNextCourse: true,
   enableQuiz: true,
@@ -22,7 +19,7 @@ const DEFAULTS = {
   enableVote: true,
   // API 连接状态行展示用：失败原因（分类后人话，libs/api-error.js 写入）
   apiConnectionError: "",
-  discussionReply: "1",
+  discussionReply: "已学习，感谢分享，内容很有启发。",
   systemPrompt: "",
   restudy: false,
   providerPreset: "deepseek",
@@ -88,10 +85,6 @@ const els = {
   enablePPT: $("enablePPT"),
   enableHyperlink: $("enableHyperlink"),
   blockedReload: $("blockedReload"),
-  enableSeek: $("enableSeek"),
-  advanceAtNinetyPercent: $("advanceAtNinetyPercent"),
-  seekChainHint: $("seekChainHint"),
-  muted: $("muted"),
   autoNext: $("autoNext"),
   autoNextCourse: $("autoNextCourse"),
   enableQuiz: $("enableQuiz"),
@@ -161,15 +154,12 @@ let config = { ...DEFAULTS };
 // 用户点「检测 API 连接」只看见「配置已变化，请重新检测」，连接结果一句不给。
 // 批次 123-b 把 thinkingLevel 从表单里撤掉之后这条才暴露，不是那时才坏的。
 let storedConfig = {};
-let mutedVal = false;
 let autoMaxRateVal = true;
 let slowMachineVal = false;
 let enableMediaVal = true;
 let enablePPTVal = true;
 let enableHyperlinkVal = true;
 let blockedReloadVal = true;
-let enableSeekVal = true;
-let advanceAtNinetyPercentVal = true;
 let autoNextVal = true;
 let autoNextCourseVal = true;
 let enableQuizVal = true;
@@ -520,16 +510,96 @@ function modelListSentence(out) {
 }
 
 function renderModelOptions(ids) {
-  const dl = els.modelOptions;
-  if (!dl) return;
+  const menu = els.modelOptions;
+  if (!menu) return;
   // 先清空：append 会叠加，第二次点就会在候选里出现重复型号
-  dl.textContent = "";
+  menu.textContent = "";
+  menu.hidden = true;
+  menu.classList.remove("show");
   (ids || []).forEach((id) => {
-    const opt = document.createElement("option");
+    const opt = document.createElement("button");
+    opt.type = "button";
+    opt.className = "model-option";
+    opt.setAttribute("role", "option");
+    opt.dataset.model = String(id);
     opt.value = String(id);
-    dl.appendChild(opt);
+    opt.textContent = String(id);
+    menu.appendChild(opt);
   });
 }
+
+let modelMenuInput = null;
+function hideModelMenu() {
+  const menu = els.modelOptions;
+  if (menu) {
+    menu.hidden = true;
+    menu.classList.remove("show");
+  }
+  modelMenuInput = null;
+}
+function showModelMenu(input) {
+  const menu = els.modelOptions;
+  if (!menu || !input) return;
+  const q = String(input.value || "").trim().toLowerCase();
+  const options = Array.prototype.slice.call(menu.querySelectorAll(".model-option"));
+  let visible = 0;
+  options.forEach((opt) => {
+    const hit = !q || String(opt.dataset.model || "").toLowerCase().indexOf(q) >= 0;
+    opt.hidden = !hit;
+    if (hit) visible++;
+  });
+  if (!visible) { hideModelMenu(); return; }
+  modelMenuInput = input;
+  menu.hidden = false;
+  menu.classList.add("show");
+  const rect = input.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth || 356;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 600;
+  const width = Math.max(180, Math.min(rect.width || 240, vw - 16));
+  menu.style.width = width + "px";
+  menu.style.left = Math.max(8, Math.min(rect.left, vw - width - 8)) + "px";
+  let top = rect.bottom + 6;
+  const roomBelow = vh - top - 8;
+  if (roomBelow < 100) top = Math.max(8, rect.top - Math.min(220, rect.top - 8) - 6);
+  menu.style.top = top + "px";
+  menu.style.maxHeight = Math.max(80, Math.min(220, vh - top - 8)) + "px";
+}
+function bindModelMenu(input) {
+  if (!input) return;
+  input.setAttribute("autocomplete", "off");
+  const open = function () { showModelMenu(input); };
+  input.addEventListener("focus", open);
+  input.addEventListener("click", open);
+  input.addEventListener("input", open);
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") hideModelMenu();
+  });
+}
+if (els.modelOptions && els.modelOptions.parentNode !== document.body) {
+  // 候选层必须挂在 body 上：它祖先的玻璃分组带 backdrop-filter，会把 position:fixed
+  // 的参照系改成那一组，弹层就会按组坐标画到屏幕外（2026-11-25 暗色实测）。
+  document.body.appendChild(els.modelOptions);
+}
+[els.model, els.visionModel, els.captchaModel].forEach(bindModelMenu);
+if (els.modelOptions) {
+  els.modelOptions.addEventListener("click", function (event) {
+    const target = event.target && event.target.closest ? event.target.closest(".model-option") : null;
+    if (!target || !modelMenuInput) return;
+    const picked = modelMenuInput;
+    picked.value = String(target.dataset.model || target.textContent || "");
+    picked.dispatchEvent(new Event("input", { bubbles: true }));
+    picked.dispatchEvent(new Event("change", { bubbles: true }));
+    picked.focus({ preventScroll: true });
+    hideModelMenu();
+  });
+}
+document.addEventListener("click", function (event) {
+  if (!modelMenuInput || !els.modelOptions) return;
+  if (els.modelOptions.contains(event.target) || modelMenuInput.contains(event.target)) return;
+  hideModelMenu();
+});
+window.addEventListener("scroll", hideModelMenu, true);
+window.addEventListener("resize", hideModelMenu);
 
 function setModelListState(message) {
   const el = els.modelListState;
@@ -1008,40 +1078,6 @@ async function loadThinkingObserved() {
 }
 
 /**
- * 刷新「防拖拽视频看到 90% 就进下一个」下面那句说明（会话任务 #185，口径随 #193 / 批次 144 更正）。
- *
- * 为什么这句要动态写：判「拖不动」现在有**三条各自独立的来源**（`src/page/40-media.js` 的
- * `_isNinetyPercentVideo` 与 `_shouldAdvanceAtNinetyPercent`）—— ① 站点在那张任务卡上自己写了
- * 「当前视频不可拖拽」（不用动手），② 真试过拖到结尾、被播放器弹回两次（只有「直接拖到结尾」开着才试得出来），
- * ③ **同一门课里已经认过一回**（批次 173，账在 `sessionStorage['omitone:course-guard']`，
- * 刷新那一页不丢、关掉那枚标签页才重新学）。
- * 上面那枚关掉后，来源②拿不到、只剩①③，所以这句以前那句「这一枚现在不会生效」**说过头了**：
- * 站点写了标语时它照样生效。反过来也不能说成"照样生效"—— 站点没写那句话、这一门也没认过时它确实走不到。
- * ⚠️ 两种情形都不许被压成一句含糊话（AGENTS §2 #12），也不许为了凑齐条件去替用户翻开关。
- *
- * ⚠️ 这里**只改说明，不改存储**：绝不为凑齐条件去替用户翻上面那枚开关，也不把他的
- *    `advanceAtNinetyPercent` 写成 false —— 他下次打开「直接拖到结尾」时，自己的选择还在原处。
- */
-function updateSeekChainHint() {
-  if (!els.seekChainHint) return;
-  if (!advanceAtNinetyPercentVal) {
-    els.seekChainHint.innerHTML =
-      '这一枚已关闭：拖不动的视频会<b>原速播完整支</b>（能拖动的照旧直接拖到结尾）。';
-  } else if (!enableSeekVal) {
-    els.seekChainHint.innerHTML =
-      '<b>这一枚现在只剩两个来源</b>：站点在那张卡片上自己写了「当前视频不可拖拽」，'
-      + '或者<b>同一门课里已经认过一回</b>；两样都没有时不会生效，拖不动的视频只能<b>原速播完整支</b>。'
-      + '要省这 10%，把上面那枚打开。';
-  } else {
-    els.seekChainHint.innerHTML =
-      '这一枚靠<b>三个各自独立的来源</b>判断：站点在卡片上写了「当前视频不可拖拽」，'
-      + '或者<b>试过拖到结尾、被弹回两次</b>，或者<b>同一门课里已经认过一回</b>；'
-      + '并且<b>倍速被锁在 1 倍</b>、平台已标记这一节看完时，才在 90% 进下一个。'
-      + '能拖动的视频早就拖到结尾了，用不到它。';
-  }
-}
-
-/**
  * 刷新「思考强度」下面那三行说明。
  *
  * 为什么值得逐场景写：同一句"上限=高"，DeepSeek 是什么思考参数都不发（让它自己定）、
@@ -1066,11 +1102,12 @@ function updateThinkingHint() {
     return escapeHtml(OmitoneThinking.describe(cfg, { tier: tier })) + escapeHtml(seen);
   });
   els.thinkingHint.innerHTML =
-    "下限 = 至少想到这一档；上限 = 最多花到这一档。<b>两格拉开，中间交给模型自己定</b>，"
-    + "钱只按上限备（不替它决定每次都想满）。<br>"
-    + "「测试」= 章节测验与弹题，「考试」= 作业 / 考试卷。<b>考试那行的下限选「高」</b>，"
-    + "模型没答上的题会<b>停下来等</b>（下一拍重问，或你手动作答后自动提交），不拿猜测占位交卷。<br><br>"
-    + "<b>当前实际发送：</b><br>" + lines.join("<br>");
+    "下限 = 至少想到这一档，上限 = 最多花到这一档；<b>两格拉开放给模型自定</b>，成本按上限备。<br>"
+    + "<b>刷课</b>：视频与页面任务点的普通问答；<b>测试</b>：刷课中遇到的章节测验、视频弹题；"
+    + "<b>考试</b>：单独打开的整份卷子 —— 标题带「作业」或「考试」都算（作业也算考试档）。<br>"
+    + "考试那行想更稳可把下限调「高」；模型没答上会<b>停下来等</b>，不拿猜测占位交卷。<br>"
+    + "<details class=\"think-actual\"><summary>当前实际发送（点开）</summary>"
+    + lines.join("<br>") + "</details>";
 }
 
 function escapeHtml(text) {
@@ -1088,9 +1125,6 @@ async function saveToggleConfig(showToast = true) {
     enablePPT: enablePPTVal,
     enableHyperlink: enableHyperlinkVal,
     blockedReload: blockedReloadVal,
-    enableSeek: enableSeekVal,
-    advanceAtNinetyPercent: advanceAtNinetyPercentVal,
-    muted: mutedVal,
     autoNext: autoNextVal,
     autoNextCourse: autoNextCourseVal,
     enableQuiz: enableQuizVal,
@@ -1115,7 +1149,7 @@ async function saveToggleConfig(showToast = true) {
     })(),
     enableDiscussion: enableDiscussionVal,
     enableVote: enableVoteVal,
-    discussionReply: els.discussionReply.value.trim() || "1",
+    discussionReply: els.discussionReply.value.trim() || "已学习，感谢分享，内容很有启发。",
     systemPrompt: els.systemPrompt.value.trim(),
     restudy: restudyVal
   });
@@ -1161,15 +1195,12 @@ function bindToggle(el, getter, setter) {
   return update;
 }
 
-const updateMuted = bindToggle(els.muted, () => mutedVal, (value) => { mutedVal = value; });
 const updateAutoMaxRate = bindToggle(els.autoMaxRate, () => autoMaxRateVal, (value) => { autoMaxRateVal = value; });
 const updateSlowMachine = bindToggle(els.slowMachineMode, () => slowMachineVal, (value) => { slowMachineVal = value; });
 const updateMedia = bindToggle(els.enableMedia, () => enableMediaVal, (value) => { enableMediaVal = value; });
 const updatePpt = bindToggle(els.enablePPT, () => enablePPTVal, (value) => { enablePPTVal = value; });
 const updateHyperlink = bindToggle(els.enableHyperlink, () => enableHyperlinkVal, (value) => { enableHyperlinkVal = value; });
 const updateBlockedReload = bindToggle(els.blockedReload, () => blockedReloadVal, (value) => { blockedReloadVal = value; });
-const updateSeek = bindToggle(els.enableSeek, () => enableSeekVal, (value) => { enableSeekVal = value; updateSeekChainHint(); });
-const updateNinety = bindToggle(els.advanceAtNinetyPercent, () => advanceAtNinetyPercentVal, (value) => { advanceAtNinetyPercentVal = value; updateSeekChainHint(); });
 const updateAutoNext = bindToggle(els.autoNext, () => autoNextVal, (value) => { autoNextVal = value; });
 const updateAutoNextCourse = bindToggle(els.autoNextCourse, () => autoNextCourseVal, (value) => { autoNextCourseVal = value; });
 const updateRandomAnswer = bindToggle(els.randomAnswer, () => randomAnswerVal, (value) => { randomAnswerVal = value; });
@@ -1315,7 +1346,7 @@ if (petDoctorEnabledLabel) {
 // ⚠️ 状态只有 **petWebSearchVal** 这一份（三态：null = 还没从存储读回来）。
 // 再开一个 boolean 给界面用，就是§2 #23 那一族：写入口与读出口各有各的基准，
 // 首屏那一发会被说成"你没开"，而用户刚刚才开过。
-const PET_WEB_SEARCH_HINT_OFF = "默认关。开了她回答前先自己查一次网页，按量计费。";
+const PET_WEB_SEARCH_HINT_OFF = "默认关。目前只有 DeepSeek 官方接口支持（中转站不行）；开了她回答前先自己查一次网页，按量计费。";
 /** 用当前表单里的地址/协议/Key 问一次资格 —— 用户改哪格都能当场看到灰不灰。 */
 function petWebSearchDecision() {
   const lib = (typeof OmitoneWebSearch !== "undefined" && OmitoneWebSearch.decisionOf) ? OmitoneWebSearch : null;
@@ -1432,15 +1463,12 @@ async function load() {
   storedConfig = withoutRemovedConfigFields(result.config || {});
   config = withoutRemovedConfigFields({ ...DEFAULTS, ...(result.config || {}) });
 
-  mutedVal = !!config.muted;
   autoMaxRateVal = config.autoMaxPlaybackRate !== false;
   slowMachineVal = config.slowMachineMode === "on";
   enableMediaVal = config.enableMedia !== false;
   enablePPTVal = config.enablePPT !== false;
   enableHyperlinkVal = config.enableHyperlink !== false;
   blockedReloadVal = config.blockedReload !== false;
-  enableSeekVal = config.enableSeek !== false;
-  advanceAtNinetyPercentVal = config.advanceAtNinetyPercent !== false;
   autoNextVal = config.autoNext !== false;
   autoNextCourseVal = config.autoNextCourse !== false;
   enableQuizVal = config.enableQuiz !== false;
@@ -1450,16 +1478,12 @@ async function load() {
   enableDiscussionVal = config.enableDiscussion !== false;
   enableVoteVal = config.enableVote !== false;
   restudyVal = !!config.restudy;
-  updateMuted(mutedVal);
   updateAutoMaxRate(autoMaxRateVal);
   updateSlowMachine(slowMachineVal);
   updateMedia(enableMediaVal);
   updatePpt(enablePPTVal);
   updateHyperlink(enableHyperlinkVal);
   updateBlockedReload(blockedReloadVal);
-  updateSeek(enableSeekVal);
-  updateNinety(advanceAtNinetyPercentVal);
-  updateSeekChainHint();  // 上面两行走的是 update，不经过 setter —— 说明要自己刷一次
   updateAutoNext(autoNextVal);
   updateAutoNextCourse(autoNextCourseVal);
   updateQuiz(enableQuizVal);
@@ -1528,7 +1552,12 @@ async function load() {
   els.randomAnswerReviewSec.value = config.randomAnswerReviewSec !== undefined ? String(config.randomAnswerReviewSec) : "30";
   // 思考强度三行：回填走 rangeForTier（认新键、也认没写过新键的老用户），见那函数上的注释。
   renderThinkingSelects(config);
-  els.discussionReply.value = config.discussionReply || "1";
+  // 旧默认是 "1"：现场确认平台不把它算有效参与，老用户读回时统一换成新默认。
+  els.discussionReply.value = (
+    String(config.discussionReply || "").trim() === "1"
+      ? "已学习，感谢分享，内容很有启发。"
+      : (config.discussionReply || "已学习，感谢分享，内容很有启发。")
+  );
   els.systemPrompt.value = config.systemPrompt || "";
   if (!config.apiUrl || !config.model) {
     applyProviderPreset(els.providerPreset.value);
@@ -1941,6 +1970,32 @@ function cmpVersion(a, b) {
   return 0;
 }
 
+/** 稳定通道那句话：六格各说各话，返回 `{ text, offer }`。
+ *  `offer` 为真才摊开「是否更新」那两个键 —— 让"说话"与"给按钮"是同一个判定，
+ *  不许调用方再写第二份版本比较（预览版与开发构建压成一句就是这么来的）。
+ *  六格：有新版 / 同号换了包 / 本地是预览版 / 本地是开发构建 / 源码目录安装（无构建戳）/ 已是最新。 */
+function stableUpdateMessage(versionOrder, remoteVersion, local, newerBuild, remoteAt) {
+  const name = String((local && local.name) || "");
+  const version = local && local.version;
+  if (versionOrder > 0) {
+    return { text: `有最新版 ${remoteVersion}（本地 ${version}）—— 可能相对现版本不够稳定，是否更新？`, offer: true };
+  }
+  if (newerBuild) {
+    return { text: `线上的包比本地新（${fmtTime(remoteAt)}）—— 可能相对现版本不够稳定，是否更新？`, offer: true };
+  }
+  if (versionOrder < 0 && /experimental/i.test(name)) {
+    return { text: `你在用预览版 ${version}（实验支线）；最新正式版是 ${remoteVersion}。普通用户请用正式版。`, offer: false };
+  }
+  if (versionOrder < 0) {
+    return { text: `本地 ${version} 高于线上 ${remoteVersion} —— 这是开发构建；普通用户请用正式版。`, offer: false };
+  }
+  if (!(local && local.builtAt)) {
+    // 源码目录安装：没有构建戳，只能确认版本号一致，别硬说"最新"
+    return { text: `当前 ${version}（本地安装 · 版本号与线上最新一致）`, offer: false };
+  }
+  return { text: "你已经是最新版了", offer: false };
+}
+
 function fmtTime(ms) {
   const d = new Date(ms);
   const p = (n) => String(n).padStart(2, "0");
@@ -2002,7 +2057,6 @@ async function checkUpdate(opts) {
     const remoteAt = asset && asset.updated_at ? new Date(asset.updated_at).getTime() : 0;
 
     const versionOrder = cmpVersion(remoteVersion, local.version);
-    const newerVersion = versionOrder > 0;
     // 同一版本号换了包。容差必须盖过「构建 → 上传」这段固有间隔，否则**每个从 zip 装的人
     // 都会永久看到「线上的包比本地新」**——包就是从那一次构建上传的，上传必然晚于构建：
     //   1.2.8 构建 22:52 / 上传 22:55（3 分钟）
@@ -2013,23 +2067,10 @@ async function checkUpdate(opts) {
     const newerBuild = versionOrder === 0 && local.builtAt > 0 && remoteAt > 0 &&
       remoteAt - local.builtAt > 30 * 60 * 1000;
 
-    // 文案原则：一句话说清"是什么 / 要不要动"。三种结果，三种说法，不多解释。
-    if (newerVersion) {
-      els.updateMsg.textContent =
-        `有最新版 ${remoteVersion}（本地 ${local.version}）—— 可能相对现版本不够稳定，是否更新？`;
-      showUpdateChoices();
-    } else if (newerBuild) {
-      els.updateMsg.textContent =
-        `线上的包比本地新（${fmtTime(remoteAt)}）—— 可能相对现版本不够稳定，是否更新？`;
-      showUpdateChoices();
-    } else if (versionOrder < 0) {
-      els.updateMsg.textContent = `本地 ${local.version} 高于线上 ${remoteVersion}，可能是实验版；普通用户请继续使用稳定版。`;
-    } else if (!local.builtAt) {
-      // 源码目录安装：没有构建戳，只能确认版本号一致，别硬说"最新"
-      els.updateMsg.textContent = `当前 ${local.version}（本地安装 · 版本号与线上最新一致）`;
-    } else {
-      els.updateMsg.textContent = "你已经是最新版了";
-    }
+    // 文案原则：一句话说清"是什么 / 要不要动"。判定只许有 `stableUpdateMessage` 那一份。
+    const verdict = stableUpdateMessage(versionOrder, remoteVersion, local, newerBuild, remoteAt);
+    els.updateMsg.textContent = verdict.text;
+    if (verdict.offer) showUpdateChoices();
   } catch (error) {
     // 查不到就只说查不到：不猜原因、也不给"是不是最新"的结论。
     // 网络、代理、GitHub 匿名额度用光、本机时间偏差……都可能。
@@ -2112,7 +2153,7 @@ async function checkPreviewChannel(local, stableVersion) {
   }
   if (els.previewMsg) {
     els.previewMsg.textContent =
-      `🧪 另有预览版 ${plan.version}（实验支线，比正式版新）—— 它可能把你正在刷的课弄坏。` +
+      `🧪 另有预览版 ${plan.version}（实验支线，比正式版新 · 可选，不影响正式版）—— 它可能把你正在刷的课弄坏。` +
       `手上没有正在赶的课、出问题说得清症状（哪门课 · 哪一节 · 什么现象），再装；` +
       `想退回正式版：移除这一枚，重装 omitone.zip 就行。`;
     els.previewMsg.style.display = "";

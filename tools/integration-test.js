@@ -157,6 +157,10 @@ function createHarness(options) {
   // Trusted study URL; DOMContentLoaded is deliberately held by the harness.
   // This tests actual scope enforcement without starting injection/font work as a side effect.
   sandbox.location = { href: options.url || 'https://mooc1.chaoxing.com/mycourse/studentstudy' };
+  // #223：`performance` **只在调用方给了 timeOrigin 时才挂**。默认不挂，于是「页面读不到 timeOrigin」
+  // 那一格由全场其它场景天然覆盖（桥就绪日志里 `doc.at` 必须是 -1，不是 0），
+  // 而给了已知时刻的那一发才证得到那个数真是**读回来的**、不是写死的兜底。
+  if (options.timeOrigin) sandbox.performance = { timeOrigin: options.timeOrigin };
   sandbox.__storageReads = [];
   sandbox.__runtimeMessages = [];
   sandbox.__injected = [];
@@ -1174,7 +1178,38 @@ async function testChannelNamingAndManualRetreat() {
     JSON.stringify({ mark: typeof markFn, who: typeof whoFn }));
   if (typeof markFn !== 'function' || typeof whoFn !== 'function') return;
 
-  var app166 = {};
+  // #229 · 退避现在要落 sessionStorage，所以这两枚假 app 必须带上**真助手**（`buildFrom` 从片段里取）。
+  // 少了它，`_markQuizApiConnectionFailed` 里的 `this._setQuizApiFailUntil` 在裸对象上是 undefined ——
+  // 一抛就把整段 ⑤ 顶掉，红名看着像"断言失效"，真相是"根本没跑到"（AGENTS §5）。
+  // 假盘的写法照 :10200 那枚假 localStorage：每次换 `data` 就等于"换了个标签页"，不换就等于"F5 之后"。
+  var failBox = { data: Object.create(null) };
+  var failStore = {
+    getItem: function (k) { return failBox.data[k] !== undefined ? failBox.data[k] : null; },
+    setItem: function (k, v) { failBox.data[k] = String(v); },
+    removeItem: function (k) { delete failBox.data[k]; }
+  };
+  // 键名从真源读回来，不在测试里抄字面量：抄了 = 生产改了键名而断言照旧绿，
+  // 而那正是"存进去 A、回来找 B"这一族的形状（AGENTS §2 #18）。
+  var failKeyHit = /_QUIZ_API_FAIL_KEY:\s*'([^']+)'/.exec(quizSrc);
+  var FAIL_KEY = failKeyHit ? failKeyHit[1] : '';
+  var setFailFn = buildFrom(quizSrc, '_setQuizApiFailUntil', { sessionStorage: failStore });
+  var restoreFailFn = buildFrom(quizSrc, '_restoreQuizApiFailUntil', { sessionStorage: failStore });
+  var reasonFn = buildFrom(quizSrc, '_getQuizApiUnavailableReason', {});
+  var randomFn = buildFrom(quizSrc, '_isRandomAnswerMode', {});
+  // 退避那一档的秒数同样从真源读，不写死 45000（改了生产而测试照旧绿 = 空守卫）
+  var backoffHit = /_setQuizApiFailUntil\(Date\.now\(\) \+ (\d+)\)/.exec(bodyOf(quizSrc, '_markQuizApiConnectionFailed'));
+  var BACKOFF_MS = backoffHit ? Number(backoffHit[1]) : NaN;
+  var mkBackoffApp = function (failUntil) {
+    return {
+      configs: { enableQuiz: true, hasApiKey: true, randomAnswer: false },
+      _isRandomAnswerMode: randomFn,
+      _QUIZ_API_FAIL_KEY: FAIL_KEY,
+      _setQuizApiFailUntil: setFailFn,
+      _quizApiFailUntil: failUntil || 0
+    };
+  };
+
+  var app166 = mkBackoffApp();
   var whoText166 = 'Kimi（Moonshot） · kimi-k3';
   markFn.call(app166, new Error('【连接不上服务商】网络不通'), whoText166);
   var logged166 = logs166.filter(function (x) { return x.message === 'api connection failed, skip quiz'; })[0];
@@ -1184,7 +1219,7 @@ async function testChannelNamingAndManualRetreat() {
     logged166.meta.who === app166._quizApiLastWho && logged166.meta.retryInMs > 0,
     JSON.stringify({ stored: app166._quizApiLastWho, meta: logged166 && logged166.meta }));
 
-  var app166b = {};
+  var app166b = mkBackoffApp();
   markFn.call(app166b, 'LLM 请求失败');
   var logged166b = logs166.filter(function (x) { return x.message === 'api connection failed, skip quiz'; }).pop();
   check('⑤ 写入**不带** who（catch 那一支：异常在半路抛出，压根没走到服务商）→ 单独一格说清'
@@ -1214,6 +1249,79 @@ async function testChannelNamingAndManualRetreat() {
     declAt > 0 && resetSkip.length > 100 && resetRuntime.length > 200 &&
     resetSkip.indexOf('_quizApiLastWho') < 0 && resetRuntime.indexOf('_quizApiLastWho') < 0,
     JSON.stringify({ 声明在: declAt > 0, 跳过复位长度: resetSkip.length, 复位长度: resetRuntime.length }));
+
+  // ================= ⑤b 退避要活过 F5（#229）=================
+  // 四格各占一格：写进去 / 恢复未来值 / 过期删键 / 读不出与压根没有不动。
+  // 「取大不取新」单独钉 —— 覆盖成存值会把长窗口缩短，覆盖成 now+45s 等于把"恢复"变成"续期"。
+  var app166c = mkBackoffApp();
+  var tBackoff = Date.now();
+  markFn.call(app166c, new Error('【连接不上服务商】网络不通'), whoText166);
+  var landedBackoff = Number(failBox.data[FAIL_KEY]);
+  var shellSrc166 = read('src/page/00-shell-constants.js');
+  check('⑤b 退避·写一次就把**同一个未来时刻**同时落进内存字段与 sessionStorage，且写入只剩这一个口径'
+    + '（只设内存 = 刷新即丢，正是这一轮的成因；只落存储 = 这一拍不生效；'
+    + '而 00-shell-constants 那支若还自己赋字段，就是"存进去 A、回来找 B"那一族）',
+    FAIL_KEY.length > 0 && isFinite(BACKOFF_MS) && typeof setFailFn === 'function' &&
+    app166c._quizApiFailUntil === landedBackoff && landedBackoff > tBackoff &&
+    landedBackoff - tBackoff >= BACKOFF_MS - 300 && landedBackoff - tBackoff <= BACKOFF_MS + 1500 &&
+    shellSrc166.indexOf('_quizApiFailUntil') < 0,
+    JSON.stringify({ key: FAIL_KEY, backoffMs: BACKOFF_MS, field: app166c._quizApiFailUntil, stored: failBox.data[FAIL_KEY],
+      延迟: landedBackoff - tBackoff, 弹窗那支还自己赋字段: shellSrc166.indexOf('_quizApiFailUntil') >= 0 }));
+
+  var appLonger = mkBackoffApp(Date.now() + BACKOFF_MS);
+  var longerBefore = appLonger._quizApiFailUntil;
+  failBox.data[FAIL_KEY] = String(Date.now() + 5000);
+  restoreFailFn.call(appLonger);
+  var appFresh166 = mkBackoffApp(0);
+  var futureStamp = Date.now() + 30000;
+  failBox.data[FAIL_KEY] = String(futureStamp);
+  restoreFailFn.call(appFresh166);
+  var freshReason = reasonFn.call(appFresh166);
+  check('⑤b 退避·新 app（字段 0）读到还没到点的存值 → 恢复成未来时刻，**判据真说得出 api-connection-failed**'
+    + '（不是只把字段填上就完事）；而这一轮已有更长窗口时**取大不取新**，恢复不许把窗口缩短、'
+    + '更不许由它凭空续一个 45 秒',
+    typeof restoreFailFn === 'function' && appFresh166._quizApiFailUntil === futureStamp &&
+    freshReason === 'api-connection-failed' && appLonger._quizApiFailUntil === longerBefore &&
+    /_restoreQuizApiFailUntil\(\)/.test(bodyOf(stateSrc, 'run')) &&
+    bodyOf(stateSrc, 'run').indexOf('_restoreQuizApiFailUntil()') > bodyOf(stateSrc, 'run').indexOf('_resetRuntimeState()'),
+    JSON.stringify({ 存值: futureStamp, 恢复后: appFresh166._quizApiFailUntil, 判据: freshReason,
+      更长窗口进来时: longerBefore, 恢复后还在: appLonger._quizApiFailUntil,
+      run里接上了: /_restoreQuizApiFailUntil\(\)/.test(bodyOf(stateSrc, 'run')) }));
+
+  var appExpired = mkBackoffApp(0);
+  failBox.data[FAIL_KEY] = String(Date.now() - 1000);
+  restoreFailFn.call(appExpired);
+  var expiredReason = reasonFn.call(appExpired);
+  check('⑤b 退避·存值已过期 → 字段留在 0 **且键被删**，判据回到可以说得出话的那一格'
+    + '（键留着，下一次读它的人要多算一格；而"过期"与"没有"在这一族都该是"可以问模型"）',
+    appExpired._quizApiFailUntil === 0 && failBox.data[FAIL_KEY] === undefined &&
+    expiredReason !== 'api-connection-failed',
+    JSON.stringify({ field: appExpired._quizApiFailUntil, 键还在: failBox.data[FAIL_KEY] !== undefined, 判据: expiredReason }));
+
+  var appGarbage = mkBackoffApp(0);
+  failBox.data[FAIL_KEY] = 'not-a-time';
+  restoreFailFn.call(appGarbage);
+  var garbageKept = failBox.data[FAIL_KEY] === 'not-a-time';
+  delete failBox.data[FAIL_KEY];
+  var appAbsent166 = mkBackoffApp(0);
+  appAbsent166._quizApiFailUntil = 777000000000;
+  var absentBefore = appAbsent166._quizApiFailUntil;
+  restoreFailFn.call(appAbsent166);
+  check('⑤b 退避·「读不出」与「压根没有」各自单独占一格：值不是数 → 字段不动**且键不许删**'
+    + '（把读不出实现成清账 = 替用户宣布"刚才没失败过"）；压根没有键 → 内存字段原样不动',
+    appGarbage._quizApiFailUntil === 0 && garbageKept && appAbsent166._quizApiFailUntil === absentBefore,
+    JSON.stringify({ 垃圾值: failBox.data[FAIL_KEY], 垃圾后字段: appGarbage._quizApiFailUntil,
+      无键前: absentBefore, 无键后: appAbsent166._quizApiFailUntil }));
+
+  // 「取大不取新」在**写入口**这一侧单独钉一格：弹窗那支原本就是 `Math.max(现值, now+45s)`，
+  // 把口径并进助手之后若退化成直接赋值，先到的长窗口会被后到的一发**缩短** —— 而存储跟着一起缩短。
+  var appShorter = mkBackoffApp(Date.now() + 60000);
+  var longerField = appShorter._quizApiFailUntil;
+  setFailFn.call(appShorter, Date.now() + 5000);
+  check('⑤b 退避·写入口也**取大不取新**：已有更长窗口时，来一发更短的时刻既不改内存也不改存储'
+    + '（弹窗那支原本的 `Math.max` 就是这个意思，并进口径时丢了它 = 后到的短窗口把在生效的长窗口顶掉）',
+    appShorter._quizApiFailUntil === longerField && Number(failBox.data[FAIL_KEY]) === longerField,
+    JSON.stringify({ 进来时: longerField, 之后: appShorter._quizApiFailUntil, 存储: failBox.data[FAIL_KEY] }));
 
   // ================= ⑥ 说话点覆盖：谁说了这句话，就得带上渠道 =================
   var speakSites = [
@@ -2026,7 +2134,6 @@ async function testThinkingLevels() {
     [{ thinkingLevel: 'low', thinkingPaperLevel: 'high' }, 'exam', 'high'],
     [{ thinkingLevel: 'high', thinkingPaperLevel: '' }, 'exam', 'high'],
     [{ thinkingLevel: 'high', thinkingPaperLevel: 'bogus' }, 'exam', 'high'],
-    [{}, 'exam', 'off'],
     [{ thinkingRangeExam: 'off-off', thinkingLevel: 'high' }, 'exam', 'off']
   ];
   var migrateBad = MIGRATE.filter(function (p) {
@@ -2037,8 +2144,17 @@ async function testThinkingLevels() {
     var r = THINKING.rangeForTier(p[0], p[1]);
     return JSON.stringify(p[0]) + ' / ' + p[1] + '→ ' + r.min + '-' + r.max + '（期望 ' + p[2] + '-' + p[2] + '）';
   });
-  check('老键迁移十格：推出来的区间**上下限相等**（= 走固定档 = 与改造前逐字节等价）',
-    migrateBad.length === 0, migrateBad.join(' || ') || '10 格全对');
+  check('老键迁移九格：推出来的区间**上下限相等**（= 走固定档 = 与改造前逐字节等价）',
+    migrateBad.length === 0, migrateBad.join(' || ') || '9 格全对');
+  var autoCourse = THINKING.rangeForTier({}, 'course');
+  var autoQuiz = THINKING.rangeForTier({}, 'quiz');
+  var autoExam = THINKING.rangeForTier({}, 'exam');
+  check('没手动设过时自动档：刷课关、测试/考试 off-low（成本封顶，不是全关）',
+    autoCourse.min === 'off' && autoCourse.max === 'off' &&
+    autoQuiz.min === 'off' && autoQuiz.max === 'low' &&
+    autoExam.min === 'off' && autoExam.max === 'low' &&
+    autoExam.source === 'auto',
+    JSON.stringify({ course: autoCourse, quiz: autoQuiz, exam: autoExam }));
   // 三处出厂默认必须是「这一格从没写过」，一处都不能写 off-off。
   // 为什么弹窗也在内（批次 123-b 实测踩过一次自己埋的坑）：popup 的 load() 写的是
   // `config = {...DEFAULTS, ...存储}`，DEFAULTS 里只要非空，`rangeForTier` 就**永远**拿不到
@@ -2140,6 +2256,12 @@ async function testThinkingLevels() {
       THINKING.describe({ apiUrl: 'https://api.deepseek.com', thinkingRangeExam: 'off-off' }, { tier: 'exam' }),
       THINKING.describe({ apiUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k3', thinkingRangeCourse: 'off-off' })
     ].join(' / '));
+  // content 侧把本次场景挂在临时副本的 thinkingTier 上；describe(effConfig) 只有配置、没有 opts。
+  var describedByTier = THINKING.describe({
+    apiUrl: 'https://api.deepseek.com', thinkingRangeExam: 'low-high', thinkingTier: 'exam'
+  });
+  check('describe 认临时副本上的 thinkingTier（考试请求别被写成「刷课」）',
+    /考试思考=/.test(describedByTier) && !/刷课思考=/.test(describedByTier), describedByTier);
   // 渠道表里若某家**没有**自选写法（只有固定档那一列），auto 只能退化成"按下限发"。
   // 今天四家都有 auto，所以这一支平时走不到 —— 摘掉它就是那条话，测完必须还回去。
   var kimiAuto = THINKING.PROVIDERS.kimi.auto;
@@ -3345,6 +3467,43 @@ async function testScopeReconnectAfterPageChange() {
       readyOnChaoxing[0].payload.meta.marks.indexOf('scope-retry') >= 0),
     JSON.stringify(readyOnChaoxing[0] && readyOnChaoxing[0].payload.meta || null));
 
+  // ---- ④ #223：这一发还得说清「哪一份文档、哪一次加载」
+  // 三格各钉一个方向，缺任何一格都有一段真实成因没人证：
+  //   1 = 地址在场 + 身份在场 + **没有 performance 时读不出（-1，不许塌进 0）**
+  //   2 = 那个 at 是**从页面读回来的**（夹具给已知时刻，对得上才算读过）
+  //   3 = 同一网址两次执行分得开（href/at 逐字相同、只有 id 变 —— 这正是立项要的那把尺）
+  var KNOWN_ORIGIN = 1764000000000;
+  function readyMetaOf(h) {
+    var got = h.sandbox.__runtimeMessages.filter(function (m) {
+      return m.type === 'runtime_log_append' && m.payload && m.payload.message === 'content bridge ready';
+    });
+    return (got[0] && got[0].payload.meta) || null;
+  }
+  var metaNoPerf = readyMetaOf(k);
+  check('④content bridge ready 报出 href 与文档身份，且没有 performance 时 at 落在「读不出」那一格（-1，不是 0）',
+    !!metaNoPerf && metaNoPerf.href === CH1 && !!metaNoPerf.doc &&
+      typeof metaNoPerf.doc.id === 'string' && metaNoPerf.doc.id.length > 0 &&
+      metaNoPerf.doc.at === -1,
+    JSON.stringify(metaNoPerf && { href: metaNoPerf.href, doc: metaNoPerf.doc } || null));
+  var n1 = createHarness({ url: CH1, timeOrigin: KNOWN_ORIGIN });
+  n1.forceScopeNone(true);
+  n1.startContent();
+  await new Promise(function (r) { setTimeout(r, 80); });
+  var metaTimed = readyMetaOf(n1);
+  check('④那个 at 是真从页面读回来的（夹具给了已知时刻就对得上，写死 -1 或抄 URL 都过不了这一格）',
+    !!metaTimed && !!metaTimed.doc && metaTimed.doc.at === KNOWN_ORIGIN,
+    JSON.stringify(metaTimed && { href: metaTimed.href, doc: metaTimed.doc } || null));
+  var n2 = createHarness({ url: CH1, timeOrigin: KNOWN_ORIGIN });
+  n2.forceScopeNone(true);
+  n2.startContent();
+  await new Promise(function (r) { setTimeout(r, 80); });
+  var metaAgain = readyMetaOf(n2);
+  check('④同一网址再加载一次，两条 ready 分得开（href 与 at 照旧相同，只有 doc.id 必不同）',
+    !!metaAgain && !!metaAgain.doc && !!metaTimed && !!metaTimed.doc &&
+      metaAgain.href === metaTimed.href && metaAgain.doc.at === metaTimed.doc.at &&
+      metaAgain.doc.id !== metaTimed.doc.id,
+    JSON.stringify({ first: metaTimed && metaTimed.doc, again: metaAgain && metaAgain.doc }));
+
   var outside = createHarness({ url: 'https://example.com/blank' });
   outside.startContent();
   await new Promise(function (r) { setTimeout(r, 80); });
@@ -3638,6 +3797,10 @@ async function testOcsDiscoveryWindow() {
     typeof stillLoading);
   check('⑤拒绝帧的取证里接上了这道闸（只记日志不接判据 = 白取证）',
     /_noteTaskFrameStillLoading\(\s*sig\s*,/.test(detect.slice(0, rAt)), 'caller missing');
+  check('⑤拒绝帧把「像不像任务帧」算出来交给闸（不算就等于没修）',
+    /_noteTaskFrameStillLoading\(\s*sig\s*,\s*src\s*,\s*\(attachments \|\| \[\]\)\.length > 0\s*,\s*taskish\s*\)/.test(detect.slice(0, rAt)) &&
+    /ans-attach\|attach-online\|insertvideo\|insertdoc\|insertbbs\|ans-job\|jobid/.test(detect.slice(0, rAt)),
+    'taskish missing');
   check('⑤runner 把加载窗当第 4 个实参交给续窗算术（不传 = 认了证据却不续期）',
     /_noteOcsDiscoveryTick\(\s*discovery\s*,\s*liveInventory\s*,\s*Date\.now\(\)\s*,\s*self\._taskFrameLoadingUntil\s*\)/.test(runnerBody),
     runnerBody.slice(runnerBody.indexOf('_noteOcsDiscoveryTick('), runnerBody.indexOf('_noteOcsDiscoveryTick(') + 120).replace(/\s+/g, ' '));
@@ -3670,10 +3833,26 @@ async function testOcsDiscoveryWindow() {
         blankRet > Date.now() && logs[logs.length - 1].meta.why === 'blank-frame-with-attachments',
         JSON.stringify({ ret: blankRet, why: logs[logs.length - 1].meta.why }));
 
+      // 批次 253 现场：视频页里躺着 #mindmap / #reportFrame / #popFrameId / voteIframe 等空白辅助帧，
+      // 「有附件」这一条让它们每节白等 15 秒；空白帧必须像任务帧才配等。
+      var helper = mk();
+      var helperRet = stillLoading.call(helper, { text: '', textLen: 0, qTotal: 0, video: 0, answer: 0, pan: 0 }, '', true, false);
+      check('⑤空白辅助帧（不像任务帧）即使清单有附件也不等 —— 现场每节 15 秒空耗就是它',
+        helperRet === 0 && helper._taskFrameLoadingUntil === 0, JSON.stringify({ ret: helperRet }));
+      var taskFrame = mk();
+      var taskRet = stillLoading.call(taskFrame, { text: '', textLen: 0, qTotal: 0, video: 0, answer: 0, pan: 0 }, 'attach', true, true);
+      check('⑤空白但带任务帧身份（ans-attach / jobid）仍然等（真任务帧晚渲染那一族不受影响）',
+        taskRet > Date.now() && taskFrame._taskFrameLoadingUntil === taskRet, JSON.stringify({ ret: taskRet - Date.now() }));
+      var helperSays = mk();
+      var helperSaysRet = stillLoading.call(helperSays, { text: '正在为您加载文件...', textLen: 10, qTotal: 0, video: 0, answer: 0, pan: 0 }, '', true, false);
+      check('⑤「正在加载」原话压过任务帧身份：不像任务帧也照等',
+        helperSaysRet > Date.now(), JSON.stringify({ ret: helperSaysRet - Date.now() }));
+
       var c = mk();
+      var logsBeforeNoInv = logs.length;
       var noInv = stillLoading.call(c, { text: '', textLen: 0, qTotal: 0, video: 0, answer: 0, pan: 0 }, 'readcache', false);
       check('⑤白纸**且清单也空**不认（真空章节不许被磨蹭拖住，那是另一种翻过去）',
-        noInv === 0 && c._taskFrameLoadingUntil === 0 && logs.length === 2, JSON.stringify({ ret: noInv, logs: logs.length }));
+        noInv === 0 && c._taskFrameLoadingUntil === 0 && logs.length === logsBeforeNoInv, JSON.stringify({ ret: noInv, logs: logs.length - logsBeforeNoInv }));
 
       var d = mk();
       var busy = stillLoading.call(d, { text: '下列哪个选项是正确的', textLen: 10, qTotal: 5, video: 0, answer: 4, pan: 0 }, 'readcache', true);
@@ -4778,6 +4957,10 @@ async function testSeekDeferUntilSeekable() {
   // 「这条路被放弃了」那一句现在也吃课程账（倍速那一侧），所以它得和上面几件一起取出来 ——
   // 取不出来时 ㉛ 新增的那两格会当场抛出来把整段打死（AGENTS §5「红 0 条的第一嫌疑人是没跑到」）。
   var noteHeld22 = buildFrom(media, '_noteNinetyHeldBack', inj);
+  // #231 第 3b 档：五处整体复位改成「只清最旧」，`_trySeekToEnd`／`_noteSeekSkip`／`_siteSeekCondition`
+  // ／`_noteNinetyHeldBack` 现在都会 `this._evictOldestKeys(...)` —— 假 app 不挂这一件就是 TypeError，
+  // 整段一条断言都不跑（同上面 `stablePath` 那一族的注释）。助手整段不读 `this`，可直接挂。
+  var evictShared = buildFrom(media, '_evictOldestKeys', {});
   // NEED / TTL / 存储键三枚常数从源码读回来，测试里一份都不许写死（生产改了数而断言照旧跑 = 假绿）
   var guardNeed = firstNum(media, /_COURSE_GUARD_NEED:\s*(\d+)/);
   var guardTtl = firstNum(media, /_COURSE_GUARD_TTL_MS:\s*(\d+)/);
@@ -4854,6 +5037,7 @@ async function testSeekDeferUntilSeekable() {
       _getMediaSeekKey: getKey,
       _mediaStablePath: stablePath,
       _seekableCovers: covers,
+      _evictOldestKeys: evictShared,
       _deferSeekUntilSeekable: defer,
       _trySeekToEnd: trySeek,
       _noteSeekSkip: noteSkip,
@@ -4994,14 +5178,35 @@ async function testSeekDeferUntilSeekable() {
     logs.some(function (l) { return l.message === 'seek reverted by site, keep playing normally'; }),
     JSON.stringify({ ret: r9, writes: v9.__rec.writes.length, flushed: flushed, msgs: logs.map(function (l) { return l.message; }) }));
 
-  // ---- ⑩ 记账要有界：>300 复位那一块必须把这一族三本账一起清 ----
+  // ---- ⑩ 记账要有界：五处 `>300` 整体复位全部改成「只清最旧」（会话任务 #231 第 3b 档）----
+  //   旧口径「过 300 就整本重建」有两笔账付不起：`_seekRevertedKeys` 是站点把进度条拽回去的**行为证据**，
+  //   连坐抹平等于替每支视频重发一次性试拖预算（AGENTS §2 #17）；`_startNudgeKeys`／`_seekSkipLedger`
+  //   归零则是 §2 #13 那族「跨拍记账被同一轮动作清零」。现在 8 本媒体钥匙账全走同一个助手。
   var resetBody = bodyOf(media, '_trySeekToEnd');
-  var resetBand = resetBody.slice(resetBody.indexOf('length > 300'));
-  check('⑩ 「只检查一次」那本账过 300 就整体复位，且把新增的 _seekDeferKeys 一起清掉（漏一本就是无界增长的账）',
-    resetBand.indexOf('_seekTriedKeys = Object.create(null)') >= 0 &&
-    resetBand.indexOf('_seekRevertedKeys = Object.create(null)') >= 0 &&
-    resetBand.indexOf('_seekDeferKeys = Object.create(null)') >= 0,
-    resetBand.slice(0, 220).replace(/\s+/g, ' '));
+  var evictLedgers = ['_seekSkipLedger', '_seekSiteKeys', '_seekTriedKeys', '_seekRevertedKeys',
+    '_seekDeferKeys', '_ninetyHeldBackKeys', '_startNudgeKeys', '_mediaReloadKeys'];
+  var evictSeen = {};
+  var evictCaps = {};
+  evictLedgers.forEach(function (n) {
+    var hits = media.match(new RegExp('_evictOldestKeys\\(\\s*this\\.' + n + '\\s*,\\s*(\\d+)\\s*\\)', 'g')) || [];
+    evictSeen[n] = hits.length;
+    evictCaps[n] = hits.map(function (s) { return Number(/(\d+)\s*\)/.exec(s)[1]); });
+  });
+  // 三本 seek 账那一发必须写在 `_trySeekToEnd` 里：写在别的片段里同样能让全书计数对上，却管不到这一族
+  var inTrySeek = ['_seekTriedKeys', '_seekRevertedKeys', '_seekDeferKeys'].filter(function (n) {
+    return resetBody.indexOf('this._evictOldestKeys(this.' + n + ',') >= 0;
+  });
+  var wholeReset = (media.match(/\.length\s*>\s*300/g) || []).length;
+  var revertedRebuild = (media.match(/this\._seekRevertedKeys\s*=\s*Object\.create\(null\)/g) || []).length;
+  var revertedGuarded = (media.match(/if\s*\(\s*!\s*this\._seekRevertedKeys\s*\)\s*this\._seekRevertedKeys\s*=\s*Object\.create\(null\)/g) || []).length;
+  check('⑩ 媒体钥匙那一族 8 本账全部改成 `_evictOldestKeys(…, 300)` 只清最旧：每本恰好一处、上限从源码读回来全是 300，'
+    + 'seek 那三本的一发确实写在 `_trySeekToEnd` 里；slice 内再无 `.length > 300` 整体复位（残留一发就是回到整本抹平）；'
+    + '`_seekRevertedKeys` 的 `Object.create(null)` 只许出现在「没建过才建」那一格（连坐重建会红在这里）',
+    evictLedgers.every(function (n) { return evictSeen[n] === 1 && evictCaps[n][0] === 300; }) &&
+      inTrySeek.length === 3 && wholeReset === 0 &&
+      revertedRebuild === revertedGuarded && revertedGuarded >= 1,
+    JSON.stringify({ perLedger: evictSeen, caps: evictCaps, inTrySeek: inTrySeek.length,
+      wholeReset: wholeReset, revertedRebuild: revertedRebuild, revertedGuarded: revertedGuarded }));
   check('⑪ 一次性标记排在区间闸门之后（写在前面就是本次要修的那个 bug 本身，静态钉住顺序）',
     resetBody.indexOf('_deferSeekUntilSeekable') >= 0 &&
     resetBody.indexOf('_seekTriedKeys[key] = true') > resetBody.indexOf('_deferSeekUntilSeekable'),
@@ -5507,6 +5712,26 @@ async function testSeekDeferUntilSeekable() {
       kNoSrc === '' && kJob === 'job:job-7',
     JSON.stringify({ kA: kA, kB: kB, kHash: kHash, kRel: kRel, kBlob: kBlob, kNoSrc: kNoSrc, kJob: kJob }));
 
+  // ㊱ 媒体钥匙 · 按**元素**记 blob 身份（会话任务 #231 第 2 档）：补救重载会给同一枚 `<video>` 挂一条
+  //   新的 `blob:` 地址，第 1 档那把尺治不了它 —— 换的是整条路径，不是查询串。键一换 = 八本账从 0 数 =
+  //   每支的一次性试拖预算按换源次数翻倍花（AGENTS §2 #17）。
+  //   ⚠️ 两条各钉一个方向：㊱ 钉「同一枚不换号」（退回「每次现算」会红在这里），
+  //      ㊲ 钉「不同元素各算各的」（实现成「见过任意 blob 就交回第一把」会红在㊲）—— 少任何一条都是半截尺。
+  var elSame = { currentSrc: 'blob:null/aaaaaaaa-0000-0000-0000-000000000001' };
+  var kBlobFirst = getKey.call(keyCtx, elSame);
+  elSame.currentSrc = 'blob:null/bbbbbbbb-0000-0000-0000-000000000002';
+  var kBlobAfter = getKey.call(keyCtx, elSame);
+  var elOther = { currentSrc: 'blob:null/cccccccc-0000-0000-0000-000000000003' };
+  var kBlobOther = getKey.call(keyCtx, elOther);
+  check('㊱ 媒体钥匙 · 同一枚元素换 `blob:` 源不换号：补救重载后地址变了钥匙仍是第一次那把（否则八本账从 0 数、'
+    + '一次性试拖预算按换源次数翻倍花）；第一次仍交回这条 blob 地址本身，不发明新编号（㉞ 的 blob 格照旧）',
+    kBlobFirst === 'blob:null/aaaaaaaa-0000-0000-0000-000000000001' && kBlobAfter === kBlobFirst,
+    JSON.stringify({ kBlobFirst: kBlobFirst, kBlobAfter: kBlobAfter }));
+  check('㊲ 媒体钥匙 · 不同元素各算各的：两枚元素各喂一条 blob 时两把钥匙不相等（身份按元素、不按 src 前缀；'
+    + '否则两支视频被并成一支，一支试过拖另一支就永不试，而标语与试拖账都读不出是谁的）',
+    kBlobOther === 'blob:null/cccccccc-0000-0000-0000-000000000003' && kBlobOther !== kBlobFirst,
+    JSON.stringify({ kBlobFirst: kBlobFirst, kBlobOther: kBlobOther }));
+
   // ㉟ 反分叉（第 30 项「掩码只许有一份」同一族）：稳定段只许由 `_mediaStablePath` 一处算。
   //   两处各自切一次，就能各自切错一次（少切 `#` / 把 blob 切成空），而**不报错、不留日志**，
   //   只是那六本账又回到按签名起账 —— 与改之前症状逐字相同，最难查的一类。
@@ -5521,6 +5746,74 @@ async function testSeekDeferUntilSeekable() {
     + '且两个方法体里都留着不下一把自切的切查询串（各自切一次就能各自切错一次，且不报错只让账回到按签名起账）',
     keyBody.length > 50 && mimeBody.length > 50 && pathCallers.length === 2 && rawCuts === 0,
     JSON.stringify({ keyLen: keyBody.length, mimeLen: mimeBody.length, callers: pathCallers, rawCuts: rawCuts }));
+
+  // ㊷ `_mediaReloadKeys` 加上限（会话任务 #231 第 3a 档）：重载**次数**有上限、**钥匙**没有 ——
+  //   一节课几百支视频，每支换过一次源就留一格，这本账只会长。裁到 300 条且**只清最旧**：
+  //   整本清空等于把所有媒体的重试计数抹回 0，`MEDIA_RELOAD_LIMIT` 那道三次闸结构上永远数不到顶
+  //   （AGENTS §2 #13「跨轮记账不许被同一轮动作清零」）。
+  //   ⚠️ 一次调用只许动被传进来那一本：`_seekRevertedKeys` 是「站点把进度条拽回去」的行为证据，
+  //      被连坐抹掉就等于替每支视频重新发一次一次性试拖预算（§2 #17）—— 邻居账那一格就是钉这一条的。
+  //      圈号跳开 ㊳–㊶：那四个别的段已占着，同名会让反向验证按断言名 needle 时分不清红在哪一段。
+  var evict = buildFrom(media, '_evictOldestKeys', {});
+  var ledgerCtx = {
+    _mediaReloadKeys: {
+      r1: { at: 1, n: 1, resumeAt: 0 },
+      r2: { at: 2, n: 1, resumeAt: 0 },
+      r3: { at: 3, n: 2, resumeAt: 0 },
+      r4: { at: 4, n: 1, resumeAt: 0 },
+      r5: { at: 5, n: 3, resumeAt: 0 }
+    },
+    _seekRevertedKeys: { 'https://s/x/a.mp4': true },
+    _seekTriedKeys: { 'https://s/x/b.mp4': true },
+    _seekSiteKeys: { 'https://s/x/c.mp4': { state: 'silent', at: 9 } }
+  };
+  var dropped = evict ? evict.call(ledgerCtx, ledgerCtx._mediaReloadKeys, 3) : -1;
+  var leftReload = Object.keys(ledgerCtx._mediaReloadKeys).sort();
+  var neighboursKept = ['_seekRevertedKeys', '_seekTriedKeys', '_seekSiteKeys'].every(function (n) {
+    return Object.keys(ledgerCtx[n] || {}).length === 1;
+  });
+  // 「真的接在写入点后面」+「那个上限只有一份」：这两格从**源码文本**读回来，
+  //   否则助手挂在 app 上却没人调、或别处又抄一份 300，运行时那三格照样全绿。
+  var reloadBody = bodyOf(media, '_reloadMediaInPlace');
+  var wiredAt = reloadBody.indexOf('this._evictOldestKeys(this._mediaReloadKeys,');
+  var prodCap = firstNum(reloadBody, /_evictOldestKeys\(\s*this\._mediaReloadKeys\s*,\s*(\d+)\s*\)/);
+  var writeAt = reloadBody.indexOf('this._mediaReloadKeys[key] =');
+  var capSingles = (media.match(/_evictOldestKeys\(\s*this\._mediaReloadKeys\s*,\s*(\d+)/g) || []).length;
+  // 没 `at` 的条目按 0 算（最旧先删），而不是抛、也不是当成最新留下
+  var oddMap = { a: {}, b: { at: 7 }, c: { at: 8 } };
+  var oddDrop = evict ? evict.call({}, oddMap, 2) : -1;
+  check('㊷ 重载账裁到上限且只清最旧：5 条（at=1..5）配 cap=3，交回删除数 2 且留下 at=3/4/5（整本清空会红在这里）；'
+    + '同一次调用之后 `_seekRevertedKeys`/`_seekTriedKeys`/`_seekSiteKeys` 三本邻居各还剩 1 条（连坐清掉会红在这里）；'
+    + '没有 `at` 的条目按 0 算最旧先删（交回 1、只剩 at=7/8）；'
+    + '写入点那一发接在 `_mediaReloadKeys[key] =` **之后**、上限从源码读回来是 300 且全文件只此一处',
+    dropped === 2 && leftReload.join(',') === 'r3,r4,r5' && neighboursKept &&
+      oddDrop === 1 && Object.keys(oddMap).sort().join(',') === 'b,c' &&
+      wiredAt > 0 && writeAt > 0 && wiredAt > writeAt && prodCap === 300 && capSingles === 1,
+    JSON.stringify({ dropped: dropped, leftReload: leftReload, neighboursKept: neighboursKept,
+      oddDrop: oddDrop, oddLeft: Object.keys(oddMap), wiredAt: wiredAt, writeAt: writeAt,
+      prodCap: prodCap, capSingles: capSingles }));
+
+  // ㊸ 第 3b 档的**行为面**：真走一次写入点（`_noteSeekSkip`），而不是只调助手 ——
+  //   305 条账塞进去后裁回整 300 条，掉的必须是**最旧那 6 条**（k1..k6）；k7／k305／新钥匙都在，
+  //   「整本抹平」会红在 k7 这一格。同一次调用之后 `_seekRevertedKeys` 那一格不许动（§2 #17）。
+  var noteSeek = buildFrom(media, '_noteSeekSkip', {});
+  var bigLedger = {};
+  for (var bi = 1; bi <= 305; bi++) bigLedger['k' + bi] = { n: 1, at: bi, first: bi, reasons: {} };
+  var bigCtx = { _seekSkipLedger: bigLedger, _seekRevertedKeys: { 'https://s/x/keep.mp4': true }, _evictOldestKeys: evict };
+  var stBig = noteSeek ? noteSeek.call(bigCtx, 'captcha',
+    { duration: 12.34, currentSrc: 'https://s/x/new.mp4' }, 'https://s/x/new.mp4') : null;
+  var bigLeft = Object.keys(bigCtx._seekSkipLedger);
+  var oldestGone = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'].every(function (n) { return !bigCtx._seekSkipLedger[n]; });
+  var newestKept = !!bigCtx._seekSkipLedger.k7 && !!bigCtx._seekSkipLedger.k305 &&
+    !!bigCtx._seekSkipLedger['https://s/x/new.mp4'];
+  var revKept = Object.keys(bigCtx._seekRevertedKeys).length === 1 &&
+    bigCtx._seekRevertedKeys['https://s/x/keep.mp4'] === true;
+  check('㊸ 真触发一次写入（305 条账过 `_noteSeekSkip`）：裁回整 300 条、最旧 k1..k6 不在，而 k7/k305/新钥匙都在（整本抹平会红在 k7 这一格）；'
+    + '新那格带着自己的账（n=1／last=captcha）；同一次调用之后 `_seekRevertedKeys` 仍是那 1 格 true（助手连坐清邻居会红在这里）',
+    bigLeft.length === 300 && oldestGone && newestKept && revKept &&
+      !!stBig && stBig.n === 1 && stBig.last === 'captcha',
+    JSON.stringify({ left: bigLeft.length, oldestGone: oldestGone, newestKept: newestKept,
+      revKept: revKept, st: stBig ? { n: stBig.n, last: stBig.last } : null }));
 }
 
 /** ---- [22b] 批次 178：开头一直卡住时，有界地去点站点自己的「开始」键 ----
@@ -5593,6 +5886,8 @@ async function testStartStuckSiteClickSelfHeal() {
   var stablePath = buildFrom(media, '_mediaStablePath', {});
   var siteOf = buildFrom(media, '_siteStartControlOf', { visible: fakeVisible });
   var nudge = buildFrom(media, '_nudgeSiteStartControl', inj);
+  // #231 第 3b 档：`_nudgeSiteStartControl` 满了改成只清最旧 → 这一段的假 app 也得带助手本体
+  var evictB = buildFrom(media, '_evictOldestKeys', {});
   var quarantined = buildFrom(media, '_isMediaQuarantined', { Date: FakeDate, TASK_GIVEUP_TTL_MS: giveupTtl });
   check('⓪ `_getMediaSeekKey` / `_mediaStablePath` / `_siteStartControlOf` / `_nudgeSiteStartControl` 四件本体都取成了函数',
     [getKey, stablePath, siteOf, nudge].every(function (f) { return typeof f === 'function'; }),
@@ -5648,6 +5943,7 @@ async function testStartStuckSiteClickSelfHeal() {
     app._isMediaQuarantined = function (v) { return quarantined.call(app, v); };
     app._popupQuizBlocksPlayback = function () { return app.__quizBlocks === true; };
     app._siteStartControlOf = function (v) { return siteOf.call(app, v); };
+    app._evictOldestKeys = function (m, c) { return evictB.call(app, m, c); };
     app._nudgeSiteStartControl = function (v, r) { return nudge.call(app, v, r); };
     return app;
   }
@@ -6510,6 +6806,7 @@ async function testCourseHomeProbeSignals() {
     for (var p = 0; p < (o.prog || 0); p++) s += '<span class="catalog_jindu">中</span>';
     if (o.jobs) s += '<div class="catalog_ressbar">已完成任务点：' + o.jobs + '</div>';
     if (o.empty) s += '<p>暂无章节内容</p>';
+    if (o.ended) s += '<p>课程已结束</p>';
     if (o.denied) s += '<p>很抱歉，您没有权限访问这个页面</p>';
     if (o.login) s += '<p>请登录</p>';
     return s + '</body></html>';
@@ -6529,6 +6826,9 @@ async function testCourseHomeProbeSignals() {
   var vEmpty = harness.classify(homeHtml({ jobs: '0 / 0', empty: true }));
   check('① 站点原话「暂无章节内容」→ 单独一格「目录为空」，哪怕同一页也写着「0 / 0」也轮不到它说话（现场：数据库原理及应用 / 安全知识竞赛）',
     vEmpty.verdict === 'empty' && vEmpty.why === 'site-says-no-catalog', JSON.stringify(vEmpty));
+  var vEnded = harness.classify(homeHtml({ ended: true, jobs: '0 / 10', toOld: 5, done: 2, prog: 1 }));
+  check('① 站点原话「课程已结束」单独成一格，优先于任何任务点计数 —— 卡片没有结束日期时靠它拦住已结束课程',
+    vEnded.verdict === 'ended' && vEnded.why === 'site-says-course-ended', JSON.stringify(vEnded));
   var v403 = harness.classify(homeHtml({ denied: true, jobs: '0 / 10', toOld: 3 }));
   var vLogin = harness.classify(homeHtml({ login: true }));
   var vEnc = harness.classify(homeHtml({ enc: 'none', jobs: '3 / 10', toOld: 4 }));
@@ -8373,6 +8673,27 @@ async function testNinetyAdvanceBoundToSeek() {
   };
   var media = read('src/page/40-media.js');
   var tasks = read('src/page/62-tasks-run.js');
+  var shellSrc = read('src/page/00-shell-constants.js');
+  var popupHtml = read('popup/popup.html');
+  var mergeBody = shellSrc.slice(shellSrc.indexOf('function mergeConfig(config)'), shellSrc.indexOf('function visible(el)'));
+  check('#196 两枚拖拽开关已退役：`mergeConfig` 是唯一口径，把两个旧键强制回 true（老存档的 false 不许再关掉自动策略）',
+    mergeBody.length > 50 && mergeBody.indexOf('merged.enableSeek = true') >= 0 &&
+      mergeBody.indexOf('merged.advanceAtNinetyPercent = true') >= 0,
+    JSON.stringify({ len: mergeBody.length }));
+  check('#196 弹窗不再暴露两枚拖拽开关，联动说明也一起撤掉',
+    popupHtml.indexOf('id="enableSeek"') === -1 && popupHtml.indexOf('id="advanceAtNinetyPercent"') === -1 &&
+      popupHtml.indexOf('seekChainHint') === -1,
+    JSON.stringify({
+      seek: popupHtml.indexOf('id="enableSeek"'),
+      ninety: popupHtml.indexOf('id="advanceAtNinetyPercent"'),
+      hint: popupHtml.indexOf('seekChainHint')
+    }));
+  // 2026-11-28 现场：旧默认回复 "1" 平台不算有效参与，老存档会一直沿用。
+  check('讨论旧默认回复「1」在 `mergeConfig` 里被迁成新默认（只迁这一枚，别动用户自己写的内容）',
+    mergeBody.indexOf('String(merged.discussionReply') !== -1 &&
+      mergeBody.indexOf("=== '1'") !== -1 &&
+      mergeBody.indexOf('已学习，感谢分享，内容很有启发。') !== -1,
+    JSON.stringify({ len: mergeBody.length }));
 
   var boundsOf = function (src, name) {
     var at = src.indexOf(name + ': function');
@@ -8416,6 +8737,9 @@ async function testNinetyAdvanceBoundToSeek() {
   var readCond = buildFrom(media, '_readSiteSeekCondition', {});
   var siteCond = buildFrom(media, '_siteSeekCondition', { emitRuntimeLog: say });
   var siteNoDrag = buildFrom(media, '_siteSaysNoDrag', {});
+  // #231 第 3b 档：`_noteSeekSkip`／`_trySeekToEnd`／`_siteSeekCondition`／`_noteNinetyHeldBack` 现在都调
+  // `this._evictOldestKeys` —— 这一段的 `seekApp` 与 `mkGateApp` 少挂这一件就是 TypeError（§5「没跑到」同族）。
+  var evictR = buildFrom(media, '_evictOldestKeys', {});
   // 批次 173 / #199：`_shouldAdvanceAtNinetyPercent` 绑的那一句从「只问站点卡片原话」扩成
   //   **再问一句课程格**（同一门课里已经认出来过一次），而日志里的 `dragSource` 换成三源合成的
   //   `_seekNoDragSource`（弹回过 / 卡片原话 / 同一门课认过一次）—— 三条都不许在日志里塌成一格（§2 #12）。
@@ -8515,7 +8839,7 @@ async function testNinetyAdvanceBoundToSeek() {
     _mediaQuarantine: new WeakMap(), _mediaReloadKeys: Object.create(null),
     _isMediaQuarantined: quarantine,
     _workerDelay: function () {}, _isRateLockedAtOne: function () { return true; },
-    _getMediaSeekKey: getKey, _mediaStablePath: stablePath, _noteSeekSkip: noteSkip,
+    _getMediaSeekKey: getKey, _mediaStablePath: stablePath, _noteSeekSkip: noteSkip, _evictOldestKeys: evictR,
     // ⚠️ 区间闸那两件也必须挂上来 —— 反向验证 G 轮把 `enableSeek` 那道闸改成"记一笔不退回"，
     //    执行流就走到 `_deferSeekUntilSeekable`， harness 里没有它 → TypeError 把整套件打死在半路，
     //    报出来的是"集成层没交出总账"而不是 ③ 红。**测试台把"生产坏了"实现成崩溃，等于替生产删掉一条断言。**
@@ -8561,6 +8885,7 @@ async function testNinetyAdvanceBoundToSeek() {
       _activeJobId: 'job-910000001',
       _getMediaSeekKey: getKey,
       _mediaStablePath: stablePath,
+      _evictOldestKeys: evictR,
       _isRateLockedAtOne: rateLocked,
       _isNinetyPercentVideo: isNinety,
       _noteNinetyHeldBack: noteHeld,
@@ -9279,7 +9604,7 @@ async function testModelListFetch() {
   };
 
   var mkEl = function () {
-    var el = { hidden: true, children: [], disabled: false };
+    var el = { hidden: true, children: [], disabled: false, classList: { remove: function () {} } };
     var text = '';
     Object.defineProperty(el, 'textContent', {
       get: function () { return text; },
@@ -9304,7 +9629,9 @@ async function testModelListFetch() {
       // 用 libs 那份**真**清洗函数：断言里再写一份规则，测的就是"测试和自己的桩一致"而不是代码
       normalizeApiKey: API.normalizeApiKey,
       self: 'self' in over ? over.self : { OmitoneApiError: { describe: function (s, b) { return { category: 'auth', human: '分类:' + s + '|' + String(b).slice(0, 40) }; } } },
-      document: { createElement: function (tag) { return { tag: tag, value: '' }; } },
+      document: { createElement: function (tag) {
+        return { tag: tag, value: '', dataset: {}, textContent: '', className: '', type: '', setAttribute: function () {} };
+      } },
       els: { listModels: h.btn, modelListState: h.line, modelOptions: h.dl },
       config: over.config || {},
       getApiFormConfig: function () { return Object.assign({}, h.form); },
@@ -9564,9 +9891,9 @@ async function testModelListFetch() {
   hDl.mod.renderModelOptions(['x']);
   var secondValues = hDl.dl.children.map(function (o) { return o.value; }).join(',');
   var secondTags = hDl.dl.children.map(function (o) { return o.tag; }).join(',');
-  check('⑭ 第二次点「获取模型列表」时旧候选先清空（3 → 1，值逐字是 x），并且建出来的是 `<option value=型号名>` —— ' +
+  check('⑭ 第二次点「获取模型列表」时旧候选先清空（3 → 1，值逐字是 x），并且建出来的是 `<button data-model=型号名>` —— ' +
     '少了那句清空，用户点开候选看到的是两批叠在一起、还带重复',
-    firstN === 3 && secondValues === 'x' && secondTags === 'option',
+    firstN === 3 && secondValues === 'x' && secondTags === 'button',
     JSON.stringify({ firstN: firstN, second: secondValues, tags: secondTags }));
 
   hDl.mod.renderModelOptions(['k1', 'k2']);
@@ -9596,15 +9923,18 @@ async function testModelListFetch() {
     JSON.stringify({ post: postPayload }));
 
   // ---- ⑯ 静态接线：界面三处都指向同一份候选，地址不内联 ----
-  var listHits = count(popHtml, 'list="modelOptions"');
-  var dlHits = count(popHtml, '<datalist id="modelOptions">');
+  var listHits = count(popHtml, 'data-model-input="1"');
+  var menuHits = count(popHtml, '<div class="model-menu" id="modelOptions"');
   var btnHits = count(popHtml, 'id="listModels"');
   var stateHits = count(popHtml, 'id="modelListState"');
-  check('⑯ 界面上四处接线都在且**不多不少**：三处模型名（主模型 / 看图 / 验证码）都挂同一份 datalist（少挂一处，那一处就还是手抄 —— 三胞胎的界面版）、' +
-    'datalist 1 枚、按钮 1 枚、状态行 1 枚；popup.js 里按钮真绑到 listModelsFromProvider',
-    listHits === 3 && dlHits === 1 && btnHits === 1 && stateHits === 1 &&
+  var menuCssAt = popHtml.indexOf('.model-menu{');
+  var menuCss = menuCssAt >= 0 ? popHtml.slice(menuCssAt, menuCssAt + 500) : '';
+  var menuScroll = /max-height\s*:\s*220px/.test(menuCss) && /overflow-y\s*:\s*auto/.test(menuCss);
+  check('⑯ 界面上四处接线都在且**不多不少**：三处模型名（主模型 / 看图 / 验证码）共用同一份自定义候选、' +
+    '候选层 1 枚且带 max-height + overflow-y（原生 datalist 不可滚的回归）、按钮 1 枚、状态行 1 枚；popup.js 里按钮真绑到 listModelsFromProvider',
+    listHits === 3 && menuHits === 1 && menuScroll === true && btnHits === 1 && stateHits === 1 &&
       count(pop, 'addEventListener("click", listModelsFromProvider)') === 1,
-    JSON.stringify({ list: listHits, dl: dlHits, btn: btnHits, state: stateHits, hook: count(pop, 'addEventListener("click", listModelsFromProvider)') }));
+    JSON.stringify({ list: listHits, menu: menuHits, scroll: menuScroll, btn: btnHits, state: stateHits, hook: count(pop, 'addEventListener("click", listModelsFromProvider)') }));
 
   var inlined = count(pop, "'/models'") + count(pop, '"/models"') + count(pop, '`/models`') + count(pop, '") + "/models');
   var builderCalls = count(pop, 'buildModelsUrl(');
@@ -10267,11 +10597,13 @@ async function testVoteEndedParkPersistent() {
   var insideEnded = markSites.length === 1 && endedAt >= 0 && nextAt > endedAt &&
     markSites[0] > endedAt && markSites[0] < nextAt;
   var newLedger = countStr(run, 'omitone_vote') + countStr(cons, 'omitone_vote');
-  var readGate = countStr(detect, 'this._isTaskGivenUp(this._taskPointKey(');
+  var readGate = countStr(detect, 'this._isTaskGivenUp(this._taskPointKey(') +
+    ((countStr(detect, 'var giveUpTaskKey = this._taskPointKey(') === 1 &&
+      countStr(detect, 'this._isTaskGivenUp(giveUpTaskKey)') === 1) ? 1 : 0);
   check('⑦ 记账只走已有的那本账：62 片段里对 localStorage 直接动手 0 处、没有任何 `omitone_vote` 那样的新存储键、'
     + '`_markTaskGivenUp` 在投票这一族只有一个调用点且落在 ended 那一支之内（按字符偏移判），'
-    + '而读取侧那道闸仍然是 `_isTaskGivenUp(this._taskPointKey(...))` 这一句原样 —— '
-    + '写入口改了、读出口没改，症状与改之前一模一样，而且一条报错都不留（AGENTS §2 #18）',
+    + '而读取侧那道闸仍然是 `_isTaskGivenUp(this._taskPointKey(...))`（批次 255 允许先落到 `giveUpTaskKey` 再加 leaf 回填，'
+    + '但读出口必须还是同一把尺）—— 写入口改了、读出口没改，症状与改之前一模一样，而且一条报错都不留（AGENTS §2 #18）',
     directLs === 0 && newLedger === 0 && insideEnded && readGate === 1,
     JSON.stringify({ directLs: directLs, markSites: markSites, endedAt: endedAt, nextAt: nextAt, newLedger: newLedger, readGate: readGate }));
 }
@@ -10303,7 +10635,8 @@ async function testMediaRecoveryExhaustion() {
   var limitR = firstNum(read('src/page/00-shell-constants.js'), /MEDIA_RELOAD_LIMIT\s*=\s*(\d+)/);
   var ttlR = readProductConstant(read('src/page/00-shell-constants.js'), 'TASK_GIVEUP_TTL_MS');
   var mediaNames = ['_isMediaQuarantined', '_quarantineDeadMedia', '_clearMediaPendingState',
-    '_isActiveMediaPending', '_isVisibleMedia', '_getVideoEl', '_reloadMediaInPlace', '_handleVideoEnded',
+    '_isActiveMediaPending', '_isVisibleMedia', '_getVideoEl', '_reloadMediaInPlace', '_evictOldestKeys',
+    '_handleVideoEnded',
     '_handleVideoLoaded', '_startSlideMedia', '_waitSlideAudioDone', '_ensurePlaybackRate',
     '_scheduleMaxRateDetection', '_rearmMediaGuardIfLost'];
   var loopNames = ['_taskPointKey', '_taskGiveUpMap', '_isTaskGivenUp', '_markTaskGivenUp', '_clearTaskGiveUp'];
@@ -11172,24 +11505,93 @@ async function testQuizSubmitNeverAccepted() {
   };
   fakeWin.ownerDocument = fakeDocAlerts;
   var dismissFn = buildFrom(domSrc, '_dismissQuizSubmitAlerts', { visible: function (el) { return !!el.__visible; } });
-  dismissFn.call({}, { win: fakeWin, input: fakeInput, img: fakeImg });
+  // #232b · 生产里这两处入口都调 `this._noteQuizSubmitAlert(...)`，所以夹具必须带上**真助手**：
+  // 少这一格就是 `this._noteQuizSubmitAlert is not a function` —— 外层 try 把它吞掉，
+  // H6 会红成「没点到知道了」，报的是被验行为、真相是测试台少给了一样东西。
+  var noteAlertFn = buildFrom(domSrc, '_noteQuizSubmitAlert', { emitRuntimeLog: say });
+  var mkNoteApp = function (extra) {
+    var app = extra || {};
+    app._noteQuizSubmitAlert = function (t) { return noteAlertFn.call(this, t); };
+    return app;
+  };
+  var ALERT_CAP = Number((domSrc.match(/clean\.slice\(0,\s*(\d+)\)/) || [])[1] || 0);
+  var ALERT_DUP_MS = Number((domSrc.match(/Number\(last\.at \|\| 0\) < (\d+)/) || [])[1] || 0);
+  var alertLogs = function () {
+    return logs.filter(function (l) { return l.message === 'quiz submit alert'; });
+  };
+  dismissFn.call(mkNoteApp(), { win: fakeWin, input: fakeInput, img: fakeImg });
   check('232-H6：等码时顺手关掉「作业提交失败/知道了」的旧告警层（验证码窗本身与其他层都不动）',
     knowClicks === 1, JSON.stringify({ clicks: knowClicks }));
-
   var h7Click = 0, h7Pending = 0;
   var h7Btn = { click: function () { h7Click++; } };
   var confirmAlertFn = buildFrom(domSrc, '_handleSubmitConfirmDialog', {
     emitRuntimeLog: say, textOf: function () { return '作业提交失败！ 知道了'; }
   });
-  var h7 = confirmAlertFn.call({
+  var h7 = confirmAlertFn.call(mkNoteApp({
     _submitConfirmLastClickAt: 0,
     _findWorkVerifyWindow: function () { return null; },
     _findDialogButtonByText: function () { return h7Btn; },
     _markQuizSubmitPending: function () { h7Pending++; }
-  }, { id: 'workFailAlert' });
+  }), { id: 'workFailAlert' });
   check('232-H7：失败告知层只收尾、不记成一轮提交（否则三次停滞额度会被空耗，真提交还没发就被判放手）',
     h7 === true && h7Click === 1 && h7Pending === 0,
     JSON.stringify({ ret: h7, click: h7Click, pending: h7Pending }));
+
+  // ---- H8/H9/H10：告知层的**原话**进日志环（#232b：以前只静默点掉，事后无从知道平台说了什么） ----
+  var h8KnowClicks = 0, h8Pending = 0;
+  var h8KnowBtn = { textContent: '知道了', click: function () { h8KnowClicks++; } };
+  var h8AlertApp = mkNoteApp({
+    _submitConfirmLastClickAt: 0,
+    _quizSubmitPending: false,
+    _findWorkVerifyWindow: function () { return null; },
+    _findDialogButtonByText: function () { return h8KnowBtn; },
+    _markQuizSubmitPending: function () { h8Pending++; }
+  });
+  var h8Base = alertLogs().length;
+  var h8Ret = confirmAlertFn.call(h8AlertApp, { id: 'workFailAlert' });
+  // 入口二：等码时那支关旧告警层的路径（层文本与 textOf(dialog) 不同，分得开是谁说的）
+  var h8DismissClicks = 0;
+  var h8DismissBtn = { textContent: '知道了', click: function () { h8DismissClicks++; } };
+  var h8FailLayer = {
+    __visible: true, innerText: '作业提交失败！平台说这一发无效',
+    querySelectorAll: function () { return [h8DismissBtn]; }
+  };
+  var h8OtherWin = { id: 'verifyCodeWin', querySelector: function () { return null; } };
+  h8OtherWin.ownerDocument = {
+    querySelectorAll: function (sel) { return sel === '.AlertCon02' ? [h8FailLayer] : []; }
+  };
+  dismissFn.call(mkNoteApp(), { win: h8OtherWin, input: fakeInput, img: fakeImg });
+  var h8Logs = alertLogs().slice(h8Base);
+  check('232-H8：交卷被拒的原话两处入口都进环，且点了「知道了」仍不算一次提交' +
+    '（warn 名 quiz submit alert，meta 带 text 原话与 layer:alert；漏掉任何一处入口都算这条红）',
+    h8Ret === true && h8KnowClicks === 1 && h8Pending === 0 && h8AlertApp._quizSubmitPending === false &&
+    h8DismissClicks === 1 && h8Logs.length === 2 &&
+    h8Logs.every(function (l) { return l.level === 'warn' && l.meta && l.meta.layer === 'alert' && /作业提交失败/.test(l.meta.text); }) &&
+    h8Logs[0].meta.text !== h8Logs[1].meta.text,
+    JSON.stringify({ ret: h8Ret, knowClicks: h8KnowClicks, pending: h8Pending,
+      stillPending: h8AlertApp._quizSubmitPending, dismissClicks: h8DismissClicks,
+      said: h8Logs.map(function (l) { return l.level + ':' + l.meta.text.slice(0, 12); }) }));
+
+  var h9App = mkNoteApp();
+  var h9Before = alertLogs().length;
+  h9App._noteQuizSubmitAlert('作业提交失败！' + new Array(ALERT_CAP + 200).join('拖'));
+  var h9Logs = alertLogs().slice(h9Before);
+  check('232-H9：原话按源码里那把尺截断进环（尺读回来的长度就是它，不在测试里写死），空文本一个字都不发',
+    ALERT_CAP > 0 && h9Logs.length === 1 && h9Logs[0].meta.text.length === ALERT_CAP &&
+    h9App._noteQuizSubmitAlert('') === false && h9App._noteQuizSubmitAlert(null) === false &&
+    alertLogs().length === h9Before + 1,
+    JSON.stringify({ cap: ALERT_CAP, got: h9Logs.length && h9Logs[0].meta.text.length, rows: alertLogs().length - h9Before }));
+
+  var h10App = mkNoteApp();
+  var h10Before = alertLogs().length;
+  h10App._noteQuizSubmitAlert('验证码不正确');
+  h10App._noteQuizSubmitAlert('验证码不正确');
+  var h10Dup = alertLogs().length - h10Before;
+  h10App._noteQuizSubmitAlert('作业提交失败！');
+  var h10All = alertLogs().length - h10Before;
+  check('232-H10：同一句原话在节流窗口内只报一次、换一句立刻再说（这一层每拍都来，不设节流会把日志环冲空）',
+    ALERT_DUP_MS > 0 && h10Dup === 1 && h10All === 2,
+    JSON.stringify({ dupMs: ALERT_DUP_MS, afterSame: h10Dup, afterOther: h10All }));
 
   // ---- J：randomOptions 下「位置字母」与「平台 data 字母」分道 ----
   var answersSrc = read('src/page/72-quiz-answers.js');
@@ -11314,12 +11716,31 @@ async function testQuizSubmitNeverAccepted() {
     };
   };
   var typeApp = {
-    _mapQuizTypeValue: function (v) { return v === '1' ? 'multiple' : v === '3' ? 'judge' : 'single'; }
+    _mapQuizTypeValue: function (v) { return v === '1' ? 'multiple' : v === '3' ? 'judge' : 'single'; },
+    _getOptionItems: function () { return []; }
   };
   var l1 = typeFn.call(typeApp, mkTypeEl('1'));
   var l2 = typeFn.call(typeApp, mkTypeEl('3'));
   check('232-L1：其它信号都没有时用 li[qtype] 兜底判题型（1→多选，3→判断）',
     l1 === 'multiple' && l2 === 'judge', JSON.stringify({ l1: l1, l2: l2 }));
+  var l3 = typeFn.call(typeApp, mkTypeEl(''));
+  check('232-L3：连 qtype 都没有、也没有控件/选项时不再默认单选，交 unknown（批次 222）',
+    l3 === 'unknown', JSON.stringify({ l3: l3 }));
+  var typeAppWithOptions = {
+    _mapQuizTypeValue: function (v) { return v === '1' ? 'multiple' : v === '3' ? 'judge' : 'single'; },
+    _getOptionItems: function () { return [{}]; }
+  };
+  var l4 = typeFn.call(typeAppWithOptions, mkTypeEl(''));
+  check('232-L4：认得出选项（即使没有控件）时照旧按单选，别把老结构打成 unknown',
+    l4 === 'single', JSON.stringify({ l4: l4 }));
+  var proofEl = {
+    getAttribute: function (n) { return n === 'typename' ? '证明题' : ''; },
+    querySelector: function () { return null; },
+    querySelectorAll: function () { return []; }
+  };
+  var l5 = typeFn.call(typeApp, proofEl);
+  check('232-L5：typename=证明题归到 short（现场证明题被当单选，模型只回 true）',
+    l5 === 'short', JSON.stringify({ l5: l5 }));
 
   // ---- M：多选答案写隐藏域前必须按字母序（#232 现场：BAC/CDA 被拒，ABC/ACD 通过） ----
   var sortHidden = { value: '' };
@@ -11353,6 +11774,1361 @@ async function testQuizSubmitNeverAccepted() {
   clickFn.call(kApp, sortItem, 'checkbox');
   check('232-M1：多选写隐藏域前按字母序收敛（DOM 序拼出 BAC 也必须写成 ABC）',
     sortHidden.value === 'ABC', JSON.stringify({ value: sortHidden.value }));
+}
+
+async function testReadV2Task() {
+  console.log('\n[36] 专题阅读 readV2：insertreadV2 认得出，完成动作走站点父帧 finishJob(jobid)（2026-11-25 现场卡 99 拍）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var detect = read('src/page/60-tasks-detect.js');
+  var run = read('src/page/62-tasks-run.js');
+  var loop = read('src/page/64-tasks-loop.js');
+
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) at = src.indexOf(name + ': async function');
+    if (at < 0) return { start: -1, end: -1 };
+    var fnAt = src.indexOf('function', at);
+    var start = src.slice(fnAt - 6, fnAt) === 'async ' ? fnAt - 6 : fnAt;
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+
+  var kindAtt = buildFrom(detect, '_kindFromAttachment');
+  var kindEls = buildFrom(detect, '_kindFromChaoxingElements');
+  check('① insertreadV2 附件说得出 readv2（旧映射整帧认不出，现场就卡在这一格）',
+    typeof kindAtt === 'function' && kindAtt({ property: { module: 'insertreadV2' } }) === 'readv2',
+    JSON.stringify({ kind: typeof kindAtt === 'function' ? kindAtt({ property: { module: 'insertreadV2' } }) : '(取不出)' }));
+  var readInfo = { id: 'readInfo' };
+  var kindApp = { _kindFromAttachment: kindAtt };
+  var kindOf = function (elements, attachment) {
+    if (typeof kindEls !== 'function' || typeof kindAtt !== 'function') return '(取不出)';
+    return kindEls.call(kindApp, elements, attachment, null);
+  };
+  check('② DOM 的 .readInfo 信号也仲裁成 readv2（预览帧里没有 imglook / panView）',
+    kindOf({ readV2: readInfo }, null) === 'readv2',
+    JSON.stringify({ kind: kindOf({ readV2: readInfo }, null) }));
+  check('③ 附件与 DOM 都指向 readv2 时仍只有一个答案（不许被 quizLike / 文档兜底抢走）',
+    kindOf({ readV2: readInfo, quizLike: {} }, { property: { module: 'insertreadV2' } }) === 'readv2',
+    JSON.stringify({ kind: kindOf({ readV2: readInfo, quizLike: {} }, { property: { module: 'insertreadV2' } }) }));
+
+  var logs = [];
+  var runner = buildFrom(run, '_runChaoxingReadJob', {
+    emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta || null }); },
+    sleep: async function () {},
+    scaledMs: function (ms) { return ms; }
+  });
+  if (typeof runner !== 'function') {
+    check('④ 取出阅读执行器（取不出是签名/缩进变了，不等于没有回归）', false, 'runner=' + typeof runner);
+    return;
+  }
+  var calls = [];
+  var app = {
+    _clearDocumentPendingState: function (reason) { calls.push('clear:' + reason); },
+    _activeDocumentJobPending: false,
+    _activeDocumentJobManaged: false,
+    _activeDocumentJobDoc: null,
+    _documentWaitLogAt: 0
+  };
+  var job = {
+    kind: 'readv2',
+    name: '辉煌历程：纪念中国共产党成立95周年图文读本',
+    jobid: 'read-219328426',
+    frame: null,
+    win: { parent: { finishJob: function (id) { calls.push('finish:' + id); } } },
+    doc: { querySelector: function () { return null; } },
+    attachment: { property: { module: 'insertreadV2' } }
+  };
+  var ok = await runner.call(app, job);
+  check('④ readv2 的完成动作带 jobid 调父帧 finishJob，并清掉 document pending（不是无参调用）',
+    ok === true && calls.indexOf('finish:read-219328426') >= 0 && calls.indexOf('clear:readv2-finishJob') >= 0,
+    JSON.stringify({ ok: ok, calls: calls, logs: logs }));
+
+  var leaveCalls = [];
+  var resetCalls = 0;
+  var nextClicks = 0;
+  var nextUnit = buildFrom(loop, 'nextUnit', {
+    document: { querySelector: function (sel) { return sel === '#prevNextFocusNext' ? { click: function () { nextClicks++; } } : null; } }
+  });
+  if (typeof nextUnit !== 'function') {
+    check('⑤ 取出 nextUnit（取不出是签名/缩进变了，不等于没有回归）', false, 'nextUnit=' + typeof nextUnit);
+    return;
+  }
+  var nextApp = {
+    _assertActive: function () { return true; },
+    configs: { autoNext: true },
+    _isActiveMediaPending: function () { return false; },
+    _isQuizSkipWindowLive: function () { return false; },
+    _shouldHoldQuizBeforeNext: function () { return false; },
+    _switchToNextLearningCard: function () { return false; },
+    _gotoNextUnfinishedCatalogLeaf: function () { return false; },
+    _dismissPopups: function () {},
+    _leaveFinishedCourse: function (reason) { leaveCalls.push(reason); return true; },
+    _resetRuntimeState: function () { resetCalls++; }
+  };
+  nextUnit.call(nextApp);
+  check('⑤ 下一节点了、目录又到尽头时走换课出口；不走完复位后干等（现场最后一节的空转就是它）',
+    leaveCalls.length === 1 && leaveCalls[0] === 'next-unit' && nextClicks === 1 && resetCalls === 0,
+    JSON.stringify({ leaveCalls: leaveCalls, nextClicks: nextClicks, resetCalls: resetCalls }));
+}
+
+async function testExamResultNeutralText() {
+  console.log('\n[37] 考试/作业结果页：中性「通过标准」不许当通过（#52 P0）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var quiz = read('src/page/70-quiz-flow.js');
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+
+  var passed = buildFrom(quiz, '_isQuizPassedOrFinished', {
+    textOf: function (body) { return String((body && body.text) || ''); }
+  });
+  if (typeof passed !== 'function') {
+    check('取出 _isQuizPassedOrFinished（取不出是签名/缩进变了，不等于没有回归）', false, 'fn=' + typeof passed);
+    return;
+  }
+  var current = null;
+  var app = {
+    _resolveQuizSubmitDocument: function () { return current; },
+    _isQuizResultPageFinished: function () { return false; },
+    _docHasQuizPaperShape: function () { return true; },
+    _isDocumentFrameFinished: function () { return false; }
+  };
+  current = { body: { text: '通过标准：60 分' } };
+  check('①「通过标准：60 分」只是卷面说明，不许判成已完成（旧写法会跳过未交/低分卷）',
+    passed.call(app, current) === false, JSON.stringify({ verdict: passed.call(app, current) }));
+  current = { body: { text: '恭喜你，已通过' } };
+  check('②平台明确「恭喜 / 已通过」仍算完成（不是把所有结果页都按未完成处理）',
+    passed.call(app, current) === true, JSON.stringify({ verdict: passed.call(app, current) }));
+}
+
+async function testQuizSubmitOutcome() {
+  console.log('\n[38] 提交结果状态机：rejected 记窗口、同卷挡住重交、换卷不借旧账（#52 P0）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var quiz = read('src/page/70-quiz-flow.js');
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+
+  var logs = [];
+  var set = buildFrom(quiz, '_setQuizSubmitOutcome', {
+    emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+  });
+  var blocks = buildFrom(quiz, '_quizSubmitRejectedBlocksRetry');
+  if (typeof set !== 'function' || typeof blocks !== 'function') {
+    check('取出提交结果状态机（取不出是签名/缩进变了，不等于没有回归）', false,
+      JSON.stringify({ set: typeof set, blocks: typeof blocks }));
+    return;
+  }
+
+  var key = 'paper-A';
+  var app = {
+    _quizSubmitOutcome: null,
+    _getQuizWorkKey: function () { return key; },
+    _getQuizAccountDocument: function () { return {}; },
+    _setQuizSubmitOutcome: set,
+    _quizSubmitRejectedBlocksRetry: blocks
+  };
+  var now = Date.now();
+  set.call(app, 'rejected', null, { text: '作业提交失败' });
+  check('① rejected 落状态与 30 秒窗口，并进日志',
+    app._quizSubmitOutcome && app._quizSubmitOutcome.state === 'rejected' &&
+    Number(app._quizSubmitOutcome.rejectedUntil) > now && app._quizSubmitOutcome.key === key &&
+    logs.some(function (l) { return l.message === 'quiz submit outcome' && l.meta && l.meta.state === 'rejected'; }),
+    JSON.stringify({ outcome: app._quizSubmitOutcome, logs: logs }));
+  check('② 同一份卷子窗口内挡住原样重交，窗口过后放行',
+    blocks.call(app, app._quizSubmitOutcome.at + 1000) === true &&
+    blocks.call(app, app._quizSubmitOutcome.at + 31000) === false,
+    JSON.stringify({ inWindow: blocks.call(app, app._quizSubmitOutcome.at + 1000),
+      after: blocks.call(app, app._quizSubmitOutcome.at + 31000) }));
+  key = 'paper-B';
+  check('③ 换一份卷子不借上一份的 rejected 账',
+    blocks.call(app, app._quizSubmitOutcome.at + 1000) === false,
+    JSON.stringify({ key: key, outcomeKey: app._quizSubmitOutcome.key }));
+}
+
+async function testQuizSubmitAttemptStoreFallback() {
+  console.log('\n[39] 提交次数仓储读/写失败：不许静默归零，内存兜底且单独留话（#52 P2）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var quiz = read('src/page/70-quiz-flow.js');
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+
+  var logs = [];
+  var makeStorage = function (mode) {
+    var map = Object.create(null);
+    if (mode === 'throw') {
+      var deny = function () { throw new Error('storage-denied'); };
+      return { getItem: deny, setItem: deny, removeItem: deny };
+    }
+    return {
+      getItem: function (k) { return map[k] == null ? null : map[k]; },
+      setItem: function (k, v) { map[k] = String(v); },
+      removeItem: function (k) { delete map[k]; }
+    };
+  };
+  var buildApp = function (storage) {
+    var app = {
+      configs: { quizRejectGiveUp: true },
+      _quizSubmitAttemptMemo: null,
+      _quizSubmitAttemptStoreIssueKeys: null,
+      _getQuizSubmitAttemptKey: function () { return 'paper-A.submitAttempts'; },
+      _getQuizMaxSubmitAttempts: function () { return 2; }
+    };
+    var inj = {
+      sessionStorage: storage,
+      emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+    };
+    ['_getQuizSubmitAttemptCount', '_setQuizSubmitAttemptCount', '_clearQuizSubmitAttemptCount',
+      '_incrementQuizSubmitAttemptCount', '_shouldSkipQuizBySubmitAttempts',
+      '_noteQuizSubmitAttemptStoreIssue'].forEach(function (name) {
+      app[name] = buildFrom(quiz, name, inj);
+    });
+    return app;
+  };
+  var missing = buildApp(makeStorage('ok'));
+  var missingNames = ['_getQuizSubmitAttemptCount', '_setQuizSubmitAttemptCount',
+    '_clearQuizSubmitAttemptCount', '_incrementQuizSubmitAttemptCount',
+    '_shouldSkipQuizBySubmitAttempts', '_noteQuizSubmitAttemptStoreIssue']
+    .filter(function (n) { return typeof missing[n] !== 'function'; });
+  check('六件都能从盘上原样取出来真跑（取不出时后面每一条都是「没执行」）',
+    missingNames.length === 0, JSON.stringify(missingNames));
+  if (missingNames.length) return;
+
+  // 正常存储：写 1 读 1，递增到 2 后上限生效；清空后回 0，且不该有故障日志
+  var okApp = buildApp(makeStorage('ok'));
+  okApp._setQuizSubmitAttemptCount(null, 1);
+  var okRead = okApp._getQuizSubmitAttemptCount(null);
+  var okInc = okApp._incrementQuizSubmitAttemptCount(null);
+  var okSkip = okApp._shouldSkipQuizBySubmitAttempts(null);
+  okApp._clearQuizSubmitAttemptCount(null);
+  var okAfterClear = okApp._getQuizSubmitAttemptCount(null);
+  var okWarns = logs.filter(function (l) { return l.message === 'quiz submit attempt store unreadable'; });
+  check('正常存储：写 1 读 1、递增到 2 后上限生效、清空回 0，且不报故障',
+    okRead === 1 && okInc === 2 && okSkip === true && okAfterClear === 0 && okWarns.length === 0,
+    JSON.stringify({ read: okRead, inc: okInc, skip: okSkip, afterClear: okAfterClear, warns: okWarns.length }));
+
+  // 存储整体抛错：读不许静默归零，必须用本页内存兜底，并单独留话（按 key|op 去重）
+  logs.length = 0;
+  var badApp = buildApp(makeStorage('throw'));
+  var bad0 = badApp._getQuizSubmitAttemptCount(null);
+  badApp._setQuizSubmitAttemptCount(null, 1);
+  var bad1 = badApp._getQuizSubmitAttemptCount(null);
+  var badInc = badApp._incrementQuizSubmitAttemptCount(null);
+  var badSkip = badApp._shouldSkipQuizBySubmitAttempts(null);
+  var badWarns = logs.filter(function (l) { return l.message === 'quiz submit attempt store unreadable'; });
+  var readWarns = badWarns.filter(function (l) { return l.meta && l.meta.op === 'read'; });
+  var writeWarns = badWarns.filter(function (l) { return l.meta && l.meta.op === 'write'; });
+  check('读不到时用内存兜底，不把「读不到」当「没交过」：写 1 读 1、递增到 2 后上限照样生效',
+    bad0 === 0 && bad1 === 1 && badInc === 2 && badSkip === true,
+    JSON.stringify({ first: bad0, read: bad1, inc: badInc, skip: badSkip }));
+  check('存储故障单独报一格（op=read / write、fallback=memory、带 key），同一 key|op 只报一次',
+    readWarns.length === 1 && writeWarns.length === 1 &&
+    readWarns[0].meta.fallback === 'memory' && readWarns[0].meta.key === 'paper-A.submitAttempts' &&
+    writeWarns[0].meta.fallback === 'memory',
+    JSON.stringify(badWarns));
+  badApp._clearQuizSubmitAttemptCount(null);
+  var clearWarns = logs.filter(function (l) {
+    return l.message === 'quiz submit attempt store unreadable' && l.meta && l.meta.op === 'clear';
+  });
+  check('清空写失败也单独占一格，且内存那份一起清掉',
+    clearWarns.length === 1 && badApp._getQuizSubmitAttemptCount(null) === 0,
+    JSON.stringify({ clearWarns: clearWarns.length, after: badApp._getQuizSubmitAttemptCount(null) }));
+}
+
+async function testUnknownQuizShape() {
+  console.log('\n[40] 认不出题型的卷子：单独留话、同形不刷屏（#52 P2 / 批次 222）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var flow = read('src/page/70-quiz-flow.js');
+  var at = flow.indexOf('_noteUnknownQuizShape: function');
+  var start = at >= 0 ? flow.indexOf('function', at) : -1;
+  var end = start >= 0 ? flow.indexOf('\n    },', start) : -1;
+  var fn = null;
+  if (start >= 0 && end > start) {
+    var logs = [];
+    var made = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + flow.slice(start, end) + '\n    })']);
+    fn = made(function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); });
+    var app = {
+      _quizUnknownShapeLogKey: '',
+      _getQuizWorkKey: function () { return 'paper-X'; },
+      _getQuizAccountDocument: function () { return {}; }
+    };
+    var all = [
+      { index: 0, type: 'unknown', title: '题一' },
+      { index: 1, type: 'single', title: '题二' }
+    ];
+    fn.call(app, all, [all[0]], null);
+    check('① 认不出题型时单独留一句 warn（带 count/total/indexes 与反馈形状的提示）',
+      logs.length === 1 && logs[0].message === 'quiz unknown question shape' &&
+      logs[0].meta.count === 1 && logs[0].meta.total === 2 &&
+      logs[0].meta.indexes === '0' && /DOM 形状/.test(logs[0].meta.hint),
+      JSON.stringify(logs));
+    fn.call(app, all, [all[0]], null);
+    check('② 同一卷同一组题号只报一次（不会每拍刷屏）',
+      logs.length === 1, JSON.stringify({ logs: logs.length }));
+    fn.call(app, all, [{ index: 1, type: 'unknown', title: '题二' }], null);
+    check('③ 形状变了（题号集合不同）要重新报一格',
+      logs.length === 2 && logs[1].meta.indexes === '1', JSON.stringify(logs));
+  } else {
+    check('取出 _noteUnknownQuizShape（取不出是签名/缩进变了，不等于没有回归）', false,
+      JSON.stringify({ start: start, end: end }));
+  }
+}
+
+async function testCurrentTitleFallback() {
+  console.log('\n[41] 独立考试页没有 .prev_title 时，<title> 里的卷面词要兜底（批次 224）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var dom = read('src/page/20-dom.js');
+  var at = dom.indexOf('_getCurrentTitle: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('取出 _getCurrentTitle（取不出是签名/缩进变了，不等于没有回归）', false,
+      JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var made = Reflect.construct(Function, ['document', 'textOf',
+    'return (' + dom.slice(start, end) + '\n    })']);
+  var run = function (docTitle, prevText) {
+    var fakeDoc = {
+      title: docTitle,
+      querySelector: function (sel) {
+        return sel === '.prev_title' && prevText != null
+          ? { _text: prevText }
+          : null;
+      }
+    };
+    var fn = made(fakeDoc, function (el) { return String(el && el._text || ''); });
+    return fn.call({});
+  };
+
+  check('① `.prev_title` 在场时仍以它为准（不会因为 title 兜底抢前面那一道）',
+    run('学习通', '第三章 期末考试') === '第三章 期末考试', JSON.stringify({ got: run('学习通', '第三章 期末考试') }));
+  check('② 没有 `.prev_title` 且 <title> 含「考试」时兜底取 title',
+    run('考试 - 学习通', null) === '考试 - 学习通', JSON.stringify({ got: run('考试 - 学习通', null) }));
+  check('③ 没有卷面词时仍交空串（课程名里的普通标题不许被当成卷面）',
+    run('学习通', null) === '' && run('单元测试 - 学习通', null) === '',
+    JSON.stringify({ plain: run('学习通', null), unitTest: run('单元测试 - 学习通', null) }));
+  check('④ 兜底只认卷面词：含「作业」的标题要取，普通课程名不取',
+    run('作业 - 学习通', null) === '作业 - 学习通' && run('高等数学 - 学习通', null) === '',
+    JSON.stringify({ homework: run('作业 - 学习通', null), math: run('高等数学 - 学习通', null) }));
+}
+
+async function testQuizResultGrade() {
+  console.log('\n[42] 结果页得分/及格线只读解析：低分给 warn、不改变完成判定（批次 225）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var flow = read('src/page/70-quiz-flow.js');
+  var bounds = function (name) {
+    var at = flow.indexOf(name + ': function');
+    if (at < 0) return null;
+    var start = flow.indexOf('function', at);
+    var end = flow.indexOf('\n    },', start);
+    if (start < 0 || end <= start) return null;
+    return flow.slice(start, end);
+  };
+  var gradeSrc = bounds('_readQuizResultGrade');
+  var noteSrc = bounds('_noteQuizResultGrade');
+  if (!gradeSrc || !noteSrc) {
+    check('取出判分读数两件（取不出是签名/缩进变了，不等于没有回归）', false,
+      JSON.stringify({ grade: !!gradeSrc, note: !!noteSrc }));
+    return;
+  }
+  var logs = [];
+  var makeGrade = Reflect.construct(Function, ['textOf',
+    'return (' + gradeSrc + '\n    })'])(
+    function (el) { return String((el && el._text) || ''); }
+  );
+  var makeNote = Reflect.construct(Function, ['emitRuntimeLog',
+    'return (' + noteSrc + '\n    })'])(
+    function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+  );
+  var runGrade = function (text) {
+    var doc = { body: { _text: text } };
+    var app = {
+      _resolveQuizSubmitDocument: function () { return doc; },
+      _getMainDocument: function () { return doc; }
+    };
+    return makeGrade.call(app);
+  };
+  var fail = runGrade('本次作业得分 50 分 通过标准：60 分');
+  check('① 得分 50 / 及格线 60 → fail（分数与及格线都在页面上）',
+    !!fail && fail.verdict === 'fail' && fail.score === 50 && fail.pass === 60, JSON.stringify(fail));
+  var pass = runGrade('本次得分 80 分 通过标准：60 分');
+  check('② 得分 80 / 及格线 60 → pass',
+    !!pass && pass.verdict === 'pass' && pass.score === 80 && pass.pass === 60, JSON.stringify(pass));
+  var words = runGrade('恭喜你，已通过');
+  check('③ 只有明确「恭喜/已通过」也能判 pass（没有数字时）',
+    !!words && words.verdict === 'pass' && words.score === null && words.pass === null, JSON.stringify(words));
+  check('④ 不是结果页的普通文案交 null（不瞎猜）',
+    runGrade('提交成功') === null && runGrade('今天天气不错') === null,
+    JSON.stringify({ plain: runGrade('提交成功') }));
+
+  var app = {
+    _quizResultGradeLogKey: '',
+    _getQuizWorkKey: function () { return 'paper-grade'; },
+    _getQuizAccountDocument: function () { return {}; }
+  };
+  // 日志那一组用**手写的读数对象**，不借用上面解析出来的 fail/pass ——
+  // 否则解析那一刀会把日志断言一起带红，两条断言就分不开是谁在承重（AGENTS §5）。
+  var failGrade = { verdict: 'fail', score: 50, pass: 60, text: '本次作业得分 50 分 通过标准：60 分' };
+  var passGrade = { verdict: 'pass', score: 80, pass: 60, text: '本次得分 80 分 通过标准：60 分' };
+  makeNote.call(app, failGrade, null);
+  check('⑤ 低分单独 warn，带 verdict/score/pass 与「不自动重交」说明',
+    logs.length === 1 && logs[0].level === 'warn' && logs[0].message === 'quiz result graded' &&
+    logs[0].meta.verdict === 'fail' && logs[0].meta.score === 50 && /不(?:会)?自动重交/.test(logs[0].meta.hint),
+    JSON.stringify(logs));
+  makeNote.call(app, failGrade, null);
+  check('⑥ 同一卷同一种读数只报一次（不每拍重播）',
+    logs.length === 1, JSON.stringify({ logs: logs.length }));
+  makeNote.call(app, passGrade, null);
+  check('⑦ 换一种读数要重新报，且通过是 info 不是 warn',
+    logs.length === 2 && logs[1].level === 'info' && logs[1].meta.verdict === 'pass',
+    JSON.stringify(logs));
+}
+
+async function testFillRichAndReadablePrompt() {
+  console.log('\n[43] 填空富文本按空分发 + 简答/证明要给可读过程（#52 现场）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var promptSrc = read('libs/prompt.js');
+  check('① 提示词点明 t 要给解题过程/可读符号，且不写 LaTeX 源码',
+    /解题过程/.test(promptSrc) && /不写LaTeX/.test(promptSrc) && /常见数学符号/.test(promptSrc),
+    JSON.stringify({ process: /解题过程/.test(promptSrc), noLatex: /不写LaTeX/.test(promptSrc), symbols: /常见数学符号/.test(promptSrc) }));
+
+  var dom = read('src/page/75-quiz-dom.js');
+  var at = dom.indexOf('_fillText: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('取出 _fillText（取不出是签名/缩进变了，不等于没有回归）', false,
+      JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var logs = [];
+  var writes = [];
+  var made = Reflect.construct(Function, ['emitRuntimeLog',
+    'return (' + dom.slice(start, end) + '\n    })'])(
+    function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+  );
+  var el = {
+    querySelectorAll: function () { return []; },
+    querySelector: function () { return null; },
+    ownerDocument: { getElementById: function () { return null; } }
+  };
+  var app = {
+    _normalizeAnswerValue: function (v) { return v; },
+    _collectAnswerEditableNodes: function () { return [{ i: 0 }, { i: 1 }, { i: 2 }, { i: 3 }]; },
+    _splitFillAnswerParts: function (raw) {
+      var parts = String(raw).split('|||');
+      return { parts: parts, mode: 'test-split' };
+    },
+    _writeAnswerText: function (target, val) { writes.push({ i: target.i, val: String(val) }); return true; },
+    _fillTextarea: function () { throw new Error('不该退回整串写入'); },
+    _getQuestionIdFromElement: function () { return 'q1'; },
+    _findQuizAnswerInput: function () { return null; }
+  };
+  var ret = made.call(app, el, '14|||-14|||-11|||-11');
+  check('② 四个富文本空位各写一条，不再把 14|||-14|||… 整串塞进每一只框',
+    writes.length === 4 && writes.map(function (w) { return w.val; }).join('|') === '14|-14|-11|-11' && ret === 4,
+    JSON.stringify({ ret: ret, writes: writes }));
+  check('③ 分发路径单独留一句日志（能分清“没走到”和“走到了但写失败”）',
+    logs.some(function (l) { return l.message === 'fill rich blanks distributed' && l.meta && l.meta.count === 4; }),
+    JSON.stringify(logs));
+
+  writes.length = 0;
+  var arrayRet = made.call(app, el, ['14', '-14', '-11', '-11']);
+  check('⑥ 模型按数组回四个空时也逐框分发（不能 String() 拼成 14,-14,… 整串）',
+    arrayRet === 4 && writes.length === 4 && writes.map(function (w) { return w.val; }).join('|') === '14|-14|-11|-11',
+    JSON.stringify({ ret: arrayRet, writes: writes }));
+
+  var convAt = dom.indexOf('_latexToReadableText: function');
+  var convStart = convAt >= 0 ? dom.indexOf('function', convAt) : -1;
+  var convEnd = convStart >= 0 ? dom.indexOf('\n    },', convStart) : -1;
+  if (convStart >= 0 && convEnd > convStart) {
+    var conv = Reflect.construct(Function, ['return (' + dom.slice(convStart, convEnd) + '\n    })'])();
+    var frac = conv('\\frac{a^{n+1}-b^{n+1}}{a-b}\\quad(a\\ne b)');
+    var prod = conv('\\prod_{k=1}^n k!');
+    check('④ LaTeX 公式转成人类可读写法（不留反斜杠，分数/根号/乘积/不等号都认）',
+      frac.indexOf('\\') === -1 && /a\^\(n\+1\)/.test(frac) && /≠/.test(frac) &&
+      prod.indexOf('\\') === -1 && /∏/.test(prod) && conv('\\sqrt{x}').indexOf('√') !== -1,
+      JSON.stringify({ frac: frac, prod: prod, sqrt: conv('\\sqrt{x}') }));
+    var tailConv = conv('a^{n-2}(a^2-1)\\quad(n\\ge2;\\ n=1时为a)');
+    var matrixConv = conv('\\begin{matrix}a&b\\\\c&d\\end{matrix}');
+    check('⑤ 反斜杠空格/矩阵也要转干净（matrix 变 [a b; c d]）',
+      tailConv.indexOf('\\') === -1 && matrixConv.indexOf('\\') === -1 && /\[a b; c d\]/.test(matrixConv),
+      JSON.stringify({ tail: tailConv, matrix: matrixConv }));
+  } else {
+    check('④ 取出 _latexToReadableText（取不出是签名/缩进变了）', false,
+      JSON.stringify({ start: convStart, end: convEnd }));
+  }
+}
+
+async function testCourseEndBlocksUnfinishedWork() {
+  console.log('\n[44] 课程尽头：目录全勾但当前章节仍有未交作业/考试时不许换课（#54）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var detect = read('src/page/60-tasks-detect.js');
+  var loop = read('src/page/64-tasks-loop.js');
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+
+  var isEndFn = buildFrom(loop, '_isCourseAtEnd');
+  var leaveFn = buildFrom(loop, '_leaveFinishedCourse', {
+    emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta || null }); },
+    location: { search: '' }
+  });
+  var logs = [];
+  var kindFn = buildFrom(detect, '_kindFromAttachment');
+  var workTypeFn = buildFrom(detect, '_getAttachmentWorkType');
+  check('44-0 取出尽头判据、换课出口与附件仲裁三件真源',
+    typeof isEndFn === 'function' && typeof leaveFn === 'function' &&
+    typeof kindFn === 'function' && typeof workTypeFn === 'function',
+    JSON.stringify({ isEnd: typeof isEndFn, leave: typeof leaveFn, kind: typeof kindFn, workType: typeof workTypeFn }));
+  if (typeof isEndFn !== 'function' || typeof leaveFn !== 'function' ||
+      typeof kindFn !== 'function' || typeof workTypeFn !== 'function') return;
+
+  var scan = { ready: true, leaves: 2, unfinished: 0, activeLeft: 0, courseId: '900000377' };
+  var runCase = function (attachments) {
+    logs = [];
+    var nav = [];
+    var app = {
+      _getChaoxingAttachments: function () { return attachments; },
+      _kindFromAttachment: kindFn,
+      _getAttachmentWorkType: workTypeFn,
+      _catalogCourseScan: function () { return scan; },
+      _isCourseAtEnd: isEndFn,
+      _courseHomeVeto: function () { return { state: 'unknown' }; },
+      _courseSwitchAt: 0,
+      _codeRev: function () { return 'test-rev'; },
+      configs: { autoNextCourse: true },
+      _COURSE_PICKER_BASE: 'https://i.mooc.chaoxing.com/space/index?ws=2',
+      _gotoUrl: function (url) { nav.push(url); }
+    };
+    var atEnd = isEndFn.call(app, scan);
+    var left = leaveFn.call(app, 'next-unit');
+    return { atEnd: atEnd, left: left, nav: nav, logs: logs.slice() };
+  };
+
+  var workResult = runCase([{ isPassed: false, job: true, property: { module: 'work', type: 'work', _jobid: 'work-1' } }]);
+  check('44-A 目录全勾 + 当前章节有未交 work：_isCourseAtEnd=false，换课出口不导航',
+    workResult.atEnd === false && workResult.left === false && workResult.nav.length === 0,
+    JSON.stringify(workResult));
+
+  var examResult = runCase([{ isPassed: false, job: true, property: { module: 'exam', type: 'exam', _jobid: 'exam-1' } }]);
+  check('44-B 目录全勾 + 当前章节有未交 exam：同样不许换课',
+    examResult.atEnd === false && examResult.left === false && examResult.nav.length === 0,
+    JSON.stringify(examResult));
+
+  var finishedResult = runCase([{ isPassed: true, job: true, property: { module: 'work', type: 'work', _jobid: 'work-1' } }]);
+  check('44-C work 已完成：尽头判定与换课出口照旧放行',
+    finishedResult.atEnd === true && finishedResult.left === true && finishedResult.nav.length === 1,
+    JSON.stringify(finishedResult));
+
+  var notJobResult = runCase([{ isPassed: false, job: false, property: { module: 'work', type: 'work', _jobid: 'work-1' } }]);
+  check('44-D 显式 job:false 的 work 不是任务点，不许误挡换课',
+    notJobResult.atEnd === true && notJobResult.left === true && notJobResult.nav.length === 1,
+    JSON.stringify(notJobResult));
+
+  var mediaResult = runCase([{ isPassed: false, job: true, property: { module: 'insertvideo', type: 'video', _jobid: 'video-1' } }]);
+  check('44-E 未完成视频不冒充 work/exam，不改变本补丁的换课边界',
+    mediaResult.atEnd === true && mediaResult.left === true && mediaResult.nav.length === 1,
+    JSON.stringify(mediaResult));
+
+  var emptyResult = runCase([]);
+  check('44-F 附件清单为空（这一页没有工作/考试）时照旧放行，别把没有附件读成“读不出”',
+    emptyResult.atEnd === true && emptyResult.left === true && emptyResult.nav.length === 1,
+    JSON.stringify(emptyResult));
+}
+
+async function testShortNumericSingleChar() {
+  console.log('\n[45] 计算题 short 的单字符数字答案（现场正确答案 0 被反复误拒）');
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = dom.indexOf('_isReadableQuizTextAnswer: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('45-0 取出可读性闸', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['return (' + dom.slice(start, end) + '\n    })'])();
+  check('45-0 取出可读性闸', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  check('45-A short 的单字符数字与两位数都算可读（0 / 1 / 40）',
+    fn('0', 'short') === true && fn('1', 'short') === true && fn('40', 'short') === true,
+    JSON.stringify({ zero: fn('0', 'short'), one: fn('1', 'short'), forty: fn('40', 'short') }));
+  check('45-B 单字母、true、证明略与原始 LaTeX 仍被拒（不是把闸整个放宽）',
+    fn('a', 'short') === false && fn('true', 'short') === false &&
+    fn('证明略', 'short') === false && fn('\\frac{1}{2}', 'short') === false,
+    JSON.stringify({ a: fn('a', 'short'), t: fn('true', 'short'), lue: fn('证明略', 'short'), tex: fn('\\frac{1}{2}', 'short') }));
+  check('45-C 填空的单字符照旧放行', fn('0', 'fill') === true && fn('x', 'fill') === true,
+    JSON.stringify({ zero: fn('0', 'fill'), x: fn('x', 'fill') }));
+}
+
+async function testAuditPartialBlanks() {
+  console.log('\n[46] 一题多空：只要还有一只可见框是空的，提交前审计必须点名'); 
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = dom.indexOf('_auditQuizFillBeforeSubmit: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('46-0 取出提交前审计', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var logs = [];
+  var fn = Reflect.construct(Function, ['emitRuntimeLog',
+    'return (' + dom.slice(start, end) + '\n    })'])(
+    function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+  );
+  check('46-0 取出提交前审计', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+
+  var q = { index: 3, type: 'fill', _element: {} };
+  var partialApp = {
+    _getQuizQuestionFilledValue: function () { return true; },
+    _detectQuestionType: function () { return 'fill'; },
+    _collectAnswerEditableNodes: function () {
+      return [{ tagName: 'DIV', innerText: '14' }, { tagName: 'DIV', innerText: '' }];
+    },
+    _readVisibleAnswerText: function () { return '14'; },
+    _hasVisibleChoiceSelection: function () { return false; },
+    _logMissingChoiceSelection: function () {}
+  };
+  var partial = fn.call(partialApp, [q], null);
+  check('46-A 四空只写了一空：审计报 partial=[3]、不把整题算成可见', 
+    partial && partial.level === 'warn' && partial.meta && String(partial.meta.partial) === '3' &&
+    partial.meta.textVisible === 0 && partial.label === 'quiz fill audit: text answer leaves blank boxes',
+    JSON.stringify(partial));
+
+  var fullApp = {
+    _getQuizQuestionFilledValue: function () { return true; },
+    _detectQuestionType: function () { return 'fill'; },
+    _collectAnswerEditableNodes: function () {
+      return [{ tagName: 'DIV', innerText: '14' }, { tagName: 'DIV', innerText: '-14' }];
+    },
+    _readVisibleAnswerText: function () { return '14|||-14'; },
+    _hasVisibleChoiceSelection: function () { return false; },
+    _logMissingChoiceSelection: function () {}
+  };
+  var full = fn.call(fullApp, [q], null);
+  check('46-B 每一空都有字：partial 为空、审计 ok', 
+    full && full.level === 'info' && full.meta && Array.isArray(full.meta.partial) &&
+    full.meta.partial.length === 0 && full.meta.textVisible === 1,
+    JSON.stringify(full));
+}
+
+async function testUEditorAnswerWrite() {
+  console.log('\n[47] 填空空位是 UEditor 时，答案要同时写进 UE 正文（现场第 4 题四空被清空的根因）'); 
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = dom.indexOf('_writeAnswerText: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('47-0 取出文字写入器', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var writes = [];
+  var ueWrites = [];
+  var win = {
+    UE: { instants: { answerEditor4062542931: { setContent: function (html) { ueWrites.push(String(html)); } } } },
+    HTMLInputElement: { prototype: {} },
+    HTMLTextAreaElement: { prototype: {} }
+  };
+  var fn = Reflect.construct(Function, ['window', 'Event',
+    'return (' + dom.slice(start, end) + '\n    })'])(win,
+    function (type) { this.type = type; });
+  var app = { _answerToHtml: function (v) { return '<p>' + v + '</p>'; } };
+  var node = {
+    tagName: 'TEXTAREA', id: 'answerEditor4062542931', name: 'answerEditor4062542931',
+    value: '', dispatchEvent: function (ev) { writes.push(String(ev && ev.type || '')); }
+  };
+  var ok = fn.call(app, node, '14');
+  check('47-0 取出文字写入器', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  check('47-A UEditor 实例按 id 命中：setContent 收到答案，底层 textarea 也同步', 
+    ok === true && ueWrites.length === 1 && ueWrites[0] === '<p>14</p>' && node.value === '14',
+    JSON.stringify({ ok: ok, ue: ueWrites, value: node.value }));
+  check('47-B 没有 UE 实例时照旧写 textarea（不把普通输入框一起废掉）', 
+    (function () {
+      var plain = { tagName: 'TEXTAREA', id: 'plain', value: '', dispatchEvent: function () {} };
+      var fn2 = Reflect.construct(Function, ['window', 'Event',
+        'return (' + dom.slice(start, end) + '\n    })'])({ HTMLInputElement: { prototype: {} }, HTMLTextAreaElement: { prototype: {} } },
+        function (type) { this.type = type; });
+      return fn2.call(app, plain, 'x') === true && plain.value === 'x';
+    })(), JSON.stringify({ node: node.value }));
+
+  var bucketWrites = [];
+  var bucketWin = {
+    UE: { instants: { ueditorInstant1: { key: 'answerEditor4062542931', setContent: function (html) { bucketWrites.push(String(html)); }, sync: function () {} } } },
+    HTMLInputElement: { prototype: {} },
+    HTMLTextAreaElement: { prototype: {} }
+  };
+  var fn3 = Reflect.construct(Function, ['window', 'Event',
+    'return (' + dom.slice(start, end) + '\n    })'])(bucketWin, function (type) { this.type = type; });
+  var bucketNode = { tagName: 'TEXTAREA', id: 'answerEditor4062542931', value: '', dispatchEvent: function () {} };
+  var bucketOk = fn3.call(app, bucketNode, '14');
+  check('47-C 实例桶键是 ueditorInstant1、编辑器 key 才是 answerEditor… 时也要命中',
+    bucketOk === true && bucketWrites.length === 1 && bucketNode.value === '14',
+    JSON.stringify({ ok: bucketOk, writes: bucketWrites, value: bucketNode.value }));
+}
+
+async function testHumanizeQuizAnswerText() {
+  console.log('\n[48] 计算/证明答案的前缀与幂写法清洗（现场“第1题：”“a^2”）'); 
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = dom.indexOf('_humanizeQuizAnswerText: function');
+  var start = at >= 0 ? dom.indexOf('function', at) : -1;
+  var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('48-0 取出答案清洗器', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['return (' + dom.slice(start, end) + '\n    })'])();
+  check('48-0 取出答案清洗器', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  check('48-A 剥掉“第1题：/1. /答案：”前缀', 
+    fn('第1题：证明：由行列式性质').indexOf('第1题') === -1 && fn('第1题：证明：由行列式性质').indexOf('证明') === 0 &&
+    fn('1. 计算行列式').indexOf('计算行列式') === 0 && fn('答案：a^2').indexOf('答案') === -1,
+    JSON.stringify({ a: fn('第1题：证明：由行列式性质'), b: fn('1. 计算行列式'), c: fn('答案：a^2') }));
+  check('48-B 幂写法转上标（a^2 / x^{n+1} / A^(-1)）', 
+    fn('a^2+b^2') === 'a²+b²' && fn('x^{n+1}') === 'xⁿ⁺¹' && fn('A^(-1)') === 'A⁻¹',
+    JSON.stringify({ a: fn('a^2+b^2'), b: fn('x^{n+1}'), c: fn('A^(-1)') }));
+  check('48-C 多空答案的 ||| 原样保留（不能把分隔符洗掉）', 
+    fn('14|||-14|||-11|||-11') === '14|||-14|||-11|||-11',
+    JSON.stringify({ v: fn('14|||-14|||-11|||-11') }));
+  var formatted = fn('证明：由第一行展开得到D=0。再化简得结论。');
+  check('48-D 证明/计算按句号分段，“证明：”单独成行（不再是一整块拥挤文字）',
+    formatted.indexOf('证明：\n') === 0 && (formatted.match(/\n/g) || []).length >= 2,
+    JSON.stringify({ formatted: formatted }));
+
+  var htmlAt = dom.indexOf('_answerToHtml: function');
+  var htmlStart = htmlAt >= 0 ? dom.indexOf('function', htmlAt) : -1;
+  var htmlEnd = htmlStart >= 0 ? dom.indexOf('\n    },', htmlStart) : -1;
+  var htmlFn = htmlStart >= 0 && htmlEnd > htmlStart
+    ? Reflect.construct(Function, ['return (' + dom.slice(htmlStart, htmlEnd) + '\n    })'])()
+    : null;
+  var multiHtml = htmlFn ? htmlFn('第一段\n第二段') : '';
+  check('48-E 多行答案写成多个 <p>（UEditor 才会真的断行；单个 <p> 里的 \\n 会被当空格）',
+    multiHtml === '<p>第一段</p><p>第二段</p>' &&
+    htmlFn('a < b') === '<p>a &lt; b</p>',
+    JSON.stringify({ html: multiHtml }));
+}
+
+async function testCourseCardEndedByText() {
+  console.log('\n[49] 换课候选：课程卡片结束日已过时不再进门'); 
+
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = loop.indexOf('_courseCardEndedByText: function');
+  var start = at >= 0 ? loop.indexOf('function', at) : -1;
+  var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('49-0 取出卡片结束日判据', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['return (' + loop.slice(start, end) + '\n    })'])();
+  check('49-0 取出卡片结束日判据', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  check('49-A 结束日在过去 → true；未来 → false；没有日期 → false（不拿猜的当结论）', 
+    fn('开课时间：2025-01-01～2025-02-01') === true &&
+    fn('开课时间：2099-01-01～2099-02-01') === false &&
+    fn('线性代数 杜鹏') === false,
+    JSON.stringify({ past: fn('开课时间：2025-01-01～2025-02-01'), future: fn('开课时间：2099-01-01～2099-02-01'), none: fn('线性代数 杜鹏') }));
+  check('49-B 站点卡片里的全角冒号 / 波浪号 / 短横都认', 
+    fn('开课时间: 2025/01/01~2025/02/01') === true &&
+    fn('开课时间：2025-01-01 至 2025-02-01') === true,
+    JSON.stringify({ slash: fn('开课时间: 2025/01/01~2025/02/01'), zhi: fn('开课时间：2025-01-01 至 2025-02-01') }));
+}
+
+async function testCourseHomeVeto() {
+  console.log('\n[50] 课程尽头：课程首页 X/Y 没满时不许换课（当前章附件看不到前章）'); 
+
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = loop.indexOf('_courseHomeVeto: function');
+  var start = at >= 0 ? loop.indexOf('function', at) : -1;
+  var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('50-0 取出课程级否决', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['document', 'location', 'COURSE_PROBE_DEFER_MS',
+    'return (' + loop.slice(start, end) + '\n    })'])(
+    { getElementById: function () { return { value: '900000002' }; } },
+    { href: '' }, 24000
+  );
+  check('50-0 取出课程级否决', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  var scan = { courseId: '900000001' };
+  var key = '900000001:900000002';
+  var app = {
+    _courseProbeCache: { scope: 'current', answered: true, ok: true, rows: {} },
+    _askCourseProbe: function () {}
+  };
+  app._courseProbeCache.rows[key] = { verdict: 'need', jobs: '1/2', why: 'jobs' };
+  var need = fn.call(app, scan, 1000);
+  app._courseProbeCache.rows[key] = { verdict: 'done', jobs: '2/2', why: 'jobs-all-done' };
+  var done = fn.call(app, scan, 1000);
+  app._courseProbeCache = { scope: 'current', answered: true, ok: false, rows: {}, why: 'fail' };
+  var fail = fn.call(app, scan, 1000);
+  var asked = 0;
+  app._courseProbeCache = null;
+  app._askCourseProbe = function () {
+    asked++;
+    this._courseProbeCache = { scope: 'current', answered: false, ok: false, pendingAt: 1000, rows: {} };
+  };
+  var pending = fn.call(app, scan, 1000);
+  check('50-A 课程首页说还有任务点（need）→ 否决换课；说已完成 → 放行',
+    need.state === 'need' && done.state === 'ok', JSON.stringify({ need: need, done: done }));
+  check('50-B 探针还没答 → pending（这一拍不导航）；读不出 → unreadable（不冒充没有未交卷）',
+    pending.state === 'pending' && fail.state === 'unreadable' && asked === 1,
+    JSON.stringify({ pending: pending, fail: fail, asked: asked }));
+}
+
+async function testCatalogUnfinishedCount() {
+  console.log('\n[51] 目录 jobUnfinishCount：显式 0 才算 0，脏值一律读不出（NaN）');
+
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = detect.indexOf('_catalogUnfinishedCount: function');
+  var start = at >= 0 ? detect.indexOf('function', at) : -1;
+  var end = start >= 0 ? detect.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('51-0 取出目录未完成计数', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['return (' + detect.slice(start, end) + '\n    })'])();
+  check('51-0 取出目录未完成计数', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+
+  function item(input) { return { querySelector: function () { return input; } }; }
+  function input(value, attr) {
+    var el = { value: value };
+    if (attr !== undefined) el.getAttribute = function () { return attr; };
+    return el;
+  }
+  var cases = [
+    { name: '没有 input → NaN（缺证据不是 0）', got: fn(item(null)), want: 'NaN' },
+    { name: '空串 → NaN', got: fn(item(input(''))), want: 'NaN' },
+    { name: '非数字 abc → NaN', got: fn(item(input('abc'))), want: 'NaN' },
+    { name: '负号 -1 → NaN（不许被吃成 1）', got: fn(item(input('-1'))), want: 'NaN' },
+    { name: '科学计数法 1e2 → NaN（不许被吃成 12）', got: fn(item(input('1e2'))), want: 'NaN' },
+    { name: '显式 0 → 0', got: fn(item(input('0'))), want: 0 },
+    { name: '正常 12 → 12', got: fn(item(input('12'))), want: 12 },
+    { name: 'value 为 undefined 但带 value 属性 → 取属性值 3', got: fn(item(input(undefined, '3'))), want: 3 }
+  ];
+  for (var i = 0; i < cases.length; i++) {
+    var c = cases[i];
+    var ok = c.want === 'NaN' ? Number.isNaN(c.got) : c.got === c.want;
+    check('51-' + String.fromCharCode(65 + i) + ' ' + c.name, ok,
+      JSON.stringify({ got: Number.isNaN(c.got) ? 'NaN' : c.got, want: c.want }));
+  }
+}
+
+async function testCatalogLeafStates() {
+  console.log('\n[52] 目录逐叶七态：冲突优先、显式 0 才算 zero-task、脏值落 unreadable');
+
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  function build(name, inj) {
+    var at = detect.indexOf(name + ': function');
+    var start = at >= 0 ? detect.indexOf('function', at) : -1;
+    var end = start >= 0 ? detect.indexOf('\n    },', start) : -1;
+    if (start < 0 || end <= start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + detect.slice(start, end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  }
+  var countFn = build('_catalogUnfinishedCount');
+  var statesFn = build('_catalogLeafStates', { textOf: function (el) { return String(el && el.text || ''); } });
+  check('52-0 取出目录七态索引', typeof statesFn === 'function' && typeof countFn === 'function',
+    JSON.stringify({ states: typeof statesFn, count: typeof countFn }));
+  if (typeof statesFn !== 'function' || typeof countFn !== 'function') return;
+  var app = { _catalogUnfinishedCount: countFn };
+
+  function fake(o) {
+    return {
+      id: o.id || 'cur' + Math.random(),
+      className: o.className || '',
+      text: o.text || '',
+      querySelector: function (sel) {
+        if (sel.indexOf('icon_Completed') >= 0) return o.done ? {} : null;
+        if (sel.indexOf('posCatalog_name') >= 0) return o.noClick ? null : {};
+        if (sel.indexOf('catalog_points_er') >= 0 || sel.indexOf('tipTime') >= 0) {
+          return o.tip === undefined ? null : { textContent: o.tip, text: o.tip };
+        }
+        if (sel.indexOf('orangeNew') >= 0) return o.orange === undefined ? null : { text: String(o.orange) };
+        if (sel.indexOf('catalog_points_yi') >= 0) {
+          if (o.pendingText) return { text: '1个待完成任务点1' };
+          if (o.yiText !== undefined) return { text: String(o.yiText) };
+          return null;
+        }
+        if (sel.indexOf('jobUnfinishCount') >= 0) return o.count === undefined ? null : { value: o.count };
+        return null;
+      }
+    };
+  }
+
+  var rows = [
+    fake({ id: 'cur1', done: true }),
+    fake({ id: 'cur2', count: '1' }),
+    fake({ id: 'cur3', text: '本章节暂未开放，不能查看' }),
+    fake({ id: 'cur4' }),
+    fake({ id: 'cur5', count: '0' }),
+    fake({ id: 'cur6', done: true, count: '1' }),
+    fake({ id: 'cur7', pendingText: true }),
+    fake({ id: 'cur8', done: true, pendingText: true }),
+    fake({ id: 'cur9', count: 'abc' }),
+    fake({ id: 'cur10', count: '1', noClick: true }),
+    // 现场（本科体育 2.1/2.1.1.x）：锁定原话藏在 hover 提示里，innerText 读不到；窗口已过要能分开。
+    fake({ id: 'cur11', tip: '本章节暂未开放，不能查看。开放时间： 2026-05-21 22:56 至 2026-06-12 22:56' }),
+    fake({ id: 'cur12', tip: '本章节暂未开放，不能查看。开放时间： 2099-05-21 22:56 至 2099-06-12 22:56' }),
+    // 现场（2.1.2 / 2.1.2.1）：可点、没有 input，行内显式写着 0。
+    fake({ id: 'cur13', yiText: '0' }),
+    fake({ id: 'cur14', orange: '2' })
+  ];
+  var out = statesFn.call(app, rows);
+  check('52-A 十四行全部有状态，total=14', out.total === 14 && out.rows.length === 14 && Object.keys(out.counts).length === 6,
+    JSON.stringify({ total: out.total, rows: out.rows.length, counts: out.counts }));
+  function stateOf(id) { var hit = out.rows.filter(function (r) { return r.id === id; })[0]; return hit && hit.state; }
+  check('52-B 勾 + 无计数 → completed；显式 0 且无其他标记 → zero-task',
+    stateOf('cur1') === 'completed' && stateOf('cur5') === 'zero-task', JSON.stringify(out.rows.map(function (r) { return [r.id, r.state]; })));
+  check('52-C 有计数 → has-work；只有「待完成任务点」文字也算 has-work',
+    stateOf('cur2') === 'has-work' && stateOf('cur7') === 'has-work', JSON.stringify(out.rows.map(function (r) { return [r.id, r.state]; })));
+  check('52-D 锁定文字 → locked；没有计数/勾/锁定 → unreadable',
+    stateOf('cur3') === 'locked' && stateOf('cur4') === 'unreadable', JSON.stringify(out.rows.map(function (r) { return [r.id, r.state]; })));
+  check('52-E 勾 + 未完成计数同时在场 → conflict（勾不许压过未完成证据）',
+    stateOf('cur6') === 'conflict' && stateOf('cur8') === 'conflict', JSON.stringify(out.rows.map(function (r) { return [r.id, r.state]; })));
+  check('52-F 脏值 abc → unreadable，不是 zero-task',
+    stateOf('cur9') === 'unreadable', JSON.stringify({ state: stateOf('cur9'), row: out.rows.filter(function (r) { return r.id === 'cur9'; })[0] }));
+  check('52-G 有计数但目录叶没有 getTeacherAjax 可点目标 → 仍是 has-work（计数是硬证据）',
+    stateOf('cur10') === 'has-work', JSON.stringify(out.rows.filter(function (r) { return r.id === 'cur10'; })[0]));
+  check('52-H 计数汇总逐格对得上（completed 1 / has-work 4 / locked 3 / unreadable 2 / zero-task 2 / conflict 2）',
+    out.counts.completed === 1 && out.counts['has-work'] === 4 && out.counts.locked === 3 &&
+    out.counts.unreadable === 2 && out.counts['zero-task'] === 2 && out.counts.conflict === 2,
+    JSON.stringify(out.counts));
+  var rowOf = function (id) { return out.rows.filter(function (r) { return r.id === id; })[0] || {}; };
+  check('52-K 锁定原话只在隐藏提示里也能认出来；窗口已过 → expired=true，未到开放时间 → expired=false',
+    rowOf('cur11').state === 'locked' && rowOf('cur11').expired === true &&
+    rowOf('cur12').state === 'locked' && rowOf('cur12').expired === false &&
+    rowOf('cur3').state === 'locked' && rowOf('cur3').expired === false,
+    JSON.stringify({ cur11: rowOf('cur11'), cur12: rowOf('cur12'), cur3: rowOf('cur3') }));
+  check('52-L 行内显式 0（catalog_points_yi=0）→ zero-task；orangeNew>0 → has-work',
+    rowOf('cur13').state === 'zero-task' && rowOf('cur14').state === 'has-work',
+    JSON.stringify({ cur13: rowOf('cur13'), cur14: rowOf('cur14') }));
+  // 批次 255：放弃名单里的任务点整叶标成 zero-task —— 否则 P2 会反复点回同一枚已放弃的小节。
+  var givenApp = Object.assign({}, app, {
+    _taskGiveUpMap: function () { return { 'job:g1': { at: Date.now(), leaf: 'cur90' } }; },
+    _isTaskGivenUp: function (k) { return k === 'job:g1'; }
+  });
+  var givenOut = statesFn.call(givenApp, [fake({ id: 'cur90', count: '1' })]);
+  check('52-M 放弃名单里的任务点所在叶 → zero-task（reason=given-up），P2 不点、离开闸不拦',
+    givenOut.rows[0].state === 'zero-task' && givenOut.rows[0].reason === 'given-up',
+    JSON.stringify(givenOut.rows[0]));
+  // 批次 256：卷面已截止的叶同理 —— 否则只剩一枚已截止练习卷时 P2 会来回蹦。
+  var closedApp = Object.assign({}, app, { _closedQuizLeafIds: { cur91: Date.now() } });
+  var closedOut = statesFn.call(closedApp, [fake({ id: 'cur91', count: '1' })]);
+  check('52-N 卷面已截止的叶 → zero-task（reason=quiz-closed），P2 不再跳回',
+    closedOut.rows[0].state === 'zero-task' && closedOut.rows[0].reason === 'quiz-closed',
+    JSON.stringify(closedOut.rows[0]));
+
+  // P3：当前叶目录写 0/已完成，但页面已经挂出附件且当前节未完成 → 以页面活证据升 has-work。
+  var curRow = fake({ id: 'cur20', count: '0' });
+  var healApp = Object.assign({}, app, {
+    _isCurrentCompleted: function () { return false; },
+    _getChaoxingAttachments: function () { return [{}]; }
+  });
+  var healed = statesFn.call(healApp, [curRow], '20');
+  check('52-I 当前叶目录写零但有未完成附件 → 自愈升 has-work（页面活证据优先）',
+    healed.rows[0].state === 'has-work' && healed.rows[0].reason === 'current-attachments',
+    JSON.stringify(healed.rows[0]));
+  var doneApp = Object.assign({}, healApp, { _isCurrentCompleted: function () { return true; } });
+  var remained = statesFn.call(doneApp, [fake({ id: 'cur20', count: '0' })], '20');
+  check('52-J 当前节已完成 → 不把 zero-task 误升成 has-work',
+    remained.rows[0].state === 'zero-task', JSON.stringify(remained.rows[0]));
+}
+
+async function testCatalogJumpByState() {
+  console.log('\n[53] 目录补刷选点走七态：pending 文字也算 has-work，当前节不选');
+
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  function build(src, name, inj) {
+    var at = src.indexOf(name + ': function');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    if (start < 0 || end <= start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(start, end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  }
+  var textOf = function (el) { return String(el && el.text || ''); };
+  var countFn = build(detect, '_catalogUnfinishedCount');
+  var statesFn = build(detect, '_catalogLeafStates', { textOf: textOf });
+  var clicks = [];
+  var logs = [];
+  var fakeDoc = { querySelectorAll: function () { return fakeDoc.rows || []; } };
+  var jumpFn = build(loop, '_gotoNextUnfinishedCatalogLeaf', {
+    document: fakeDoc,
+    textOf: textOf,
+    emitRuntimeLog: function (level, msg, meta) { logs.push({ level: level, msg: msg, meta: meta || null }); }
+  });
+  check('53-0 取出目录补刷与七态索引', typeof jumpFn === 'function' && typeof statesFn === 'function' && typeof countFn === 'function',
+    JSON.stringify({ jump: typeof jumpFn, states: typeof statesFn, count: typeof countFn }));
+  if (typeof jumpFn !== 'function' || typeof statesFn !== 'function' || typeof countFn !== 'function') return;
+
+  function row(id, o) {
+    var click = { click: function () { clicks.push(id); } };
+    return {
+      id: 'cur' + id, className: '', text: o.text || '',
+      querySelector: function (sel) {
+        if (sel.indexOf('icon_Completed') >= 0) return o.done ? {} : null;
+        if (sel.indexOf('posCatalog_name') >= 0) return click;
+        if (sel.indexOf('catalog_points_yi') >= 0) return o.pendingText ? { text: '1个待完成任务点1' } : null;
+        if (sel.indexOf('jobUnfinishCount') >= 0) return o.count === undefined ? null : { value: o.count };
+        return null;
+      }
+    };
+  }
+  var app = {
+    _catalogLeafStates: statesFn,
+    _catalogUnfinishedCount: countFn,
+    _getCurrentChapterId: function () { return '2'; },
+    _resetRuntimeState: function () {},
+    _lastLearningTabSwitchAt: 0
+  };
+
+  fakeDoc.rows = [row('1', { count: '1' }), row('2', { count: '1' }), row('3', { pendingText: true })];
+  var first = jumpFn.call(app, 'test');
+  check('53-A 第一条计数为 1 的叶被选中，当前节 2 不选', first === true && clicks.join(',') === '1',
+    JSON.stringify({ ret: first, clicks: clicks }));
+  var firstLog = logs[logs.length - 1];
+  check('53-B 补刷日志带 state=has-work，且 chapterId 与点击一致',
+    !!firstLog && firstLog.msg === 'jump to unfinished catalog leaf' &&
+    firstLog.meta.chapterId === '1' && firstLog.meta.state === 'has-work',
+    JSON.stringify(firstLog));
+
+  clicks.length = 0;
+  fakeDoc.rows = [row('1', { done: true }), row('2', { count: '1' }), row('3', { pendingText: true }), row('4', { count: '1' })];
+  var second = jumpFn.call(app, 'test');
+  check('53-C 第一条已勾，后面的 pending 文字也算 has-work → 选 3（不是只认 jobUnfinishCount）',
+    second === true && clicks.join(',') === '3', JSON.stringify({ ret: second, clicks: clicks, logs: logs.slice(-2) }));
+}
+
+async function testCourseLeaveUnreadable() {
+  console.log('\n[54] 课程首页探针读不出时不换课（P4：unreadable 不再回退放行）');
+
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = loop.indexOf('_leaveFinishedCourse: function');
+  var start = at >= 0 ? loop.indexOf('function', at) : -1;
+  var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('54-0 取出课程离开闸', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var logs = [];
+  var leave = Reflect.construct(Function, ['emitRuntimeLog', 'COURSE_PROBE_DEFER_MS',
+    'return (' + loop.slice(start, end) + '\n    })'])(function (level, msg, meta) { logs.push({ level: level, msg: msg, meta: meta || null }); }, 24000);
+  check('54-0 取出课程离开闸', typeof leave === 'function', JSON.stringify({ fn: typeof leave }));
+  if (typeof leave !== 'function') return;
+
+  function appWith(state, index) {
+    return {
+      _discussionPendingInfo: function () { return { blocked: 0 }; },
+      _catalogCourseScan: function () { return { courseId: '900000001', leaves: 15, unfinished: 12, activeLeft: NaN, index: index || null }; },
+      _isCourseAtEnd: function () { return true; },
+      _courseHomeVeto: function () { return { state: state, why: 'probe-fail', row: { jobs: '18/26' } }; },
+      _courseSwitchAt: 0,
+      configs: { autoNextCourse: true },
+      _codeRev: function () { return ''; },
+      _gotoUrl: function (u) { this.navigated = true; this.navUrl = String(u || ''); }
+    };
+  }
+  var unreadable = appWith('unreadable');
+  var need = appWith('need');
+  var pending = appWith('pending');
+  var rUnreadable = leave.call(unreadable, 'test');
+  var rNeed = leave.call(need, 'test');
+  var rPending = leave.call(pending, 'test');
+  check('54-A 课程首页 unreadable → 不离开（返回 false），不再回退放行',
+    rUnreadable === false && !unreadable.navigated, JSON.stringify({ ret: rUnreadable, meta: logs[logs.length - 1] }));
+  check('54-B 课程首页 need → 不离开（原有行为保持）',
+    rNeed === false && !need.navigated, JSON.stringify({ ret: rNeed }));
+  check('54-C 探针还没答（pending）→ 这一拍认领、不导航（原有行为保持）',
+    rPending === true && !pending.navigated, JSON.stringify({ ret: rPending }));
+
+  // #51 现场（本科体育）：课程首页 18/26 差的那 8 个任务点全在「开放窗口已过」的锁定节里，
+  // 分母永远消不掉。只有目录自己证明「剩余未完成全是过期锁定」时才允许离开。
+  var expiredIdx = {
+    counts: { 'has-work': 0, conflict: 0, locked: 3, unreadable: 0, completed: 10, 'zero-task': 2 },
+    rows: [{ state: 'locked', expired: true }, { state: 'locked', expired: true }, { state: 'locked', expired: true }]
+  };
+  var mixedIdx = {
+    counts: { 'has-work': 0, conflict: 0, locked: 2, unreadable: 0, completed: 10, 'zero-task': 2 },
+    rows: [{ state: 'locked', expired: true }, { state: 'locked', expired: false }]
+  };
+  var workIdx = {
+    counts: { 'has-work': 1, conflict: 0, locked: 1, unreadable: 0, completed: 10, 'zero-task': 2 },
+    rows: [{ state: 'locked', expired: true }]
+  };
+  var needExpired = appWith('need', expiredIdx);
+  var needMixed = appWith('need', mixedIdx);
+  var needWork = appWith('need', workIdx);
+  var rNeedExpired = leave.call(needExpired, 'test');
+  var rNeedMixed = leave.call(needMixed, 'test');
+  var rNeedWork = leave.call(needWork, 'test');
+  check('54-D 课程首页 need，但目录剩余全是已过期锁定节 → 允许离开（过期任务点不能补交），地址带 omitoneWhy=expired',
+    rNeedExpired === true && needExpired.navigated === true && String(needExpired.navUrl||'').indexOf('omitoneWhy=expired') >= 0,
+    JSON.stringify({ ret: rNeedExpired, nav: needExpired.navUrl }));
+  check('54-E need + 还有一个未到开放时间的锁定节 → 不离开',
+    rNeedMixed === false && !needMixed.navigated, JSON.stringify({ ret: rNeedMixed }));
+  check('54-F need + 还有可做小节（has-work）→ 不离开',
+    rNeedWork === false && !needWork.navigated, JSON.stringify({ ret: rNeedWork }));
+}
+
+async function testCourseAtEndByIndex() {
+  console.log('\n[55] 课程尽头判定走七态索引：过期锁定与 0 任务点不拦，读不出/未到期/可做才拦');
+
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = loop.indexOf('_isCourseAtEnd: function');
+  var start = at >= 0 ? loop.indexOf('function', at) : -1;
+  var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('55-0 取出课程尽头判定', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['return (' + loop.slice(start, end) + '\n    })'])();
+  check('55-0 取出课程尽头判定', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  if (typeof fn !== 'function') return;
+
+  function app(attachments) {
+    return {
+      _getChaoxingAttachments: function () { return attachments || []; },
+      _kindFromAttachment: function (a) { return a && a.kind; },
+      _getAttachmentWorkType: function (a) { return a && a.workType; }
+    };
+  }
+  function mkScan(index) {
+    return { ready: true, leaves: 15, unfinished: 12, activeLeft: NaN, courseId: '900000001', index: index };
+  }
+  var clean = {
+    counts: { 'has-work': 0, conflict: 0, locked: 3, unreadable: 0, completed: 10, 'zero-task': 2 },
+    rows: [{ state: 'locked', expired: true }, { state: 'locked', expired: true }]
+  };
+  function variant(mut) {
+    var copy = JSON.parse(JSON.stringify(clean));
+    mut(copy);
+    return copy;
+  }
+
+  check('55-A 只剩已完成/0 任务点/已过期锁定 → 尽头成立（unfinished=12 不再是否决依据）',
+    fn.call(app(), mkScan(clean)) === true, JSON.stringify({ atEnd: fn.call(app(), mkScan(clean)) }));
+
+  var busy = variant(function (c) { c.counts['has-work'] = 1; });
+  var unread = variant(function (c) { c.counts.unreadable = 1; });
+  check('55-B 还有可做小节（has-work）或读不出的叶 → 不认尽头',
+    fn.call(app(), mkScan(busy)) === false && fn.call(app(), mkScan(unread)) === false,
+    JSON.stringify({ busy: fn.call(app(), mkScan(busy)), unread: fn.call(app(), mkScan(unread)) }));
+
+  var future = variant(function (c) { c.rows.push({ state: 'locked', expired: false }); });
+  var leftBusy = mkScan(clean); leftBusy.activeLeft = 1;
+  check('55-C 锁定但未到开放时间 / 当前节还有剩余任务点 → 不认尽头',
+    fn.call(app(), mkScan(future)) === false && fn.call(app(), leftBusy) === false,
+    JSON.stringify({ future: fn.call(app(), mkScan(future)), activeLeft: fn.call(app(), leftBusy) }));
+
+  check('55-D 目录干净但当前章还有未交作业（quiz job）→ 不认尽头',
+    fn.call(app([{ kind: 'quiz', workType: 'job' }]), mkScan(clean)) === false,
+    JSON.stringify({ atEnd: fn.call(app([{ kind: 'quiz', workType: 'job' }]), mkScan(clean)) }));
+
+  var noIdx0 = { ready: true, leaves: 3, unfinished: 0, activeLeft: NaN, courseId: '900000001' };
+  var noIdx2 = { ready: true, leaves: 3, unfinished: 2, activeLeft: NaN, courseId: '900000001' };
+  check('55-E 没有索引时退回旧判据：unfinished=0 才成立，2 不成立',
+    fn.call(app(), noIdx0) === true && fn.call(app(), noIdx2) === false,
+    JSON.stringify({ zero: fn.call(app(), noIdx0), two: fn.call(app(), noIdx2) }));
+}
+
+async function testOcsRunnerFlagReleased() {
+  console.log('\n[56] OCS 循环任何出口都要放倒 _ocsStudyStarted（否则整页再也起不了新一轮）');
+
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = detect.indexOf('_ensureOcsStudyRunner: function');
+  var start = at >= 0 ? detect.indexOf('function', at) : -1;
+  var end = start >= 0 ? detect.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('56-0 取出 OCS 循环启动器', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var logs = [];
+  var fn = Reflect.construct(Function, ['sleep', 'emitRuntimeLog', 'scaledMs',
+    'return (' + detect.slice(start, end) + '\n    })'])(
+    function () { return Promise.resolve(); },
+    function (level, msg) { logs.push({ level: level, msg: msg }); },
+    function (ms) { return ms; }
+  );
+  check('56-0 取出 OCS 循环启动器', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  if (typeof fn !== 'function') return;
+
+  var app = {
+    _ocsStudyStarted: false,
+    _runtimeVersion: 7,
+    _getMainWindow: function () { return {}; },
+    _safeWinDoc: function () { return {}; },
+    _getChaoxingAttachments: function () { return []; },
+    _tickProgress: function () {},
+    _isActiveStudyJobPending: function () { return false; },
+    _searchChaoxingJobOcs: function () { return null; },
+    _isQuizLearningPending: function () { return false; },
+    _shouldHoldDiscussionBeforeFinish: function () { return { hold: false, pending: 0 }; },
+    _noteOcsDiscoveryTick: function () { return false; },
+    _taskDiscoveryWindowMs: function () { return 0; },
+    configs: { autoNext: false },
+    nextUnit: function () { this.nextUnitCalls = (this.nextUnitCalls || 0) + 1; }
+  };
+  var started = fn.call(app);
+  check('56-A 空闲页会启动一轮（旗子置真、令牌留下）',
+    started === true && app._ocsStudyStarted === true && !!app._ocsStudyRunToken,
+    JSON.stringify({ started: started, flag: app._ocsStudyStarted, token: !!app._ocsStudyRunToken }));
+
+  await new Promise(function (r) { setTimeout(r, 60); });
+  check('56-B 这一轮正常跑完后旗子必须放倒、令牌清空（老实现留 true → 整页永远起不了新一轮）',
+    app._ocsStudyStarted === false && app._ocsStudyRunToken === null,
+    JSON.stringify({ flag: app._ocsStudyStarted, token: app._ocsStudyRunToken, logs: logs.slice(-3) }));
+}
+
+async function testGivenUpMediaPaused() {
+  console.log('\n[57] 放弃名单里的媒体任务点要按停播放器并隔离（现场死锁：runner 永远在等一支已放弃的视频）');
+
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = detect.indexOf('skip task point in give-up list');
+  var seg = at >= 0 ? detect.slice(at, at + 2800) : '';
+  check('57-A 放弃分支在拒绝帧之前按停播放器、写隔离表并清 pending，并给老记录回填 leaf（缺一格，站点自己播/重播时 runner 仍会等或 P2 仍会点回）',
+    /gmedia\.pause\(\)/.test(seg) && /_mediaQuarantine\.set\(gmedia/.test(seg) &&
+    /_clearMediaPendingState\('task-given-up'\)/.test(seg) && /giveRec\.leaf = 'cur' \+ leafM\[1\]/.test(seg),
+    JSON.stringify({ at: at, pause: /gmedia\.pause\(\)/.test(seg), quarantined: /_mediaQuarantine\.set\(gmedia/.test(seg) }));
+  var loop = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  check('57-B 放弃记录里存 leaf（新放弃当场就能被目录索引看见，不必等下一次搜索回填）',
+    /_markTaskGivenUp: function[\s\S]{0,600}leaf:/.test(loop),
+    JSON.stringify({ markAt: loop.indexOf('_markTaskGivenUp: function') }));
+}
+
+async function testClosedQuizNotPending() {
+  console.log('\n[58] 已截止的卷子不再当成待答任务（现场：练习卷填满后点提交把渲染进程卡死）');
+
+  var flow = fs.readFileSync(path.join(ROOT, 'src/page/70-quiz-flow.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = flow.indexOf('_isQuizClosedInDoc: function');
+  var start = at >= 0 ? flow.indexOf('function', at) : -1;
+  var end = start >= 0 ? flow.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('58-0 取出已截止判据', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['textOf', 'return (' + flow.slice(start, end) + '\n    })'])(
+    function (el) { return String(el && el.text || ''); }
+  );
+  check('58-0 取出已截止判据', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  if (typeof fn !== 'function') return;
+  var body = function (t) { return { body: { text: t } }; };
+  var closedNow = fn.call({}, body('题量:20 截止时间:2026-02-16 23:00:00（已截止，不能作答）'));
+  var endedNow = fn.call({}, body('考试已结束'));
+  check('58-A 「已截止，不能作答」/「考试已结束」→ 已截止',
+    closedNow === true && endedNow === true,
+    JSON.stringify({ closed: closedNow, ended: endedNow }));
+  var openNow = fn.call({}, body('题量:20 截止时间:2026-12-31 23:00:00'));
+  var emptyNow = fn.call({}, body(''));
+  check('58-B 正常还开着的卷子（只有「截止时间」一行）→ 不是已截止',
+    openNow === false && emptyNow === false,
+    JSON.stringify({ open: openNow, empty: emptyNow }));
+  var outerApp = { _getMainDocument: function () { return { body: { text: '截止时间:2026-02-16（已截止，不能作答）' } }; } };
+  check('58-D 卷头长在外层卡片帧也算（传进来的答题帧只有题目，第一版就是在这里漏的）',
+    fn.call(outerApp, { body: { text: '1. 单选题 题干' } }) === true,
+    JSON.stringify({ outer: fn.call(outerApp, { body: { text: '1. 单选题 题干' } }) }));
+  var deepApp = {
+    _getMainDocument: function () { return { body: { text: '' } }; },
+    _walkDocuments: function (visitor) {
+      visitor({ body: { text: '章节测验 题量:20 截止时间:2026-02-16 23:00:00（已截止，不能作答）' } });
+      return false;
+    }
+  };
+  check('58-E 关门原话在第三层工作帧里也能扫到（递归所有可读文档，现场就是这一层）',
+    fn.call(deepApp, { body: { text: '1. 单选题 题干' } }) === true,
+    JSON.stringify({ deep: fn.call(deepApp, { body: { text: '1. 单选题 题干' } }) }));
+  var docHas = flow.slice(flow.indexOf('_documentHasQuiz: function'), flow.indexOf('_detectQuiz: function'));
+  var pending = flow.slice(flow.indexOf('_isQuizLearningPending: function'), flow.indexOf('_handleQuiz: async function'));
+  var handle = flow.slice(flow.indexOf('_handleQuiz: async function'), flow.indexOf('_handleQuiz: async function') + 4000);
+  check('58-C 检测入口、待答判定、交卷入口都接上同一把尺，交卷入口还要把已截止叶记进索引（少一处就会继续抠题/提交或来回蹦）',
+    docHas.indexOf('this._isQuizClosedInDoc(doc)') >= 0 && pending.indexOf('this._isQuizClosedInDoc(') >= 0 &&
+    handle.indexOf('this._isQuizClosedInDoc(') >= 0 && handle.indexOf('quiz closed, skip answering') >= 0 &&
+    handle.indexOf('_closedQuizLeafIds') >= 0,
+    JSON.stringify({ docHas: docHas.indexOf('this._isQuizClosedInDoc(doc)'), pending: pending.indexOf('this._isQuizClosedInDoc('), handle: handle.indexOf('this._isQuizClosedInDoc(') }));
 }
 
 async function main() {
@@ -11407,6 +13183,29 @@ async function main() {
   await testWebSearchGate();
   await testVoteEndedParkPersistent();
   await testQuizSubmitNeverAccepted();
+  await testReadV2Task();
+  await testExamResultNeutralText();
+  await testQuizSubmitOutcome();
+  await testQuizSubmitAttemptStoreFallback();
+  await testUnknownQuizShape();
+  await testCurrentTitleFallback();
+  await testQuizResultGrade();
+  await testFillRichAndReadablePrompt();
+  await testCourseEndBlocksUnfinishedWork();
+  await testShortNumericSingleChar();
+  await testAuditPartialBlanks();
+  await testUEditorAnswerWrite();
+  await testHumanizeQuizAnswerText();
+  await testCourseCardEndedByText();
+  await testCourseHomeVeto();
+  await testCatalogUnfinishedCount();
+  await testCatalogLeafStates();
+  await testCatalogJumpByState();
+  await testCourseLeaveUnreadable();
+  await testCourseAtEndByIndex();
+  await testOcsRunnerFlagReleased();
+  await testGivenUpMediaPaused();
+  await testClosedQuizNotPending();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

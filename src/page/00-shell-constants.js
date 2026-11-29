@@ -116,10 +116,12 @@
   var DEFAULT_CONFIG = {
     autoMaxPlaybackRate: true,
     playbackRateCap: 4,
+    // #47（2026-11-25）：静音开关已退役 —— 页面本身能静音，插件不再代劳。
+    // 默认值只为「读到的配置项必须有默认值」的接线闸保留；mergeConfig 强制 false，老存档里的 true 不生效。
     muted: false,
     // 讨论任务点：自动打开讨论页并发布评论（内容见 discussionReply），完成后自动返回继续刷课
     enableDiscussion: true,
-    discussionReply: '1',
+    discussionReply: '已学习，感谢分享，内容很有启发。',
     discussionTimeoutMs: 90000,
     // 投票任务点（insertvote）：点开平台自己的投票覆盖层、随手勾第一项、提交。
     // 不计分，只要把任务盒翻成已完成；关掉它就会停在「还有任务点未完成」那一节。
@@ -147,11 +149,9 @@
     // 主内容区被换成跨域页面（验证码/反作弊）且持续 20 秒无法访问时自动刷新恢复（3 分钟冷却）
     blockedReload: true,
     enableMedia: true,
+    // #196：两枚拖拽开关已退役（界面不再暴露）。默认值只为「读到的配置项必须有默认值」的接线闸保留；
+    // mergeConfig 会把它们强制回 true，老存档里的 false 不生效。
     enableSeek: true,
-    // 防拖拽 + 倍速锁 1x 的视频：老师要求的只是「观看时长 ≥ 总时长的 90%」，
-    // 拖不动、也加不了速，最后那 10% 纯粹是白等。
-    // 这类视频在**平台自己标记任务点已完成**之后立刻进下一个（判据见 _isNinetyPercentVideo）。
-    // 关键安全阀：只认平台给出的完成标记，不靠"播够 90% 就自己认定完成"。
     advanceAtNinetyPercent: true,
     enablePPT: true,
     enableHyperlink: true,
@@ -264,7 +264,20 @@
   function mergeConfig(config) {
     var nextConfig = Object.assign({}, config || {});
     delete nextConfig.forceLearn;
-    return Object.assign({}, DEFAULT_CONFIG, nextConfig);
+    var merged = Object.assign({}, DEFAULT_CONFIG, nextConfig);
+    // #196（2026-11-25）：两枚拖拽开关已退役 —— 界面不再暴露，运行时恒 true。
+    // 老存档里存的 false 在这里被忽略；这两行是唯一的口径，别在消费点再写第二份。
+    merged.enableSeek = true;
+    merged.advanceAtNinetyPercent = true;
+    // #47：静音开关已退役，旧存档里的 true 在这里被忽略。
+    merged.muted = false;
+    // 旧默认回复是「1」。2026-11-28 现场：这条回帖平台不算有效参与（帖子在、任务点仍 false），
+    // 且默认值只对"没存过这个键"的新用户生效，老用户会一直沿用「1」。
+    // 只迁这一枚旧默认；用户自己改过的其他内容一个字都不动。
+    if (String(merged.discussionReply || '').trim() === '1') {
+      merged.discussionReply = '已学习，感谢分享，内容很有启发。';
+    }
+    return merged;
   }
 
   function visible(el) {
@@ -404,7 +417,8 @@
 
   var BRIDGE_TIMEOUT_MS = 90000; // content 侧异常不回消息时必须超时释放，否则 _runTick 的 await 永久挂起、整个循环死亡
 
-  function bridgeSend(type, payload) {
+  function bridgeSend(type, payload, timeoutMs) {
+    var waitMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : BRIDGE_TIMEOUT_MS;
     return new Promise(function (resolve) {
       var id = ++bridgeMsgId;
       var settled = false;
@@ -412,8 +426,8 @@
         if (settled) return;
         settled = true;
         delete bridgeCallbacks[id];
-        resolve({ success: false, error: 'bridge timeout: ' + type + ' no response in ' + BRIDGE_TIMEOUT_MS + 'ms' });
-      }, BRIDGE_TIMEOUT_MS);
+        resolve({ success: false, error: 'bridge timeout: ' + type + ' no response in ' + waitMs + 'ms' });
+      }, waitMs);
       bridgeCallbacks[id] = function (data) {
         if (settled) return;
         settled = true;
@@ -441,7 +455,9 @@
     if (msg.type === 'XXT_CONFIG_UPDATED' && window._xxtApp) {
       window._xxtApp.configs = mergeConfig(Object.assign({}, window._xxtApp.configs || {}, msg.data || {}));
       if (window._xxtApp.configs.apiConnectionFailed) {
-        window._xxtApp._quizApiFailUntil = Math.max(window._xxtApp._quizApiFailUntil || 0, Date.now() + 45000);
+        // #229 · 写入只许走那一个助手（§2 #18：两侧各写一份「设字段 + 落存储」的口径，
+        // 早晚会漂成「这一支只设内存」—— 表现就是刷新后退避又没了，而一条日志都不打）。
+        window._xxtApp._setQuizApiFailUntil(Date.now() + 45000);
       }
       console.log('%c[Omitone] config updated', 'color:#2196F3');
     }

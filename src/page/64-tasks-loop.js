@@ -11,7 +11,7 @@
  * ⚠️ _isJobCompleted 拿不准时必须返回 true（它喂给放弃计数，误判会把必做任务点跳过）
  * 章节内学习卡片（小节）的定位与切换、下一步推进
  *
- * 本段的方法（48 个）：
+ * 本段的方法（51 个）：
  *   _tickProgress、_startTickLoop、_clearTickLoop、_runTick、_tick、_taskGiveUpMap、_taskPointKey、
  *   _isTaskGivenUp、_markTaskGivenUp、_clearTaskGiveUp、_taskGiveUpList、
  *   _isJobCompleted、_taskProgressSnapshot、_countTaskIncomplete、
@@ -19,8 +19,8 @@
  *   _getLearningCards、_getLearningCardText、_getActiveLearningCardIndex、
  *   _getCurrentVisibleLearningTaskType、_isAssessmentLearningCard、
  *   _looksLikeVideoLearningCard、_findFallbackNextLearningCardIndex、
- *   _switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_isCourseAtEnd、_courseSwitchBudget、_leaveFinishedCourse、
- *   _coursePickRequested、_courseHomeUrl、_readCourseCards、_pickNextCourseFromUserCenter、
+ *   _gotoNextUnfinishedCatalogLeaf、_switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_isCourseAtEnd、_courseSwitchBudget、_courseHomeVeto、_leaveFinishedCourse、
+ *   _coursePickRequested、_courseHomeUrl、_courseCardEndedByText、_readCourseCards、_pickNextCourseFromUserCenter、
  *   _askStudyTabState、_courseProbeCounts、_courseProbeWeight、_orderBlindByProbe、
  *   _askCourseProbe、_courseProbeDeferred、_displacedStudyPagePlan、_speakDisplacedStudyPage、
  *   _enterChapterFromCourseHome、_enterCourseHomeChapter、
@@ -398,7 +398,10 @@
           at: Date.now(),
           name: String((info && info.name) || '').slice(0, 60),
           reason: String((info && info.reason) || ''),
-          attempts: Number((info && info.attempts) || 0)
+          attempts: Number((info && info.attempts) || 0),
+          // 这一枚任务点长在哪枚目录叶上（`cur<chapterId>`）。目录索引据此把整叶标成
+          // 「没有可做的」—— 否则 P2 会反复点回同一枚已放弃的小节（现场 2026-11-28）。
+          leaf: String((info && info.leaf) || '').slice(0, 40)
         };
         localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
       } catch (e) {}
@@ -507,7 +510,12 @@
         return;
       }
 
-      this._markTaskGivenUp(key, { name: job.name, reason: reason || 'incomplete', attempts: attempts });
+      var giveUpLeaf = '';
+      try {
+        var leafM = String((job.attachment && job.attachment.otherInfo) || '').match(/nodeId_(\d+)/i);
+        if (leafM && leafM[1]) giveUpLeaf = 'cur' + leafM[1];
+      } catch (eLeaf) {}
+      this._markTaskGivenUp(key, { name: job.name, reason: reason || 'incomplete', attempts: attempts, leaf: giveUpLeaf });
       var giveUpPayload = {
         name: String(job.name || '').slice(0, 40),
         attempts: attempts,
@@ -661,6 +669,85 @@
       return -1;
     },
 
+    /**
+     * 平台的「下一节」会整组跳过某些小节：现场体育课从 1.5 直接到 3.1，
+     * 把 2.1.2.2～2.1.2.8 七个小节（目录里都写着「1个待完成任务点」、视频也能看）
+     * 全跳过去了。所以离开当前节之前，先在目录里找**下一个还有任务点未完成的小节**，
+     * 点它自己的 `getTeacherAjax(...)`，别让平台的 next 按钮替我们选。
+     *
+     * 只认 `input.jobUnfinishCount > 0`：这是目录自己给的可数证据；已关闭/锁住的
+     * 小节没有这个计数（现场 2.1.1.x 就是），不能拿它们当目标。
+     */
+    _gotoNextUnfinishedCatalogLeaf: function (reason) {
+      var rows = [];
+      try { rows = Array.prototype.slice.call(document.querySelectorAll('.posCatalog_select:not(.firstLayer)')); } catch (e0) { return false; }
+      if (!rows.length) return false;
+      var currentId = '';
+      try { currentId = String(this._getCurrentChapterId() || ''); } catch (e1) { currentId = ''; }
+      var currentIndex = -1;
+      for (var i = 0; i < rows.length; i++) {
+        if (currentId && rows[i].id === 'cur' + currentId) { currentIndex = i; break; }
+      }
+      var self = this;
+      /**
+       * P2：选点用 P1 的七态索引，不再只认 `jobUnfinishCount`。
+       * 目标只允许 `has-work` 或 `conflict`；`conflict` 是「勾与未完成计数同时在场」，
+       * 按未完成证据优先。`locked / unreadable / zero-task / completed` 都不点。
+       * 索引取不出时保留旧计数判据（`_catalogUnfinishedCount > 0`），不让索引故障把补刷废掉。
+       */
+      var stateById = null;
+      try {
+        var index = this._catalogLeafStates(rows);
+        if (index && index.rows) {
+          stateById = {};
+          for (var s = 0; s < index.rows.length; s++) stateById[index.rows[s].id] = index.rows[s];
+        }
+      } catch (eIdx) { stateById = null; }
+      var pick = function (row) {
+        if (!row) return null;
+        if (currentId && row.id === 'cur' + currentId) return null;
+        var state = stateById && stateById[row.id];
+        if (state) {
+          if (state.state !== 'has-work' && state.state !== 'conflict') return null;
+          if (!state.hasClick) return null;
+        } else {
+          try { if (row.querySelector('.icon_Completed')) return null; } catch (e2) { return null; }
+          var n = self._catalogUnfinishedCount(row);
+          if (!(Number(n) > 0)) return null;
+        }
+        var click = row.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]') || null;
+        return click ? { row: row, click: click, state: state ? state.state : '' } : null;
+      };
+      /**
+       * ⚠️ 必须从目录**最前面**找，不是从当前节往后找。
+       * 现场 2026-11-28：手动点开 2.1.2.7 之后，后面的兜底只往后找到 2.1.2.8，
+       * 而 2.1.2.2～2.1.2.5 还在前面没刷 —— 用户看到的就是"它没有从第二节前面开始"。
+       * 平台 next 按钮会整组跳，插件要补的是**整个目录里第一条没做完的小节**。
+       */
+      var target = null;
+      for (var b = 0; b < rows.length && !target; b++) {
+        if (b === currentIndex) continue;
+        target = pick(rows[b]);
+      }
+      if (!target) return false;
+      // 记住这次补刷的目标叶：卷面若说「已截止」，把它记进索引的 zero-task，
+      // 下一拍 P2 不再点回来（现场 2026-11-29：只剩一枚已截止练习卷时来回蹦）。
+      try { this._lastJumpLeafId = String(target.row.id || ''); } catch (eLastLeaf) {}
+      try { target.click.click(); } catch (e3) { return false; }
+      var text = '';
+      try { text = textOf(target.row).slice(0, 80); } catch (e4) { text = ''; }
+      emitRuntimeLog('info', 'jump to unfinished catalog leaf', {
+        reason: reason || '',
+        chapterId: String(target.row.id || '').replace(/^cur/, ''),
+        state: String(target.state || ''),
+        text: text
+      });
+      this._lastLearningTabSwitchAt = Date.now();
+      this._resetRuntimeState();
+      return true;
+    },
+
+
     _switchToNextLearningCard: function (reason) {
       var cards = this._getLearningCards();
       if (cards.length <= 1) return false;
@@ -718,12 +805,40 @@
       // 所以不比卷子键（`_isQuizForceSkipping()` 无参调用算出来的是另一个文档的键，
       // 会把 nextUnit 拦在 hold 上 —— 见 `_isQuizSkipWindowLive` 的注释）。
       if (!this._isQuizSkipWindowLive() && this._shouldHoldQuizBeforeNext('next-unit')) return;
+      // 讨论 blocked（平台说没做完、本地重试预算用完）必须拦住**所有** nextUnit 入口，
+      // 包括视频播完那一支（40-media.js 的 _finishCurrentMedia 直接调 nextUnit，绕过了两条 runner 的 hold）。
+      // 这里只读 pendingInfo 的 blocked，不调 _shouldHoldDiscussionBeforeFinish（那会按拍烧预算）。
+      try {
+        if (typeof this._discussionPendingInfo === 'function') {
+          var discInfo = this._discussionPendingInfo();
+          if (discInfo && Number(discInfo.blocked || 0) > 0) {
+            var dNow = Date.now();
+            if (!this._discussionBlockedLogAt || dNow - this._discussionBlockedLogAt > 60000) {
+              this._discussionBlockedLogAt = dNow;
+              emitRuntimeLog('warn', 'study hold discussion before next unit', {
+                reason: 'discussion-blocked',
+                blocked: discInfo.blocked,
+                pending: discInfo.pending,
+                total: discInfo.total,
+                source: discInfo.source,
+                hint: '平台仍说这条讨论没做完，而本地已发记录把重试预算用完了；这一节不翻页。' +
+                  '手动发一条，或在控制台调 xxtAI.clearDiscussionDone() 再试。'
+              });
+            }
+            return;
+          }
+        }
+      } catch (eDisc) {}
       if (this._switchToNextLearningCard('next-unit')) return;
+      if (this._gotoNextUnfinishedCatalogLeaf('next-unit')) return;
       this._dismissPopups();
       try {
         var nextButton = document.querySelector('#prevNextFocusNext');
         if (nextButton) nextButton.click();
       } catch (e) {}
+      // 最后一节：下一节按钮可能存在但点不动，点完再看目录是否已到尽头。
+      // 到尽头就直接回用户中心挑下一门，不在这里每秒空点；没到尽头才照旧复位。
+      if (this._leaveFinishedCourse('next-unit')) return;
       this._resetRuntimeState();
     },
 
@@ -754,7 +869,31 @@
      */
     _isCourseAtEnd: function (scan) {
       var s = scan || this._catalogCourseScan();
-      return !!(s && s.ready && s.leaves > 0 && s.unfinished === 0 && !(Number(s.activeLeft) > 0));
+      if (!(s && s.ready && s.leaves > 0)) return false;
+      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
+      if (idx) {
+        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，
+        // 都不算尽头；`zero-task` 与「窗口已过」的锁定节不拦。
+        var cnt = idx.counts;
+        if ((cnt['has-work'] || 0) > 0 || (cnt.conflict || 0) > 0 || (cnt.unreadable || 0) > 0) return false;
+        if (Number(s.activeLeft) > 0) return false;
+        var idxRows = idx.rows || [];
+        for (var ri = 0; ri < idxRows.length; ri++) {
+          if (idxRows[ri].state === 'locked' && !idxRows[ri].expired) return false;
+        }
+      } else {
+        if (!(s.unfinished === 0 && !(Number(s.activeLeft) > 0))) return false;
+      }
+      // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
+      try {
+        var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : [];
+        for (var i = 0; i < attachments.length; i++) {
+          var attachment = attachments[i];
+          if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
+          if (this._getAttachmentWorkType(attachment) === 'job') return false;
+        }
+      } catch (eAtEndAttachments) {}
+      return true;
     },
 
     // 用户中心（课程卡片列表）的地址。现场实测域名是 `i.mooc.chaoxing.com`（2026-11-16，
@@ -816,9 +955,130 @@
      *    sessionStorage 里（换课永远要经过这一页，账就写在这页，天然不会丢）。
      * @returns {boolean} true = 这一拍我认领了（要么已经走人，要么明确决定留下），别再打"卡住"那条 error
      */
+    /**
+     * 课程尽头再问一次**整门课**的课程首页：目录只记章节叶子，作业/考试可能挂在附件清单里，
+     * 而当前章过滤看不到前章。用已有 course_home_probe 的 `X/Y` 做课程级否决；
+     * 探针是异步的，第一拍只认领、不导航，下一拍读缓存再决定。
+     */
+    _courseHomeVeto: function (scan, now) {
+      var cid = String((scan && scan.courseId) || '');
+      var clazz = '';
+      try {
+        var cl = document.getElementById('curClazzId');
+        clazz = cl && cl.value != null ? String(cl.value).replace(/\s+/g, '') : '';
+      } catch (eCl) { clazz = ''; }
+      if (!clazz) {
+        try { clazz = String((String(location.href || '').match(/[?&]clazz[iI][dD]=(\d+)/) || [])[1] || ''); } catch (eUrl) {}
+      }
+      if (!cid || !clazz) return { state: 'unknown' };
+      var key = cid + ':' + clazz;
+      var cache = this._courseProbeCache;
+      var row = cache && cache.ok && cache.rows ? cache.rows[key] : null;
+      if (!row && cache && cache.scope === 'current' && cache.answered) {
+        return { state: 'unreadable', why: cache.ok ? 'no-row' : String(cache.why || 'probe-fail').slice(0, 40) };
+      }
+      if (!row) {
+        var pending = cache && cache.scope === 'current' && !cache.answered;
+        if (!pending) this._askCourseProbe(now, [{ courseId: cid, clazzId: clazz }], true);
+        var after = this._courseProbeCache;
+        if (after && !after.answered) {
+          if (now - Number(after.pendingAt || 0) > COURSE_PROBE_DEFER_MS) {
+            return { state: 'unreadable', why: 'probe-timeout' };
+          }
+          return { state: 'pending' };
+        }
+        row = after && after.ok && after.rows ? after.rows[key] : null;
+      }
+      if (row && row.verdict === 'need') return { state: 'need', row: row };
+      if (row && (row.verdict === 'unreadable' || row.verdict === 'blocked')) {
+        return { state: 'unreadable', row: row };
+      }
+      return { state: 'ok', row: row || null };
+    },
+
     _leaveFinishedCourse: function (reason) {
+      // 讨论 blocked（平台说没做完、本地重试预算用完）时不许换课离开最后一节：
+      // next-noop 这条链直接调本函数，不经过 nextUnit 的那道闸（用户口径：不可跳过）。
+      try {
+        if (typeof this._discussionPendingInfo === 'function') {
+          var discBlocked = this._discussionPendingInfo();
+          if (discBlocked && Number(discBlocked.blocked || 0) > 0) {
+            var dNow = Date.now();
+            if (!this._discussionBlockedLogAt || dNow - this._discussionBlockedLogAt > 60000) {
+              this._discussionBlockedLogAt = dNow;
+              emitRuntimeLog('warn', 'course leave blocked by discussion', {
+                reason: 'discussion-blocked',
+                by: String(reason || ''),
+                blocked: discBlocked.blocked,
+                pending: discBlocked.pending,
+                total: discBlocked.total,
+                hint: '平台仍说这条讨论没做完，本地重试预算已用完；这一门不换走。' +
+                  '手动发一条，或在控制台调 xxtAI.clearDiscussionDone() 再试。'
+              });
+            }
+            return false;
+          }
+        }
+      } catch (eDiscLeave) {}
       var scan = this._catalogCourseScan();
       if (!this._isCourseAtEnd(scan)) return false;
+      var homeVeto = this._courseHomeVeto(scan, Date.now());
+      if (homeVeto.state !== 'ok' && homeVeto.state !== 'unknown') {
+        /**
+         * 课程首页的 X/Y 会把「开放窗口已过」的任务点一直算在分母里（现场 18/26，
+         * 差的 8 个全是 2026-06-12 就到期的锁定节），`need` 因此永远消不掉。
+         * 只有目录自己证明「剩下的未完成全是已过期锁定节」时才放行；读不出/
+         * 还有可做的/未到开放时间的锁定一律照旧拦住。
+         */
+        var expiredOnly = false;
+        var expiredN = 0;
+        try {
+          var idxEnd = scan && scan.index;
+          if (homeVeto.state === 'need' && idxEnd && idxEnd.counts && idxEnd.rows) {
+            var cEnd = idxEnd.counts;
+            expiredOnly = (cEnd['has-work'] || 0) === 0 && (cEnd.conflict || 0) === 0 &&
+              (cEnd.unreadable || 0) === 0 && !(Number(scan.activeLeft) > 0);
+            var rowsEnd = idxEnd.rows || [];
+            for (var ri = 0; ri < rowsEnd.length; ri++) {
+              if (rowsEnd[ri].state !== 'locked') continue;
+              if (!rowsEnd[ri].expired) { expiredOnly = false; break; }
+              expiredN++;
+            }
+            if (expiredN === 0) expiredOnly = false;
+          }
+        } catch (eExpired) { expiredOnly = false; expiredN = 0; }
+        var nowVeto = Date.now();
+        if (!this._courseEndProbeLogAt || nowVeto - this._courseEndProbeLogAt > 60000) {
+          this._courseEndProbeLogAt = nowVeto;
+          if (expiredOnly) {
+            emitRuntimeLog('info', 'course leave despite course-home need, remaining expired', {
+              hint: '站点课程首页的任务点没满，但目录里剩下的未完成小节开放窗口都已过去，不能再补；这一门按刷完换走',
+              jobs: String((homeVeto.row && homeVeto.row.jobs) || ''),
+              expired: expiredN,
+              why: 'all-remaining-expired'
+            });
+          } else if (homeVeto.state === 'pending') {
+            emitRuntimeLog('info', 'course end probe pending', {
+              hint: '目录全勾了，但先问一次站点自己的课程首页「任务点 X/Y」再换课；最多等 24 秒',
+              courseId: String(scan.courseId || ''),
+              ms: COURSE_PROBE_DEFER_MS
+            });
+          } else if (homeVeto.state === 'need') {
+            emitRuntimeLog('warn', 'course leave blocked by course-home unfinished', {
+              hint: '站点课程首页还写着「已完成任务点 X/Y」没满，这一门先不换；前章未交的作业/考试也可能在这里',
+              jobs: String((homeVeto.row && homeVeto.row.jobs) || ''),
+              why: String((homeVeto.row && homeVeto.row.why) || '')
+            });
+          } else {
+            emitRuntimeLog('warn', 'course leave blocked by unreadable course home', {
+              hint: '课程首页这次没给出可读进度；不把它当成「没有未交卷」，这一门先不换走',
+              why: String(homeVeto.why || (homeVeto.row && homeVeto.row.why) || '')
+            });
+          }
+        }
+        if (homeVeto.state === 'pending') return true;
+        if (!expiredOnly && (homeVeto.state === 'need' || homeVeto.state === 'unreadable')) return false;
+      }
       if (this._courseSwitchAt && Date.now() - this._courseSwitchAt < 60000) return true;
       this._courseSwitchAt = Date.now();
       var ev = {
@@ -828,6 +1088,14 @@
         rev: this._codeRev(),
         activeLeft: Number(scan.activeLeft) > 0 ? scan.activeLeft : 0
       };
+      try {
+        if (scan.index && scan.index.counts) {
+          ev.hasWork = scan.index.counts['has-work'] || 0;
+          ev.zeroTask = scan.index.counts['zero-task'] || 0;
+          ev.locked = scan.index.counts.locked || 0;
+          ev.unreadable = scan.index.counts.unreadable || 0;
+        }
+      } catch (eEv) {}
       if (!this.configs.autoNextCourse) {
         emitRuntimeLog('warn', 'course finished, auto switch is off', Object.assign({
           hint: '目录里 ' + scan.leaves + ' 个小节全打了完成勾、站点的「下一节」也点不动 —— 这一门**刷完了**。' +
@@ -840,7 +1108,8 @@
       var url = '';
       try {
         url = this._COURSE_PICKER_BASE + '&omitonePick=1' +
-          (scan.courseId ? '&omitoneDone=' + encodeURIComponent(scan.courseId) : '');
+          (scan.courseId ? '&omitoneDone=' + encodeURIComponent(scan.courseId) : '') +
+          '&omitoneWhy=' + encodeURIComponent(expiredOnly ? 'expired' : String(reason || 'finished'));
       } catch (eU) { url = ''; }
       if (!url) return false;
       emitRuntimeLog('warn', 'course finished, back to user center', Object.assign({
@@ -1058,8 +1327,21 @@
      *    这里必须**跳过那一帧**继续走（裸读会当场打断整拍），结果退化成 decline 而不是崩 —— 与
      *    README §6 #2 是同一条规矩。e2e 的夹具因此刻意把卡片只放在子帧里，顶层一枚都不放。
      */
+    /**
+     * 课程卡片上的「开课时间：2026-11-13～2027-02-13」结束日早于今天时，这一门已经结束。
+     * 只认站点自己印在卡片上的日期；没有日期/读不出就交 false（不拿猜的当结论）。
+     */
+    _courseCardEndedByText: function (text) {
+      var m = String(text == null ? '' : text).match(
+        /开课时间\s*[:：]?\s*\d{4}\s*[-/]\s*\d{2}\s*[-/]\s*\d{2}\s*[～~至-]\s*(\d{4})\s*[-/]\s*(\d{2})\s*[-/]\s*(\d{2})/
+      );
+      if (!m) return false;
+      var end = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T23:59:59');
+      return !isNaN(end) && end < Date.now();
+    },
+
     _readCourseCards: function () {
-      var res = { picked: [], unknown: [], noProg: 0, noClazz: 0, docs: 0 };
+      var res = { picked: [], unknown: [], noProg: 0, noClazz: 0, docs: 0, ended: 0 };
       var docs = [];
       try { docs.push(document); } catch (eTop) { docs = []; }
       try {
@@ -1078,6 +1360,8 @@
         for (var j = 0; j < list.length; j++) {
           var txt = '';
           try { txt = String(list[j].innerText || '').replace(/\s+/g, ' '); } catch (eT) { txt = ''; }
+          // 已结束的课不再作为换课候选：用户现场看到插件进了结课的课，空转一圈才回来。
+          if (this._courseCardEndedByText(txt)) { res.ended++; continue; }
           var href = '';
           try {
             var a = list[j].querySelector('a[href*="stucoursemiddle"]');
@@ -1131,7 +1415,7 @@
      */
     _courseProbeCounts: function () {
       var cache = this._courseProbeCache;
-      var out = { pAsk: 'no', pRows: -1, pNeed: -1, pDone: -1, pNoPts: -1, pUnread: -1, pBlocked: -1, pEmpty: -1, pSkip: -1, pMs: -1 };
+      var out = { pAsk: 'no', pRows: -1, pNeed: -1, pDone: -1, pNoPts: -1, pUnread: -1, pBlocked: -1, pEmpty: -1, pSkip: -1, pEnded: -1, pMs: -1 };
       if (!cache) return out;
       if (!cache.answered) { out.pAsk = 'pending'; return out; }
       if (!cache.ok) { out.pAsk = 'fail'; out.pWhy = String(cache.why || '').slice(0, 80); return out; }
@@ -1145,7 +1429,7 @@
       //    而 `0` 在这一族日志里读起来正是「确认没有」—— 凭空多出一条方向是放行的断言
       //    （AGENTS §2 #2 同一族），没数到的那几类也会一直挂着 -1 像是读不出。
       //    判法与格位只在这张表里写一次：新增一型只要加一行，别在下面的链上补 else if。
-      var FIELD = { need: 'pNeed', done: 'pDone', nopoints: 'pNoPts', blocked: 'pBlocked', empty: 'pEmpty', skip: 'pSkip' };
+      var FIELD = { need: 'pNeed', done: 'pDone', nopoints: 'pNoPts', blocked: 'pBlocked', empty: 'pEmpty', skip: 'pSkip', ended: 'pEnded' };
       for (var f in FIELD) { if (Object.prototype.hasOwnProperty.call(FIELD, f)) out[FIELD[f]] = 0; }
       out.pUnread = 0;
       for (var i = 0; i < keys.length; i++) {
@@ -1165,10 +1449,11 @@
       empty: '站点说这一门暂无章节内容',
       blocked: '这一门现在问不出进不进得去（进不去 ≠ 刷完了）',
       unreadable: '站点没给出读得出的进度（进去让目录判）',
-      skip: '这一轮没来得及问它'
+      skip: '这一轮没来得及问它',
+      ended: '站点说这一门已经结束'
     },
     // 判法 → 挑选优先级（小的先挑）。`skip` 与 `unreadable` 同格：都没答案，都照旧许进门。
-    _COURSE_PROBE_RANK: { need: 0, unreadable: 1, skip: 1, nopoints: 2, done: 3, blocked: 4, empty: 5 },
+    _COURSE_PROBE_RANK: { need: 0, unreadable: 1, skip: 1, nopoints: 2, done: 3, blocked: 4, empty: 5, ended: 6 },
 
     /**
      * 批次 97：把「这一门在挑选里排第几」算成一个数（小的先挑）。
@@ -1212,10 +1497,13 @@
      * @param {number} now 本次判定的时间基准
      * @param {Array} blind 卡片上没写「任务点进度」的那一族候选
      */
-    _askCourseProbe: function (now, blind) {
+    _askCourseProbe: function (now, blind, force) {
       var cache = this._courseProbeCache;
-      if (cache && !cache.answered && cache.pendingAt && now - cache.pendingAt < COURSE_PROBE_PENDING_MS) return;
-      if (cache && cache.answered && now - cache.at < COURSE_PROBE_FRESH_MS) return;
+      // `force` 用于课程尽头单独问当前这一门：不能吃用户中心那份候选缓存。
+      if (!force && cache && cache.scope !== 'current') {
+        if (!cache.answered && cache.pendingAt && now - cache.pendingAt < COURSE_PROBE_PENDING_MS) return;
+        if (cache.answered && now - cache.at < COURSE_PROBE_FRESH_MS) return;
+      }
       var list = [];
       for (var i = 0; i < (blind || []).length; i++) {
         var card = blind[i];
@@ -1223,7 +1511,11 @@
         list.push({ cid: String(card.courseId), clazz: String(card.clazzId) });
       }
       if (!list.length) return;   // 没有盲候选就别敲后台
-      this._courseProbeCache = { pendingAt: now, at: 0, answered: false, ok: false, rows: {}, asked: 0, ms: -1, why: '' };
+      var probeScope = force ? 'current' : 'pick';
+      this._courseProbeCache = {
+        scope: probeScope,
+        pendingAt: now, at: 0, answered: false, ok: false, rows: {}, asked: 0, ms: -1, why: ''
+      };
       var self = this;
       // ⚠️ `_withTimeout` 超时交回的是 `undefined`（AGENTS §2 #2），所以下面先认 `!data`
       Promise.resolve(this._withTimeout(bridgeSend('course_home_probe', { list: list }), COURSE_PROBE_ASK_MS)).then(function (data) {
@@ -1236,6 +1528,7 @@
           }
         }
         self._courseProbeCache = {
+          scope: probeScope,
           pendingAt: 0,
           at: Date.now(),
           answered: true,
@@ -1247,6 +1540,7 @@
         };
       }).catch(function () {
         self._courseProbeCache = {
+          scope: probeScope,
           pendingAt: 0, at: Date.now(), answered: true, ok: false, rows: {}, asked: -1, ms: -1,
           why: '问后台这条路本身抛了'
         };
@@ -1305,9 +1599,15 @@
       var justDone = '';
       try { justDone = String((String(location.search || '').match(/[?&]omitoneDone=(\d+)/) || [])[1] || ''); } catch (eD) { justDone = ''; }
       if (justDone && ledger.tried.indexOf(justDone) === -1) ledger.tried.push(justDone);
+      // 上一门为什么结束（finished / expired / next-noop …）。真导航会把上一页那条
+      // `course finished` 的 postMessage 掐掉（现场 2026-11-28：地址上有 omitoneDone，
+      // 日志环里却没有那一句），所以原因跟着地址一起过来，由这一页的换课日志落账。
+      var doneWhy = '';
+      try { doneWhy = String((String(location.search || '').match(/[?&]omitoneWhy=([^&]*)/) || [])[1] || ''); } catch (eW) { doneWhy = ''; }
+      try { doneWhy = decodeURIComponent(doneWhy).slice(0, 24); } catch (eW2) {}
       var cards = this._readCourseCards();
       var budget = this._courseSwitchBudget(cards);
-      var ev = { sw: ledger.sw, limit: budget, tried: ledger.tried.length, cards: cards.picked.length, noProg: cards.noProg, unknown: cards.unknown.length, noClazz: cards.noClazz, rev: this._codeRev() };
+      var ev = { sw: ledger.sw, limit: budget, tried: ledger.tried.length, cards: cards.picked.length, noProg: cards.noProg, unknown: cards.unknown.length, noClazz: cards.noClazz, ended: cards.ended, rev: this._codeRev(), done: justDone, why: doneWhy };
       if (!this.configs.autoNextCourse) {
         this._coursePickDone = true;
         emitRuntimeLog('warn', 'course switch declined: auto switch is off', Object.assign({
@@ -1346,6 +1646,8 @@
         for (var u = 0; u < ordered.length; u++) {
           var uc = ordered[u].card;
           if (uc.courseId && ledger.tried.indexOf(uc.courseId) !== -1) continue;
+          // 课程首页明说「课程已结束」：进去只会再出来一圈，直接跳过（卡片没有结束日期时靠这一格）。
+          if (ordered[u].row && String(ordered[u].row.verdict || '') === 'ended') continue;
           best = { card: uc, ratio: NaN, blind: true, probe: ordered[u].row };
           break;
         }
@@ -1356,6 +1658,8 @@
         emitRuntimeLog('warn', 'course switch declined: no course with unfinished task points', Object.assign({
           hint: '用户中心里的卡片这一轮**都进过了**：写得到「任务点进度 a/b」的要么学完、要么进过，' +
             '读不到那一行的 ' + cards.unknown.length + ' 张也都进去让目录判过一遍了（判据是目录的完成勾，不是卡片那一行）。' +
+            (cards.ended ? '另有 ' + cards.ended + ' 张卡片的开课时间已经结束，跳过没进。' : '') +
+            (Number(ev.pEnded) > 0 ? '另有 ' + ev.pEnded + ' 门课程首页明说「课程已结束」，跳过没进。' : '') +
             (cards.noClazz ? '另有 ' + cards.noClazz + ' 张卡片上「课程号 + 班号」配不齐 —— 那一族是**进不去**，不是刷完了。' : '') +
             '所以这一次没有下一门 —— 要么真的全刷完了，要么等六小时换课名单重新起账再试',
           everyMs: 0
