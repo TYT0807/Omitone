@@ -4720,6 +4720,18 @@ SCENARIOS.push({
   url: 'chrome-extension://{EXT}/popup/popup.html?play=1&ui=fancy',
   inject: false,
   run: async function (ctx) {
+    // 11 月摸头会必解锁四季成就「秋叶来信」，它的庆祝演出会抢掉下面三连戳的 dodge。
+    // 和同文件 moodHigh 那一场同样，先把成就全点灯、好感钉在同档，再测躲开。
+    await ctx.client.evaluate(
+      'new Promise(function (res) {' +
+      'var game = self.OmitonePetGame; if (!game || !game.ACHIEVEMENTS) return res(false);' +
+      'var k = game.dayKeyOf(Date.now());' +
+      'chrome.storage.local.get(["omitonePetBond"], function (v) {' +
+      'var b = v.omitonePetBond || {}; b.affection = 40; b.ach = b.ach || {};' +
+      'game.ACHIEVEMENTS.forEach(function (a) { b.ach[a.id] = k; });' +
+      'chrome.storage.local.set({ omitonePetBond: b }, res); }); })'
+    );
+    await sleep(400);
     var r = await ctx.client.evaluate(
       '(async function(){' +
       'await new Promise(function(r){setTimeout(r,1600);});' +
