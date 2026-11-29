@@ -447,7 +447,13 @@
 
     // B1：提交看门狗问的是“页面世界还活着吗”。content 只负责转达，不能替页面答。
     if (msg.type === 'quiz_submit_ping') {
-      window.postMessage({ source: 'xxt_app', type: 'quiz_submit_pong', id: msg.id, at: Date.now() }, '*');
+      window.postMessage({
+        source: 'xxt_app',
+        type: 'quiz_submit_pong',
+        id: msg.id,
+        at: Date.now(),
+        doc: (window._xxtApp && window._xxtApp._pageInstanceId) || ''
+      }, '*');
       return;
     }
 

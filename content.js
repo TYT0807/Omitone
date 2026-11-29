@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '31e267107d';
+var OMITONE_CODE_REV_BRIDGE = '2cde7185c2';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -3621,7 +3621,7 @@ var OMITONE_CODE_REV_BRIDGE = '31e267107d';
       const pending = quizSubmitPings.get(msg.id);
       if (pending) {
         quizSubmitPings.delete(msg.id);
-        pending(true);
+        pending({ ok: true, doc: String(msg.doc || '') });
       }
       return;
     }
@@ -4030,19 +4030,22 @@ var OMITONE_CODE_REV_BRIDGE = '31e267107d';
       // 误判成健康，看门狗永远不会重载。
       const id = 'qsp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
       let settled = false;
-      const finish = (ok) => {
+      const finish = (result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         quizSubmitPings.delete(id);
-        sendResponse({ ok: !!ok, at: Date.now(), page: !!ok });
+        sendResponse(Object.assign({ at: Date.now() }, result || { ok: false, why: 'timeout' }));
       };
-      const timer = setTimeout(function () { finish(false); }, 1500);
+      const timer = setTimeout(function () {
+        // 页面有过运行日志但没回 pong = 真卡死；连日志都没有 = page.js 压根没注入。
+        finish({ ok: false, why: hasPageRuntimeEvidence() ? 'no-pong' : 'no-page' });
+      }, 1500);
       quizSubmitPings.set(id, finish);
       try {
         window.postMessage({ source: 'xxt_bridge', type: 'quiz_submit_ping', id: id }, '*');
       } catch (ePing) {
-        finish(false);
+        finish({ ok: false, why: 'no-page' });
       }
       return true;
     }

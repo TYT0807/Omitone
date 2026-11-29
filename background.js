@@ -15,11 +15,15 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
   // 页面不应答就重载（最多 2 次），仍不应答则把这一卷记进 24 小时放弃账并重载交页。
   var SUBMIT_GUARD_KEY = 'quizSubmitGuards';
   var SUBMIT_HUNG_KEY = 'quizSubmitHung';
+  var SUBMIT_GIVEUP_KEY = 'quizSubmitGiveUps';
   var SUBMIT_ALARM = 'omitone:quiz-submit-watch';
   var SUBMIT_GUARD_MS = 45000;
   var SUBMIT_GUARD_PING_MS = 5000;
   var SUBMIT_GUARD_MAX_RELOADS = 2;
   var SUBMIT_HUNG_TTL_MS = 24 * 60 * 60 * 1000;
+  var SUBMIT_GIVEUP_TTL_MS = 24 * 60 * 60 * 1000;
+  var SUBMIT_GUARD_DEFER_MAX_MS = 10 * 60 * 1000;
+  var submitAlarmWarnAt = 0;
   var submitGuardQueue = Promise.resolve();
 
   function failure(code, error) { return { success: false, code: code, error: error || code }; }
@@ -114,6 +118,46 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
       return writeSubmitHung(map);
     });
   }
+  function giveUpKey(tabId, key) { return String(tabId) + '|' + String(key || ''); }
+  function readSubmitGiveUps() {
+    return storageGet('session', SUBMIT_GIVEUP_KEY).then(function (stored) {
+      var map = stored && stored[SUBMIT_GIVEUP_KEY];
+      var out = {};
+      var now = Date.now();
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
+      Object.keys(map).forEach(function (id) {
+        var rec = map[id];
+        if (rec && typeof rec === 'object' && now - (Number(rec.at) || 0) < SUBMIT_GIVEUP_TTL_MS) out[id] = rec;
+      });
+      return out;
+    });
+  }
+  function writeSubmitGiveUps(map) {
+    var patch = {};
+    patch[SUBMIT_GIVEUP_KEY] = map;
+    return storageSet('session', patch);
+  }
+  function addSubmitGiveUp(tabId, rec) {
+    return readSubmitGiveUps().then(function (map) {
+      map[giveUpKey(tabId, rec.key)] = {
+        tab: tabId, key: rec.key, leaf: rec.leaf || '', at: Date.now()
+      };
+      return writeSubmitGiveUps(map);
+    });
+  }
+  function isSubmitGaveUp(tabId, key) {
+    return readSubmitGiveUps().then(function (map) {
+      return !!(map[giveUpKey(tabId, key)]);
+    });
+  }
+  function removeSubmitGiveUp(tabId, key) {
+    return readSubmitGiveUps().then(function (map) {
+      var id = giveUpKey(tabId, key);
+      if (!map[id]) return false;
+      delete map[id];
+      return writeSubmitGiveUps(map).then(function () { return true; });
+    });
+  }
   function submitWatchdogLog(level, message, meta) {
     try {
       var sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('popup/popup.html'), frameId: 0 };
@@ -134,23 +178,45 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
       var at = Number(map[id] && map[id].at) || 0;
       if (at && at < earliest) earliest = at;
     });
-    try { chrome.alarms.create(SUBMIT_ALARM, { when: Math.max(now + 1000, earliest + SUBMIT_GUARD_MS) }); } catch (e) {}
+    try { chrome.alarms.create(SUBMIT_ALARM, { when: Math.max(now + 1000, earliest + SUBMIT_GUARD_MS) }); } catch (e) {
+      if (Date.now() - submitAlarmWarnAt > 300000) {
+        submitAlarmWarnAt = Date.now();
+        submitWatchdogLog('warn', 'quiz submit watchdog alarm create failed', { error: String(e && e.message || e) });
+      }
+    }
+  }
+  function armSubmitAlarmFallback() {
+    // 单发 alarm 一旦在 storage 读超时里被消费掉，后面再也不会醒；读不出也要先把下一次排上。
+    try {
+      chrome.alarms.create(SUBMIT_ALARM, { when: Date.now() + 30000 });
+    } catch (e) {
+      if (Date.now() - submitAlarmWarnAt > 300000) {
+        submitAlarmWarnAt = Date.now();
+        submitWatchdogLog('warn', 'quiz submit watchdog fallback alarm failed', { error: String(e && e.message || e) });
+      }
+    }
   }
   function noteSubmitGuard(tabId, payload) {
     return withSubmitGuards(function () {
-      return readSubmitGuards().then(function (map) {
-        var id = String(tabId);
-        var prev = map[id];
-        var sameKey = !!(prev && prev.key === payload.key);
-        // 同一份页面反复点确认（或每一拍重发 guard）不能把 45 秒预算无限续期：
-        // 只有换了页面实例（重载后）或换了卷子才重置计数起点。
-        var sameDoc = sameKey && (!payload.doc || !prev.doc || prev.doc === payload.doc);
-        var at = sameDoc && prev.at ? (Number(prev.at) || Date.now()) : Date.now();
-        var reloads = sameKey ? (Number(prev.reloads) || 0) : 0;
-        map[id] = { key: payload.key, leaf: payload.leaf || '', doc: payload.doc || '', at: at, reloads: reloads };
-        return writeSubmitGuards(map).then(function () {
-          ensureSubmitAlarm(map);
-          return { success: true };
+      return readSubmitGiveUps().then(function (giveups) {
+        if (giveups[giveUpKey(tabId, payload.key)]) {
+          // 这一卷已经因为提交卡死被放弃：页面若重载后又点了提交，不再重新武装看门狗。
+          return { success: true, ignored: true };
+        }
+        return readSubmitGuards().then(function (map) {
+          var id = String(tabId);
+          var prev = map[id];
+          var sameKey = !!(prev && prev.key === payload.key);
+          // 同一份页面反复点确认（或每一拍重发 guard）不能把 45 秒预算无限续期：
+          // 只有换了页面实例（重载后）或换了卷子才重置计数起点。
+          var sameDoc = sameKey && (!payload.doc || !prev.doc || prev.doc === payload.doc);
+          var at = sameDoc && prev.at ? (Number(prev.at) || Date.now()) : Date.now();
+          var reloads = sameKey ? (Number(prev.reloads) || 0) : 0;
+          map[id] = { key: payload.key, leaf: payload.leaf || '', doc: payload.doc || '', at: at, reloads: reloads };
+          return writeSubmitGuards(map).then(function () {
+            ensureSubmitAlarm(map);
+            return { success: true };
+          });
         });
       });
     });
@@ -158,19 +224,20 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
   function pingSubmitTab(tabId) {
     return new Promise(function (resolve) {
       var done = false;
-      var timer = setTimeout(function () { finish(false); }, SUBMIT_GUARD_PING_MS);
-      function finish(ok) {
+      var timer = setTimeout(function () { finish({ ok: false, why: 'timeout' }); }, SUBMIT_GUARD_PING_MS);
+      function finish(result) {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        resolve(ok);
+        resolve(result || { ok: false, why: 'timeout' });
       }
       try {
         chrome.tabs.sendMessage(tabId, { type: 'quiz_submit_ping' }, function (response) {
-          if (chrome.runtime.lastError) { finish(false); return; }
-          finish(!!(response && response.ok));
+          if (chrome.runtime.lastError) { finish({ ok: false, why: 'no-content' }); return; }
+          if (!response || typeof response !== 'object') { finish({ ok: false, why: 'no-content' }); return; }
+          finish({ ok: !!response.ok, why: String(response.why || ''), doc: String(response.doc || '') });
         });
-      } catch (e) { finish(false); }
+      } catch (e) { finish({ ok: false, why: 'no-content' }); }
     });
   }
   function reloadSubmitTab(tabId) {
@@ -189,20 +256,61 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
     });
   }
   function tickSubmitGuards() {
-    return withSubmitGuards(function () {
-      return readSubmitGuards().then(function (map) {
-        var now = Date.now();
-        var ids = Object.keys(map);
-        return Promise.all(ids.map(function (id) {
-          var rec = map[id];
-          var tabId = Number(id);
-          if (!rec || !Number.isInteger(tabId)) { delete map[id]; return Promise.resolve(); }
-          if (now - (Number(rec.at) || 0) < SUBMIT_GUARD_MS) return Promise.resolve();
-          return chromeCall(chrome.tabs, 'get', [tabId]).then(function (tab) {
-            // 标签没了或已不是学习通页：这条账没有可看护的对象，直接清掉，绝不重载外站。
-            if (!tab || !policy.httpUrl(tab.url) || !policy.isChaoxingUrl(tab.url)) { delete map[id]; return; }
-            return pingSubmitTab(tabId).then(function (alive) {
-              if (alive) { delete map[id]; return; }
+  return withSubmitGuards(function () {
+    return readSubmitGuards().then(function (map) {
+      var now = Date.now();
+      var ids = Object.keys(map);
+      return Promise.all(ids.map(function (id) {
+        var rec = map[id];
+        var tabId = Number(id);
+        if (!rec || !Number.isInteger(tabId)) { delete map[id]; return Promise.resolve(); }
+        if (now - (Number(rec.at) || 0) < SUBMIT_GUARD_MS) return Promise.resolve();
+        return chromeCall(chrome.tabs, 'get', [tabId]).then(function (tab) {
+          if (!tab || !policy.httpUrl(tab.url) || !policy.isChaoxingUrl(tab.url)) { delete map[id]; return; }
+          if (tab.discarded || (tab.status && tab.status !== 'complete')) {
+            var deferNow = Date.now();
+            if (!rec.deferredAt) rec.deferredAt = deferNow;
+            rec.at = deferNow;
+            if (deferNow - rec.deferredAt > SUBMIT_GUARD_DEFER_MAX_MS) {
+              delete map[id];
+              return submitWatchdogLog('warn', 'quiz submit guard dropped, tab not ready too long', {
+                tab: tabId, key: rec.key, status: String(tab.status || ''), discarded: !!tab.discarded
+              });
+            }
+            if (!rec.deferLoggedAt || deferNow - rec.deferLoggedAt > 10 * 60 * 1000) {
+              rec.deferLoggedAt = deferNow;
+              submitWatchdogLog('info', 'quiz submit guard deferred, tab not ready', {
+                tab: tabId, key: rec.key, status: String(tab.status || ''), discarded: !!tab.discarded
+              });
+            }
+            return;
+          }
+          rec.deferredAt = 0;
+          rec.deferLoggedAt = 0;
+          return isSubmitGaveUp(tabId, rec.key).then(function (gaveUp) {
+            if (gaveUp) {
+              delete map[id];
+              return submitWatchdogLog('info', 'quiz submit guard ignored, quiz already gave up', {
+                tab: tabId, key: rec.key, leaf: rec.leaf
+              });
+            }
+            return pingSubmitTab(tabId).then(function (ping) {
+              if (ping.ok) {
+                if (rec.doc && ping.doc && rec.doc !== ping.doc) {
+                  delete map[id];
+                  return submitWatchdogLog('info', 'quiz submit guard dropped, page instance changed', {
+                    tab: tabId, key: rec.key, guardDoc: rec.doc, liveDoc: ping.doc
+                  });
+                }
+                delete map[id];
+                return;
+              }
+              if (ping.why === 'no-content' || ping.why === 'no-page') {
+                delete map[id];
+                return submitWatchdogLog('warn', 'quiz submit guard dropped, page runtime not injected', {
+                  tab: tabId, key: rec.key, why: ping.why
+                });
+              }
               var reloads = Number(rec.reloads) || 0;
               if (reloads < SUBMIT_GUARD_MAX_RELOADS) {
                 rec.reloads = reloads + 1;
@@ -213,28 +321,33 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
                   });
                 });
               }
-              // 两次重载都没救回来：记 24 小时放弃账，再重载一次把「跳过这一卷」交给页面。
-              return addSubmitHung(rec).then(function () {
-                delete map[id];
-                return submitWatchdogLog('warn', 'quiz submit hung, give up quiz', {
-                  tab: tabId, key: rec.key, leaf: rec.leaf, reloads: reloads
+              return addSubmitGiveUp(tabId, rec).catch(function () {})
+                .then(function () { return addSubmitHung(rec); }).catch(function () {})
+                .then(function () {
+                  delete map[id];
+                  return submitWatchdogLog('warn', 'quiz submit hung, give up quiz', {
+                    tab: tabId, key: rec.key, leaf: rec.leaf, reloads: reloads
+                  });
+                }).then(function () { return reloadSubmitTab(tabId); })
+                .then(function () {
+                  return submitWatchdogLog('warn', 'quiz submit hung, reload to hand off', { tab: tabId, key: rec.key });
                 });
-              }).then(function () {
-                return reloadSubmitTab(tabId);
-              }).then(function () {
-                return submitWatchdogLog('warn', 'quiz submit hung, reload to hand off', { tab: tabId, key: rec.key });
-              });
             });
-          }).catch(function () { delete map[id]; });
-        })).then(function () {
-          return writeSubmitGuards(map);
-        }).then(function () {
-          ensureSubmitAlarm(map);
-        });
+          });
+        }).catch(function () { delete map[id]; });
+      })).then(function () {
+        return writeSubmitGuards(map);
+      }).then(function () {
+        ensureSubmitAlarm(map);
       });
     });
-  }
-  function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
+  }).catch(function (err) {
+    // 存储读超时只吞掉这一拍；先把下一次 alarm 排上，别让单发闹钟永久消失。
+    armSubmitAlarmFallback();
+    return submitWatchdogLog('warn', 'quiz submit watchdog tick unreadable, rearmed', { error: String(err && err.message || err) });
+  });
+}
+function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   function removeGrant(tabId) { return chromeCall(chrome.storage.session, 'remove', [grantKey(tabId)]); }
   function revokeTab(tabId) {
     tabEpochs[tabId] = (tabEpochs[tabId] || 0) + 1;
@@ -964,9 +1077,14 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
         if (scope.scope !== 'study') return failure('forbidden_sender');
         var seen = message.payload;
         if (!seen || typeof seen.key !== 'string' || !seen.key) return failure('invalid_payload');
+        var seenTabId = scope.tab && Number.isInteger(scope.tab.id) ? scope.tab.id : -1;
         return withSubmitGuards(function () {
           return readSubmitHung().then(function (map) {
             if (map[seen.key]) { delete map[seen.key]; return writeSubmitHung(map); }
+          }).then(function () {
+            // 页面已经把本地放弃账写成功：交卷看门狗不再需要拦同一卷；
+            // 若本地账之后被用户清掉，页面还能重新尝试，不会被 SW 的 24h 账挡住。
+            if (seenTabId >= 0) return removeSubmitGiveUp(seenTabId, seen.key);
           }).then(function () { return { success: true }; });
         });
       }
@@ -1034,8 +1152,10 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
 
   if (chrome.alarms && chrome.alarms.onAlarm) {
     chrome.alarms.onAlarm.addListener(function (alarm) {
-      if (alarm && alarm.name === SUBMIT_ALARM) tickSubmitGuards().catch(function () {});
+      if (alarm && alarm.name === SUBMIT_ALARM) {
+        tickSubmitGuards().catch(function () { armSubmitAlarmFallback(); });
+      }
     });
   }
-  readSubmitGuards().then(function (map) { ensureSubmitAlarm(map); }).catch(function () {});
+  readSubmitGuards().then(function (map) { ensureSubmitAlarm(map); }).catch(function () { armSubmitAlarmFallback(); });
 })();

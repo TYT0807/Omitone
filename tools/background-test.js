@@ -351,6 +351,46 @@ async function main() {
     check('B1 非学习页不能登记提交看门狗',
       badGuard.success === false && !hb.session.quizSubmitGuards['2']);
   }
+  // B1 边界：pong 缺失要分“没注入/真卡死”，give-up 后不再重新武装，alarm 读失败要自己续命。
+  {
+    const hb2 = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'));
+    hb2.setPingResponder(() => ({ ok: false, why: 'no-page' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-1', leaf: 'cur1', doc: 'doc-1' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 page.js 未注入（no-page）→ 清账、不重载、不拉黑',
+      !hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.setPingResponder(() => ({ ok: true, doc: 'doc-other' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-2', leaf: 'cur2', doc: 'doc-mine' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 页面实例已换（结果页/下一节）→ 清账、不重载',
+      !hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.tabs.get(1).discarded = true;
+    hb2.setPingResponder(() => ({ ok: true, doc: 'doc-live' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-dorm', leaf: 'cur4', doc: 'doc-dorm' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 标签被休眠（discarded）→ 只顺延，不重载、不拉黑',
+      !!hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.tabs.get(1).discarded = false;
+    delete hb2.session.quizSubmitGuards['1'];
+    hb2.session.quizSubmitGiveUps = { '1|edge-3': { tab: 1, key: 'edge-3', at: Date.now() } };
+    const ignored = await hb2.send('quiz_submit_guard', study, { key: 'edge-3', leaf: 'cur3', doc: 'doc-3' });
+    check('B1 同一卷已 give-up → 新 guard 被忽略，不重新武装',
+      ignored.success === true && !hb2.session.quizSubmitGuards['1']);
+    const realGet = hb2.context.chrome.storage.session.get;
+    hb2.context.chrome.storage.session.get = function () { throw new Error('storage down'); };
+    const beforeAlarms = hb2.alarmCalls.length;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    hb2.context.chrome.storage.session.get = realGet;
+    check('B1 storage 读超时吃掉一拍时，仍会重新排 alarm（不会永久静默）',
+      hb2.alarmCalls.slice(beforeAlarms).some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+  }
   // 负控：把放宽整条撤掉，换章节那一问必须重新变回 'none'（否则上面几条是假绿）。
   const noSwitch = harness(source => mutation(source,
     'if (sender.url === tab.url || sameDocumentSwitch(sender, tab)) return tab;',

@@ -13347,6 +13347,15 @@ async function testQuizSubmitRecoveryWiring() {
   check('59-Q 待答判定也认 hung 账，避免写失败时整节被永远按住',
     pendingSlice.indexOf('_quizSubmitHung') >= 0 && pendingSlice.indexOf('hungPendingKey') >= 0,
     JSON.stringify({ hung: pendingSlice.indexOf('_quizSubmitHung'), key: pendingSlice.indexOf('hungPendingKey') }));
+  check('59-R B1 pong 带页面实例号；ping 空响应分 no-pong / no-page，不把没注入当卡死',
+    content.indexOf("why: hasPageRuntimeEvidence() ? 'no-pong' : 'no-page'") >= 0 &&
+    content.indexOf("doc: String(msg.doc || '')") >= 0 && pageShellSrc.indexOf("doc: (window._xxtApp && window._xxtApp._pageInstanceId) || ''") >= 0,
+    JSON.stringify({ why: content.indexOf("why: hasPageRuntimeEvidence()"), doc: content.indexOf("doc: String(msg.doc") }));
+  var bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  check('59-S B1 看门狗认 discarded / 页面实例变化，give-up 后不再重新武装，并会在读失败时续 alarm',
+    bgSrc.indexOf('tab.discarded') >= 0 && bgSrc.indexOf('rec.doc !== ping.doc') >= 0 &&
+    bgSrc.indexOf('addSubmitGiveUp') >= 0 && bgSrc.indexOf('armSubmitAlarmFallback') >= 0,
+    JSON.stringify({ discarded: bgSrc.indexOf('tab.discarded'), doc: bgSrc.indexOf('rec.doc !== ping.doc'), giveup: bgSrc.indexOf('addSubmitGiveUp'), rearm: bgSrc.indexOf('armSubmitAlarmFallback') }));
 }
 
 async function main() {
