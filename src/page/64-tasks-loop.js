@@ -730,6 +730,9 @@
         target = pick(rows[b]);
       }
       if (!target) return false;
+      // 记住这次补刷的目标叶：卷面若说「已截止」，把它记进索引的 zero-task，
+      // 下一拍 P2 不再点回来（现场 2026-11-29：只剩一枚已截止练习卷时来回蹦）。
+      try { this._lastJumpLeafId = String(target.row.id || ''); } catch (eLastLeaf) {}
       try { target.click.click(); } catch (e3) { return false; }
       var text = '';
       try { text = textOf(target.row).slice(0, 80); } catch (e4) { text = ''; }

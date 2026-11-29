@@ -298,6 +298,14 @@
               rec.reason = 'given-up';
             }
           } catch (eGivenRec) {}
+          // 卷面自己说「已截止」的叶同理：不能再点回去（现场只剩一枚已截止练习卷时会来回蹦）。
+          try {
+            if (this._closedQuizLeafIds && this._closedQuizLeafIds[rec.id] &&
+                (rec.state === 'has-work' || rec.state === 'conflict')) {
+              rec.state = 'zero-task';
+              rec.reason = 'quiz-closed';
+            }
+          } catch (eClosedLeaf) {}
         } catch (eRec) {
           rec.err = String(eRec && eRec.message || eRec).slice(0, 120);
         }

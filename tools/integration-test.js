@@ -12794,6 +12794,12 @@ async function testCatalogLeafStates() {
   check('52-M 放弃名单里的任务点所在叶 → zero-task（reason=given-up），P2 不点、离开闸不拦',
     givenOut.rows[0].state === 'zero-task' && givenOut.rows[0].reason === 'given-up',
     JSON.stringify(givenOut.rows[0]));
+  // 批次 256：卷面已截止的叶同理 —— 否则只剩一枚已截止练习卷时 P2 会来回蹦。
+  var closedApp = Object.assign({}, app, { _closedQuizLeafIds: { cur91: Date.now() } });
+  var closedOut = statesFn.call(closedApp, [fake({ id: 'cur91', count: '1' })]);
+  check('52-N 卷面已截止的叶 → zero-task（reason=quiz-closed），P2 不再跳回',
+    closedOut.rows[0].state === 'zero-task' && closedOut.rows[0].reason === 'quiz-closed',
+    JSON.stringify(closedOut.rows[0]));
 
   // P3：当前叶目录写 0/已完成，但页面已经挂出附件且当前节未完成 → 以页面活证据升 has-work。
   var curRow = fake({ id: 'cur20', count: '0' });
@@ -13074,6 +13080,57 @@ async function testGivenUpMediaPaused() {
     JSON.stringify({ markAt: loop.indexOf('_markTaskGivenUp: function') }));
 }
 
+async function testClosedQuizNotPending() {
+  console.log('\n[58] 已截止的卷子不再当成待答任务（现场：练习卷填满后点提交把渲染进程卡死）');
+
+  var flow = fs.readFileSync(path.join(ROOT, 'src/page/70-quiz-flow.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at = flow.indexOf('_isQuizClosedInDoc: function');
+  var start = at >= 0 ? flow.indexOf('function', at) : -1;
+  var end = start >= 0 ? flow.indexOf('\n    },', start) : -1;
+  if (start < 0 || end <= start) {
+    check('58-0 取出已截止判据', false, JSON.stringify({ start: start, end: end }));
+    return;
+  }
+  var fn = Reflect.construct(Function, ['textOf', 'return (' + flow.slice(start, end) + '\n    })'])(
+    function (el) { return String(el && el.text || ''); }
+  );
+  check('58-0 取出已截止判据', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
+  if (typeof fn !== 'function') return;
+  var body = function (t) { return { body: { text: t } }; };
+  var closedNow = fn.call({}, body('题量:20 截止时间:2026-02-16 23:00:00（已截止，不能作答）'));
+  var endedNow = fn.call({}, body('考试已结束'));
+  check('58-A 「已截止，不能作答」/「考试已结束」→ 已截止',
+    closedNow === true && endedNow === true,
+    JSON.stringify({ closed: closedNow, ended: endedNow }));
+  var openNow = fn.call({}, body('题量:20 截止时间:2026-12-31 23:00:00'));
+  var emptyNow = fn.call({}, body(''));
+  check('58-B 正常还开着的卷子（只有「截止时间」一行）→ 不是已截止',
+    openNow === false && emptyNow === false,
+    JSON.stringify({ open: openNow, empty: emptyNow }));
+  var outerApp = { _getMainDocument: function () { return { body: { text: '截止时间:2026-02-16（已截止，不能作答）' } }; } };
+  check('58-D 卷头长在外层卡片帧也算（传进来的答题帧只有题目，第一版就是在这里漏的）',
+    fn.call(outerApp, { body: { text: '1. 单选题 题干' } }) === true,
+    JSON.stringify({ outer: fn.call(outerApp, { body: { text: '1. 单选题 题干' } }) }));
+  var deepApp = {
+    _getMainDocument: function () { return { body: { text: '' } }; },
+    _walkDocuments: function (visitor) {
+      visitor({ body: { text: '章节测验 题量:20 截止时间:2026-02-16 23:00:00（已截止，不能作答）' } });
+      return false;
+    }
+  };
+  check('58-E 关门原话在第三层工作帧里也能扫到（递归所有可读文档，现场就是这一层）',
+    fn.call(deepApp, { body: { text: '1. 单选题 题干' } }) === true,
+    JSON.stringify({ deep: fn.call(deepApp, { body: { text: '1. 单选题 题干' } }) }));
+  var docHas = flow.slice(flow.indexOf('_documentHasQuiz: function'), flow.indexOf('_detectQuiz: function'));
+  var pending = flow.slice(flow.indexOf('_isQuizLearningPending: function'), flow.indexOf('_handleQuiz: async function'));
+  var handle = flow.slice(flow.indexOf('_handleQuiz: async function'), flow.indexOf('_handleQuiz: async function') + 4000);
+  check('58-C 检测入口、待答判定、交卷入口都接上同一把尺，交卷入口还要把已截止叶记进索引（少一处就会继续抠题/提交或来回蹦）',
+    docHas.indexOf('this._isQuizClosedInDoc(doc)') >= 0 && pending.indexOf('this._isQuizClosedInDoc(') >= 0 &&
+    handle.indexOf('this._isQuizClosedInDoc(') >= 0 && handle.indexOf('quiz closed, skip answering') >= 0 &&
+    handle.indexOf('_closedQuizLeafIds') >= 0,
+    JSON.stringify({ docHas: docHas.indexOf('this._isQuizClosedInDoc(doc)'), pending: pending.indexOf('this._isQuizClosedInDoc('), handle: handle.indexOf('this._isQuizClosedInDoc(') }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -13148,6 +13205,7 @@ async function main() {
   await testCourseAtEndByIndex();
   await testOcsRunnerFlagReleased();
   await testGivenUpMediaPaused();
+  await testClosedQuizNotPending();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

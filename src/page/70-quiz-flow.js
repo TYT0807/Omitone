@@ -12,9 +12,9 @@
  * 这份卷子属于哪个场景（测试 / 考试）＋该场景的思考档下限（「不乱猜」闸的判据）
  * 重做（redo）弹窗的处理
  *
- * 本段的方法（78 个）：
+ * 本段的方法（79 个）：
  *   _isQuizResultCompletedPage、_shouldReleaseMediaPendingForCurrentCompletion、
- *   _isQuizResultPageFinished、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
+ *   _isQuizResultPageFinished、_isQuizClosedInDoc、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
  *   _getQuizWorkKey、_getQuizDocumentIdentity、_syncQuizPaperRunState、_getQuizPaperKeyFromJob、
  *   _getQuizPaperKeyFromTask、_isQuizPaperChangedInDom、_getQuizSubmitAttemptKey、
  *   _getQuizAccountDocument、_shouldHoldQuizBeforeFinish、_getQuizMaxSubmitAttempts、
@@ -168,8 +168,51 @@
      *    十几条选择器 + 逐个可见性判断。一道控件都答不了的页面必然不是答题页，
      *    先用一次 `querySelector` 挡掉，非答题页的开销与改前持平。
      */
+    /**
+     * 卷面自己说「已截止，不能作答」—— 这份卷子不是待答任务：不抠题、不填、不交。
+     * 现场 2026-11-29：练习卷截止 2026-02-16，页面仍渲染 20 题和可点的选项，
+     * 插件把它当待答，填满 20/20 后点「确认提交」，站点提交处理器把渲染进程按死
+     * （CDP 的 evaluate / 截图 / terminateExecution 全部超时）。任务点本来就已经完成。
+     */
+    _isQuizClosedInDoc: function (doc) {
+      // 卷头（「已截止，不能作答」）不一定在答题帧自己身上：现场 2026-11-29 那份练习卷的
+      // 关门原话在**第三层** `api/work` 帧里（外层卡片帧、二级 work 壳都读不到）。
+      // 所以这里递归扫所有可读文档；2 秒缓存，别每秒把整棵帧树读一遍。
+      var now = Date.now();
+      if (this._quizClosedCacheAt && now - this._quizClosedCacheAt < 2000) return !!this._quizClosedCacheVal;
+      var closed = false;
+      var self = this;
+      var re = /已截止|不能作答|考试已结束|已过期|已结束[，,]\s*不能/;
+      var check = function (d) {
+        if (closed || !d) return false;
+        var body = null;
+        try { body = d.body || d.documentElement; } catch (eB) { body = null; }
+        if (!body) return false;
+        var text = '';
+        try { text = textOf(body); } catch (e2) { text = ''; }
+        if (text && re.test(text)) { closed = true; return true; }
+        return false;
+      };
+      check(doc);
+      try {
+        var main = this._getMainDocument && this._getMainDocument();
+        check(main);
+      } catch (eM) {}
+      try {
+        if (typeof document !== 'undefined' && document) check(document);
+      } catch (eD) {}
+      if (!closed && typeof this._walkDocuments === 'function') {
+        try { this._walkDocuments(check); } catch (eW) {}
+      }
+      this._quizClosedCacheAt = now;
+      this._quizClosedCacheVal = closed;
+      return closed;
+    },
+
     _documentHasQuiz: function (doc) {
       if (!doc || !doc.querySelectorAll) return false;
+      // 已截止的卷子不再算「有待答的题」：它只是把题和选项一起渲染出来，点提交会把站点自己卡死。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(doc)) return false;
       var controlSelector = this._quizAnswerControlSelector;
       try {
         if (!doc.querySelector(controlSelector)) return false;
@@ -1705,6 +1748,9 @@
       // 用户看到的是「题一道没做就说已完成了」。
       // 现在可恢复的阻塞（key 没填 / 网络退避）继续算 pending，让调度器按住这一节。
       if (this._isQuizApiUnavailable()) return this._isQuizBlockedByApi();
+      // 已截止的卷子不是待答任务（现场 2026-11-29：练习卷「已截止，不能作答」被当成待答，
+      // 填满 20/20 后点「确认提交」把渲染进程按死）。放在在飞动作之前：这份卷子压根不该开始。
+      if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument())) return false;
       if (this._monitorQuizSubmit(preferredDoc || null)) return true;
       if (this._quizInProgress || this._quizSubmitPending) return true;
 
@@ -1755,6 +1801,34 @@
         emitRuntimeLog('warn', 'quiz in-progress state leaked, reset', { ageMs: Date.now() - this._quizInProgressAt });
         this._quizInProgress = false;
       }
+      // 最终闸：卷面自己说已截止/不能作答时，一个字都不填、不交。
+      // 现场 2026-11-29：关门原话在第三层工作帧里，有的作业入口不经过 `_documentHasQuiz`，
+      // 所以即使检测入口漏了，这里也不许再往下走。
+      try {
+        var closedNowDoc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+        if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(closedNowDoc)) {
+          // 把「这枚叶的卷子已截止」记进索引（zero-task/quiz-closed）：P2 不再点回来。
+          // 优先用上一次补刷的目标叶；没有就退到站点自己标 active 的那一行。
+          try {
+            if (!this._closedQuizLeafIds) this._closedQuizLeafIds = Object.create(null);
+            var closedLeaf = String(this._lastJumpLeafId || '');
+            if (!closedLeaf) {
+              var activeLeaf = document.querySelector('.posCatalog_select.posCatalog_active');
+              if (activeLeaf && activeLeaf.id) closedLeaf = String(activeLeaf.id);
+            }
+            if (closedLeaf) this._closedQuizLeafIds[closedLeaf] = Date.now();
+          } catch (eClosedLeaf) {}
+          var closedKey = '';
+          try { closedKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eCK) {}
+          if (closedKey && this._quizClosedLoggedKey !== closedKey) {
+            this._quizClosedLoggedKey = closedKey;
+            emitRuntimeLog('info', 'quiz closed, skip answering', {
+              hint: '卷面写着已截止/不能作答：不抠题、不填、不交，按不可作答处理并推进'
+            });
+          }
+          return;
+        }
+      } catch (eClosedQuiz) {}
       // ⚠️ 这里必须把 `preferredDoc` 传下去：冷却是按卷子键生效的，而键按文档算 ——
       //   不传 = 读侧算的是另一个文档的键 = 本 bug（见 `_isQuizForceSkipping` 上方注释）。
       var holdForceSkip = this._isQuizForceSkipping(preferredDoc || null);
