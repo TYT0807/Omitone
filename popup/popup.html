@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Omitone-1.3.2</title>
+<title>Omitone-1.3.3</title>
 <style>
 /* ==========================================================================
    材质与动效系统
@@ -127,6 +127,7 @@ html[data-ui="fancy"] .brand{ padding-right:110px; }
 .btn.secondary:hover{ filter:none; background:var(--hover); color:var(--fg); }
 
 .minor{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.minor.sticky-logs{ position:sticky; bottom:0; z-index:6; background:var(--bg); border-top:1px solid var(--hairline); padding:8px 0; margin-top:8px; }
 /* 恢复默认（清空全部设置）：整行一个按钮压底，红字提示这是破坏性动作 */
 .minor-reset{ margin-top:10px; }
 .minor-reset #reset{ width:100%; color:var(--error); }
@@ -395,12 +396,6 @@ a.ext:hover{ text-decoration:underline; }
 }
 .link-btn:hover{ opacity:.6; }
 .link-btn:disabled{ color:var(--muted); cursor:default; }
-/* 更新静默期：一行小字 + 极简下拉，不抢注意力 */
-.mute-pick{ display:inline-flex; align-items:center; gap:5px; color:var(--muted); font-size:11.5px; margin-left:auto; }
-.mute-pick select{
-  width:auto; padding:2px 6px; font-size:11.5px; border-radius:8px;
-  background:var(--field); border:1px solid var(--hairline);
-}
 
 /* ---------- 提示条 / 日志 ---------- */
 .toast{
@@ -444,7 +439,7 @@ a.ext:hover{ text-decoration:underline; }
   select option{ background:#1e222a; color:#e9ecf1; }
   /* Edge 在深色下仍给闭合的 select 画系统浅色底（1.3.2p 现场截图），
      这里去掉原生外观，换成同一颗暗色底 + 自绘小箭头。 */
-  select, .think-grid select, .mute-pick select{
+  select, .think-grid select{
     -webkit-appearance:none; appearance:none;
     background-color:#1e222a; color:#e9ecf1;
     background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c6cbd4' stroke-width='1.5'/%3E%3C/svg%3E");
@@ -665,7 +660,7 @@ body.has-bg::after{
     <div class="brand">
       <div class="dot" id="runDot"></div>
       <div class="title">Omitone</div>
-      <span class="ver">1.3.2</span>
+      <span class="ver">1.3.3</span>
       <span class="run-state" id="runState">未开启</span>
     </div>
     <div class="run-row">
@@ -673,7 +668,7 @@ body.has-bg::after{
       <button class="btn secondary" id="stop">停止</button>
     </div>
     <p class="hint" id="introHint" style="margin-top:8px;">
-      <b>1.3.2 实验版 · 公益项目，永久免费</b>，没有收费功能、也没有会员。
+      <b>1.3.3 正式版 · 公益项目，永久免费</b>，没有收费功能、也没有会员。
     </p>
     <details class="hint-more" id="introMore">
       <summary>不填 Key 会怎样 · 哪些不花钱 ·「乱选」是什么</summary>
@@ -688,7 +683,7 @@ body.has-bg::after{
       </p>
     </details>
     <div class="update-row" id="updateRow">
-      <span class="update-msg" id="updateMsg">当前版本 1.3.2</span>
+      <span class="update-msg" id="updateMsg">当前版本 1.3.3</span>
       <button class="link-btn" id="checkUpdate">检测更新</button>
       <button class="link-btn" id="doUpdate" style="display:none">是，覆盖更新</button>
       <button class="link-btn" id="doLater" style="display:none">不是现在</button>
@@ -826,42 +821,6 @@ body.has-bg::after{
         换别家时，地址和模型名要跟着改；表里没有的服务商选<b>自定义 OpenAI 兼容</b>。
       </p>
       <div class="field">
-        <label>思考强度（按场景给上下限，中间交给模型自己定）</label>
-        <div class="think-grid" id="thinkGrid">
-          <div class="think-row">
-            <span class="think-name">刷课</span>
-            <select id="thinkingMinCourse" aria-label="刷课思考下限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-            <span class="think-sep">至</span>
-            <select id="thinkingMaxCourse" aria-label="刷课思考上限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-          </div>
-          <div class="think-row">
-            <span class="think-name">测试</span>
-            <select id="thinkingMinQuiz" aria-label="测试思考下限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-            <span class="think-sep">至</span>
-            <select id="thinkingMaxQuiz" aria-label="测试思考上限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-          </div>
-          <div class="think-row">
-            <span class="think-name">考试</span>
-            <select id="thinkingMinExam" aria-label="考试思考下限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-            <span class="think-sep">至</span>
-            <select id="thinkingMaxExam" aria-label="考试思考上限">
-              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
-            </select>
-          </div>
-        </div>
-        <div class="hint" id="thinkingHint"></div>
-      </div>
-      <div class="field">
         <label for="apiType">协议类型</label>
         <select id="apiType">
           <option value="openai">OpenAI 兼容</option>
@@ -958,6 +917,42 @@ body.has-bg::after{
     <summary><span>高级</span><i class="rule"></i><span class="tag">少用 · 改错会多花钱</span></summary>
     <div class="group-body">
       <div class="field">
+        <label>思考强度（按场景给上下限，中间交给模型自己定）</label>
+        <div class="think-grid" id="thinkGrid">
+          <div class="think-row">
+            <span class="think-name">刷课</span>
+            <select id="thinkingMinCourse" aria-label="刷课思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxCourse" aria-label="刷课思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
+          <div class="think-row">
+            <span class="think-name">测试</span>
+            <select id="thinkingMinQuiz" aria-label="测试思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxQuiz" aria-label="测试思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
+          <div class="think-row">
+            <span class="think-name">考试</span>
+            <select id="thinkingMinExam" aria-label="考试思考下限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+            <span class="think-sep">至</span>
+            <select id="thinkingMaxExam" aria-label="考试思考上限">
+              <option value="off">关闭</option><option value="low">低</option><option value="high">高</option>
+            </select>
+          </div>
+        </div>
+        <div class="hint" id="thinkingHint"></div>
+      </div>
+      <div class="field">
         <label for="discussionReply">讨论回复内容</label>
         <input id="discussionReply" type="text" placeholder="已学习，感谢分享，内容很有启发。" />
         <p class="hint">默认是一句正常的话；可以改成更贴合课堂的内容再去发。</p>
@@ -1006,7 +1001,7 @@ body.has-bg::after{
     </div>
   </details>
 
-  <div class="minor">
+  <div class="minor sticky-logs">
     <button id="toggleLogs" aria-controls="logPanel" aria-expanded="false">查看日志</button>
     <button id="copyLogs">复制日志</button>
     <button id="clearLogs">清空日志</button>

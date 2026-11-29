@@ -1817,6 +1817,31 @@
               if (activeLeaf && activeLeaf.id) closedLeaf = String(activeLeaf.id);
             }
             if (closedLeaf) this._closedQuizLeafIds[closedLeaf] = Date.now();
+            // 刷新后仍要认得这枚叶（现场 2026-11-29）：按课程写进 sessionStorage，
+            // 由 `_catalogLeafStates` 首扫时并回内存；只记账，不改变判定顺序。
+            try {
+              if (closedLeaf && typeof sessionStorage !== 'undefined') {
+                var cidNow = '';
+                try {
+                  var cidElNow = document.getElementById('curCourseId');
+                  cidNow = cidElNow ? String(cidElNow.value || '') : '';
+                } catch (eCidEl) { cidNow = ''; }
+                if (!/^\d+$/.test(cidNow)) {
+                  try {
+                    var mCid = String(location.href || '').match(/[?&]course[iI][dD]=(\d+)/);
+                    cidNow = mCid ? String(mCid[1]) : '';
+                  } catch (eCidUrl) { cidNow = ''; }
+                }
+                var closedStoreKey = 'omitone:closed-quiz-leaves:' + (cidNow || 'nocourse');
+                var savedLeaves = [];
+                try { savedLeaves = JSON.parse(sessionStorage.getItem(closedStoreKey) || '[]'); } catch (eSaved) { savedLeaves = []; }
+                if (!Array.isArray(savedLeaves)) savedLeaves = [];
+                if (savedLeaves.indexOf(closedLeaf) < 0) {
+                  savedLeaves.push(closedLeaf);
+                  sessionStorage.setItem(closedStoreKey, JSON.stringify(savedLeaves.slice(-200)));
+                }
+              }
+            } catch (ePersistClosed) {}
           } catch (eClosedLeaf) {}
           var closedKey = '';
           try { closedKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eCK) {}

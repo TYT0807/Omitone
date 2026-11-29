@@ -12800,6 +12800,33 @@ async function testCatalogLeafStates() {
   check('52-N 卷面已截止的叶 → zero-task（reason=quiz-closed），P2 不再跳回',
     closedOut.rows[0].state === 'zero-task' && closedOut.rows[0].reason === 'quiz-closed',
     JSON.stringify(closedOut.rows[0]));
+  // 批次 257：已截止叶的账要跨刷新（现场：刷新后同一枚已截止练习卷又被点开一次）。
+  var savedLeaves = {};
+  savedLeaves['omitone:closed-quiz-leaves:900000123'] = JSON.stringify(['cur92']);
+  savedLeaves['omitone:closed-quiz-leaves:999'] = JSON.stringify(['cur93']);
+  var fakeStorage = {
+    get length() { return Object.keys(savedLeaves).length; },
+    key: function (i) { return Object.keys(savedLeaves)[i] || null; },
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(savedLeaves, k) ? savedLeaves[k] : null; },
+    setItem: function (k, v) { savedLeaves[k] = String(v); }
+  };
+  var fakeLoc = { href: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=900000123&chapterId=1' };
+  var statesHydrate = build('_catalogLeafStates', {
+    textOf: function (el) { return String(el && el.text || ''); },
+    sessionStorage: fakeStorage,
+    location: fakeLoc
+  });
+  var hydrateApp = Object.assign({}, app);
+  var hydratedOut = statesHydrate.call(hydrateApp, [fake({ id: 'cur92', count: '1' })]);
+  check('52-O 刷新后：sessionStorage 里本课程已截止的叶并回索引 → zero-task（quiz-closed）',
+    hydratedOut.rows[0].state === 'zero-task' && hydratedOut.rows[0].reason === 'quiz-closed' &&
+    !!hydrateApp._closedQuizLeafIds && hydrateApp._closedQuizLeafIds.cur92 > 0,
+    JSON.stringify({ row: hydratedOut.rows[0], ids: hydrateApp._closedQuizLeafIds }));
+  var crossApp = Object.assign({}, app);
+  var crossOut = statesHydrate.call(crossApp, [fake({ id: 'cur93', count: '1' })]);
+  check('52-P 别的课程的已截止账不串到本课程（只并当前 courseId 那个键）',
+    crossOut.rows[0].state === 'has-work',
+    JSON.stringify({ row: crossOut.rows[0], ids: crossApp._closedQuizLeafIds }));
 
   // P3：当前叶目录写 0/已完成，但页面已经挂出附件且当前节未完成 → 以页面活证据升 has-work。
   var curRow = fake({ id: 'cur20', count: '0' });
@@ -13127,8 +13154,9 @@ async function testClosedQuizNotPending() {
   check('58-C 检测入口、待答判定、交卷入口都接上同一把尺，交卷入口还要把已截止叶记进索引（少一处就会继续抠题/提交或来回蹦）',
     docHas.indexOf('this._isQuizClosedInDoc(doc)') >= 0 && pending.indexOf('this._isQuizClosedInDoc(') >= 0 &&
     handle.indexOf('this._isQuizClosedInDoc(') >= 0 && handle.indexOf('quiz closed, skip answering') >= 0 &&
-    handle.indexOf('_closedQuizLeafIds') >= 0,
-    JSON.stringify({ docHas: docHas.indexOf('this._isQuizClosedInDoc(doc)'), pending: pending.indexOf('this._isQuizClosedInDoc('), handle: handle.indexOf('this._isQuizClosedInDoc(') }));
+    handle.indexOf('_closedQuizLeafIds') >= 0 &&
+    handle.indexOf('omitone:closed-quiz-leaves:') >= 0 && handle.indexOf('sessionStorage.setItem(closedStoreKey') >= 0,
+    JSON.stringify({ docHas: docHas.indexOf('this._isQuizClosedInDoc(doc)'), pending: pending.indexOf('this._isQuizClosedInDoc('), handle: handle.indexOf('this._isQuizClosedInDoc('), persist: handle.indexOf('omitone:closed-quiz-leaves:') }));
 }
 
 async function main() {
