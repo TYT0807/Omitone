@@ -6861,7 +6861,7 @@ SCENARIOS.push({
       'var sr=h&&h.shadowRoot,img=sr&&sr.getElementById("petImg"),bub=sr&&sr.getElementById("bubble"),' +
       'rp=sr&&sr.getElementById("roleProp"),wrap=sr&&sr.getElementById("wrap");' +
       'if(!img||!bub)return {gone:true};' +
-      'return {gone:false,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
+      'return {gone:false,old:!!window.__doctorSceneOld,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
       'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
       'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
       'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
@@ -6873,7 +6873,7 @@ SCENARIOS.push({
       for (var i = 0; i < 48; i++) {
         await sleep(500);
         var r = await ctx.client.evaluate(DOCTOR_READ);
-        if (r && r.gone === false && r.ready === 'complete') return r;
+        if (r && r.gone === false && r.ready === 'complete' && !r.old) return r;
       }
       return null;
     }
@@ -6984,7 +6984,8 @@ SCENARIOS.push({
       JSON.stringify({ want: wantLine, got: junk }));
 
     // ── ④ 她被收起来时不换装也不开口（再重开一页拿干净的判断窗口）──────────
-    await ctx.client.evaluate('(function(){location.reload();return true;})()');
+    // 先给旧文档打标记，waitDoctor 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。
+    await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
     var b2 = await waitDoctor();
     check('前提：第二次重新加载后伴侣回来了', !!b2 && b2.gone === false, JSON.stringify(b2));
     if (!b2) return;
