@@ -410,7 +410,9 @@
         type: 'runtime_log',
         level: level || 'info',
         message: message,
-        meta: meta || null
+        meta: meta || null,
+        // 同一文档重注入时，content 靠这个实例号区分新旧 page.js；旧实例的日志不能算新实例活着。
+        instance: INSTANCE_ID
       }, '*');
     } catch (e) {}
   }
@@ -442,6 +444,12 @@
     if (event.source !== window) return;
     var msg = event.data;
     if (!msg || msg.source !== 'xxt_bridge') return;
+
+    // B1：提交看门狗问的是“页面世界还活着吗”。content 只负责转达，不能替页面答。
+    if (msg.type === 'quiz_submit_ping') {
+      window.postMessage({ source: 'xxt_app', type: 'quiz_submit_pong', id: msg.id, at: Date.now() }, '*');
+      return;
+    }
 
     if (msg.type === 'config_response' || msg.type === 'llm_response') {
       var cb = bridgeCallbacks[msg.id];

@@ -295,10 +295,20 @@ async function main() {
   {
     const hb = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'));
     hb.setPingResponder(() => ({ ok: true }));
-    const g1 = await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1' });
+    const g1 = await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1', doc: 'doc-a' });
     check('B1 学习页提交前能登记 guard，并真的排上 alarm',
       g1.success === true && hb.session.quizSubmitGuards['1'].key === 'quiz-1' &&
       hb.alarmCalls.some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+    const guardAt = hb.session.quizSubmitGuards['1'].at;
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1b', doc: 'doc-a' });
+    check('B1 同一页面实例重复登记只更新 leaf，不把 45 秒起点续命',
+      hb.session.quizSubmitGuards['1'].at === guardAt &&
+      hb.session.quizSubmitGuards['1'].leaf === 'cur1b');
+    await new Promise(resolve => setTimeout(resolve, 8));
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1b', doc: 'doc-b' });
+    check('B1 新页面实例重新起算 45 秒，但保留已经用掉的 reloads',
+      hb.session.quizSubmitGuards['1'].at > guardAt &&
+      hb.session.quizSubmitGuards['1'].reloads === 0);
     hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
     hb.triggerAlarm();
     await new Promise(resolve => setTimeout(resolve, 120));

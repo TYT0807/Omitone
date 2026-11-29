@@ -141,8 +141,13 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
       return readSubmitGuards().then(function (map) {
         var id = String(tabId);
         var prev = map[id];
-        var reloads = prev && prev.key === payload.key ? (Number(prev.reloads) || 0) : 0;
-        map[id] = { key: payload.key, leaf: payload.leaf || '', at: Date.now(), reloads: reloads };
+        var sameKey = !!(prev && prev.key === payload.key);
+        // 同一份页面反复点确认（或每一拍重发 guard）不能把 45 秒预算无限续期：
+        // 只有换了页面实例（重载后）或换了卷子才重置计数起点。
+        var sameDoc = sameKey && (!payload.doc || !prev.doc || prev.doc === payload.doc);
+        var at = sameDoc && prev.at ? (Number(prev.at) || Date.now()) : Date.now();
+        var reloads = sameKey ? (Number(prev.reloads) || 0) : 0;
+        map[id] = { key: payload.key, leaf: payload.leaf || '', doc: payload.doc || '', at: at, reloads: reloads };
         return writeSubmitGuards(map).then(function () {
           ensureSubmitAlarm(map);
           return { success: true };
@@ -951,7 +956,8 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
         if (!guard || typeof guard.key !== 'string' || !guard.key.trim() || guard.key.length > 400) return failure('invalid_payload');
         return noteSubmitGuard(scope.tab.id, {
           key: guard.key.slice(0, 400),
-          leaf: typeof guard.leaf === 'string' ? guard.leaf.slice(0, 40) : ''
+          leaf: typeof guard.leaf === 'string' ? guard.leaf.slice(0, 40) : '',
+          doc: typeof guard.doc === 'string' ? guard.doc.slice(0, 80) : ''
         });
       }
       if (message.type === 'quiz_submit_hung_seen') {

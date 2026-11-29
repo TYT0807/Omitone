@@ -13247,14 +13247,14 @@ async function testQuizSubmitRecoveryWiring() {
   var allowedBody = bodyOf('pageInjectReloadAllowed(now) {');
   var budget = null;
   try {
-    budget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000);
+    budget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget) { budget = null; }
   var store = { v: null };
   var budgetWithStore = null;
   try {
-    budgetWithStore = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { return store.v; } }, 'k', 10 * 60 * 1000);
+    budgetWithStore = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return store.v; } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget2) { budgetWithStore = null; }
   var old = Date.now() - 11 * 60 * 1000;
   check('59-G B2 重载预算：没记过 → 允许；刚重载过 → 拒绝；超过 10 分钟 → 再允许',
@@ -13264,22 +13264,89 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ fn: typeof budget, recent: !!budgetWithStore }));
   var throwing = null;
   try {
-    throwing = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { throw new Error('denied'); } }, 'k', 10 * 60 * 1000);
+    throwing = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { throw new Error('denied'); } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget3) { throwing = null; }
   check('59-H B2 重载预算读不出 → 不许重载（读不出单独占一格）',
     typeof throwing === 'function' && throwing(Date.now()) === false);
+
+  var memBudget = null;
+  try {
+    memBudget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000, Date.now());
+  } catch (eBudget4) { memBudget = null; }
+  check('59-J B2 写不进 sessionStorage 时，内存里的重载时间仍能拦住 10 分钟内的第二次重载',
+    typeof memBudget === 'function' && memBudget(Date.now()) === false,
+    JSON.stringify({ fn: typeof memBudget }));
 
   var markBody = bodyOf('markPageInjectReload(now) {');
   var marked = {};
   var mark = null;
   try {
-    mark = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY',
-      'return (' + markBody + ')'])({ setItem: function (k, v) { marked[k] = v; } }, 'k');
+    mark = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'pageInjectReloadAtMem',
+      'return (' + markBody + ')'])({ setItem: function (k, v) { marked[k] = v; } }, 'k', 0);
   } catch (eMark) { mark = null; }
   if (typeof mark === 'function') mark(123456);
   check('59-I B2 重载前把时间戳写进 sessionStorage（刷新后预算还在）',
     typeof mark === 'function' && marked.k === '123456');
+
+  // B1：本地放弃账必须写进调度器真正读的 job: 键族，并回读确认；失败不能回执 SW。
+  var loopSrc = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  var markStore = {};
+  var fakeLS = {
+    setItem: function (k, v) { markStore[k] = String(v); },
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(markStore, k) ? markStore[k] : null; }
+  };
+  var markTaskFn = method(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS });
+  var markTaskApp = { _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } };
+  var markTaskOk = typeof markTaskFn === 'function' ? markTaskFn.call(markTaskApp, 'job:9', { leaf: 'cur9' }) : false;
+  var savedGiveUp = {};
+  try { savedGiveUp = JSON.parse(markStore['giveup-test'] || '{}'); } catch (eGive) {}
+  check('59-K 放弃账写进 job: 键并回读确认成功',
+    markTaskOk === true && !!savedGiveUp['job:9'] && savedGiveUp['job:9'].leaf === 'cur9',
+    JSON.stringify({ ok: markTaskOk, saved: savedGiveUp }));
+  var failLS = { setItem: function () { throw new Error('quota'); }, getItem: function () { return null; } };
+  var failMarkFn = method(loopSrc, '_markTaskGivenUp', { localStorage: failLS });
+  var failMarkOk = typeof failMarkFn === 'function'
+    ? failMarkFn.call({ _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } }, 'job:9', {})
+    : true;
+  check('59-L 放弃账写失败必须返回 false（调用方据此不回执 SW）', failMarkOk === false, JSON.stringify({ ok: failMarkOk }));
+
+  var leafStore = {};
+  var fakeSession = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(leafStore, k) ? leafStore[k] : null; },
+    setItem: function (k, v) { leafStore[k] = String(v); }
+  };
+  var fakeDoc = { getElementById: function () { return { value: '9001' }; } };
+  var fakeLoc = { href: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=9001' };
+  var rememberFn = method(flow, '_rememberClosedQuizLeaf', { sessionStorage: fakeSession, document: fakeDoc, location: fakeLoc });
+  var rememberApp = { _closedQuizLeafIds: {} };
+  var rememberOk = typeof rememberFn === 'function' ? rememberFn.call(rememberApp, 'cur77') : false;
+  var remembered = [];
+  try { remembered = JSON.parse(leafStore['omitone:closed-quiz-leaves:9001'] || '[]'); } catch (eRem) {}
+  check('59-M hung 写失败时叶兜底仍能标 zero-task（内存 + 本课程 sessionStorage）',
+    rememberOk === true && rememberApp._closedQuizLeafIds.cur77 > 0 && remembered.indexOf('cur77') >= 0,
+    JSON.stringify({ ok: rememberOk, ids: rememberApp._closedQuizLeafIds, saved: remembered }));
+
+  var pageShellSrc = fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  check('59-N B1 ping 由 page.js 回 pong，content 只转达；guard 带页面实例号',
+    content.indexOf('quiz_submit_pong') >= 0 && pageShellSrc.indexOf('quiz_submit_pong') >= 0 &&
+    content.indexOf('doc: typeof payload.doc') >= 0 && pageShellSrc.indexOf('instance: INSTANCE_ID') >= 0,
+    JSON.stringify({ contentPong: content.indexOf('quiz_submit_pong'), shellPong: pageShellSrc.indexOf('quiz_submit_pong') }));
+  check('59-O B2 只认新 page.js 实例的日志，重载预算有内存兜底',
+    content.indexOf('pageRuntimeNewInstanceSeen') >= 0 &&
+    content.indexOf('logInstance !== pageRuntimeArmedInstance') >= 0 &&
+    content.indexOf('pageInjectReloadAtMem') >= 0 &&
+    content.indexOf('markPageInjectReload(Date.now())') >= 0,
+    JSON.stringify({ instance: content.indexOf('pageRuntimeNewInstanceSeen'), mem: content.indexOf('pageInjectReloadAtMem') }));
+  check('59-P hung 分支写 job: 键、叶子回退，读不出不伪装已加载',
+    handle.indexOf("'job:' + hungJobId") >= 0 && handle.indexOf('_rememberClosedQuizLeaf') >= 0 &&
+    handle.indexOf('_getCurrentChapterId') >= 0 && flow.indexOf('_quizSubmitHungRetryAt = Date.now() + 60000') >= 0,
+    JSON.stringify({ jobKey: handle.indexOf("'job:' + hungJobId"), leaf: handle.indexOf('_rememberClosedQuizLeaf'), retry: flow.indexOf('_quizSubmitHungRetryAt = Date.now() + 60000') }));
+  var pendingSlice = flow.slice(flow.indexOf('_isQuizLearningPending: function'), flow.indexOf('_handleQuiz: async function'));
+  check('59-Q 待答判定也认 hung 账，避免写失败时整节被永远按住',
+    pendingSlice.indexOf('_quizSubmitHung') >= 0 && pendingSlice.indexOf('hungPendingKey') >= 0,
+    JSON.stringify({ hung: pendingSlice.indexOf('_quizSubmitHung'), key: pendingSlice.indexOf('hungPendingKey') }));
 }
 
 async function main() {

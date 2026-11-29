@@ -391,7 +391,7 @@
     },
 
     _markTaskGivenUp: function (key, info) {
-      if (!key) return;
+      if (!key) return false;
       try {
         var map = this._taskGiveUpMap();
         map[key] = {
@@ -404,7 +404,12 @@
           leaf: String((info && info.leaf) || '').slice(0, 40)
         };
         localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
-      } catch (e) {}
+        // 返回“真的落盘了”而不是“函数跑完了”：调用方要靠它决定能不能回执 SW。
+        var saved = JSON.parse(localStorage.getItem(this._taskGiveUpStoreKey) || '{}');
+        return !!(saved && Object.prototype.hasOwnProperty.call(saved, key));
+      } catch (e) {
+        return false;
+      }
     },
 
     /** 用户在控制台里可以清掉放弃记录，让插件重新尝试这些任务点 */

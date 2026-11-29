@@ -2758,12 +2758,23 @@
         // 才会有界重载；页面不等回执，点提交这一拍不被桥拖住。
         try {
           if (currentKey) {
-            var guardLeaf = String(this._lastJumpLeafId || '');
-            if (!guardLeaf) {
-              var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
-              if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+            var guardNow = Date.now();
+            // 确认框可能被每一拍重复处理；guard 每 10 秒最多发一次。
+            // SW 侧对同一实例只保留首次登记时间，重发不会把 45 秒预算续命。
+            if (this._quizSubmitGuardKey !== currentKey || guardNow - (this._quizSubmitGuardAt || 0) > 10000) {
+              this._quizSubmitGuardKey = currentKey;
+              this._quizSubmitGuardAt = guardNow;
+              var guardLeaf = String(this._lastJumpLeafId || '');
+              if (!guardLeaf) {
+                var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
+                if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+              }
+              Promise.resolve(bridgeSend('quiz_submit_guard', {
+                key: currentKey,
+                leaf: guardLeaf,
+                doc: this._pageInstanceId || ''
+              }, 5000)).catch(function () {});
             }
-            Promise.resolve(bridgeSend('quiz_submit_guard', { key: currentKey, leaf: guardLeaf }, 5000)).catch(function () {});
           }
         } catch (eGuard) {}
       }

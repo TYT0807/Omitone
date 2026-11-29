@@ -712,8 +712,6 @@ body.has-bg::after{
 
 </div>
 </div>
-</div>
-  </div>
 
   <details class="group" open>
     <summary><span>播放</span><i class="rule"></i><span class="tag plain">不需 Key</span></summary>
@@ -807,11 +805,12 @@ body.has-bg::after{
         <label for="enableCaptcha">自动识别验证码（和答题开关各自独立）</label>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableCaptcha"></div>
       </div>
+      <p class="hint">验证码识别模型在「AI 接入 → 模型与费用」里；留空就用主模型识别。</p>
       <div class="row">
         <label for="visionEnabled">题目配图也交给 AI（看图题）</label>
         <div class="toggle" role="switch" tabindex="0" aria-checked="false" id="visionEnabled"></div>
-      <p class="hint">看图模型、每章上限与验证码模型在「AI 接入 → 模型与费用」里。</p>
       </div>
+      <p class="hint">看图模型、每章上限与验证码模型在「AI 接入 → 模型与费用」里。</p>
       <div class="field">
         <label>独立验证码页授权（少见）</label>
         <div class="minor">
