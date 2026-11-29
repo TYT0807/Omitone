@@ -6,8 +6,8 @@
 
 ![Edge / Chrome 扩展](https://img.shields.io/badge/扩展-Edge%20%2F%20Chrome-0078d4?logo=microsoftedge&logoColor=white)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-orange)
-![版本](https://img.shields.io/badge/版本-1.3.3-orange)
-![通道](https://img.shields.io/badge/通道-实验版%20·%20预览冰封-yellow)
+![版本](https://img.shields.io/badge/版本-1.3.4-orange)
+![通道](https://img.shields.io/badge/通道-实验版%20·%201.3.4-yellow)
 ![许可](https://img.shields.io/badge/License-GPL--3.0-green)
 ![公益](https://img.shields.io/badge/公益-免费%20·%20不盈利%20·%20不引流-brightgreen)
 
@@ -61,15 +61,15 @@
 </div>
 
 <details>
-<summary><strong>1.3.3 实验版（预览暂时冰封）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
+<summary><strong>1.3.4 实验版（已同步 1.3.3 正式版）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
 
 **这一支有下载口，但和正式版是两个东西。** 预览包走独立的 `preview` 标签与 `omitone-preview.zip`
 这个文件名，**永远覆盖不到正式版那条直链**；不带 🧪 的那两条（插件包与说明书 PDF）拿到的仍是
-**1.3.2 正式版**。给人看的入口写在**默认那一页（`main`）的门面上**，任何人进仓库都看得见，不用切分支
+**1.3.3 正式版**。给人看的入口写在**默认那一页（`main`）的门面上**，任何人进仓库都看得见，不用切分支
 （这一页只留工作记录，见顶部那条 🧭）；这一条分支只是我们频繁更新的草稿本。预览版属于「装了就得自己盯着」
 的性质，慎重点，判断标准写在 `main` 那一页。
 
-**1.3.2 已经转正的条目**（留作备案；1.3.3 从这里继续，预览通道暂时冰封，等作者说了再恢复）：
+**1.3.3 正式版已并进本支**（1.3.2 条目留作备案；1.3.4 从这里继续，预览通道暂时冰封，等作者说了再恢复）：
 
 - 思考强度改成三个场景各设上下限，默认发出去的字节一个不变
 - 新用户点「检测连接」终于有结果了 —— 以前弹窗与后台各拿一把尺，新用户永远对不上
@@ -87,7 +87,7 @@
 才把这一支并回稳定版、发版、换附件。**转正之前**：预览口可以发（它不动正式版那两个附件名），
 但正式版的 `omitone.zip` 与说明书 PDF 一个字都不换 —— 这一条由 `tools/channel-gate.js` 挡住，不靠人记得。
 
-逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.3 段。
+逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.4 段。
 
 </details>
 

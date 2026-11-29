@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'a1e0b95f1e';
+var OMITONE_CODE_REV_BRIDGE = '1d8bcdfcd7';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1641,7 +1641,7 @@ var OMITONE_CODE_REV_BRIDGE = 'a1e0b95f1e';
       '<div class="card" data-state="normal">',
       '  <div class="head">',
       '    <span class="dot"></span>',
-      '    <span class="brand">Omitone 1.3.3</span>',
+      '    <span class="brand">Omitone 1.3.4</span>',
       '    <span class="badge" data-role="state">正常运行</span>',
       '    <button class="close" type="button" title="隐藏状态窗">×</button>',
       '  </div>',
