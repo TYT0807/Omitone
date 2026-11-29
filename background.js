@@ -11,6 +11,16 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
   var GRANT_MS = 10 * 60 * 1000;
   var IMAGE_LIMIT = 2 * 1024 * 1024;
   var IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon'];
+  // B1：提交卡死看门狗。页面在点最终提交前登记；SW 到点 ping 一次，
+  // 页面不应答就重载（最多 2 次），仍不应答则把这一卷记进 24 小时放弃账并重载交页。
+  var SUBMIT_GUARD_KEY = 'quizSubmitGuards';
+  var SUBMIT_HUNG_KEY = 'quizSubmitHung';
+  var SUBMIT_ALARM = 'omitone:quiz-submit-watch';
+  var SUBMIT_GUARD_MS = 45000;
+  var SUBMIT_GUARD_PING_MS = 5000;
+  var SUBMIT_GUARD_MAX_RELOADS = 2;
+  var SUBMIT_HUNG_TTL_MS = 24 * 60 * 60 * 1000;
+  var submitGuardQueue = Promise.resolve();
 
   function failure(code, error) { return { success: false, code: code, error: error || code }; }
   function errorText(error) { return error && error.message ? String(error.message) : String(error || 'request failed'); }
@@ -57,6 +67,167 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
     var task = grantQueue.then(work);
     grantQueue = task.catch(function () {});
     return task;
+  }
+  function withSubmitGuards(work) {
+    var task = submitGuardQueue.then(work);
+    submitGuardQueue = task.catch(function () {});
+    return task;
+  }
+  function readSubmitGuards() {
+    return storageGet('session', SUBMIT_GUARD_KEY).then(function (stored) {
+      var map = stored && stored[SUBMIT_GUARD_KEY];
+      var out = {};
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
+      Object.keys(map).forEach(function (id) {
+        var rec = map[id];
+        if (/^\d+$/.test(id) && rec && typeof rec === 'object' && typeof rec.key === 'string' && rec.key) out[id] = rec;
+      });
+      return out;
+    });
+  }
+  function writeSubmitGuards(map) {
+    var patch = {};
+    patch[SUBMIT_GUARD_KEY] = map;
+    return storageSet('session', patch);
+  }
+  function readSubmitHung() {
+    return storageGet('session', SUBMIT_HUNG_KEY).then(function (stored) {
+      var map = stored && stored[SUBMIT_HUNG_KEY];
+      var out = {};
+      var now = Date.now();
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
+      Object.keys(map).forEach(function (key) {
+        var rec = map[key];
+        if (rec && typeof rec === 'object' && now - (Number(rec.at) || 0) < SUBMIT_HUNG_TTL_MS) out[key] = rec;
+      });
+      return out;
+    });
+  }
+  function writeSubmitHung(map) {
+    var patch = {};
+    patch[SUBMIT_HUNG_KEY] = map;
+    return storageSet('session', patch);
+  }
+  function addSubmitHung(rec) {
+    return readSubmitHung().then(function (map) {
+      map[rec.key] = { key: rec.key, leaf: rec.leaf || '', at: Date.now() };
+      return writeSubmitHung(map);
+    });
+  }
+  function submitWatchdogLog(level, message, meta) {
+    try {
+      var sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('popup/popup.html'), frameId: 0 };
+      return runtimeLogs.handle({ type: 'runtime_log_append', payload: { level: level, message: message, meta: meta || null } }, sender)
+        .catch(function () {});
+    } catch (e) { return Promise.resolve(); }
+  }
+  function ensureSubmitAlarm(map) {
+    map = map || {};
+    var ids = Object.keys(map);
+    if (!ids.length) {
+      try { chrome.alarms.clear(SUBMIT_ALARM); } catch (e) {}
+      return;
+    }
+    var now = Date.now();
+    var earliest = now;
+    ids.forEach(function (id) {
+      var at = Number(map[id] && map[id].at) || 0;
+      if (at && at < earliest) earliest = at;
+    });
+    try { chrome.alarms.create(SUBMIT_ALARM, { when: Math.max(now + 1000, earliest + SUBMIT_GUARD_MS) }); } catch (e) {}
+  }
+  function noteSubmitGuard(tabId, payload) {
+    return withSubmitGuards(function () {
+      return readSubmitGuards().then(function (map) {
+        var id = String(tabId);
+        var prev = map[id];
+        var reloads = prev && prev.key === payload.key ? (Number(prev.reloads) || 0) : 0;
+        map[id] = { key: payload.key, leaf: payload.leaf || '', at: Date.now(), reloads: reloads };
+        return writeSubmitGuards(map).then(function () {
+          ensureSubmitAlarm(map);
+          return { success: true };
+        });
+      });
+    });
+  }
+  function pingSubmitTab(tabId) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () { finish(false); }, SUBMIT_GUARD_PING_MS);
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(ok);
+      }
+      try {
+        chrome.tabs.sendMessage(tabId, { type: 'quiz_submit_ping' }, function (response) {
+          if (chrome.runtime.lastError) { finish(false); return; }
+          finish(!!(response && response.ok));
+        });
+      } catch (e) { finish(false); }
+    });
+  }
+  function reloadSubmitTab(tabId) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () { finish(); }, 5000);
+      function finish() {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      }
+      try {
+        chrome.tabs.reload(tabId, {}, function () { void chrome.runtime.lastError; finish(); });
+      } catch (e) { finish(); }
+    });
+  }
+  function tickSubmitGuards() {
+    return withSubmitGuards(function () {
+      return readSubmitGuards().then(function (map) {
+        var now = Date.now();
+        var ids = Object.keys(map);
+        return Promise.all(ids.map(function (id) {
+          var rec = map[id];
+          var tabId = Number(id);
+          if (!rec || !Number.isInteger(tabId)) { delete map[id]; return Promise.resolve(); }
+          if (now - (Number(rec.at) || 0) < SUBMIT_GUARD_MS) return Promise.resolve();
+          return chromeCall(chrome.tabs, 'get', [tabId]).then(function (tab) {
+            // 标签没了或已不是学习通页：这条账没有可看护的对象，直接清掉，绝不重载外站。
+            if (!tab || !policy.httpUrl(tab.url) || !policy.isChaoxingUrl(tab.url)) { delete map[id]; return; }
+            return pingSubmitTab(tabId).then(function (alive) {
+              if (alive) { delete map[id]; return; }
+              var reloads = Number(rec.reloads) || 0;
+              if (reloads < SUBMIT_GUARD_MAX_RELOADS) {
+                rec.reloads = reloads + 1;
+                rec.at = Date.now();
+                return reloadSubmitTab(tabId).then(function () {
+                  return submitWatchdogLog('warn', 'quiz submit hung, reload page', {
+                    tab: tabId, attempt: rec.reloads, key: rec.key, leaf: rec.leaf
+                  });
+                });
+              }
+              // 两次重载都没救回来：记 24 小时放弃账，再重载一次把「跳过这一卷」交给页面。
+              return addSubmitHung(rec).then(function () {
+                delete map[id];
+                return submitWatchdogLog('warn', 'quiz submit hung, give up quiz', {
+                  tab: tabId, key: rec.key, leaf: rec.leaf, reloads: reloads
+                });
+              }).then(function () {
+                return reloadSubmitTab(tabId);
+              }).then(function () {
+                return submitWatchdogLog('warn', 'quiz submit hung, reload to hand off', { tab: tabId, key: rec.key });
+              });
+            });
+          }).catch(function () { delete map[id]; });
+        })).then(function () {
+          return writeSubmitGuards(map);
+        }).then(function () {
+          ensureSubmitAlarm(map);
+        });
+      });
+    });
   }
   function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   function removeGrant(tabId) { return chromeCall(chrome.storage.session, 'remove', [grantKey(tabId)]); }
@@ -774,6 +945,36 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
         return result;
       }
       if (scope.scope === 'none') return failure('forbidden_sender', denyDetail(verdict, sender));
+      if (message.type === 'quiz_submit_guard') {
+        if (scope.scope !== 'study' || !scope.tab || !Number.isInteger(scope.tab.id)) return failure('forbidden_sender');
+        var guard = message.payload;
+        if (!guard || typeof guard.key !== 'string' || !guard.key.trim() || guard.key.length > 400) return failure('invalid_payload');
+        return noteSubmitGuard(scope.tab.id, {
+          key: guard.key.slice(0, 400),
+          leaf: typeof guard.leaf === 'string' ? guard.leaf.slice(0, 40) : ''
+        });
+      }
+      if (message.type === 'quiz_submit_hung_seen') {
+        if (scope.scope !== 'study') return failure('forbidden_sender');
+        var seen = message.payload;
+        if (!seen || typeof seen.key !== 'string' || !seen.key) return failure('invalid_payload');
+        return withSubmitGuards(function () {
+          return readSubmitHung().then(function (map) {
+            if (map[seen.key]) { delete map[seen.key]; return writeSubmitHung(map); }
+          }).then(function () { return { success: true }; });
+        });
+      }
+      if (message.type === 'quiz_submit_hung_state') {
+        if (scope.scope !== 'study') return failure('forbidden_sender');
+        return readSubmitHung().then(function (map) {
+          return {
+            success: true,
+            entries: Object.keys(map).map(function (key) {
+              return { key: key, leaf: map[key].leaf || '', at: Number(map[key].at) || 0 };
+            })
+          };
+        });
+      }
       if (message.type === 'study_tab_state') {
         // 只读：问「这一枚标签页刚才是不是学习页、现在有几枚学习页」。不给 payload，
         // 也不回任何别的标签页的地址 —— 只回本标签页自己的历史与一个计数（批次 93）。
@@ -824,4 +1025,11 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
     route(message, sender).then(sendResponse).catch(function () { sendResponse(failure('operation_failed')); });
     return true;
   });
+
+  if (chrome.alarms && chrome.alarms.onAlarm) {
+    chrome.alarms.onAlarm.addListener(function (alarm) {
+      if (alarm && alarm.name === SUBMIT_ALARM) tickSubmitGuards().catch(function () {});
+    });
+  }
+  readSubmitGuards().then(function (map) { ensureSubmitAlarm(map); }).catch(function () {});
 })();

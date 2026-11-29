@@ -521,10 +521,13 @@ function checkUserEntryPoints() {
     problemsHere.push('取不回门面那一页（' + pvFacade.why + '）—— 「预览附件名对不对」这一格本轮**根本没跑**，' +
       '别把没跑读成通过（支线上门面只能从 git 取，第 34 项 g 同一发）');
   } else if (!pvLinks.length) {
-    // 卫生格：门面里一处预览直链都扫不到 = 提取器整体空命中，措辞被改写时这条会静默变绿。
-    // 通道无关（预览入口是门面的固定组成部分，转正也不撤 —— 用户 2026-11-20）。
-    problemsHere.push('门面（' + pvFacade.from + '）里一处预览直链都没扫到 —— 「预览附件名对不对」这一闸这一轮根本没跑，' +
-      '别把这条读成通过（该不该有预览口归第 34 项判）');
+    // 实验版已按作者口径冻结：不更新、不提供下载渠道。门面上此时**不该**再出现预览直链；
+    // 但必须有一句明确的冻结说明，否则「一处都没扫到」和「措辞被改没了」分不开。
+    var pvFrozen = pvFacade.text.indexOf('实验版已冻结') >= 0 && pvFacade.text.indexOf('不提供下载渠道') >= 0;
+    if (!pvFrozen) {
+      problemsHere.push('门面（' + pvFacade.from + '）里一处预览直链都没扫到，也没有「实验版已冻结 / 不提供下载渠道」的说明 —— ' +
+        '前者会让「预览附件名对不对」这一闸空跑，后者会让读者以为实验版还能下载');
+    }
   }
 
   // 3) 给人读的文档里的相对链接必须真实存在
@@ -4885,9 +4888,14 @@ function checkChannelGate() {
 
   // e2a 门面必须真的带着预览入口 —— 这一格是整条链的落点：包发出去了、命令与闸都对，
   //     只有门面缺这一句时，同学看不见 = 预览口等于不存在，而且**没有任何别的东西会红**。
-  if (facade && facade.indexOf(PREVIEW_LINK) === -1) {
-    bad.push('门面（' + facadeFrom + '）里没有实验版入口 ' + PREVIEW_LINK + ' —— ' +
-      '同学只会看默认那一页，缺了这句就是"预览包真发上去了但没人找得到"（不报错、不留日志）');
+  var facadeFrozen = !!(facade && facade.indexOf('实验版已冻结') >= 0 && facade.indexOf('不提供下载渠道') >= 0);
+  if (facade && facade.indexOf(PREVIEW_LINK) === -1 && !facadeFrozen) {
+    bad.push('门面（' + facadeFrom + '）里没有实验版入口 ' + PREVIEW_LINK + '，也没有「实验版已冻结 / 不提供下载渠道」的说明 —— ' +
+      '同学只会看默认那一页，两种状态都说不清');
+  }
+  if (facade && facadeFrozen && facade.indexOf(PREVIEW_LINK) >= 0) {
+    bad.push('门面（' + facadeFrom + '）已经写明「实验版已冻结 / 不提供下载渠道」，却还留着预览直链 ' + PREVIEW_LINK + ' —— ' +
+      '文字和入口互相打脸，读者仍会去装实验版');
   }
 
   // e2 门面那几行里的**链接地址**不许撞稳定通道 —— 只比 URL，不比整行散文，

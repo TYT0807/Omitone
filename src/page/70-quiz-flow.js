@@ -12,7 +12,7 @@
  * 这份卷子属于哪个场景（测试 / 考试）＋该场景的思考档下限（「不乱猜」闸的判据）
  * 重做（redo）弹窗的处理
  *
- * 本段的方法（79 个）：
+ * 本段的方法（81 个）：
  *   _isQuizResultCompletedPage、_shouldReleaseMediaPendingForCurrentCompletion、
  *   _isQuizResultPageFinished、_isQuizClosedInDoc、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
  *   _getQuizWorkKey、_getQuizDocumentIdentity、_syncQuizPaperRunState、_getQuizPaperKeyFromJob、
@@ -33,7 +33,7 @@
  *   _isQuizAnswersCleared、_installSubmitSniffer、_monitorQuizSubmit、
  *   _noteQuizSubmitStall、_getQuizGiveUpJobId、_isQuizGivenUpInDom、_giveUpQuizSubmitAfterStalls、
  *   _setQuizSubmitOutcome、_quizSubmitRejectedBlocksRetry、_shouldHoldQuizBeforeNext、_isQuizLearningPending、_describePendingQuizQuestions、
- *   _handleQuiz、
+ *   _handleQuiz、_noteQuizSubmitHung、_loadQuizSubmitHung、
  *   _extractQuestions、_getQuizDocumentFromQuestions、_getQuizDocumentsFromQuestions、
  *   _looksLikeQuizTitle、_paperTierFromTitle、_examThinkingMin、_isNoGuessPaper、_noteNoGuessPaperHold、
  *   _extractFromDocument、_findVisibleQuizRedoDialog、_isQuizRedoRequired、
@@ -1792,6 +1792,36 @@
       return false;
     },
 
+    _noteQuizSubmitHung: function (entries) {
+      if (!Array.isArray(entries) || !entries.length) return;
+      if (!this._quizSubmitHung) this._quizSubmitHung = Object.create(null);
+      var now = Date.now();
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        if (!entry || typeof entry.key !== 'string' || !entry.key) continue;
+        var at = Number(entry.at) || 0;
+        if (at && now - at >= 24 * 60 * 60 * 1000) continue;
+        this._quizSubmitHung[entry.key] = {
+          leaf: String(entry.leaf || '').slice(0, 40),
+          at: at
+        };
+      }
+    },
+
+    _loadQuizSubmitHung: function () {
+      if (this._quizSubmitHungPromise) return this._quizSubmitHungPromise;
+      var self = this;
+      this._quizSubmitHungPromise = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+        self._quizSubmitHungLoaded = true;
+        if (data && data.success !== false && Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
+        return self._quizSubmitHung || {};
+      }).catch(function () {
+        self._quizSubmitHungLoaded = true;
+        return self._quizSubmitHung || {};
+      });
+      return this._quizSubmitHungPromise;
+    },
+
     _handleQuiz: async function (preferredDoc) {
       // "放弃这一卷"的冷却窗口内直接退出：否则跳过去之后任务点还在页面上，
       // 下一秒又被匹配回来、再问一次模型（白烧 token），看起来像"跳过根本没生效"。
@@ -1801,11 +1831,37 @@
         emitRuntimeLog('warn', 'quiz in-progress state leaked, reset', { ageMs: Date.now() - this._quizInProgressAt });
         this._quizInProgress = false;
       }
+      // B1：SW 的提交看门狗给出「这一卷提交卡死」后，页面重载回来第一件事是把那笔账读回来。
+      // 只读一次；桥/SW 问不到就按没有账处理（不会因为读不出而永远不答题）。
+      try {
+        if (!this._quizSubmitHungLoaded && typeof this._loadQuizSubmitHung === 'function') await this._loadQuizSubmitHung();
+      } catch (eHungLoad) {}
       // 最终闸：卷面自己说已截止/不能作答时，一个字都不填、不交。
       // 现场 2026-11-29：关门原话在第三层工作帧里，有的作业入口不经过 `_documentHasQuiz`，
       // 所以即使检测入口漏了，这里也不许再往下走。
       try {
         var closedNowDoc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+        // 提交卡死过的卷子：SW 已经记了 24 小时放弃账，这里把同一笔账落进页面本地的放弃名单，
+        // 让目录索引把这一叶标成 zero-task，然后交页；一个字都不再填、不再点提交。
+        var earlyQuizKey = '';
+        try { earlyQuizKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eEarlyKey) {}
+        try {
+          var hungRec = earlyQuizKey && this._quizSubmitHung ? this._quizSubmitHung[earlyQuizKey] : null;
+          if (hungRec) {
+            var hungLeaf = String(hungRec.leaf || this._lastJumpLeafId || '');
+            if (!hungLeaf) {
+              try {
+                var hungActive = document.querySelector('.posCatalog_select.posCatalog_active');
+                if (hungActive && hungActive.id) hungLeaf = String(hungActive.id);
+              } catch (eHungLeaf) {}
+            }
+            this._markTaskGivenUp(earlyQuizKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
+            delete this._quizSubmitHung[earlyQuizKey];
+            emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: earlyQuizKey, leaf: hungLeaf });
+            Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            return;
+          }
+        } catch (eHungCheck) {}
         if (typeof this._isQuizClosedInDoc === 'function' && this._isQuizClosedInDoc(closedNowDoc)) {
           // 把「这枚叶的卷子已截止」记进索引（zero-task/quiz-closed）：P2 不再点回来。
           // 优先用上一次补刷的目标叶；没有就退到站点自己标 active 的那一行。
@@ -1817,6 +1873,31 @@
               if (activeLeaf && activeLeaf.id) closedLeaf = String(activeLeaf.id);
             }
             if (closedLeaf) this._closedQuizLeafIds[closedLeaf] = Date.now();
+            // 刷新后仍要认得这枚叶（现场 2026-11-29）：按课程写进 sessionStorage，
+            // 由 `_catalogLeafStates` 首扫时并回内存；只记账，不改变判定顺序。
+            try {
+              if (closedLeaf && typeof sessionStorage !== 'undefined') {
+                var cidNow = '';
+                try {
+                  var cidElNow = document.getElementById('curCourseId');
+                  cidNow = cidElNow ? String(cidElNow.value || '') : '';
+                } catch (eCidEl) { cidNow = ''; }
+                if (!/^\d+$/.test(cidNow)) {
+                  try {
+                    var mCid = String(location.href || '').match(/[?&]course[iI][dD]=(\d+)/);
+                    cidNow = mCid ? String(mCid[1]) : '';
+                  } catch (eCidUrl) { cidNow = ''; }
+                }
+                var closedStoreKey = 'omitone:closed-quiz-leaves:' + (cidNow || 'nocourse');
+                var savedLeaves = [];
+                try { savedLeaves = JSON.parse(sessionStorage.getItem(closedStoreKey) || '[]'); } catch (eSaved) { savedLeaves = []; }
+                if (!Array.isArray(savedLeaves)) savedLeaves = [];
+                if (savedLeaves.indexOf(closedLeaf) < 0) {
+                  savedLeaves.push(closedLeaf);
+                  sessionStorage.setItem(closedStoreKey, JSON.stringify(savedLeaves.slice(-200)));
+                }
+              }
+            } catch (ePersistClosed) {}
           } catch (eClosedLeaf) {}
           var closedKey = '';
           try { closedKey = this._getQuizWorkKey(closedNowDoc || null) || ''; } catch (eCK) {}
