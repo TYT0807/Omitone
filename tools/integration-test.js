@@ -7165,9 +7165,14 @@ async function testPetChatRequest() {
   };
   var builderText = topFn(pop, 'buildPetChatRequest');
   var sendText = topFn(pop, 'petChatSend');
-  check('① 构造（buildPetChatRequest）与发送（petChatSend）两件都从 popup/popup.js 原样取出真跑 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
-    !!builderText && !!sendText,
-    JSON.stringify({ builder: !!builderText, send: !!sendText }));
+  // 发送层还会用到两枚「读回包可超时」的助手（fetchWithTimeout 只护响应头；
+  // `.text()` / `.json()` 挂在半路时以前会永久转圈）。同样从 popup.js 原样取出、当参数喂进去 ——
+  // 取不到时 petChatSend 在测试台里当场 ReferenceError，⑨-⑬ 一整段会变成「没执行」。
+  var readTextSrc = topFn(pop, 'readTextWithTimeout');
+  var readJsonSrc = topFn(pop, 'readJsonWithTimeout');
+  check('① 构造（buildPetChatRequest）、发送（petChatSend）与两枚「读回包可超时」助手（readTextWithTimeout / readJsonWithTimeout）四件都从 popup/popup.js 原样取出真跑 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
+    !!builderText && !!sendText && !!readTextSrc && !!readJsonSrc,
+    JSON.stringify({ builder: !!builderText, send: !!sendText, readText: !!readTextSrc, readJson: !!readJsonSrc }));
   if (!builderText || !sendText) return;
 
   var made = new Function('return (' + builderText + ')')();
@@ -7194,6 +7199,9 @@ async function testPetChatRequest() {
   var metaText = topFn(pop, 'petSearchMeta');
   var metaWs = metaText ? new Function('OmitoneWebSearch', 'return (' + metaText + ')')(WS) : null;
   var metaNoLib = metaText ? new Function('OmitoneWebSearch', 'return (' + metaText + ')')(undefined) : null;
+  // 两枚助手在 ① 里已取出源码，这里构造出可直接当参数注入的实例（真身，不是桩）
+  var readTextFn = readTextSrc ? new Function('return (' + readTextSrc + ')')() : null;
+  var readJsonFn = readJsonSrc ? new Function('return (' + readJsonSrc + ')')() : null;
 
   // ---- ② OpenAI 兼容形：system 打头、Bearer 头、max_tokens 384 ----
   var rOpen = made({ apiType: 'openai', apiUrl: 'https://api.example/v1', model: 'm1', apiKey: 'sk-test' }, hist(), 'SYS', H);
@@ -7273,7 +7281,7 @@ async function testPetChatRequest() {
   var wsArgs = [];
   var mkSend = function (cfgOver, fetchStub, selfStub) {
     var names = ['config', 'normalizeApiKey', 'buildPetChatRequest', 'fetchWithTimeout', 'self',
-      'petWebSearchVal', 'petSearchMeta'];
+      'petWebSearchVal', 'petSearchMeta', 'readTextWithTimeout', 'readJsonWithTimeout'];
     var inj = {
       config: Object.assign({ apiType: 'openai', apiUrl: 'https://api.example/v1', model: 'm1', apiKey: 'sk-test' }, cfgOver),
       normalizeApiKey: function (k) { return k; },
@@ -7283,7 +7291,10 @@ async function testPetChatRequest() {
       fetchWithTimeout: fetchStub,
       self: selfStub || {},
       petWebSearchVal: wsVal,
-      petSearchMeta: metaWs
+      petSearchMeta: metaWs,
+      // 真身取自 popup.js（见 ①b）；不是测试台另写的一份桩 —— 超时语义要跟着生产走
+      readTextWithTimeout: readTextFn,
+      readJsonWithTimeout: readJsonFn
     };
     var fn = Reflect.construct(Function, names.concat(['return (' + sendText + ')']));
     var send = fn.apply(null, names.map(function (k) { return inj[k]; }));
@@ -7730,8 +7741,12 @@ async function testLocalDoctor() {
   var popupReadSpan = KEY_NAME
     ? popSrc.match(new RegExp('var raw = r && r\\.' + KEY_NAME + ';\\s+petDoctorEnabledVal = ([^;]+);'))
     : null;
+  // 写入口现在统一走 `writeLocalFlag("键", 值)`（吞掉 lastError 的写法已删）；
+  // 判据跟着钉**调用点**：键名仍用页面读回来的那一枚、值表达式仍是 `value ? 1 : 0`，
+  // 只是外面从内联 `chrome.storage.local.set({...})` 换成了共用助手（助手本体由 check.js 第 15 项核）。
   var popupWriteSpan = KEY_NAME
-    ? popSrc.match(new RegExp('chrome\\.storage\\.local\\.set\\(\\{ ' + KEY_NAME + ': value \\? 1 : 0'))
+    ? popSrc.indexOf('writeLocalFlag("' + KEY_NAME + '", value ? 1 : 0)') >= 0
+      ? ['writeLocalFlag("' + KEY_NAME + '", value ? 1 : 0)'] : null
     : null;
   var popupOn = null;
   try {
@@ -7751,7 +7766,8 @@ async function testLocalDoctor() {
     ? popSrc.match(new RegExp('var raw = r && r\\.' + WS_KEY_NAME + ';\\s+petWebSearchVal = ([^;]+);'))
     : null;
   var popWsWriteSpan = WS_KEY_NAME
-    ? popSrc.match(new RegExp('chrome\\.storage\\.local\\.set\\(\\{ ' + WS_KEY_NAME + ': value \\? 1 : 0'))
+    ? popSrc.indexOf('writeLocalFlag("' + WS_KEY_NAME + '", value ? 1 : 0)') >= 0
+      ? ['writeLocalFlag("' + WS_KEY_NAME + '", value ? 1 : 0)'] : null
     : null;
   var popWsOn = null;
   try {
@@ -10250,7 +10266,7 @@ async function testWebSearchGate() {
     idCells: countStr(htmlSrc, swId),
     ariaOff: /aria-checked="false"/.test(swTag),
     resetZero: countStr(popSrc, 'chrome.storage.local.set({ ' + conKey + ': 0 })'),
-    writeOneZero: countStr(popSrc, 'chrome.storage.local.set({ ' + conKey + ': value ? 1 : 0 }'),
+    writeOneZero: countStr(popSrc, 'writeLocalFlag("' + conKey + '", value ? 1 : 0)'),
     triState: readSeg.indexOf('raw === 1 || raw === true') >= 0,
     noFlatten: countStr(popSrc, 'petWebSearchVal = !!')
   };
