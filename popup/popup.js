@@ -2024,6 +2024,9 @@ async function checkUpdate(opts) {
   els.doLater.style.display = "none";
   els.doUntil.style.display = "none";
   els.updateRow.classList.remove("hot");
+  // 已经确认有新版时，更新选择本身就是下一步动作；「检测更新」再挂在旁边只会让人重复点。
+  // 每次检测先恢复，等拿到结论后再由下面那一支决定收不收。
+  if (els.checkUpdate) els.checkUpdate.style.display = "";
   // 预览那一格每轮先收掉再问：上一轮亮着的话，这一轮查不到却还挂着按钮，
   // 点下去就是一个已经不存在的预览包（AGENTS §2 #12 ——「没结论」不许借用「有结论」的界面）
   hidePreviewChannel();
@@ -2070,7 +2073,12 @@ async function checkUpdate(opts) {
     // 文案原则：一句话说清"是什么 / 要不要动"。判定只许有 `stableUpdateMessage` 那一份。
     const verdict = stableUpdateMessage(versionOrder, remoteVersion, local, newerBuild, remoteAt);
     els.updateMsg.textContent = verdict.text;
-    if (verdict.offer) showUpdateChoices();
+    if (verdict.offer) {
+      if (els.checkUpdate) els.checkUpdate.style.display = "none";
+      showUpdateChoices();
+    } else if (els.checkUpdate) {
+      els.checkUpdate.style.display = "";
+    }
   } catch (error) {
     // 查不到就只说查不到：不猜原因、也不给"是不是最新"的结论。
     // 网络、代理、GitHub 匿名额度用光、本机时间偏差……都可能。

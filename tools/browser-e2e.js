@@ -16541,14 +16541,18 @@ SCENARIOS.push({
       'out.probe={mine:mine,calls1:calls,disabledAfter:btn.disabled};' +
       'out.btnLabel=String((document.getElementById("doUpdate")||{}).textContent||"");' +
       'out.higherBtn=getComputedStyle(document.getElementById("doUpdate")).display!=="none";' +
-      // ② 网络失败 —— 刚才那次成功已经把限流计时了，先手动放行，否则测的是闸、不是失败文案
+      'out.higherCheckHidden=getComputedStyle(document.getElementById("checkUpdate")).display==="none";' +
+      // ② 网络失败 —— 刚才那次成功已经把限流计时了，先手动放行，否则测的是闸、不是失败文案。
+      // 确认有新版后「检测更新」按产品语义已经收起，后面两步直接调 exposed 函数，不再点隐藏按钮。
+      'var runCheck=async function(){var before=readMsg();try{await self.checkUpdate({manual:true});}catch(e){}' +
+      '  for(var i=0;i<60;i++){await nap(100);if(readMsg()!==before)break;}await nap(150);return readMsg();};' +
       'setAt("omitone.update.manualAt",0);' +
       'window.fetch=function(){calls++;return Promise.reject(new Error("offline"));};' +
-      'out.failMsg=await clickAndWait();' +
+      'out.failMsg=await runCheck();' +
       'out.failBtn=getComputedStyle(document.getElementById("doUpdate")).display!=="none";' +
-      // ③ 限流真的在挡：刚查过的 6 小时里再点，一个请求都不发，只说什么时候再来
+      // ③ 限流真的在挡：刚查过的 6 小时里再查，一个请求都不发，只说什么时候再来
       'out.callsBefore=calls;' +
-      'out.gatedMsg=await clickAndWait();' +
+      'out.gatedMsg=await runCheck();' +
       'await nap(200);out.callsAfter=calls;' +
       'return out;})()'
     );
@@ -16560,9 +16564,10 @@ SCENARIOS.push({
     check('夹具自证：那一次点击真的走进了应用（不是点了个还没挂监听的空按钮）',
       !!probe && probe.probe && probe.probe.mine >= 1 && probe.probe.calls1 >= 1,
       JSON.stringify(probe && probe.probe));
-    check('线上版本更高 → 说清有最新版并问「是否更新」（不是直接替人下结论）',
+    check('线上版本更高时，说清有最新版并问是否更新，且「检测更新」按钮收起（不再让人重复点）',
       !!probe && /有最新版\s*9\.9\.9/.test(String(probe.higherMsg)) &&
-      /是否更新/.test(String(probe.higherMsg)) && probe.higherBtn === true,
+      /是否更新/.test(String(probe.higherMsg)) && probe.higherBtn === true &&
+      probe.higherCheckHidden === true,
       JSON.stringify(probe));
     check('按钮是「是，覆盖更新」（更新是覆盖，不是装个新的）',
       !!probe && /覆盖/.test(String(probe.btnLabel)), JSON.stringify(probe));
