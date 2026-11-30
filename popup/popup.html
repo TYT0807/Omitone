@@ -95,6 +95,10 @@ body::before{
   backdrop-filter:blur(18px);
   border-bottom:0;
 }
+/* 往下滚之后正文会从这根 sticky 顶栏底下穿过去：5% 白的玻璃挡不住字，
+   精美模式读出来就是「上面的字跟着走、字叠字」。顶部时保留玻璃观感；
+   一旦离开顶部就换实底（var(--bg) 跟主题走），滚回顶部再交还给玻璃。 */
+html[data-scrolled="1"] .top{ background:var(--bg); -webkit-backdrop-filter:none; backdrop-filter:none; }
 .brand{ display:flex; align-items:center; gap:8px; margin-bottom:10px; }
 /* 精美模式：右上角让给小角色（她 y2-58 站家、脚下 60-76 是工具条），
    状态 pill 左移，否则「册」会压进「未开启」—— 380 窄窗下更明显 */

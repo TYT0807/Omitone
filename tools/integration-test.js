@@ -2108,12 +2108,19 @@ async function testThinkingLevels() {
     parseBad.length === 0, parseBad.join(' || ') || '13 格全对');
 
   // ---- 三级来源的**优先级**，出处要能报出来（现场"我明明设过"全靠这一格）----
-  check('区间三级来源：单次覆盖 > 场景键 > 老键推导，且 source 点名从哪来',
+  check('区间三级来源：单次覆盖 > 场景键 > 老键推导，且 source 点名从哪来（含出厂自动档：刷课关 / 测试关 / 考试 低→高）',
     THINKING.rangeForTier({ thinkingRangeExam: '', thinkingLevel: 'high' }, 'exam').source === 'legacy'
     && THINKING.rangeForTier({ thinkingRangeExam: '', thinkingLevel: 'high' }, 'exam').min === 'high'
     && THINKING.rangeForTier({ thinkingRangeQuiz: 'low-high', thinkingLevel: 'high' }, 'quiz').source === 'thinkingRangeQuiz'
     && THINKING.rangeForTier({ thinkingRange: 'high-high', thinkingRangeQuiz: 'off-off' }, 'quiz').min === 'high'
-    && THINKING.rangeForTier({ thinkingRange: 'high-high', thinkingRangeQuiz: 'off-off' }, 'quiz').source === 'override',
+    && THINKING.rangeForTier({ thinkingRange: 'high-high', thinkingRangeQuiz: 'off-off' }, 'quiz').source === 'override'
+    // 出厂自动档（2026-11-30 用户口径）：刷课关 / 测试关 / 考试 低→高
+    && THINKING.rangeForTier({}, 'course').min === 'off' && THINKING.rangeForTier({}, 'course').max === 'off'
+    && THINKING.rangeForTier({}, 'course').source === 'auto'
+    && THINKING.rangeForTier({}, 'quiz').min === 'off' && THINKING.rangeForTier({}, 'quiz').max === 'off'
+    && THINKING.rangeForTier({}, 'quiz').source === 'auto'
+    && THINKING.rangeForTier({}, 'exam').min === 'low' && THINKING.rangeForTier({}, 'exam').max === 'high'
+    && THINKING.rangeForTier({}, 'exam').source === 'auto',
     JSON.stringify([
       THINKING.rangeForTier({ thinkingRangeExam: 'low-low', thinkingLevel: 'high' }, 'exam'),
       THINKING.rangeForTier({ thinkingRangeQuiz: 'low-high', thinkingLevel: 'high' }, 'quiz'),
@@ -2149,10 +2156,10 @@ async function testThinkingLevels() {
   var autoCourse = THINKING.rangeForTier({}, 'course');
   var autoQuiz = THINKING.rangeForTier({}, 'quiz');
   var autoExam = THINKING.rangeForTier({}, 'exam');
-  check('没手动设过时自动档：刷课关、测试/考试 off-low（成本封顶，不是全关）',
+  check('没手动设过时自动档（2026-11-30 口径）：刷课关、测试关、考试 低→高（成本按上限「高」备，不是全关）',
     autoCourse.min === 'off' && autoCourse.max === 'off' &&
-    autoQuiz.min === 'off' && autoQuiz.max === 'low' &&
-    autoExam.min === 'off' && autoExam.max === 'low' &&
+    autoQuiz.min === 'off' && autoQuiz.max === 'off' &&
+    autoExam.min === 'low' && autoExam.max === 'high' &&
     autoExam.source === 'auto',
     JSON.stringify({ course: autoCourse, quiz: autoQuiz, exam: autoExam }));
   // 三处出厂默认必须是「这一格从没写过」，一处都不能写 off-off。
@@ -2494,8 +2501,9 @@ async function testThinkingLevels() {
       gate.call(mkGateApp('期末考试', { thinkingRangeExam: 'high-high' })) === true, '应判 true');
     check('考试档放开上限（off-high）**不拦**：那是"允许它想"，不是"要求它想"',
       gate.call(mkGateApp('期末考试', { thinkingRangeExam: 'off-high' })) === false, '应判 false');
-    check('考试档下限 low 不拦（下限才是承诺）',
-      gate.call(mkGateApp('期末考试', { thinkingRangeExam: 'low-high' })) === false, '应判 false');
+    check('考试档下限 low（含出厂自动档 低→高）不拦（下限才是承诺）',
+      gate.call(mkGateApp('期末考试', { thinkingRangeExam: 'low-high' })) === false
+      && gate.call(mkGateApp('期末考试', {})) === false, '应判 false');
     check('新键写过就不看老键：老键 high 而新键 off-off 时不拦',
       gate.call(mkGateApp('期末考试', { thinkingLevel: 'high', thinkingRangeExam: 'off-off' })) === false, '应判 false');
     check('认不出的区间落最省，不许把它读成"用户要求高"',
@@ -2511,7 +2519,7 @@ async function testThinkingLevels() {
       ['老键：全局 high（新键从没写过）', { thinkingLevel: 'high' }, 'high'],
       ['老键：整卷 high、全局 off', { thinkingLevel: 'off', thinkingPaperLevel: 'high' }, 'high'],
       ['老键：整卷空串跟随全局 low', { thinkingLevel: 'low', thinkingPaperLevel: '' }, 'low'],
-      ['老键：两个都没写过 → 最省', {}, 'off'],
+      ['老键：两个都没写过 → 自动档下限（考试=低）', {}, 'low'],
       ['新键写过就以它为准（压过老键）', { thinkingLevel: 'high', thinkingRangeExam: 'off-off' }, 'off'],
       ['下限 off', { thinkingRangeExam: 'off-high' }, 'off'],
       ['下限 low', { thinkingRangeExam: 'low-high' }, 'low'],
