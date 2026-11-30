@@ -19,7 +19,8 @@
     const s = getComputedStyle(el);
     return {
       position: s.position, top: s.top, zIndex: s.zIndex,
-      background: s.backgroundColor, backdrop: s.backdropFilter || s.webkitBackdropFilter || '',
+      background: s.backgroundColor, backgroundImage: s.backgroundImage,
+      backdrop: s.backdropFilter || s.webkitBackdropFilter || '',
       transform: s.transform, willChange: s.willChange, contain: s.contain,
       opacity: s.opacity, overflow: s.overflow, isolation: s.isolation
     };

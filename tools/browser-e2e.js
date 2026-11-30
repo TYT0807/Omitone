@@ -4960,12 +4960,12 @@ SCENARIOS.push({
 });
 
 // ══════════════════════════════════════════════════════════════════════
-// 前端专项（一c）：玻璃吸顶保持独立合成层
-// 现场症状（精美模式）：滚动时切换玻璃/实底会撕裂，整层砍掉又会有割裂感。
-// 正解：原来的玻璃吸顶照旧，提升为独立合成层；滚动时只换背后的内容，不换滤镜/背景。
+// 前端专项（一c）：精美模式顶栏随内容滚走
+// 现场症状（精美模式）：顶栏吸死后，滚动正文透过玻璃叠在固定文字上；加实底又有割裂感。
+// 正解：不把顶栏钉在屏幕上，让它和内容一起滚走；玻璃质感与层级完全保留。
 // ══════════════════════════════════════════════════════════════════════
 SCENARIOS.push({
-  name: '弹窗：玻璃吸顶保持独立合成层（不叠字、不撕裂）',
+  name: '弹窗：精美模式顶栏随内容滚走（不叠字、不撕裂）',
   url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy&visualDebug=1',
   inject: false,
   run: async function (ctx) {
@@ -4976,7 +4976,7 @@ SCENARIOS.push({
       'out.apiReady=!!(window.__omitoneVisualDebug && window.__omitoneVisualDebug.snapshot && window.__omitoneVisualDebug.probeScroll);' +
       'var top=document.querySelector(".top");' +
       'function snap(){var cs=getComputedStyle(top),b=top.getBoundingClientRect();return{' +
-      ' pos:cs.position,top:cs.top,bg:String(cs.backgroundColor),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||""),' +
+      ' pos:cs.position,top:cs.top,bg:String(cs.backgroundColor),bgImage:String(cs.backgroundImage),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||""),' +
       ' transform:cs.transform,willChange:cs.willChange,y:Math.round(b.top)};}' +
       'window.scrollTo(0,0); await new Promise(function(x){setTimeout(x,200);});' +
       'out.atTop=snap();' +
@@ -4984,12 +4984,11 @@ SCENARIOS.push({
       'out.scrolled=snap(); out.y=window.scrollY;' +
       'window.scrollTo(0,0); return out;})()'
     );
-    function glass(s) { return s && s.pos === 'sticky' && s.top === '0px' && /rgba\(255, 255, 255, 0\.05\)/.test(s.bg) && /blur\(18px\)/.test(s.blur); }
-    function promoted(s) { return s && s.transform && s.transform !== 'none' && /transform/.test(s.willChange); }
-    check('顶部保留玻璃吸顶 + 独立合成层，且视觉调试 API 在显式开关下可用',
-      !!r && r.apiReady === true && glass(r.atTop) && promoted(r.atTop), JSON.stringify(r && r.atTop));
-    check('滚下去后仍是同一层玻璃、同一个合成层，位置保持 0（不随滚动切换滤镜/背景）',
-      glass(r && r.scrolled) && promoted(r && r.scrolled) && r.scrolled.y === 0,
+    function glass(s) { return s && s.pos === 'relative' && /rgba\(255, 255, 255, 0\.05\)/.test(s.bg) && /blur\(18px\)/.test(s.blur); }
+    check('顶部保留玻璃质感且不吸顶，视觉调试 API 在显式开关下可用',
+      !!r && r.apiReady === true && glass(r.atTop) && r.atTop.y === 0, JSON.stringify(r && r.atTop));
+    check('滚下去后顶栏随内容离开屏幕，不再把正文压在固定文字下面',
+      glass(r && r.scrolled) && r.scrolled.y < -50,
       JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
     check('这一页真的能滚动（y>50；否则上面三条在空页面上恒绿）',
       !!r && Number(r.y) > 50, String(r && r.y));
