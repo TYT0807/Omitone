@@ -4960,34 +4960,38 @@ SCENARIOS.push({
 });
 
 // ══════════════════════════════════════════════════════════════════════
-// 前端专项（一c）：滚下去时顶栏换成实底
-// 现场症状（精美模式）：往下滑时顶栏是 5% 白的玻璃，正文从它底下穿过去 —— 读出来是「字叠字」。
+// 前端专项（一c）：玻璃吸顶保持独立合成层
+// 现场症状（精美模式）：滚动时切换玻璃/实底会撕裂，整层砍掉又会有割裂感。
+// 正解：原来的玻璃吸顶照旧，提升为独立合成层；滚动时只换背后的内容，不换滤镜/背景。
 // ══════════════════════════════════════════════════════════════════════
 SCENARIOS.push({
-  name: '弹窗：滚下去时顶栏换成实底（精美模式不再字叠字）',
-  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
+  name: '弹窗：玻璃吸顶保持独立合成层（不叠字、不撕裂）',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy&visualDebug=1',
   inject: false,
   run: async function (ctx) {
     var r = await ctx.client.evaluate(
       '(async function(){' +
       'var out={};' +
+      'await new Promise(function(x){var t=setInterval(function(){if(window.__omitoneVisualDebug){clearInterval(t);x(1);}},25);setTimeout(function(){clearInterval(t);x(1);},1200);});' +
+      'out.apiReady=!!(window.__omitoneVisualDebug && window.__omitoneVisualDebug.snapshot && window.__omitoneVisualDebug.probeScroll);' +
       'var top=document.querySelector(".top");' +
-      'function snap(){var cs=getComputedStyle(top);return{flag:document.documentElement.getAttribute("data-scrolled"),' +
-      ' bg:String(cs.backgroundColor),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||"")};}' +
+      'function snap(){var cs=getComputedStyle(top),b=top.getBoundingClientRect();return{' +
+      ' pos:cs.position,top:cs.top,bg:String(cs.backgroundColor),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||""),' +
+      ' transform:cs.transform,willChange:cs.willChange,y:Math.round(b.top)};}' +
       'window.scrollTo(0,0); await new Promise(function(x){setTimeout(x,200);});' +
       'out.atTop=snap();' +
       'window.scrollTo(0,document.documentElement.scrollHeight); await new Promise(function(x){setTimeout(x,350);});' +
       'out.scrolled=snap(); out.y=window.scrollY;' +
       'window.scrollTo(0,0); return out;})()'
     );
-    function opaque(bg) { return /^rgb\(/.test(String(bg || "")); }
-    check('顶部时顶栏仍是玻璃（data-scrolled 不是 1，背景不是实底）',
-      !!r && r.atTop && r.atTop.flag !== "1" && !opaque(r.atTop.bg),
-      JSON.stringify(r && r.atTop));
-    check('滚下去之后顶栏换实底（data-scrolled=1、背景不透明、玻璃关掉）—— 正文不会再从底下透出来',
-      !!r && r.scrolled && r.scrolled.flag === "1" && opaque(r.scrolled.bg) && !/blur/.test(r.scrolled.blur),
+    function glass(s) { return s && s.pos === 'sticky' && s.top === '0px' && /rgba\(255, 255, 255, 0\.05\)/.test(s.bg) && /blur\(18px\)/.test(s.blur); }
+    function promoted(s) { return s && s.transform && s.transform !== 'none' && /transform/.test(s.willChange); }
+    check('顶部保留玻璃吸顶 + 独立合成层，且视觉调试 API 在显式开关下可用',
+      !!r && r.apiReady === true && glass(r.atTop) && promoted(r.atTop), JSON.stringify(r && r.atTop));
+    check('滚下去后仍是同一层玻璃、同一个合成层，位置保持 0（不随滚动切换滤镜/背景）',
+      glass(r && r.scrolled) && promoted(r && r.scrolled) && r.scrolled.y === 0,
       JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
-    check('这一页真的能滚动（y>50；否则上面那条在空页面上恒绿）',
+    check('这一页真的能滚动（y>50；否则上面三条在空页面上恒绿）',
       !!r && Number(r.y) > 50, String(r && r.y));
   }
 });

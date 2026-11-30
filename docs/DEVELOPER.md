@@ -518,6 +518,8 @@ if (/insertdoc|insertvideo|…/.test(module)) return 'job';  // ④ 只有字段
 
 CDP `Runtime.evaluate` 里包 async 脚本必须写成 `return (async function(){ … })()`，否则拿不到值。
 
+**弹窗视觉问题**（玻璃吸顶、滚动撕裂、层级遮挡）可打开 `popup/popup.html?ui=fancy&visualDebug=1`，在控制台用 `window.__omitoneVisualDebug`：`snapshot()` 读视口/滚动/关键层样式，`probeScroll({durationMs:1500})` 量 rAF 帧间隔，`setStyle(selector, css, id)` 做临时 A/B，`highlight(selector)` 画元素边界。只有显式带 `visualDebug=1` 才加载这个脚本，生产弹窗不为调试多付一个文件。
+
 ---
 
 ## 8. 改哪里（先查这张表，别通读代码）
