@@ -22,6 +22,8 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
   var SUBMIT_GUARD_MAX_RELOADS = 2;
   var SUBMIT_HUNG_TTL_MS = 24 * 60 * 60 * 1000;
   var SUBMIT_GIVEUP_TTL_MS = 24 * 60 * 60 * 1000;
+  var SUBMIT_GIVEUP_MIRROR_KEY = 'quizSubmitGiveUpMirror';
+  var SUBMIT_GIVEUP_MIRROR_LIMIT = 200;
   var SUBMIT_GUARD_DEFER_MAX_MS = 10 * 60 * 1000;
   var submitAlarmWarnAt = 0;
   var submitGuardQueue = Promise.resolve();
@@ -143,20 +145,71 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
         tab: tabId, key: rec.key, leaf: rec.leaf || '', at: Date.now()
       };
       return writeSubmitGiveUps(map);
+    }).then(function () {
+      return addSubmitGiveUpMirror(rec).catch(function () {});
+    });
+  }
+  // 浏览器重启会清空 storage.session；放弃账另存一份按**卷的 key**索引的本地摘要，
+  // 这样同一卷在重启后仍不会重新武装看门狗。tabId 不进本地键（重启后 tab id 会变）。
+  function readSubmitGiveUpMirror() {
+    return storageGet('local', SUBMIT_GIVEUP_MIRROR_KEY).then(function (stored) {
+      var map = stored && stored[SUBMIT_GIVEUP_MIRROR_KEY];
+      var out = {};
+      var now = Date.now();
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return out;
+      Object.keys(map).forEach(function (key) {
+        var rec = map[key];
+        if (rec && typeof rec === 'object' && typeof rec.key === 'string' && rec.key &&
+            now - (Number(rec.at) || 0) < SUBMIT_GIVEUP_TTL_MS) out[key] = rec;
+      });
+      return out;
+    });
+  }
+  function writeSubmitGiveUpMirror(map) {
+    var patch = {};
+    patch[SUBMIT_GIVEUP_MIRROR_KEY] = map;
+    return storageSet('local', patch);
+  }
+  function addSubmitGiveUpMirror(rec) {
+    if (!rec || typeof rec.key !== 'string' || !rec.key) return Promise.resolve();
+    return readSubmitGiveUpMirror().then(function (map) {
+      map[rec.key] = { key: rec.key, leaf: rec.leaf || '', at: Date.now() };
+      var keys = Object.keys(map);
+      if (keys.length > SUBMIT_GIVEUP_MIRROR_LIMIT) {
+        keys.sort(function (a, b) { return (Number(map[a].at) || 0) - (Number(map[b].at) || 0); });
+        while (keys.length > SUBMIT_GIVEUP_MIRROR_LIMIT) delete map[keys.shift()];
+      }
+      return writeSubmitGiveUpMirror(map);
+    });
+  }
+  function removeSubmitGiveUpMirror(key) {
+    var k = String(key || '');
+    if (!k) return Promise.resolve(false);
+    return readSubmitGiveUpMirror().then(function (map) {
+      if (!map[k]) return false;
+      delete map[k];
+      return writeSubmitGiveUpMirror(map).then(function () { return true; });
     });
   }
   function isSubmitGaveUp(tabId, key) {
     return readSubmitGiveUps().then(function (map) {
-      return !!(map[giveUpKey(tabId, key)]);
+      if (map[giveUpKey(tabId, key)]) return true;
+      return readSubmitGiveUpMirror().then(function (mirror) {
+        return !!mirror[String(key)];
+      });
     });
   }
   function removeSubmitGiveUp(tabId, key) {
+    var removed = false;
     return readSubmitGiveUps().then(function (map) {
       var id = giveUpKey(tabId, key);
-      if (!map[id]) return false;
+      if (!map[id]) return;
+      removed = true;
       delete map[id];
-      return writeSubmitGiveUps(map).then(function () { return true; });
-    });
+      return writeSubmitGiveUps(map);
+    }).then(function () {
+      return removeSubmitGiveUpMirror(key);
+    }).then(function (removedMirror) { return removed || removedMirror; });
   }
   function submitWatchdogLog(level, message, meta) {
     try {
@@ -203,7 +256,9 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
           // 这一卷已经因为提交卡死被放弃：页面若重载后又点了提交，不再重新武装看门狗。
           return { success: true, ignored: true };
         }
-        return readSubmitGuards().then(function (map) {
+        return readSubmitGiveUpMirror().then(function (mirror) {
+          if (mirror[String(payload.key)]) return { success: true, ignored: true };
+          return readSubmitGuards().then(function (map) {
           var id = String(tabId);
           var prev = map[id];
           var sameKey = !!(prev && prev.key === payload.key);
@@ -212,7 +267,8 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
           var sameDoc = sameKey && (!payload.doc || !prev.doc || prev.doc === payload.doc);
           var at = sameDoc && prev.at ? (Number(prev.at) || Date.now()) : Date.now();
           var reloads = sameKey ? (Number(prev.reloads) || 0) : 0;
-          map[id] = { key: payload.key, leaf: payload.leaf || '', doc: payload.doc || '', at: at, reloads: reloads };
+          var deferReloads = sameKey ? (Number(prev.deferReloads) || 0) : 0;
+          map[id] = { key: payload.key, leaf: payload.leaf || '', doc: payload.doc || '', at: at, reloads: reloads, deferReloads: deferReloads };
           return writeSubmitGuards(map).then(function () {
             ensureSubmitAlarm(map);
             return { success: true };
@@ -220,6 +276,7 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
         });
       });
     });
+  });
   }
   function pingSubmitTab(tabId) {
     return new Promise(function (resolve) {
@@ -272,9 +329,29 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
             if (!rec.deferredAt) rec.deferredAt = deferNow;
             rec.at = deferNow;
             if (deferNow - rec.deferredAt > SUBMIT_GUARD_DEFER_MAX_MS) {
+              if (tab.discarded) {
+                delete map[id];
+                return submitWatchdogLog('warn', 'quiz submit guard dropped, tab discarded too long', {
+                  tab: tabId, key: rec.key, status: String(tab.status || ''), discarded: true,
+                  hint: '标签休眠不是卷子卡死的证据；唤醒后重新点提交会重新登记，不记 24h 放弃账'
+                });
+              }
+              var deferReloads = Number(rec.deferReloads) || 0;
+              if (deferReloads < 1) {
+                rec.deferReloads = deferReloads + 1;
+                rec.deferredAt = 0;
+                rec.at = Date.now();
+                return reloadSubmitTab(tabId).then(function () {
+                  return submitWatchdogLog('error', 'quiz submit guard deferred too long, reload once', {
+                    tab: tabId, key: rec.key, status: String(tab.status || ''),
+                    attempt: rec.deferReloads, hint: '页面连续 10 分钟未完成加载；先重载交页，不记 24h 放弃账'
+                  });
+                });
+              }
               delete map[id];
-              return submitWatchdogLog('warn', 'quiz submit guard dropped, tab not ready too long', {
-                tab: tabId, key: rec.key, status: String(tab.status || ''), discarded: !!tab.discarded
+              return submitWatchdogLog('error', 'quiz submit guard dropped, tab not ready too long', {
+                tab: tabId, key: rec.key, status: String(tab.status || ''), discarded: false,
+                hint: '重载一次仍未完成加载；停止看门狗，不记 24h 放弃账（这不是卷子卡死的证据）'
               });
             }
             if (!rec.deferLoggedAt || deferNow - rec.deferLoggedAt > 10 * 60 * 1000) {
@@ -287,6 +364,7 @@ importScripts('libs/api-url.js', 'libs/prompt.js', 'libs/thinking.js', 'libs/run
           }
           rec.deferredAt = 0;
           rec.deferLoggedAt = 0;
+          rec.deferReloads = 0;
           return isSubmitGaveUp(tabId, rec.key).then(function (gaveUp) {
             if (gaveUp) {
               delete map[id];

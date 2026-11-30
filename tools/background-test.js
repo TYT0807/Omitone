@@ -9,13 +9,14 @@ const root = path.resolve(__dirname, '..');
 let passed = 0;
 function check(name, condition) { assert.ok(condition, name); passed++; console.log('PASS ' + name); }
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-function harness(transformWorker) {
+function harness(transformWorker, seed) {
   // `forceLearn` 与 `playbackRate` 是**已经退役、正典里不再登记**的键，这里故意留着当"老用户那台机器"：
   // 下面「concurrent patches all accepted」只有在**存储里有不认识的键、正常补丁照样落盘**时才成立。
   // 删掉这两格里的一格，那一条断言就退化成"什么都没测"（`validatePatch` 认不出任何一个键
   // 会顶回**整张补丁** —— 批次 34 的症状是"所有开关都存不住"，不是"这一根滑条坏了"）。
   const local = { config: { apiType: 'openai', apiUrl: 'https://api.test', apiKey: 'secret-key', model: 'text-model',
     captchaModel: 'vision-model', enableCaptcha: true, muted: false, forceLearn: true, playbackRate: 2 } };
+  if (seed && seed.local) Object.assign(local, copy(seed.local));
   const session = {};
   const tabs = new Map([[1, { id: 1, active: true, url: 'https://mooc1.chaoxing.com/course' }],
     [2, { id: 2, active: true, url: 'https://captcha.test/check?token=1' }]]);
@@ -334,12 +335,16 @@ async function main() {
     check('B1 第三次 → 记 24h 放弃账、清 guard、最后一次重载交页（总 3 次，不再多）',
       hb.reloadCalls.length === 3 && !hb.session.quizSubmitGuards['1'] &&
       hb.session.quizSubmitHung['quiz-2'] && hb.session.quizSubmitHung['quiz-2'].leaf === 'cur2');
+    check('B1 give-up 同时写本地摘要（浏览器重启后 session 没了也认得出同一卷）',
+      !!hb.local.quizSubmitGiveUpMirror && !!hb.local.quizSubmitGiveUpMirror['quiz-2']);
     const hungState = await hb.send('quiz_submit_hung_state', study);
     check('B1 页面重载后能读回 hung 账（key + leaf）',
       hungState.success === true && hungState.entries.some(e => e.key === 'quiz-2' && e.leaf === 'cur2'));
     const seen = await hb.send('quiz_submit_hung_seen', study, { key: 'quiz-2' });
     check('B1 页面接手后清掉 hung 账（本地放弃名单接管 24h）',
       seen.success === true && !hb.session.quizSubmitHung['quiz-2']);
+    check('B1 页面接手后本地摘要也一起清掉（不再把这一卷留成 24h 黑名单）',
+      !hb.local.quizSubmitGiveUpMirror || !hb.local.quizSubmitGiveUpMirror['quiz-2']);
     await hb.send('quiz_submit_guard', study, { key: 'quiz-3', leaf: 'cur3' });
     hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
     hb.remove(1);
@@ -390,6 +395,39 @@ async function main() {
     hb2.context.chrome.storage.session.get = realGet;
     check('B1 storage 读超时吃掉一拍时，仍会重新排 alarm（不会永久静默）',
       hb2.alarmCalls.slice(beforeAlarms).some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+  }
+  // B1 重启：session 会被浏览器清空，本地摘要必须单独认得出同一卷（不靠 tabId）。
+  {
+    const hbRestart = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'), {
+      local: { quizSubmitGiveUpMirror: {
+        'restart-key': { key: 'restart-key', leaf: 'curR', at: Date.now() }
+      } }
+    });
+    const ignoredRestart = await hbRestart.send('quiz_submit_guard', study,
+      { key: 'restart-key', leaf: 'curR', doc: 'doc-restart' });
+    check('B1 session 清空（等价重启）后，本地摘要仍让同一卷的新 guard 被忽略',
+      ignoredRestart.success === true && !(hbRestart.session.quizSubmitGuards || {})['1']);
+  }
+  // B1 顺延到顶：标签长时间未完成加载，不许静默删账；先重载一次交页，仍不 ready 才停表，且不记 24h 放弃账。
+  {
+    const hbDefer = harness();
+    hbDefer.tabs.get(1).status = 'loading';
+    await hbDefer.send('quiz_submit_guard', study, { key: 'defer-slow', leaf: 'curD', doc: 'docD' });
+    hbDefer.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hbDefer.session.quizSubmitGuards['1'].deferredAt = Date.now() - 11 * 60 * 1000;
+    hbDefer.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    check('B1 顺延到顶第一次：先重载一次队页，guard 留在账上（不静默删账）',
+      hbDefer.reloadCalls.length === 1 && !!hbDefer.session.quizSubmitGuards['1'] &&
+      hbDefer.session.quizSubmitGuards['1'].deferReloads === 1);
+    hbDefer.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hbDefer.session.quizSubmitGuards['1'].deferredAt = Date.now() - 11 * 60 * 1000;
+    hbDefer.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    check('B1 顺延到顶第二次：停表但不记 24h 放弃账（未完成加载不是卷子卡死的证据）',
+      !hbDefer.session.quizSubmitGuards['1'] && hbDefer.reloadCalls.length === 1 &&
+      !(hbDefer.session.quizSubmitGiveUps || {})['1|defer-slow'] &&
+      !hbDefer.local.quizSubmitGiveUpMirror);
   }
   // 负控：把放宽整条撤掉，换章节那一问必须重新变回 'none'（否则上面几条是假绿）。
   const noSwitch = harness(source => mutation(source,

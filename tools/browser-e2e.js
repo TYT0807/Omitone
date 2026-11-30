@@ -5120,6 +5120,43 @@ SCENARIOS.push({
   }
 });
 
+// ── 前端专项：极窄弹窗不许把设置页裁成一条（320 / 340）────────────────────
+SCENARIOS.push({
+  name: '极窄弹窗：320 / 340 宽下设置页不横向裁切，356 基线不回退',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
+  inject: false,
+  run: async function (ctx) {
+    var client = ctx.client;
+    async function measure(width) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: width, height: 800, deviceScaleFactor: 1, mobile: false
+      });
+      await sleep(250);
+      return JSON.parse(await client.evaluate(
+        '(function(){var h=document.documentElement,b=document.body;var maxR=0;' +
+        'var els=document.querySelectorAll(".row, .toggle, .group, .container");' +
+        'for(var i=0;i<els.length;i++){var r=els[i].getBoundingClientRect();' +
+        'if(r.width>0&&r.right>maxR)maxR=r.right;}' +
+        'return JSON.stringify({innerW:window.innerWidth,htmlW:h.getBoundingClientRect().width,' +
+        'bodyW:b.getBoundingClientRect().width,scrollW:h.scrollWidth,maxR:maxR});})()'
+      ));
+    }
+    var wide = await measure(356);
+    check('356 基线：根宽 356，内容不横向溢出（正常弹窗尺寸不回退）',
+      wide.innerW === 356 && wide.htmlW === 356 && wide.scrollW <= wide.innerW + 1 &&
+      wide.maxR <= wide.innerW + 1, JSON.stringify(wide));
+    var m340 = await measure(340);
+    check('340 宽：根与 body 跟随视口，scrollWidth 与最右元素都不超过 340',
+      m340.innerW === 340 && m340.htmlW <= 340 && m340.bodyW <= 340 &&
+      m340.scrollW <= 340 + 1 && m340.maxR <= 340 + 1, JSON.stringify(m340));
+    var m320 = await measure(320);
+    check('320 宽：极窄档同样不裁切，开关与标签都在视口内',
+      m320.innerW === 320 && m320.htmlW <= 320 && m320.bodyW <= 320 &&
+      m320.scrollW <= 320 + 1 && m320.maxR <= 320 + 1, JSON.stringify(m320));
+    await client.send('Emulation.clearDeviceMetricsOverride');
+  }
+});
+
 
 
 

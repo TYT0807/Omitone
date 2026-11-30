@@ -651,13 +651,13 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
 | `popup/`（100 张立绘 + 界面） | 约 1.84 MB (48.6%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
-| `page.js` | 1.23 MB (32.7%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
+| `page.js` | 1.23 MB (32.6%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
 | `libs/` | 228 KB (5.9%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
 | `content.js` | 229 KB (5.9%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
 | `resources/`（装的是 `table.bin`） | 123 KB (3.2%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
 | `icons/` | 28 KB (0.7%) | 三个尺寸的图标 |
-| `background.js` | 65 KB (1.7%) | service worker：跨域 fetch 代理 |
+| `background.js` | 69 KB (1.8%) | service worker：跨域 fetch 代理 |
 | `runtime-log-store.js` + `popup-log-view.js` | 14 KB (0.4%) | 日志 Worker 工厂 + 前端日志视图 |
 | `manifest.json` | 2 KB (0.0%) | 扩展清单 |
 
@@ -695,4 +695,4 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 
 开发命令、运行机制、代码易纠缠点与配置清单见 [docs/DEVELOPER.md](docs/DEVELOPER.md)。
 
-> 自动化验证：真实 Edge 全量 **165 场景 / 1812 项**、集成 **955 项**；怎么跑见上面那份开发文档。
+> 自动化验证：真实 Edge 全量 **166 场景 / 1816 项**、集成 **955 项**；怎么跑见上面那份开发文档。
