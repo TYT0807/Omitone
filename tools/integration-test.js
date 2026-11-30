@@ -12442,6 +12442,93 @@ async function testCourseEndBlocksUnfinishedWork() {
     JSON.stringify(emptyResult));
 }
 
+async function testSplitStemQuestionRepair() {
+  console.log('\n[44-b] 作业页题干拆进前两个选项时，重建题干并恢复 A/B/C/D');
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var shell = fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8').replace(/\r\n/g, '\n');
+  function method(src, name) {
+    var at = src.indexOf(name + ': function');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return start < 0 || end <= start ? null : src.slice(start, end) + '\n    }';
+  }
+  var textOfAt = shell.indexOf('function textOf(el)');
+  var textOfEnd = shell.indexOf('\n  }', textOfAt);
+  var textOfSrc = textOfAt >= 0 ? shell.slice(textOfAt, textOfEnd + 4) : '';
+  var textOfFn = textOfSrc ? Reflect.construct(Function, ['return (' + textOfSrc + ')'])() : null;
+  var deps = { textOf: textOfFn };
+  function build(name) {
+    var src = method(dom, name);
+    return src ? Reflect.construct(Function, ['textOf', 'return (' + src + ')'])(textOfFn) : null;
+  }
+  var getOptionItems = build('_getOptionItems');
+  var textWithLatex = build('_textWithLatex');
+  var parseQuestion = build('_parseQuestionElement');
+  var extractOptionText = build('_extractOptionText');
+  check('44-b-0 四个真实方法都取得（拿桩等于把解析器本身放过去）',
+    typeof getOptionItems === 'function' && typeof textWithLatex === 'function' &&
+    typeof parseQuestion === 'function' && typeof extractOptionText === 'function',
+    JSON.stringify({ getOptionItems: typeof getOptionItems, textWithLatex: typeof textWithLatex,
+      parseQuestion: typeof parseQuestion, extractOptionText: typeof extractOptionText }));
+  if (!parseQuestion) return;
+
+  function textNode(value) { return { nodeType: 3, nodeValue: value }; }
+  function node(cls, text, attrs, children) {
+    return {
+      nodeType: 1, tagName: 'DIV', className: cls, _text: text || '',
+      childNodes: children || [textNode(text || '')], attrs: attrs || {}, nextElementSibling: null,
+      classList: { contains: function (name) { return String(cls || '').split(/\s+/).indexOf(name) !== -1; } },
+      hasAttribute: function (name) { return Object.prototype.hasOwnProperty.call(this.attrs, name); },
+      getAttribute: function (name) { return this.attrs[name] || null; },
+      querySelector: function () { return null; },
+      querySelectorAll: function () { return []; },
+      get innerText() { return this._text; },
+      get textContent() { return this._text; }
+    };
+  }
+  var app = {
+    _optionListSelectors: ['.answerBg'],
+    _questionTitleSelectors: ['.mark_name'],
+    _pairOptionControls: function (el, items) { return items; },
+    _cleanQuestionTitle: function (text) { return String(text || '').trim(); },
+    _detectQuestionType: function () { return 'single'; },
+    _quizTextGarbledRatio: function () { return 0; },
+    _getOptionItems: getOptionItems,
+    _textWithLatex: textWithLatex,
+    _extractOptionText: extractOptionText,
+    _parseQuestionElement: parseQuestion
+  };
+  function question(titleText, optionTexts) {
+    var title = node('mark_name colorDeep fontLabel workTextWrap', titleText);
+    var options = optionTexts.map(function (text) { return node('clearfix answerBg workTextWrap', text, { qid: 'q1' }); });
+    var container = node('padBom50 questionLi fontLabel singleQuesId', '', { typename: '单选题' });
+    container.querySelector = function (sel) { return sel === '.mark_name' ? title : null; };
+    container.querySelectorAll = function (sel) { return sel === '.answerBg' ? options : []; };
+    title.nextElementSibling = options[0] || null;
+    options.forEach(function (opt, i) { opt.nextElementSibling = options[i + 1] || null; });
+    return container;
+  }
+  var repaired = app._parseQuestionElement(question('6. (单选题, 5分) 设', [
+    '= A，',
+    '= B， P1 = S， P2 = T，则有( )。A. AP1P2 = B B. AP2P1 = B',
+    'P1P2A = B',
+    'P2P1A = B'
+  ]), 5);
+  check('44-b-1 拆开的题干重新合成，A/B 不再被当成完整选项',
+    repaired && repaired.title.indexOf('设 A = A， B = B') >= 0 &&
+    repaired.title.indexOf('则有') >= 0 && repaired.options.length === 4,
+    JSON.stringify(repaired && { title: repaired.title, options: repaired.options }));
+  check('44-b-2 四个选项恢复成 A/B/C/D 的原文',
+    repaired && repaired.options.join('|') === 'AP1P2 = B|AP2P1 = B|P1P2A = B|P2P1A = B',
+    JSON.stringify(repaired && repaired.options));
+
+  var normal = app._parseQuestionElement(question('1. 下列哪个正确？', ['甲', '乙', '丙', '丁']), 0);
+  check('44-b-3 正常题目不被误修（没有「则有 + A./B.」形状就保持原样）',
+    normal && normal.title === '1. 下列哪个正确？' && normal.options.join('|') === '甲|乙|丙|丁',
+    JSON.stringify(normal && { title: normal.title, options: normal.options }));
+}
+
 async function testShortNumericSingleChar() {
   console.log('\n[45] 计算题 short 的单字符数字答案（现场正确答案 0 被反复误拒）');
 
@@ -13443,6 +13530,7 @@ async function main() {
   await testQuizResultGrade();
   await testFillRichAndReadablePrompt();
   await testCourseEndBlocksUnfinishedWork();
+  await testSplitStemQuestionRepair();
   await testShortNumericSingleChar();
   await testAuditPartialBlanks();
   await testUEditorAnswerWrite();

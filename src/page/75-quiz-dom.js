@@ -115,6 +115,8 @@
       if (!el) return null;
 
       var title = '';
+      var items = this._getOptionItems(el);
+      var isAssignmentQuestion = !!(el.getAttribute && el.getAttribute('typename'));
       // 真源 `_questionTitleSelectors`（在 10-config-state.js）：按优先级试，
       // 候选清洗后长度 ≥ 4 才算数 —— 属性选择器大小写敏感的教训记录在真源处
       var titleSelectors = this._questionTitleSelectors;
@@ -128,6 +130,24 @@
         // 模型只看到选项、看不到问题，只能瞎猜。所以这里要求候选足够长，
         // 不合格就继续试下一个选择器。
         if (candidate.length >= 4) {
+          // 作业页会把题干拆成多个连续 `.workTextWrap`：标题块常常只有「6. 设」，
+          // 真正的 A/B/P1/P2 在后面的兄弟块里。只取标题块会让模型看见半道题，
+          // 后续块又被 `.answerBg` 误当选项，整题选项错位。
+          if (isAssignmentQuestion && el.matches && this._questionUnitSelector && el.matches(this._questionUnitSelector) &&
+              titleEl.classList && titleEl.classList.contains('workTextWrap')) {
+            var parts = [candidate];
+            var stemNode = titleEl.nextElementSibling;
+            var stemGuard = 0;
+            while (stemNode && stemGuard++ < 12) {
+              if (items.indexOf(stemNode) !== -1) break;
+              if (stemNode.classList && stemNode.classList.contains('workTextWrap')) {
+                var extra = this._textWithLatex(stemNode, items);
+                if (extra) parts.push(extra);
+              }
+              stemNode = stemNode.nextElementSibling;
+            }
+            candidate = this._cleanQuestionTitle(parts.join(' '));
+          }
           title = candidate;
           break;
         }
@@ -142,7 +162,6 @@
       }
 
       var options = [];
-      var items = this._getOptionItems(el);
       for (var j = 0; j < items.length; j++) {
         var optionText = this._extractOptionText(items[j]);
         if (optionText && options.indexOf(optionText) === -1) options.push(optionText);
@@ -163,6 +182,22 @@
           var stop = k + 1 < marks.length ? marks[k + 1].index : rawText.length;
           var cleaned = rawText.slice(marks[k].end, stop).trim();
           if (cleaned && options.indexOf(cleaned) === -1) options.push(cleaned);
+        }
+      }
+
+      if (isAssignmentQuestion && items.length === 4) {
+        var optionTexts = items.map(function (node) { return this._extractOptionText(node); }, this);
+        var splitAt = optionTexts[1].search(/(?:^|\s|。)A\.\s/);
+        if (splitAt > 0 && /则有/.test(optionTexts[1]) && /B\.\s/.test(optionTexts[1])) {
+          var stemTail = optionTexts[1].slice(0, splitAt).trim();
+          var choiceTail = optionTexts[1].slice(splitAt).trim();
+          var aMatch = choiceTail.match(/A\.\s*([\s\S]*?)\s*B\.\s*/);
+          var bMatch = choiceTail.match(/B\.\s*([\s\S]*)$/);
+          if (aMatch && bMatch) {
+            title = this._cleanQuestionTitle(title + ' A ' + optionTexts[0] + ' B ' + stemTail);
+            options = [aMatch[1].trim(), bMatch[1].trim(), optionTexts[2], optionTexts[3]]
+              .filter(function (text) { return !!text; });
+          }
         }
       }
 
@@ -246,7 +281,17 @@
       var listSelectors = this._optionListSelectors;
       for (var i = 0; i < listSelectors.length; i++) {
         var found;
-        try { found = Array.from(el.querySelectorAll(listSelectors[i])); } catch (e) { continue; }
+        var selector = listSelectors[i];
+        try { found = Array.from(el.querySelectorAll(selector)); } catch (e) { continue; }
+        if (selector === '.answerBg') {
+          found = found.filter(function (node) {
+            var own = node.hasAttribute('qid') || node.querySelector('input[type="radio"], input[type="checkbox"], .num_option');
+            if (!own) return false;
+            return !Array.from(node.querySelectorAll('.answerBg')).some(function (inner) {
+              return inner !== node && (inner.hasAttribute('qid') || inner.querySelector('input[type="radio"], input[type="checkbox"], .num_option'));
+            });
+          });
+        }
         var usable = found.filter(function (node) { return textOf(node).length > 0; });
         if (usable.length) return this._pairOptionControls(el, usable);
       }
@@ -387,9 +432,18 @@
      * 单选四个选项全被判成空，整卷永远填不满。`data` 属性里就是站点自己存的 LaTeX
      * （URL 编码的 JSON 字符串），直接还原成文字交给模型，比发图更便宜也更准。
      */
-    _textWithLatex: function (el) {
+    _textWithLatex: function (el, skipNodes) {
       if (!el) return '';
       var out = '';
+      function skipped(node) {
+        if (!skipNodes || !skipNodes.length || node.nodeType !== 1) return false;
+        for (var i = 0; i < skipNodes.length; i++) {
+          var skip = skipNodes[i];
+          if (!skip) continue;
+          if (node === skip || (skip.contains && skip.contains(node))) return true;
+        }
+        return false;
+      }
       function imgLatex(img) {
         var raw = '';
         try { raw = String(img.getAttribute('data') || ''); } catch (e) { raw = ''; }
@@ -408,6 +462,7 @@
       }
       function walk(node) {
         if (!node) return;
+        if (skipped(node)) return;
         if (node.nodeType === 3) { out += node.nodeValue || ''; return; }
         if (node.nodeType !== 1) return;
         var tag = String(node.tagName || '').toUpperCase();
