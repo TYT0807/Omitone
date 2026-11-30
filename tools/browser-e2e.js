@@ -4960,11 +4960,12 @@ SCENARIOS.push({
 });
 
 // ══════════════════════════════════════════════════════════════════════
-// 前端专项（一c）：滚下去时顶栏换成实底
-// 现场症状（精美模式）：往下滑时顶栏是 5% 白的玻璃，正文从它底下穿过去 —— 读出来是「字叠字」。
+// 前端专项（一c）：顶栏始终实底
+// 现场症状（精美模式）：5% 白的玻璃顶栏滚动时会重采样整页 —— 字叠字之外还出现画面撕裂。
+// 玻璃-layer 不再随滚动切换，直接全程实底：没有 backdrop-filter 就没有这一族重采样。
 // ══════════════════════════════════════════════════════════════════════
 SCENARIOS.push({
-  name: '弹窗：滚下去时顶栏换成实底（精美模式不再字叠字）',
+  name: '弹窗：顶栏始终实底（精美模式不叠字、不撕裂）',
   url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
   inject: false,
   run: async function (ctx) {
@@ -4972,7 +4973,7 @@ SCENARIOS.push({
       '(async function(){' +
       'var out={};' +
       'var top=document.querySelector(".top");' +
-      'function snap(){var cs=getComputedStyle(top);return{flag:document.documentElement.getAttribute("data-scrolled"),' +
+      'function snap(){var cs=getComputedStyle(top);return{' +
       ' bg:String(cs.backgroundColor),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||"")};}' +
       'window.scrollTo(0,0); await new Promise(function(x){setTimeout(x,200);});' +
       'out.atTop=snap();' +
@@ -4981,13 +4982,13 @@ SCENARIOS.push({
       'window.scrollTo(0,0); return out;})()'
     );
     function opaque(bg) { return /^rgb\(/.test(String(bg || "")); }
-    check('顶部时顶栏仍是玻璃（data-scrolled 不是 1，背景不是实底）',
-      !!r && r.atTop && r.atTop.flag !== "1" && !opaque(r.atTop.bg),
+    check('顶部时顶栏就是实底、没有 backdrop-filter（不再启用会撕裂的玻璃层）',
+      !!r && r.atTop && opaque(r.atTop.bg) && !/blur/.test(r.atTop.blur),
       JSON.stringify(r && r.atTop));
-    check('滚下去之后顶栏换实底（data-scrolled=1、背景不透明、玻璃关掉）—— 正文不会再从底下透出来',
-      !!r && r.scrolled && r.scrolled.flag === "1" && opaque(r.scrolled.bg) && !/blur/.test(r.scrolled.blur),
+    check('滚下去之后顶栏仍是实底、没有 backdrop-filter（不随滚动切换图层）',
+      !!r && r.scrolled && opaque(r.scrolled.bg) && !/blur/.test(r.scrolled.blur),
       JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
-    check('这一页真的能滚动（y>50；否则上面那条在空页面上恒绿）',
+    check('这一页真的能滚动（y>50；否则上面两条在空页面上恒绿）',
       !!r && Number(r.y) > 50, String(r && r.y));
   }
 });

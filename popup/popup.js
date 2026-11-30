@@ -2642,15 +2642,4 @@ document.addEventListener("DOMContentLoaded", () => {
   requestAnimationFrame(tick);
 })();
 
-// 顶栏是 sticky 玻璃：滚下去后正文会从它底下穿过去，5% 白的玻璃挡不住字（精美模式实测「字叠字」）。
-// 只在"离开顶部"时给根元素挂 data-scrolled —— 实底那条规则在 popup.html，JS 不碰任何样式值。
-(function stickyTopGuard() {
-  var root = document.documentElement;
-  function sync() {
-    root.setAttribute("data-scrolled", window.scrollY > 2 ? "1" : "0");
-  }
-  window.addEventListener("scroll", sync, { passive: true });
-  sync();
-})();
-
 document.addEventListener("DOMContentLoaded", load);
