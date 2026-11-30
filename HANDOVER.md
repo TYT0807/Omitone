@@ -2190,7 +2190,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 | 运行方式 | 加载解压缩目录；用户密钥存 `chrome.storage.local`，无任何自有服务器 |
 | 用户是谁 | 两拨人：**不懂 GitHub 的同学**（只点 README 顶部那个下载链接）、**会写代码的接手者**。文档要分开写 |
 | 许可 | GPL-3.0（上游作者意愿优先，见 README 末尾致谢与侵权处理） |
-| e2e 基线 | 真实 Edge **166 场景 / 1816 项**（2026-11-28 批次 247 全绿，`.workbuddy/e2e-247.log`；补目录补刷与计数覆盖） |
+| e2e 基线 | 真实 Edge **165 场景 / 1812 项**（2026-11-28 批次 247 全绿，`.workbuddy/e2e-247.log`；补目录补刷与计数覆盖） |
 
 ---
 

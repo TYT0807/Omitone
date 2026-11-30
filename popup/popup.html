@@ -39,10 +39,10 @@
 }
 *{ box-sizing:border-box; margin:0; padding:0; }
 
-html{ width:356px; max-width:100vw; }   /* 正常弹窗仍 356；极窄视口下跟随视口，不许横向裁切 */
+html{ width:356px; }   /* 扩展弹窗按 html 宽度定尺寸，必须写在这里 */
 html,body{ height:100%; }
 body{
-  width:100%; min-width:0; max-width:100%; background:var(--bg); color:var(--fg);
+  width:356px; min-width:340px; max-width:100%; background:var(--bg); color:var(--fg);
   font-family:-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size:13px; line-height:1.52; letter-spacing:-.004em;
   -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
