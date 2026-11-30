@@ -89,16 +89,13 @@ body::before{
 .top{
   position:sticky; top:0; z-index:3;
   margin:0 0 8px; padding:12px 0 10px;
-  /* 只做模糊、几乎不加白：加白/提饱和都会让"栏内"和"栏外"变成两种颜色 → 一条暗带 ✗ */
   background:rgba(255,255,255,.05);
   -webkit-backdrop-filter:blur(18px);
   backdrop-filter:blur(18px);
-  /* 提升为独立合成层：玻璃始终不变，滚动时只换背后的内容，不再切换滤镜/背景。
-     视觉调试 API 实测：p95 6.2ms、长帧 0；比「滚动中切实底」更稳也更好看。 */
-  transform:translateZ(0);
-  will-change:transform;
   border-bottom:0;
 }
+/* 精美模式让顶栏随内容滚走：玻璃保留轻透质感，也不把滚动正文压在固定文字下面。 */
+html[data-ui="fancy"] .top{ position:relative; top:auto; }
 .brand{ display:flex; align-items:center; gap:8px; margin-bottom:10px; }
 /* 精美模式：右上角让给小角色（她 y2-58 站家、脚下 60-76 是工具条），
    状态 pill 左移，否则「册」会压进「未开启」—— 380 窄窗下更明显 */
