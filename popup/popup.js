@@ -2642,4 +2642,11 @@ document.addEventListener("DOMContentLoaded", () => {
   requestAnimationFrame(tick);
 })();
 
+// 视觉调试 API 只在显式查询参数出现时加载；生产弹窗不为调试多付一个脚本。
+if (new URLSearchParams(location.search).get("visualDebug") === "1") {
+  const visualDebugScript = document.createElement("script");
+  visualDebugScript.src = chrome.runtime.getURL("popup/visual-debug.js");
+  document.head.appendChild(visualDebugScript);
+}
+
 document.addEventListener("DOMContentLoaded", load);

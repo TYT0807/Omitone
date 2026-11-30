@@ -1237,6 +1237,18 @@ function checkConfigDefaults() {
   try {
     var html = read('popup/popup.html');
     var popupJs = read('popup/popup.js');
+    // 视觉调试 API 是维护工具，不能常驻生产弹窗：加载器与文件自身都必须认显式查询参数。
+    // 少任何一半，要么调试接口永远在、要么 ?visualDebug=1 也不出来 —— 两种都让下次定位视觉问题变困难。
+    try {
+      var vdebugSrc = read('popup/visual-debug.js');
+      if (popupJs.indexOf('get("visualDebug") === "1"') < 0 ||
+          popupJs.indexOf('chrome.runtime.getURL("popup/visual-debug.js")') < 0 ||
+          vdebugSrc.indexOf("get('visualDebug') !== '1'") < 0) {
+        problems.push('视觉调试 API 的显式开关没接牢（加载器或文件自身少了一处 query 判据）');
+      }
+    } catch (eVdebug) {
+      problems.push('视觉调试 API 文件缺失或读不出（popup/visual-debug.js）');
+    }
     var ids = [], mm2, reId = /class="toggle[^"]*"[^>]*id="([^"]+)"/g;
     while ((mm2 = reId.exec(html))) ids.push(mm2[1]);
     if (!ids.length) {
