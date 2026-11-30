@@ -173,6 +173,9 @@ let restudyVal = false;
 let apiTestGeneration = 0;
 let runOperation = 0;
 let shownRunState = null;
+// load() 把存储回填进表单之前，表单是空壳：这期间关窗绝不能拿空表单去覆盖存档
+// （pagehide 补写只许在"表单与存档已经对上"之后动手）。
+let configLoaded = false;
 
 const POLICY = self.OmitonePolicy;
 
@@ -1186,6 +1189,10 @@ async function saveToggleConfig(showToast = true) {
 }
 
 async function saveApiConfig(showToast = true) {
+  // 显式保存（按钮 / 切渠道 / 关窗补写）一律作废那一拍还在排队的防抖写入 ——
+  // 两份写的都是"此刻的表单"，排队那份没有新信息，留着只会在关窗时再补一发重复补丁。
+  clearTimeout(apiAutoSaveTimer);
+  apiAutoSaveTimer = null;
   await patchConfig({ ...getApiFormConfig(), apiConnectionFailed: false, apiConnectionError: "" });
   if (showToast) toast("API 已保存");
 }
@@ -1595,6 +1602,7 @@ async function load() {
   // 联网搜索那一行的灰条依赖刚填好的 apiUrl / apiType，而上面那次存储回调可能比这里先到 ——
   // 那时地址还是空的，会被判成「no-addr」那一格（AGENTS §2 #12：读不出与确实是空，两格）。
   refreshWebSearchGate();
+  configLoaded = true;   // 表单已与存档对上，pagehide 补写从这一刻起才允许动手
 }
 
 function applyProviderPreset(presetId) {
@@ -1818,6 +1826,29 @@ function scheduleApiAutoSave() {
   el.addEventListener("input", updateThinkingHint);
 });
 els.apiType.addEventListener("change", scheduleApiAutoSave);
+
+// 关窗兜底（API 表单）：防抖是 800ms，而弹窗一关（点外面 / 切窗口 / 展开逗玩 / 换界面模式重载）
+// 页面连同定时器一起销毁 —— 刚粘进去的 Key / 地址就静默丢了，症状是「明明配过、AI 答题不生效」，
+// 与当初「只有点保存才写」是同一族的数据丢失，只把窗口从"永远"缩到了 800ms。
+// pagehide 里把还没到点的那一拍补写一次：sendMessage 是同步发出的，后台照常落盘。
+window.addEventListener("pagehide", () => {
+  if (!configLoaded || !apiAutoSaveTimer) return;
+  try { saveApiConfig(false); } catch (e) {}
+});
+
+// 同一族的另一半：文本域与两格数字只在 change（失焦）时落盘，没失焦就关窗同样会丢。
+// 只在"表单值和已保存的不同"时才补写，免得每次关弹窗都多打一条 config 补丁。
+window.addEventListener("pagehide", () => {
+  if (!configLoaded) return;
+  const savedBudget = config.visionBudgetPerChapter !== undefined ? config.visionBudgetPerChapter : 30;
+  const savedReview = config.randomAnswerReviewSec !== undefined ? config.randomAnswerReviewSec : 30;
+  const dirty = els.systemPrompt.value.trim() !== String(config.systemPrompt || "") ||
+    els.discussionReply.value.trim() !== String(config.discussionReply || "") ||
+    String(els.visionBudgetPerChapter.value) !== String(savedBudget) ||
+    String(els.randomAnswerReviewSec.value) !== String(savedReview);
+  if (!dirty) return;
+  try { saveToggleConfig(false); } catch (e) {}
+});
 
 // 联网搜索的灰条要跟着**这四格**动：地址、协议、Key（缺一格就是一格不同的原因）。
 // ⚠️ 少监听任何一格，症状都是"用户改了地址、那一行还在说旧渠道的话" ——
@@ -2609,6 +2640,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
   requestAnimationFrame(tick);
+})();
+
+// 顶栏是 sticky 玻璃：滚下去后正文会从它底下穿过去，5% 白的玻璃挡不住字（精美模式实测「字叠字」）。
+// 只在"离开顶部"时给根元素挂 data-scrolled —— 实底那条规则在 popup.html，JS 不碰任何样式值。
+(function stickyTopGuard() {
+  var root = document.documentElement;
+  function sync() {
+    root.setAttribute("data-scrolled", window.scrollY > 2 ? "1" : "0");
+  }
+  window.addEventListener("scroll", sync, { passive: true });
+  sync();
 })();
 
 document.addEventListener("DOMContentLoaded", load);

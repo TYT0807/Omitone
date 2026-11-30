@@ -4903,6 +4903,96 @@ SCENARIOS.push({
 });
 
 // ══════════════════════════════════════════════════════════════════════
+// 前端专项（一b）：800ms 防抖没到点就关窗，改动仍然要落盘
+// 现场症状：粘好 Key 立刻点回学习页（弹窗关闭 → 定时器随页面一起销毁）→ 配置没写，
+// 表现是「明明配过、AI 答题不生效」，一条日志都没有 —— 与「只有点保存才写」是同一族
+// 的数据丢失，只把窗口从「永远」缩到了 800ms。pagehide 补写把这一拍接上。
+// ══════════════════════════════════════════════════════════════════════
+SCENARIOS.push({
+  name: '弹窗：防抖没到点就关窗，API 与文本改动仍然落盘',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=lite',
+  inject: false,
+  run: async function (ctx) {
+    var r = await ctx.client.evaluate(
+      '(async function(){' +
+      'var out={};' +
+      'await new Promise(function(x){var t=setInterval(function(){if(document.readyState==="complete"){clearInterval(t);x(1);}},50);});' +
+      'await new Promise(function(x){setTimeout(x,900);});' +
+      'var before=(await chrome.storage.local.get("config")).config||{};' +
+      'var keyEl=document.getElementById("apiKey");' +
+      'var sysEl=document.getElementById("systemPrompt");' +
+      'out.newKey="sk-pagehide-"+Date.now();' +
+      'out.newPrompt="HANG-PROOF "+Date.now();' +
+      // ⚠️ 真关窗 = 定时器随页面一起死。测试台里页面不会死，所以把那一下防抖的 id 抓出来、
+      //   dispatch 之后手动杀掉 —— 否则 900ms 的等待里防抖自己就写了，这一场会把「补写坏了」
+      //   测成绿的（反向验证 K1 实测撞过：摘掉 API 补写，断言照旧绿）。
+      'var captured=[]; var nativeST=window.setTimeout;' +
+      'window.setTimeout=function(fn,ms){var id=nativeST.call(window,fn,ms);captured.push(id);return id;};' +
+      'keyEl.value=out.newKey;' +
+      'keyEl.dispatchEvent(new Event("input",{bubbles:true}));' +
+      'window.setTimeout=nativeST;' +
+      // 立刻读一次：还是旧值 = 防抖确实没到点（这一格就是「真丢了」的那个窗口）
+      'out.midKey=String(((await chrome.storage.local.get("config")).config||{}).apiKey||"");' +
+      'out.beforeKey=String(before.apiKey||"");' +
+      // 文本域只挂 change；这里不派发 change、直接关窗 —— 只有 pagehide 补写能救它
+      'sysEl.value=out.newPrompt;' +
+      'window.dispatchEvent(new Event("pagehide"));' +
+      'captured.forEach(function(id){clearTimeout(id);});' +
+      'await new Promise(function(x){setTimeout(x,900);});' +
+      'var after=(await chrome.storage.local.get("config")).config||{};' +
+      'out.afterKey=String(after.apiKey||"");' +
+      'out.afterPrompt=String(after.systemPrompt||"");' +
+      // 还原（自证：读回来的老 Key 就是进门时那份）
+      'await chrome.storage.local.set({config:before});' +
+      'await new Promise(function(x){setTimeout(x,400);});' +
+      'out.restored=String((((await chrome.storage.local.get("config")).config)||{}).apiKey||"");' +
+      'return out;})()'
+    );
+    check('前置：防抖窗口真的存在（写完 Key 后立刻读存储，还是旧值；否则这一场测不到那一格）',
+      !!r && r.midKey === r.beforeKey, JSON.stringify({ before: r && r.beforeKey, mid: r && r.midKey }));
+    check('关窗后 API 表单已补写（pagehide 把还没到点的 800ms 那一拍接上）',
+      !!r && r.afterKey === r.newKey, JSON.stringify({ want: r && r.newKey, got: r && r.afterKey }));
+    check('关窗后文本域也已补写（只在 change 落盘的那一族，没失焦也不会丢）',
+      !!r && r.afterPrompt === r.newPrompt, JSON.stringify({ want: r && r.newPrompt, got: r && r.afterPrompt }));
+    check('收尾自证：配置已还原成进门时那份（这一场不会把测试值漏给后面的场景）',
+      !!r && r.restored === r.beforeKey, JSON.stringify({ before: r && r.beforeKey, restored: r && r.restored }));
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// 前端专项（一c）：滚下去时顶栏换成实底
+// 现场症状（精美模式）：往下滑时顶栏是 5% 白的玻璃，正文从它底下穿过去 —— 读出来是「字叠字」。
+// ══════════════════════════════════════════════════════════════════════
+SCENARIOS.push({
+  name: '弹窗：滚下去时顶栏换成实底（精美模式不再字叠字）',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
+  inject: false,
+  run: async function (ctx) {
+    var r = await ctx.client.evaluate(
+      '(async function(){' +
+      'var out={};' +
+      'var top=document.querySelector(".top");' +
+      'function snap(){var cs=getComputedStyle(top);return{flag:document.documentElement.getAttribute("data-scrolled"),' +
+      ' bg:String(cs.backgroundColor),blur:String(cs.backdropFilter||cs.webkitBackdropFilter||"")};}' +
+      'window.scrollTo(0,0); await new Promise(function(x){setTimeout(x,200);});' +
+      'out.atTop=snap();' +
+      'window.scrollTo(0,document.documentElement.scrollHeight); await new Promise(function(x){setTimeout(x,350);});' +
+      'out.scrolled=snap(); out.y=window.scrollY;' +
+      'window.scrollTo(0,0); return out;})()'
+    );
+    function opaque(bg) { return /^rgb\(/.test(String(bg || "")); }
+    check('顶部时顶栏仍是玻璃（data-scrolled 不是 1，背景不是实底）',
+      !!r && r.atTop && r.atTop.flag !== "1" && !opaque(r.atTop.bg),
+      JSON.stringify(r && r.atTop));
+    check('滚下去之后顶栏换实底（data-scrolled=1、背景不透明、玻璃关掉）—— 正文不会再从底下透出来',
+      !!r && r.scrolled && r.scrolled.flag === "1" && opaque(r.scrolled.bg) && !/blur/.test(r.scrolled.blur),
+      JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
+    check('这一页真的能滚动（y>50；否则上面那条在空页面上恒绿）',
+      !!r && Number(r.y) > 50, String(r && r.y));
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════
 // 前端专项（二）：沉浸式窗口应当只剩吉祥物
 // 之前 ?play=1 只改了窗口尺寸、从没加 .im 类，打开就是放大版设置面板。
 // ══════════════════════════════════════════════════════════════════════
@@ -14025,11 +14115,11 @@ SCENARIOS.push({
       }),
       JSON.stringify(ui.thinkCells));
     var fresh = await ctx.client.evaluate(setThinkingStorage({}));
-    check('全新安装（新老键都没写过）自动档：刷课 off-off，测试/考试 off-low（成本封顶）',
+    check('全新安装（新老键都没写过）自动档（2026-11-30 口径）：刷课 off-off、测试 off-off、考试 low-high（成本按高备）',
       !fresh.error && !!fresh.cells && fresh.cells.length === 3
       && fresh.cells[0].min === 'off' && fresh.cells[0].max === 'off'
-      && fresh.cells[1].min === 'off' && fresh.cells[1].max === 'low'
-      && fresh.cells[2].min === 'off' && fresh.cells[2].max === 'low',
+      && fresh.cells[1].min === 'off' && fresh.cells[1].max === 'off'
+      && fresh.cells[2].min === 'low' && fresh.cells[2].max === 'high',
       JSON.stringify(fresh));
     // 这条是影子 bug 的正面判据：弹窗 DEFAULTS 里只要给这三格写了非空默认值，
     // load() 的 `{...DEFAULTS, ...存储}` 就永远盖住"由老键推导"那一支，
@@ -14085,8 +14175,8 @@ SCENARIOS.push({
     );
     check('拉开刷课那一行落盘的是 off-high（下限没被当成"这一档"写死）',
       autoPersist.course === 'off-high', JSON.stringify(autoPersist));
-    check('保存时三行一起显式落盘（没动过的测试/考试写出自动档 off-low）—— 留空串页面会退回老键，与界面显示不一致',
-      autoPersist.quiz === 'off-low' && autoPersist.exam === 'off-low', JSON.stringify(autoPersist));
+    check('保存时三行一起显式落盘（没动过的测试/考试写出自动档 off-off / low-high）—— 留空串页面会退回老键，与界面显示不一致',
+      autoPersist.quiz === 'off-off' && autoPersist.exam === 'low-high', JSON.stringify(autoPersist));
 
     // 换渠道 → 说明必须跟着换（先把刷课那行收回 off-off，Kimi 那一格才该说"关不掉"）
     var kimi = await ctx.client.evaluate(
@@ -14115,10 +14205,10 @@ SCENARIOS.push({
       'var z=(q&&q.config)||{};' +
       'res({left:want.filter(function(k){return k in z;}),cells:window.__thinkCells()});});});});});})()'
     );
-    check('收尾把五格思考键清干净并回到自动档（刷课 off-off，测试/考试 off-low）',
+    check('收尾把五格思考键清干净并回到自动档（刷课/测试 off-off，考试 low-high）',
       teardown.left.length === 0 && teardown.cells[0].min === 'off' && teardown.cells[0].max === 'off'
-      && teardown.cells[1].min === 'off' && teardown.cells[1].max === 'low'
-      && teardown.cells[2].min === 'off' && teardown.cells[2].max === 'low',
+      && teardown.cells[1].min === 'off' && teardown.cells[1].max === 'off'
+      && teardown.cells[2].min === 'low' && teardown.cells[2].max === 'high',
       JSON.stringify(teardown));
     check('开关控件已渲染', ui.toggleCount >= 8, 'toggles=' + ui.toggleCount);
 
