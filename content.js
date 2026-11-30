@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
+var OMITONE_CODE_REV_BRIDGE = '3597228d7c';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -206,11 +206,20 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
   // 空闲时 ocs 循环 60 秒才写一条（实测 11:58:41 刚写过日志，11:58:47 就报未响应）。
   let pageRuntimeArmedAt = 0;
   let pageInjectSeq = 0;
+  // 页面脚本实例号（page.js 的 INSTANCE_ID）：同文档重注入时，旧实例的日志不能再算新实例活着。
+  let pageRuntimeInstance = 0;
+  let pageRuntimeArmedInstance = 0;
+  let pageRuntimeNewInstanceSeen = false;
   // B2：页面脚本没起来时的有界自愈。首次失败重注入一次；仍失败才整页重载，
-  // 且同一标签页 10 分钟内最多重载一次（刷新后这份内存会清零，所以预算必须落 sessionStorage）。
+  // 且同一标签页 10 分钟内最多重载一次（刷新后这份内存会清零，所以预算必须落 sessionStorage，
+  // 另留一份内存兜底：setItem 失败时不能变成“每份文档都能重载”）。
   let pageInjectRetries = 0;
+  let pageInjectReloadAtMem = 0;
   const PAGE_INJECT_RECOVERY_KEY = 'omitone:page-inject-reload-at';
   const PAGE_INJECT_RECOVERY_WINDOW_MS = 10 * 60 * 1000;
+  // B1：content 只是桥。提交看门狗问“page.js 还活着吗”时必须由页面世界回 pong，
+  // 不能由 content 无条件答 ok —— 否则 page.js 卡死、content 还在跑时永远不重载。
+  const quizSubmitPings = new Map();
   // 「前缀缓存全未命中」的日志节流。命中恒为 0 是**已知常态**（见 libs/prompt.js
   // 的 v3.1 实测记录：64 token 阈值不可信，公共前缀落不了盘）—— 每请求一条 warn
   // 会把 200 条环形缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
@@ -3608,6 +3617,14 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
     if (event.source !== window) return;
     const msg = event.data;
     if (!msg || msg.source !== 'xxt_app') return;
+    if (msg.type === 'quiz_submit_pong') {
+      const pending = quizSubmitPings.get(msg.id);
+      if (pending) {
+        quizSubmitPings.delete(msg.id);
+        pending({ ok: true, doc: String(msg.doc || '') });
+      }
+      return;
+    }
     const scope = await refreshPageScope();
     const captchaTypes = ['get_config', 'llm_captcha', 'fetch_image', 'runtime_log'];
     if (scope === 'none' || (scope === 'captcha' && !captchaTypes.includes(msg.type))) {
@@ -3639,7 +3656,8 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
         type: 'quiz_submit_guard',
         payload: {
           key: payload.key,
-          leaf: typeof payload.leaf === 'string' ? payload.leaf.slice(0, 40) : ''
+          leaf: typeof payload.leaf === 'string' ? payload.leaf.slice(0, 40) : '',
+          doc: typeof payload.doc === 'string' ? payload.doc.slice(0, 80) : ''
         }
       }, 5000);
       window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: guardResponse }, '*');
@@ -3789,6 +3807,11 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
 
     if (msg.type === 'runtime_log') {
       pageRuntimeActivityAt = Date.now();
+      const logInstance = Number(msg.instance) || 0;
+      if (logInstance) {
+        pageRuntimeInstance = logInstance;
+        if (!pageRuntimeArmedInstance || logInstance !== pageRuntimeArmedInstance) pageRuntimeNewInstanceSeen = true;
+      }
       pageInjectRetries = 0;
       appendRuntimeLog(msg.level || 'info', msg.message || '', msg.meta || null);
       handleRuntimeStatus(msg.level || 'info', msg.message || '', msg.meta || null);
@@ -3807,16 +3830,11 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
 
   function hasPageRuntimeEvidence() {
     if (!pageRuntimeActivityAt) return false;
-    // ① 这次注入之后**有过任意一条运行日志** —— 就说明 page.js 活着。
-    // ⚠️ 不能要求「最近 4 秒内」：空闲时 `_ensureOcsStudyRunner` 的循环
-    // 每 60 秒才写一条日志，4 秒窗口必然过期 → 误报「运行脚本未响应」，
-    // 用户看到红色错误就把插件当坏了、反复刷新（实测 11:58:41 有日志，
-    // 11:58:47 报错，中间什么都没发生）。
-    if (pageRuntimeActivityAt >= pageRuntimeArmedAt) return true;
-    // ② 本次是**重复注入**（页面里本来就跑着一份 page.js）：它最近两分钟说过话
-    // 就算活着。只给重复注入这个宽限，首次注入仍要求"注入后确实有日志"，
-    // 否则"脚本根本没跑起来"会被上一份的旧时间戳一直盖住。
-    return Date.now() - pageRuntimeActivityAt < 120000;
+    // 同文档重注入时，旧 page.js 的日志也会进同一条流；只认“本次注入之后、
+    // 且实例号与注入前不同”的那一份。旧实例的 120 秒宽限正是审计里那条静默来源。
+    if (pageRuntimeNewInstanceSeen) return true;
+    if (!pageRuntimeArmedInstance && pageRuntimeActivityAt >= pageRuntimeArmedAt) return true;
+    return false;
   }
 
   /**
@@ -3842,16 +3860,19 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
 
   function pageInjectReloadAllowed(now) {
     try {
-      const last = Number(sessionStorage.getItem(PAGE_INJECT_RECOVERY_KEY) || 0);
+      const stored = Number(sessionStorage.getItem(PAGE_INJECT_RECOVERY_KEY) || 0);
+      const last = Math.max(stored, pageInjectReloadAtMem);
       return !(last > 0 && now - last < PAGE_INJECT_RECOVERY_WINDOW_MS);
     } catch (e) {
-      // 读不出预算就不许重载（§2 #12：读不出单独占一格，不许塌进"可以重载"）。
+      // 读不出预算就不许重载（§2 #12）；内存里那一份也不能把它洗成“可以重载”。
       return false;
     }
   }
 
   function markPageInjectReload(now) {
-    try { sessionStorage.setItem(PAGE_INJECT_RECOVERY_KEY, String(now)); } catch (e) { /* 写不进就靠内存这一道 */ }
+    // 先落内存，再尝试 sessionStorage：setItem 抛错时仍能在本页拦住下一次重载。
+    pageInjectReloadAtMem = now;
+    try { sessionStorage.setItem(PAGE_INJECT_RECOVERY_KEY, String(now)); } catch (e) {}
   }
 
   function scheduleInjectionWatchdog(seq, reason) {
@@ -3887,11 +3908,15 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
           return;
         }
         if (scopeIsCurrent('study') && pageInjectReloadAllowed(Date.now())) {
-          markPageInjectReload(Date.now());
           appendRuntimeLog('warn', 'page script no response, reload page', Object.assign({}, failureMeta, { retry: pageInjectRetries }));
           setTimeout(() => {
             if (!watchdogStillOwnsPage(seq)) return;
-            try { location.reload(); } catch (eReload) {}
+            // 只有真的走到 reload 才扣预算；文档已在 500ms 内导航走时不冤枉花掉这一次。
+            markPageInjectReload(Date.now());
+            try { location.reload(); } catch (eReload) {
+              pageInjectReloadAtMem = 0;
+              try { sessionStorage.removeItem(PAGE_INJECT_RECOVERY_KEY); } catch (eClear) {}
+            }
           }, 500);
           return;
         }
@@ -3906,8 +3931,10 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
   function injectPageScript(reason = 'default') {
     if (!scopeIsCurrent()) return;
     removeInjectedScript();
-    // 不清 `pageRuntimeActivityAt`：重复注入时页面里那份还在跑，清掉等于假装它没说过话
-    // （见 hasPageRuntimeEvidence 的第 ② 条）。改为记下"本次从哪一刻开始算证据"。
+    // 不清 `pageRuntimeActivityAt`：重复注入时页面里那份还在跑，清掉等于假装它没说过话。
+    // 但要把“注入前最后见到的实例号”记下来：只有实例号变化后的日志才算新脚本活着。
+    pageRuntimeArmedInstance = pageRuntimeInstance;
+    pageRuntimeNewInstanceSeen = false;
     pageRuntimeArmedAt = Date.now();
     const seq = ++pageInjectSeq;
 
@@ -3999,9 +4026,28 @@ var OMITONE_CODE_REV_BRIDGE = 'a3b3bd18dd';
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message && message.type === 'quiz_submit_ping') {
-      // B1：SW 的提交看门狗只问一句「这一页还活着吗」。内容脚本能答就说明渲染进程没被卡死。
-      sendResponse({ ok: true, at: Date.now() });
-      return false;
+      // B1：由页面世界回 pong 才算活着。content 自己答 ok 会把“page.js 卡死但 content 还在”
+      // 误判成健康，看门狗永远不会重载。
+      const id = 'qsp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        quizSubmitPings.delete(id);
+        sendResponse(Object.assign({ at: Date.now() }, result || { ok: false, why: 'timeout' }));
+      };
+      const timer = setTimeout(function () {
+        // 页面有过运行日志但没回 pong = 真卡死；连日志都没有 = page.js 压根没注入。
+        finish({ ok: false, why: hasPageRuntimeEvidence() ? 'no-pong' : 'no-page' });
+      }, 1500);
+      quizSubmitPings.set(id, finish);
+      try {
+        window.postMessage({ source: 'xxt_bridge', type: 'quiz_submit_ping', id: id }, '*');
+      } catch (ePing) {
+        finish({ ok: false, why: 'no-page' });
+      }
+      return true;
     }
     if (message && message.type === 'xxt_start') {
       // 手动启动走有界重试：弹窗侧的超时是 10 秒，四次问完最多 5.5 秒，仍在之内。

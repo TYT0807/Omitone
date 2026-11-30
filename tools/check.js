@@ -1246,13 +1246,13 @@ function checkConfigDefaults() {
       pagePetEnabled: {
         key: 'omitonePagePetMinimal',
         clickNeedle: 'els.pagePetEnabled.addEventListener("click", togglePagePetEnabled)',
-        saveNeedle: '{ omitonePagePetMinimal: value ? 0 : 1 }',
+        saveNeedle: 'writeLocalFlag("omitonePagePetMinimal", value ? 0 : 1)',
         loadNeedle: 'pagePetEnabledVal = !(r && r.omitonePagePetMinimal)'
       },
       petChatEnabled: {
         key: 'omitonePetChatOn',
         clickNeedle: 'els.petChatEnabled.addEventListener("click", togglePetChatEnabled)',
-        saveNeedle: '{ omitonePetChatOn: value ? 1 : 0 }',
+        saveNeedle: 'writeLocalFlag("omitonePetChatOn", value ? 1 : 0)',
         loadNeedle: 'petChatEnabledVal = !!(r && r.omitonePetChatOn === 1)'
       },
       // 医生主动提醒：默认**关**（问模型那一发按量计费，不许用户看不见时默认烧钱），
@@ -1264,7 +1264,7 @@ function checkConfigDefaults() {
       petDoctorEnabled: {
         key: 'omitonePetDoctorOn',
         clickNeedle: 'els.petDoctorEnabled.addEventListener("click", togglePetDoctorEnabled)',
-        saveNeedle: '{ omitonePetDoctorOn: value ? 1 : 0 }',
+        saveNeedle: 'writeLocalFlag("omitonePetDoctorOn", value ? 1 : 0)',
         // 默认改关之后弹窗那一支只认 1/true —— 缺席 = 关，不许再走"算关"的旧尺。
         // ⚠️ 这一格只钉"弹窗那一行长成这样"；**两侧是不是真的同一把尺**由集成层 [27] ⑰
         // 拿五个值（缺席/0/false/1/'0'）分别喂两份读回来的代码比出来，别只靠这里的字面串。
@@ -1283,7 +1283,7 @@ function checkConfigDefaults() {
       petWebSearchEnabled: {
         key: 'omitonePetWebSearchOn',
         clickNeedle: 'els.petWebSearchEnabled.addEventListener("click", togglePetWebSearchEnabled)',
-        saveNeedle: '{ omitonePetWebSearchOn: value ? 1 : 0 }',
+        saveNeedle: 'writeLocalFlag("omitonePetWebSearchOn", value ? 1 : 0)',
         loadNeedle: 'petWebSearchVal = raw === 1 || raw === true',
         pageNeedle: [
           'function isPetSwitchOn(v) { return v === 1 || v === true; }',
@@ -1323,6 +1323,17 @@ function checkConfigDefaults() {
     // 付费功能出厂关）。照抄同一把尺会把第二枚的接线判死；每份 needle 按 popup.js 的现形写死，
     // 少任何一条当场红。开关从 HTML 里摘掉时 ids 里不再出现，这些条照旧对 popup.js 核 ——
     // 界面没了代码还在，同样算失配。
+    // 四枚开关的 saveNeedle 钉的是**调用点**（键名 + 值表达式）；真写入在同一条写入口
+    // `writeLocalFlag` 里。少了这一条，把助手改成空函数时四个调用点照旧逐字命中、
+    // 开关其实一个字节都没写 —— 恒绿的尺比没有尺更贵（AGENTS §5「断言绿有两种」）。
+    ['function writeLocalFlag(key, value) {',
+      'chrome.storage.local.set({ [key]: value }, () => {',
+      'if (err) reject(new Error(err.message || "storage write failed"))'
+    ].forEach(function (one) {
+      if (popupJs.indexOf(one) < 0) {
+        problems.push('四枚本地开关共用的 writeLocalFlag 形状变了（缺：' + one + '）—— 开关会「报保存成功、其实没写」');
+      }
+    });
     Object.keys(PET_LOCAL_TOGGLES).forEach(function (id) {
       var t = PET_LOCAL_TOGGLES[id];
       if (popupJs.indexOf(t.clickNeedle) < 0 ||

@@ -7165,9 +7165,14 @@ async function testPetChatRequest() {
   };
   var builderText = topFn(pop, 'buildPetChatRequest');
   var sendText = topFn(pop, 'petChatSend');
-  check('① 构造（buildPetChatRequest）与发送（petChatSend）两件都从 popup/popup.js 原样取出真跑 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
-    !!builderText && !!sendText,
-    JSON.stringify({ builder: !!builderText, send: !!sendText }));
+  // 发送层还会用到两枚「读回包可超时」的助手（fetchWithTimeout 只护响应头；
+  // `.text()` / `.json()` 挂在半路时以前会永久转圈）。同样从 popup.js 原样取出、当参数喂进去 ——
+  // 取不到时 petChatSend 在测试台里当场 ReferenceError，⑨-⑬ 一整段会变成「没执行」。
+  var readTextSrc = topFn(pop, 'readTextWithTimeout');
+  var readJsonSrc = topFn(pop, 'readJsonWithTimeout');
+  check('① 构造（buildPetChatRequest）、发送（petChatSend）与两枚「读回包可超时」助手（readTextWithTimeout / readJsonWithTimeout）四件都从 popup/popup.js 原样取出真跑 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
+    !!builderText && !!sendText && !!readTextSrc && !!readJsonSrc,
+    JSON.stringify({ builder: !!builderText, send: !!sendText, readText: !!readTextSrc, readJson: !!readJsonSrc }));
   if (!builderText || !sendText) return;
 
   var made = new Function('return (' + builderText + ')')();
@@ -7194,6 +7199,9 @@ async function testPetChatRequest() {
   var metaText = topFn(pop, 'petSearchMeta');
   var metaWs = metaText ? new Function('OmitoneWebSearch', 'return (' + metaText + ')')(WS) : null;
   var metaNoLib = metaText ? new Function('OmitoneWebSearch', 'return (' + metaText + ')')(undefined) : null;
+  // 两枚助手在 ① 里已取出源码，这里构造出可直接当参数注入的实例（真身，不是桩）
+  var readTextFn = readTextSrc ? new Function('return (' + readTextSrc + ')')() : null;
+  var readJsonFn = readJsonSrc ? new Function('return (' + readJsonSrc + ')')() : null;
 
   // ---- ② OpenAI 兼容形：system 打头、Bearer 头、max_tokens 384 ----
   var rOpen = made({ apiType: 'openai', apiUrl: 'https://api.example/v1', model: 'm1', apiKey: 'sk-test' }, hist(), 'SYS', H);
@@ -7273,7 +7281,7 @@ async function testPetChatRequest() {
   var wsArgs = [];
   var mkSend = function (cfgOver, fetchStub, selfStub) {
     var names = ['config', 'normalizeApiKey', 'buildPetChatRequest', 'fetchWithTimeout', 'self',
-      'petWebSearchVal', 'petSearchMeta'];
+      'petWebSearchVal', 'petSearchMeta', 'readTextWithTimeout', 'readJsonWithTimeout'];
     var inj = {
       config: Object.assign({ apiType: 'openai', apiUrl: 'https://api.example/v1', model: 'm1', apiKey: 'sk-test' }, cfgOver),
       normalizeApiKey: function (k) { return k; },
@@ -7283,7 +7291,10 @@ async function testPetChatRequest() {
       fetchWithTimeout: fetchStub,
       self: selfStub || {},
       petWebSearchVal: wsVal,
-      petSearchMeta: metaWs
+      petSearchMeta: metaWs,
+      // 真身取自 popup.js（见 ①b）；不是测试台另写的一份桩 —— 超时语义要跟着生产走
+      readTextWithTimeout: readTextFn,
+      readJsonWithTimeout: readJsonFn
     };
     var fn = Reflect.construct(Function, names.concat(['return (' + sendText + ')']));
     var send = fn.apply(null, names.map(function (k) { return inj[k]; }));
@@ -7730,8 +7741,12 @@ async function testLocalDoctor() {
   var popupReadSpan = KEY_NAME
     ? popSrc.match(new RegExp('var raw = r && r\\.' + KEY_NAME + ';\\s+petDoctorEnabledVal = ([^;]+);'))
     : null;
+  // 写入口现在统一走 `writeLocalFlag("键", 值)`（吞掉 lastError 的写法已删）；
+  // 判据跟着钉**调用点**：键名仍用页面读回来的那一枚、值表达式仍是 `value ? 1 : 0`，
+  // 只是外面从内联 `chrome.storage.local.set({...})` 换成了共用助手（助手本体由 check.js 第 15 项核）。
   var popupWriteSpan = KEY_NAME
-    ? popSrc.match(new RegExp('chrome\\.storage\\.local\\.set\\(\\{ ' + KEY_NAME + ': value \\? 1 : 0'))
+    ? popSrc.indexOf('writeLocalFlag("' + KEY_NAME + '", value ? 1 : 0)') >= 0
+      ? ['writeLocalFlag("' + KEY_NAME + '", value ? 1 : 0)'] : null
     : null;
   var popupOn = null;
   try {
@@ -7751,7 +7766,8 @@ async function testLocalDoctor() {
     ? popSrc.match(new RegExp('var raw = r && r\\.' + WS_KEY_NAME + ';\\s+petWebSearchVal = ([^;]+);'))
     : null;
   var popWsWriteSpan = WS_KEY_NAME
-    ? popSrc.match(new RegExp('chrome\\.storage\\.local\\.set\\(\\{ ' + WS_KEY_NAME + ': value \\? 1 : 0'))
+    ? popSrc.indexOf('writeLocalFlag("' + WS_KEY_NAME + '", value ? 1 : 0)') >= 0
+      ? ['writeLocalFlag("' + WS_KEY_NAME + '", value ? 1 : 0)'] : null
     : null;
   var popWsOn = null;
   try {
@@ -10250,7 +10266,7 @@ async function testWebSearchGate() {
     idCells: countStr(htmlSrc, swId),
     ariaOff: /aria-checked="false"/.test(swTag),
     resetZero: countStr(popSrc, 'chrome.storage.local.set({ ' + conKey + ': 0 })'),
-    writeOneZero: countStr(popSrc, 'chrome.storage.local.set({ ' + conKey + ': value ? 1 : 0 }'),
+    writeOneZero: countStr(popSrc, 'writeLocalFlag("' + conKey + '", value ? 1 : 0)'),
     triState: readSeg.indexOf('raw === 1 || raw === true') >= 0,
     noFlatten: countStr(popSrc, 'petWebSearchVal = !!')
   };
@@ -13247,14 +13263,14 @@ async function testQuizSubmitRecoveryWiring() {
   var allowedBody = bodyOf('pageInjectReloadAllowed(now) {');
   var budget = null;
   try {
-    budget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000);
+    budget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget) { budget = null; }
   var store = { v: null };
   var budgetWithStore = null;
   try {
-    budgetWithStore = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { return store.v; } }, 'k', 10 * 60 * 1000);
+    budgetWithStore = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return store.v; } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget2) { budgetWithStore = null; }
   var old = Date.now() - 11 * 60 * 1000;
   check('59-G B2 重载预算：没记过 → 允许；刚重载过 → 拒绝；超过 10 分钟 → 再允许',
@@ -13264,22 +13280,98 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ fn: typeof budget, recent: !!budgetWithStore }));
   var throwing = null;
   try {
-    throwing = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS',
-      'return (' + allowedBody + ')'])({ getItem: function () { throw new Error('denied'); } }, 'k', 10 * 60 * 1000);
+    throwing = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { throw new Error('denied'); } }, 'k', 10 * 60 * 1000, 0);
   } catch (eBudget3) { throwing = null; }
   check('59-H B2 重载预算读不出 → 不许重载（读不出单独占一格）',
     typeof throwing === 'function' && throwing(Date.now()) === false);
+
+  var memBudget = null;
+  try {
+    memBudget = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'PAGE_INJECT_RECOVERY_WINDOW_MS', 'pageInjectReloadAtMem',
+      'return (' + allowedBody + ')'])({ getItem: function () { return null; } }, 'k', 10 * 60 * 1000, Date.now());
+  } catch (eBudget4) { memBudget = null; }
+  check('59-J B2 写不进 sessionStorage 时，内存里的重载时间仍能拦住 10 分钟内的第二次重载',
+    typeof memBudget === 'function' && memBudget(Date.now()) === false,
+    JSON.stringify({ fn: typeof memBudget }));
 
   var markBody = bodyOf('markPageInjectReload(now) {');
   var marked = {};
   var mark = null;
   try {
-    mark = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY',
-      'return (' + markBody + ')'])({ setItem: function (k, v) { marked[k] = v; } }, 'k');
+    mark = Reflect.construct(Function, ['sessionStorage', 'PAGE_INJECT_RECOVERY_KEY', 'pageInjectReloadAtMem',
+      'return (' + markBody + ')'])({ setItem: function (k, v) { marked[k] = v; } }, 'k', 0);
   } catch (eMark) { mark = null; }
   if (typeof mark === 'function') mark(123456);
   check('59-I B2 重载前把时间戳写进 sessionStorage（刷新后预算还在）',
     typeof mark === 'function' && marked.k === '123456');
+
+  // B1：本地放弃账必须写进调度器真正读的 job: 键族，并回读确认；失败不能回执 SW。
+  var loopSrc = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  var markStore = {};
+  var fakeLS = {
+    setItem: function (k, v) { markStore[k] = String(v); },
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(markStore, k) ? markStore[k] : null; }
+  };
+  var markTaskFn = method(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS });
+  var markTaskApp = { _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } };
+  var markTaskOk = typeof markTaskFn === 'function' ? markTaskFn.call(markTaskApp, 'job:9', { leaf: 'cur9' }) : false;
+  var savedGiveUp = {};
+  try { savedGiveUp = JSON.parse(markStore['giveup-test'] || '{}'); } catch (eGive) {}
+  check('59-K 放弃账写进 job: 键并回读确认成功',
+    markTaskOk === true && !!savedGiveUp['job:9'] && savedGiveUp['job:9'].leaf === 'cur9',
+    JSON.stringify({ ok: markTaskOk, saved: savedGiveUp }));
+  var failLS = { setItem: function () { throw new Error('quota'); }, getItem: function () { return null; } };
+  var failMarkFn = method(loopSrc, '_markTaskGivenUp', { localStorage: failLS });
+  var failMarkOk = typeof failMarkFn === 'function'
+    ? failMarkFn.call({ _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } }, 'job:9', {})
+    : true;
+  check('59-L 放弃账写失败必须返回 false（调用方据此不回执 SW）', failMarkOk === false, JSON.stringify({ ok: failMarkOk }));
+
+  var leafStore = {};
+  var fakeSession = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(leafStore, k) ? leafStore[k] : null; },
+    setItem: function (k, v) { leafStore[k] = String(v); }
+  };
+  var fakeDoc = { getElementById: function () { return { value: '9001' }; } };
+  var fakeLoc = { href: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=9001' };
+  var rememberFn = method(flow, '_rememberClosedQuizLeaf', { sessionStorage: fakeSession, document: fakeDoc, location: fakeLoc });
+  var rememberApp = { _closedQuizLeafIds: {} };
+  var rememberOk = typeof rememberFn === 'function' ? rememberFn.call(rememberApp, 'cur77') : false;
+  var remembered = [];
+  try { remembered = JSON.parse(leafStore['omitone:closed-quiz-leaves:9001'] || '[]'); } catch (eRem) {}
+  check('59-M hung 写失败时叶兜底仍能标 zero-task（内存 + 本课程 sessionStorage）',
+    rememberOk === true && rememberApp._closedQuizLeafIds.cur77 > 0 && remembered.indexOf('cur77') >= 0,
+    JSON.stringify({ ok: rememberOk, ids: rememberApp._closedQuizLeafIds, saved: remembered }));
+
+  var pageShellSrc = fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  check('59-N B1 ping 由 page.js 回 pong，content 只转达；guard 带页面实例号',
+    content.indexOf('quiz_submit_pong') >= 0 && pageShellSrc.indexOf('quiz_submit_pong') >= 0 &&
+    content.indexOf('doc: typeof payload.doc') >= 0 && pageShellSrc.indexOf('instance: INSTANCE_ID') >= 0,
+    JSON.stringify({ contentPong: content.indexOf('quiz_submit_pong'), shellPong: pageShellSrc.indexOf('quiz_submit_pong') }));
+  check('59-O B2 只认新 page.js 实例的日志，重载预算有内存兜底',
+    content.indexOf('pageRuntimeNewInstanceSeen') >= 0 &&
+    content.indexOf('logInstance !== pageRuntimeArmedInstance') >= 0 &&
+    content.indexOf('pageInjectReloadAtMem') >= 0 &&
+    content.indexOf('markPageInjectReload(Date.now())') >= 0,
+    JSON.stringify({ instance: content.indexOf('pageRuntimeNewInstanceSeen'), mem: content.indexOf('pageInjectReloadAtMem') }));
+  check('59-P hung 分支写 job: 键、叶子回退，读不出不伪装已加载',
+    handle.indexOf("'job:' + hungJobId") >= 0 && handle.indexOf('_rememberClosedQuizLeaf') >= 0 &&
+    handle.indexOf('_getCurrentChapterId') >= 0 && flow.indexOf('_quizSubmitHungRetryAt = Date.now() + 60000') >= 0,
+    JSON.stringify({ jobKey: handle.indexOf("'job:' + hungJobId"), leaf: handle.indexOf('_rememberClosedQuizLeaf'), retry: flow.indexOf('_quizSubmitHungRetryAt = Date.now() + 60000') }));
+  var pendingSlice = flow.slice(flow.indexOf('_isQuizLearningPending: function'), flow.indexOf('_handleQuiz: async function'));
+  check('59-Q 待答判定也认 hung 账，避免写失败时整节被永远按住',
+    pendingSlice.indexOf('_quizSubmitHung') >= 0 && pendingSlice.indexOf('hungPendingKey') >= 0,
+    JSON.stringify({ hung: pendingSlice.indexOf('_quizSubmitHung'), key: pendingSlice.indexOf('hungPendingKey') }));
+  check('59-R B1 pong 带页面实例号；ping 空响应分 no-pong / no-page，不把没注入当卡死',
+    content.indexOf("why: hasPageRuntimeEvidence() ? 'no-pong' : 'no-page'") >= 0 &&
+    content.indexOf("doc: String(msg.doc || '')") >= 0 && pageShellSrc.indexOf("doc: (window._xxtApp && window._xxtApp._pageInstanceId) || ''") >= 0,
+    JSON.stringify({ why: content.indexOf("why: hasPageRuntimeEvidence()"), doc: content.indexOf("doc: String(msg.doc") }));
+  var bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8').split(String.fromCharCode(13)).join('');
+  check('59-S B1 看门狗认 discarded / 页面实例变化，give-up 后不再重新武装，并会在读失败时续 alarm',
+    bgSrc.indexOf('tab.discarded') >= 0 && bgSrc.indexOf('rec.doc !== ping.doc') >= 0 &&
+    bgSrc.indexOf('addSubmitGiveUp') >= 0 && bgSrc.indexOf('armSubmitAlarmFallback') >= 0,
+    JSON.stringify({ discarded: bgSrc.indexOf('tab.discarded'), doc: bgSrc.indexOf('rec.doc !== ping.doc'), giveup: bgSrc.indexOf('addSubmitGiveUp'), rearm: bgSrc.indexOf('armSubmitAlarmFallback') }));
 }
 
 async function main() {

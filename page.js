@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '13b6963730';
+var OMITONE_CODE_REV = '909e238459';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -397,7 +397,9 @@ var OMITONE_CODE_REV = '13b6963730';
         type: 'runtime_log',
         level: level || 'info',
         message: message,
-        meta: meta || null
+        meta: meta || null,
+        // 同一文档重注入时，content 靠这个实例号区分新旧 page.js；旧实例的日志不能算新实例活着。
+        instance: INSTANCE_ID
       }, '*');
     } catch (e) {}
   }
@@ -429,6 +431,18 @@ var OMITONE_CODE_REV = '13b6963730';
     if (event.source !== window) return;
     var msg = event.data;
     if (!msg || msg.source !== 'xxt_bridge') return;
+
+    // B1：提交看门狗问的是“页面世界还活着吗”。content 只负责转达，不能替页面答。
+    if (msg.type === 'quiz_submit_ping') {
+      window.postMessage({
+        source: 'xxt_app',
+        type: 'quiz_submit_pong',
+        id: msg.id,
+        at: Date.now(),
+        doc: (window._xxtApp && window._xxtApp._pageInstanceId) || ''
+      }, '*');
+      return;
+    }
 
     if (msg.type === 'config_response' || msg.type === 'llm_response') {
       var cb = bridgeCallbacks[msg.id];
@@ -6062,10 +6076,11 @@ var OMITONE_CODE_REV = '13b6963730';
           var click = null;
           try { click = item.querySelector('.posCatalog_name[onclick*="getTeacherAjax"]'); } catch (eClick) { click = null; }
           // 锁定原话藏在 hover 提示里，`innerText` 读不到（现场 `catalog_points_er prepTips tipTime`
-          // 是隐藏的），所以单独用 `textContent` 读一回；这是「暂未开放/已关闭」唯一的真源。
+          // 与 `catalog_points_sa > prevHoverTips` 都是隐藏的），所以单独用 `textContent` 读一回；
+          // 后者是先秦诸子这类「需完成之前闯关任务点才解锁」的目录叶（现场 75/76 节）。
           var tipText = '';
           try {
-            var tipEl = item.querySelector('.catalog_points_er, .tipTime');
+            var tipEl = item.querySelector('.catalog_points_er, .tipTime, .catalog_points_sa');
             if (tipEl) tipText = String(tipEl.textContent || tipEl.text || '').replace(/\s+/g, ' ').trim();
           } catch (eTip) { tipText = ''; }
           var pendingText = false;
@@ -10619,7 +10634,7 @@ var OMITONE_CODE_REV = '13b6963730';
     },
 
     _markTaskGivenUp: function (key, info) {
-      if (!key) return;
+      if (!key) return false;
       try {
         var map = this._taskGiveUpMap();
         map[key] = {
@@ -10632,7 +10647,12 @@ var OMITONE_CODE_REV = '13b6963730';
           leaf: String((info && info.leaf) || '').slice(0, 40)
         };
         localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
-      } catch (e) {}
+        // 返回“真的落盘了”而不是“函数跑完了”：调用方要靠它决定能不能回执 SW。
+        var saved = JSON.parse(localStorage.getItem(this._taskGiveUpStoreKey) || '{}');
+        return !!(saved && Object.prototype.hasOwnProperty.call(saved, key));
+      } catch (e) {
+        return false;
+      }
     },
 
     /** 用户在控制台里可以清掉放弃记录，让插件重新尝试这些任务点 */
@@ -15930,6 +15950,12 @@ var OMITONE_CODE_REV = '13b6963730';
       if (this._isQuizGivenUpInDom(preferredDoc || null)) return false;
 
       var doc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+      // SW 已经判过「这一卷提交卡死」：就算本地放弃账暂时写不进去，也不能再把这一节按住。
+      // 叶子的 zero-task 交给 _handleQuiz 的 hung 分支补记。
+      try {
+        var hungPendingKey = this._getQuizWorkKey(doc || null);
+        if (hungPendingKey && this._quizSubmitHung && this._quizSubmitHung[hungPendingKey]) return false;
+      } catch (eHungPending) {}
       if (doc && this._isQuizPassedOrFinished(doc)) return false;
 
       // ⚠️ **自己刚答过这份卷子 → 这一轮不需要再答。**
@@ -15977,18 +16003,63 @@ var OMITONE_CODE_REV = '13b6963730';
       }
     },
 
+    _rememberClosedQuizLeaf: function (leaf) {
+      if (!leaf) return false;
+      try {
+        if (!this._closedQuizLeafIds) this._closedQuizLeafIds = Object.create(null);
+        this._closedQuizLeafIds[leaf] = Date.now();
+      } catch (eMem) { return false; }
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          var cid = '';
+          try {
+            var cidEl = document.getElementById('curCourseId');
+            cid = cidEl ? String(cidEl.value || '') : '';
+          } catch (eCidEl) { cid = ''; }
+          if (!/^\d+$/.test(cid)) {
+            try {
+              var mCid = String(location.href || '').match(/[?&]course[iI][dD]=(\d+)/);
+              cid = mCid ? String(mCid[1]) : '';
+            } catch (eCidUrl) { cid = ''; }
+          }
+          var storeKey = 'omitone:closed-quiz-leaves:' + (cid || 'nocourse');
+          var saved = [];
+          try { saved = JSON.parse(sessionStorage.getItem(storeKey) || '[]'); } catch (eSaved) { saved = []; }
+          if (!Array.isArray(saved)) saved = [];
+          if (saved.indexOf(leaf) < 0) {
+            saved.push(leaf);
+            sessionStorage.setItem(storeKey, JSON.stringify(saved.slice(-200)));
+          }
+        }
+      } catch (ePersist) {}
+      return true;
+    },
+
     _loadQuizSubmitHung: function () {
+      if (this._quizSubmitHungLoaded) return Promise.resolve(this._quizSubmitHung || {});
       if (this._quizSubmitHungPromise) return this._quizSubmitHungPromise;
+      if (this._quizSubmitHungRetryAt && Date.now() < this._quizSubmitHungRetryAt) {
+        return Promise.resolve(this._quizSubmitHung || {});
+      }
       var self = this;
-      this._quizSubmitHungPromise = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+      var p = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+        if (!data || data.success === false) throw new Error(String((data && data.error) || 'hung state unavailable'));
         self._quizSubmitHungLoaded = true;
-        if (data && data.success !== false && Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
+        self._quizSubmitHungRetryAt = 0;
+        if (Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
         return self._quizSubmitHung || {};
       }).catch(function () {
-        self._quizSubmitHungLoaded = true;
+        // 读不出不是“没有账”：保持未加载，60 秒后再问；这期间按没有账继续答题，
+        // 绝不能让一次桥超时把这一页永久钉在“已读”上。
+        self._quizSubmitHungLoaded = false;
+        self._quizSubmitHungRetryAt = Date.now() + 60000;
+        emitRuntimeLog('warn', 'quiz submit hung state unavailable, retry later', { retryMs: 60000 });
         return self._quizSubmitHung || {};
       });
-      return this._quizSubmitHungPromise;
+      this._quizSubmitHungPromise = p;
+      p.then(function () { if (self._quizSubmitHungPromise === p) self._quizSubmitHungPromise = null; },
+        function () { if (self._quizSubmitHungPromise === p) self._quizSubmitHungPromise = null; });
+      return p;
     },
 
     _handleQuiz: async function (preferredDoc) {
@@ -16024,10 +16095,39 @@ var OMITONE_CODE_REV = '13b6963730';
                 if (hungActive && hungActive.id) hungLeaf = String(hungActive.id);
               } catch (eHungLeaf) {}
             }
-            this._markTaskGivenUp(earlyQuizKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
-            delete this._quizSubmitHung[earlyQuizKey];
-            emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: earlyQuizKey, leaf: hungLeaf });
-            Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            if (!hungLeaf) {
+              try {
+                var hungChapter = String(this._getCurrentChapterId() || '');
+                if (hungChapter) hungLeaf = 'cur' + hungChapter;
+              } catch (eHungChapter) {}
+            }
+            // 本地放弃账必须写进调度器真正读的 `job:` 键族；写不进去就不能回执 SW，
+            // 否则 SW 的 24h 账被删、下一份文档又把同一卷重交一遍。
+            var hungJobId = '';
+            try { hungJobId = String(this._getQuizGiveUpJobId(closedNowDoc || null, false) || ''); } catch (eHungJob1) {}
+            if (!hungJobId) {
+              try { hungJobId = String(this._getQuizGiveUpJobId(closedNowDoc || null, true) || ''); } catch (eHungJob2) {}
+            }
+            var hungKey = hungJobId ? ('job:' + hungJobId) : earlyQuizKey;
+            var hungMarked = false;
+            try {
+              hungMarked = this._markTaskGivenUp(hungKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
+            } catch (eHungMark) { hungMarked = false; }
+            if (hungMarked) {
+              delete this._quizSubmitHung[earlyQuizKey];
+              emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: hungKey, hungKey: earlyQuizKey, leaf: hungLeaf });
+              Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            } else {
+              // 写不进本地账：保留 SW 的 24h 账（不回执），至少把叶标成 zero-task，
+              // 别让 P2 再点回来；日志只留一次，避免每拍刷屏。
+              if (hungLeaf) this._rememberClosedQuizLeaf(hungLeaf);
+              if (this._quizSubmitHungFailKey !== earlyQuizKey) {
+                this._quizSubmitHungFailKey = earlyQuizKey;
+                emitRuntimeLog('error', 'quiz submit hung, cannot record give-up; keep watchdog account', {
+                  key: hungKey, leaf: hungLeaf
+                });
+              }
+            }
             return;
           }
         } catch (eHungCheck) {}
@@ -21206,12 +21306,23 @@ var OMITONE_CODE_REV = '13b6963730';
         // 才会有界重载；页面不等回执，点提交这一拍不被桥拖住。
         try {
           if (currentKey) {
-            var guardLeaf = String(this._lastJumpLeafId || '');
-            if (!guardLeaf) {
-              var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
-              if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+            var guardNow = Date.now();
+            // 确认框可能被每一拍重复处理；guard 每 10 秒最多发一次。
+            // SW 侧对同一实例只保留首次登记时间，重发不会把 45 秒预算续命。
+            if (this._quizSubmitGuardKey !== currentKey || guardNow - (this._quizSubmitGuardAt || 0) > 10000) {
+              this._quizSubmitGuardKey = currentKey;
+              this._quizSubmitGuardAt = guardNow;
+              var guardLeaf = String(this._lastJumpLeafId || '');
+              if (!guardLeaf) {
+                var guardActive = document.querySelector('.posCatalog_select.posCatalog_active');
+                if (guardActive && guardActive.id) guardLeaf = String(guardActive.id);
+              }
+              Promise.resolve(bridgeSend('quiz_submit_guard', {
+                key: currentKey,
+                leaf: guardLeaf,
+                doc: this._pageInstanceId || ''
+              }, 5000)).catch(function () {});
             }
-            Promise.resolve(bridgeSend('quiz_submit_guard', { key: currentKey, leaf: guardLeaf }, 5000)).catch(function () {});
           }
         } catch (eGuard) {}
       }
@@ -23441,6 +23552,8 @@ var OMITONE_CODE_REV = '13b6963730';
   var defaultConfig = mergeConfig({ hasApiKey: false, autoNext: true, enableQuiz: false });
   app.configs = defaultConfig;
   window._xxtApp = app;
+  // B1：同一文档重注入时，SW 用这个实例号区分“同一份页面又点了一次提交”和“重载后的新页面”。
+  app._pageInstanceId = String(INSTANCE_ID);
   // B1：页面加载就把 SW 记的「提交卡死、这一卷要跳过」账读回来；读不到按没有账处理。
   if (app && typeof app._loadQuizSubmitHung === 'function') app._loadQuizSubmitHung();
 

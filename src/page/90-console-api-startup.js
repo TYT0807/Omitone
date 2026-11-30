@@ -29,6 +29,8 @@
   var defaultConfig = mergeConfig({ hasApiKey: false, autoNext: true, enableQuiz: false });
   app.configs = defaultConfig;
   window._xxtApp = app;
+  // B1：同一文档重注入时，SW 用这个实例号区分“同一份页面又点了一次提交”和“重载后的新页面”。
+  app._pageInstanceId = String(INSTANCE_ID);
   // B1：页面加载就把 SW 记的「提交卡死、这一卷要跳过」账读回来；读不到按没有账处理。
   if (app && typeof app._loadQuizSubmitHung === 'function') app._loadQuizSubmitHung();
 

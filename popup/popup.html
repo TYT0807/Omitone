@@ -277,7 +277,7 @@ details.group.is-opening .group-body > *:nth-child(n+10){ animation-delay:230ms;
   pointer-events:none;
 }
 .row:hover::before{ opacity:1; transform:scaleX(1); }
-.row label{ color:var(--fg-2); font-size:13px; cursor:pointer; flex:1; }
+.row label{ color:var(--fg-2); font-size:13px; cursor:pointer; flex:1; min-width:0; overflow-wrap:anywhere; }
 /* 行与行之间一条发丝线（最后一行没有）：一列开关看起来像"清单"，而不是一堆散块。
    用 inset 阴影而不是 border —— 不改变盒模型尺寸，开关不会因为加了线而跳动。 */
 .group-body > .row + .row{ box-shadow:inset 0 1px 0 var(--hairline); }
@@ -387,7 +387,7 @@ a.ext:hover{ text-decoration:underline; }
 .update-row.hot .update-msg{ color:var(--fg); font-weight:600; }
 .update-mute{ display:inline-flex; align-items:center; gap:5px; color:var(--muted); font-size:11.5px; }
 .update-mute select{ width:auto; padding:2px 6px; font-size:11.5px; border-radius:8px; background:var(--field); border:1px solid var(--hairline); }
-/* 可折叠的子块：常用设置留在各自分组里，但默认只占一行摘要，不把整组撑长。 */
+/* 有意义的分组折叠：同一类模型/费用项放在一起，不把单项硬折起来。 */
 details.subgroup{ margin-top:8px; border-top:1px dashed var(--hairline); padding-top:8px; }
 details.subgroup > summary{ list-style:none; cursor:pointer; display:flex; align-items:center; gap:6px; color:var(--fg-2); font-size:12px; font-weight:600; }
 details.subgroup > summary::-webkit-details-marker{ display:none; }
@@ -712,8 +712,6 @@ body.has-bg::after{
 
 </div>
 </div>
-</div>
-  </div>
 
   <details class="group" open>
     <summary><span>播放</span><i class="rule"></i><span class="tag plain">不需 Key</span></summary>
@@ -807,31 +805,12 @@ body.has-bg::after{
         <label for="enableCaptcha">自动识别验证码（和答题开关各自独立）</label>
         <div class="toggle on" role="switch" tabindex="0" aria-checked="true" id="enableCaptcha"></div>
       </div>
+      <p class="hint">验证码识别模型在「AI 接入 → 模型与费用」里；留空就用主模型识别。</p>
       <div class="row">
         <label for="visionEnabled">题目配图也交给 AI（看图题）</label>
         <div class="toggle" role="switch" tabindex="0" aria-checked="false" id="visionEnabled"></div>
       </div>
-      <div class="field">
-        <label for="visionModel">看图模型</label>
-        <input type="text" id="visionModel" data-model-input="1" placeholder="如 deepseek-flash（与主模型相同，可留空）" />
-        <p class="hint"><b>开着</b>：先把题里的图交给看图模型<b>转成文字</b>，再把这段描述并回题干去答题 ——
-        不是把图片本身直接发给答题模型。<b>更贵、更慢</b>（一张图通常是纯文本的十几到几十倍花费），能救「看图选择 / 图形题」。<br>
-        <b>关着（默认）</b>：图<b>一个字都不读</b> —— 没有本地识别这一说，只按题干文字答，带图的题会答不准。<br>
-        学习通用自定义字体加密题目文字的那层还原<b>一直开着</b>：在本地查表完成、不花钱，<b>与这枚开关无关</b>。<br>
-        模型名<b>可以留空</b>：默认模型自带看图，换成纯文本模型才需要在这里另填。</p>
-      </div>
-      <div class="field">
-        <label for="visionBudgetPerChapter">每章看图次数上限</label>
-        <input type="number" id="visionBudgetPerChapter" min="0" max="500" step="1" placeholder="30" />
-        <p class="hint">这是每章的看图花费上限。到顶后本章不再发看图请求，日志会记一条。设 <b>0</b> 等于关闭。</p>
-      </div>
-      <div class="field">
-        <label for="captchaModel">验证码识别模型</label>
-        <input type="text" id="captchaModel" data-model-input="1" placeholder="如 deepseek-flash / qwen-vl-max" />
-        <p class="hint"><b>留空就用上面的主模型识别</b>，DeepSeek 留空即可。<br>
-        只有把主模型换成纯文本模型时，这里才<b>必须</b>另填一个会看图的型号 ——
-        否则验证码墙只试一次就停手，日志会明说「这个模型看不懂图」，那一张请亲手输一次。</p>
-      </div>
+      <p class="hint">看图模型、每章上限与验证码模型在「AI 接入 → 模型与费用」里。</p>
       <div class="field">
         <label>独立验证码页授权（少见）</label>
         <div class="minor">
@@ -913,9 +892,11 @@ body.has-bg::after{
         <p class="hint">问一句「这家有哪些型号」（不花 token），把型号名填进上面三处模型名那几格的候选里 ——
         <b>点一下输入框就能选</b>，不用再手抄。预置的模型名过期了（报「模型不存在」）也用这一条。</p>
       </div>
+        
+
       <details class="subgroup">
-        <summary>思考强度（可选 · 按场景限成本，不点开不影响填 Key）</summary>
-        <div class="field">
+        <summary>模型与费用（思考强度 / 看图 / 验证码）</summary>
+<div class="field">
           <label>思考强度（按场景给上下限，中间交给模型自己定）</label>
           <div class="think-grid" id="thinkGrid">
             <div class="think-row">
@@ -950,8 +931,28 @@ body.has-bg::after{
             </div>
           </div>
           <div class="hint" id="thinkingHint"></div>
-        </div>
-      </details>
+        </div><div class="field">
+        <label for="visionModel">看图模型</label>
+        <input type="text" id="visionModel" data-model-input="1" placeholder="如 deepseek-flash（与主模型相同，可留空）" />
+        <p class="hint"><b>开着</b>：先把题里的图交给看图模型<b>转成文字</b>，再把这段描述并回题干去答题 ——
+        不是把图片本身直接发给答题模型。<b>更贵、更慢</b>（一张图通常是纯文本的十几到几十倍花费），能救「看图选择 / 图形题」。<br>
+        <b>关着（默认）</b>：图<b>一个字都不读</b> —— 没有本地识别这一说，只按题干文字答，带图的题会答不准。<br>
+        学习通用自定义字体加密题目文字的那层还原<b>一直开着</b>：在本地查表完成、不花钱，<b>与这枚开关无关</b>。<br>
+        模型名<b>可以留空</b>：默认模型自带看图，换成纯文本模型才需要在这里另填。</p>
+      </div>
+      <div class="field">
+        <label for="visionBudgetPerChapter">每章看图次数上限</label>
+        <input type="number" id="visionBudgetPerChapter" min="0" max="500" step="1" placeholder="30" />
+        <p class="hint">这是每章的看图花费上限。到顶后本章不再发看图请求，日志会记一条。设 <b>0</b> 等于关闭。</p>
+      </div>
+      <div class="field">
+        <label for="captchaModel">验证码识别模型</label>
+        <input type="text" id="captchaModel" data-model-input="1" placeholder="如 deepseek-flash / qwen-vl-max" />
+        <p class="hint"><b>留空就用上面的主模型识别</b>，DeepSeek 留空即可。<br>
+        只有把主模型换成纯文本模型时，这里才<b>必须</b>另填一个会看图的型号 ——
+        否则验证码墙只试一次就停手，日志会明说「这个模型看不懂图」，那一张请亲手输一次。</p>
+      </div>
+            </details>
     </div>
   </details>
 

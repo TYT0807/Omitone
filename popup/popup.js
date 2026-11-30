@@ -339,13 +339,15 @@ async function testApiConnectionDirect(cfg) {
     }, 25000);
     if (!response.ok) {
       // 分类文案：余额不足 / Key 无效 / 限流 / 模型名不对 —— 不再把业务拒绝叫「连接失败」
-      const bodyText = await response.text();
+      const bodyText = String(await readTextWithTimeout(response, 12000) || "");
       const described = (typeof self !== "undefined" && self.OmitoneApiError)
         ? self.OmitoneApiError.describe(response.status, bodyText)
         : { category: "unknown", human: `连接失败 (${response.status}): ${String(bodyText || "").slice(0, 300)}` };
       return { success: false, error: described.human, category: described.category };
     }
-    const data = await response.json();
+    const parsed = await readJsonWithTimeout(response, 12000);
+    if (!parsed.ok) return { success: false, error: "回包读不懂（可能超时）", category: "bad-response" };
+    const data = parsed.data;
     const message = (data.content?.[0]?.text || "OK").trim().replace(/\s+/g, " ");
     return { success: true, endpoint: url, message: message.substring(0, 80) || "OK" };
   }
@@ -362,13 +364,15 @@ async function testApiConnectionDirect(cfg) {
     }, 25000);
     if (!response.ok) {
       // 分类文案：余额不足 / Key 无效 / 限流 / 模型名不对 —— 不再把业务拒绝叫「连接失败」
-      const bodyText = await response.text();
+      const bodyText = String(await readTextWithTimeout(response, 12000) || "");
       const described = (typeof self !== "undefined" && self.OmitoneApiError)
         ? self.OmitoneApiError.describe(response.status, bodyText)
         : { category: "unknown", human: `连接失败 (${response.status}): ${String(bodyText || "").slice(0, 300)}` };
       return { success: false, error: described.human, category: described.category };
     }
-    const data = await response.json();
+    const parsed = await readJsonWithTimeout(response, 12000);
+    if (!parsed.ok) return { success: false, error: "回包读不懂（可能超时）", category: "bad-response" };
+    const data = parsed.data;
     const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
     const message = parts.map((part) => part && part.text ? part.text : "").join(" ").trim().replace(/\s+/g, " ");
     return { success: true, endpoint: url, message: (message || "OK").substring(0, 80) };
@@ -394,13 +398,15 @@ async function testApiConnectionDirect(cfg) {
   if (!response.ok) {
     // 分类文案：余额不足 / Key 无效 / 限流 / 模型名不对 —— 不再把业务拒绝叫「连接失败」
     // （⚠️ 这份与上面 Claude / Gemini 两份是三胞胎，改一处必须三处一起改）
-    const bodyText = await response.text();
+    const bodyText = String(await readTextWithTimeout(response, 12000) || "");
     const described = (typeof self !== "undefined" && self.OmitoneApiError)
       ? self.OmitoneApiError.describe(response.status, bodyText)
       : { category: "unknown", human: `连接失败 (${response.status}): ${String(bodyText || "").slice(0, 300)}` };
     return { success: false, error: described.human, category: described.category };
   }
-  const data = await response.json();
+  const parsed = await readJsonWithTimeout(response, 12000);
+  if (!parsed.ok) return { success: false, error: "回包读不懂（可能超时）", category: "bad-response" };
+  const data = parsed.data;
   const message = (data.choices?.[0]?.message?.content || "OK").trim().replace(/\s+/g, " ");
   return { success: true, endpoint: url, message: message.substring(0, 80) || "OK" };
 }
@@ -462,6 +468,27 @@ function readTextWithTimeout(response, timeoutMs) {
       // text() 自己抛 = 这一发**没读到**，和超时同一格；把它写成空串会让「连接断了」
       // 冒充「服务商回了个空体」，而这两句用户听完要做的事相反。
       .catch(() => finish(null));
+  });
+}
+
+// 与 readTextWithTimeout 同一族：json()/text() 都可能永远不 resolve，fetchWithTimeout 只护响应头。
+// 返回 {ok:false,why} 单独占“读不出”那一格，不能把超时伪装成“服务商回了个空对象”。
+function readJsonWithTimeout(response, timeoutMs) {
+  if (!response || typeof response.json !== "function") return Promise.resolve({ ok: false, why: "no-body" });
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => finish({ ok: false, why: "timeout" }), timeoutMs || 12000);
+    Promise.resolve()
+      .then(() => response.json())
+      .then((data) => finish({ ok: true, data: data }))
+      .catch(() => finish({ ok: false, why: "bad-body" }));
   });
 }
 
@@ -789,7 +816,7 @@ async function petChatSend(history, opts) {
     return { ok: false, error: "没连上（可能是网络，也可能是地址填错了）" };
   }
   if (!response.ok) {
-    const bodyText = await response.text().catch(() => "");
+    const bodyText = String(await readTextWithTimeout(response, 12000) || "");
     const described = (typeof self !== "undefined" && self.OmitoneApiError)
       ? self.OmitoneApiError.describe(response.status, bodyText)
       : { category: "unknown", human: `请求失败 (${response.status})` };
@@ -799,8 +826,9 @@ async function petChatSend(history, opts) {
       meta: petSearchMeta(req.search, null)
     };
   }
-  let data = null;
-  try { data = await response.json(); } catch (e) { return { ok: false, error: "回包读不懂", meta: petSearchMeta(req.search, null) }; }
+  const parsed = await readJsonWithTimeout(response, 12000);
+  if (!parsed.ok) return { ok: false, error: "回包读不懂（可能超时）", meta: petSearchMeta(req.search, null) };
+  let data = parsed.data;
   let text = "";
   if (req.apiType === "claude") {
     text = ((data.content || [])[0] || {}).text || "";
@@ -1215,6 +1243,20 @@ const updateRestudy = bindToggle(els.restudy, () => restudyVal, (value) => { res
 // 而这个开关是**纯外观存档**，跟收起/位置/好感度同一族，真源在 storage.local 的
 // omitonePagePetMinimal 独立键上（content.js 的监听器即时生效，与主配置零耦合）。
 // 这里镜像 bindToggle 的交互形状（点击/键盘/label 三条路），只把落盘那一发换成她自己的键。
+// 独立外观键的统一写入口：写失败必须 reject，调用方才回滚开关并提示；
+// 吞掉 lastError 再 resolve 等于把"没保存"画成"保存成功"。
+function writeLocalFlag(key, value) {
+  return new Promise((resolve, reject) => {
+    try {
+      chrome.storage.local.set({ [key]: value }, () => {
+        const err = chrome.runtime.lastError;
+        if (err) reject(new Error(err.message || "storage write failed"));
+        else resolve();
+      });
+    } catch (e) { reject(e); }
+  });
+}
+
 let pagePetEnabledVal = true;
 const updatePagePetEnabled = (on) => {
   els.pagePetEnabled.className = "toggle" + (on ? " on" : "");
@@ -1226,11 +1268,7 @@ const togglePagePetEnabled = async () => {
   pagePetEnabledVal = value;
   updatePagePetEnabled(value);
   try {
-    await new Promise((resolve) => {
-      try {
-        chrome.storage.local.set({ omitonePagePetMinimal: value ? 0 : 1 }, () => { void chrome.runtime.lastError; resolve(); });
-      } catch (e) { resolve(); }
-    });
+    await writeLocalFlag("omitonePagePetMinimal", value ? 0 : 1);
   } catch (error) {
     pagePetEnabledVal = prev;
     updatePagePetEnabled(prev);
@@ -1267,11 +1305,7 @@ const togglePetChatEnabled = async () => {
   petChatEnabledVal = value;
   updatePetChatEnabled(value);
   try {
-    await new Promise((resolve) => {
-      try {
-        chrome.storage.local.set({ omitonePetChatOn: value ? 1 : 0 }, () => { void chrome.runtime.lastError; resolve(); });
-      } catch (e) { resolve(); }
-    });
+    await writeLocalFlag("omitonePetChatOn", value ? 1 : 0);
   } catch (error) {
     petChatEnabledVal = prev;
     updatePetChatEnabled(prev);
@@ -1311,11 +1345,7 @@ const togglePetDoctorEnabled = async () => {
   petDoctorEnabledVal = value;
   updatePetDoctorEnabled(value);
   try {
-    await new Promise((resolve) => {
-      try {
-        chrome.storage.local.set({ omitonePetDoctorOn: value ? 1 : 0 }, () => { void chrome.runtime.lastError; resolve(); });
-      } catch (e) { resolve(); }
-    });
+    await writeLocalFlag("omitonePetDoctorOn", value ? 1 : 0);
   } catch (error) {
     petDoctorEnabledVal = prev;
     updatePetDoctorEnabled(prev);
@@ -1397,11 +1427,7 @@ const togglePetWebSearchEnabled = async () => {
   petWebSearchVal = value;
   updatePetWebSearchEnabled(value);
   try {
-    await new Promise((resolve) => {
-      try {
-        chrome.storage.local.set({ omitonePetWebSearchOn: value ? 1 : 0 }, () => { void chrome.runtime.lastError; resolve(); });
-      } catch (e) { resolve(); }
-    });
+    await writeLocalFlag("omitonePetWebSearchOn", value ? 1 : 0);
   } catch (error) {
     petWebSearchVal = prev;
     updatePetWebSearchEnabled(prev === true);
@@ -2024,6 +2050,9 @@ async function checkUpdate(opts) {
   els.doLater.style.display = "none";
   els.doUntil.style.display = "none";
   els.updateRow.classList.remove("hot");
+  // 已经确认有新版时，更新选择本身就是下一步动作；「检测更新」再挂在旁边只会让人重复点。
+  // 每次检测先恢复，等拿到结论后再由下面那一支决定收不收。
+  if (els.checkUpdate) els.checkUpdate.style.display = "";
   // 预览那一格每轮先收掉再问：上一轮亮着的话，这一轮查不到却还挂着按钮，
   // 点下去就是一个已经不存在的预览包（AGENTS §2 #12 ——「没结论」不许借用「有结论」的界面）
   hidePreviewChannel();
@@ -2043,12 +2072,12 @@ async function checkUpdate(opts) {
   markUpdateSeen(kind);
 
   try {
-    const res = await fetch(UPDATE_API, {
+    const res = await withTimeout(fetch(UPDATE_API, {
       cache: "no-store",
       headers: { Accept: "application/vnd.github+json" }
-    });
+    }), 12000, "更新检测超时");
     if (!res.ok) throw new Error("HTTP " + res.status);
-    const rel = await res.json();
+    const rel = await withTimeout(res.json(), 12000, "更新检测超时");
     try { localStorage.setItem(UPDATE_SEEN_KEY, String(Date.now())); } catch (e) {}
 
     const remoteVersion = String(rel.tag_name || "").replace(/^v/i, "");
@@ -2070,7 +2099,12 @@ async function checkUpdate(opts) {
     // 文案原则：一句话说清"是什么 / 要不要动"。判定只许有 `stableUpdateMessage` 那一份。
     const verdict = stableUpdateMessage(versionOrder, remoteVersion, local, newerBuild, remoteAt);
     els.updateMsg.textContent = verdict.text;
-    if (verdict.offer) showUpdateChoices();
+    if (verdict.offer) {
+      if (els.checkUpdate) els.checkUpdate.style.display = "none";
+      showUpdateChoices();
+    } else if (els.checkUpdate) {
+      els.checkUpdate.style.display = "";
+    }
   } catch (error) {
     // 查不到就只说查不到：不猜原因、也不给"是不是最新"的结论。
     // 网络、代理、GitHub 匿名额度用光、本机时间偏差……都可能。
@@ -2141,7 +2175,10 @@ async function checkPreviewChannel(local, stableVersion) {
       fetch(UPDATE_PREVIEW_API, { cache: "no-store", headers: { Accept: "application/vnd.github+json" } }),
       12000, "预览版查询超时");
     fetched = !!(res && res.ok);            // 404 = 还没发预览口，这是常态，不是错误
-    if (fetched) rel = await res.json();
+    if (fetched) {
+      const parsed = await readJsonWithTimeout(res, 12000);
+      if (!parsed.ok) { rel = null; fetched = false; } else rel = parsed.data;
+    }
   } catch (e) {
     rel = null;
     fetched = false;
@@ -2182,6 +2219,7 @@ if (els.doUpdate) {
   els.doUpdate.addEventListener("click", () => {
     els.doUpdate.style.display = "none";
     els.doLater.style.display = "none";
+    els.updateRow.classList.remove("hot");
     els.updateMsg.textContent = "正在下载…";
 
     // 下载完自动在资源管理器里**定位到那个 zip** —— 省掉"去下载文件夹里翻"这一步。
@@ -2195,6 +2233,16 @@ if (els.doUpdate) {
         if (chrome.runtime.lastError || !id) { fallback(); return; }
         const onChanged = (delta) => {
           if (!delta || delta.id !== id || !delta.state) return;
+          if (delta.state.current === "interrupted") {
+            chrome.downloads.onChanged.removeListener(onChanged);
+            fallback();
+            return;
+          }
+          if (delta.state.current === "canceled") {
+            chrome.downloads.onChanged.removeListener(onChanged);
+            els.updateMsg.textContent = "已取消下载";
+            return;
+          }
           if (delta.state.current !== "complete") return;
           chrome.downloads.onChanged.removeListener(onChanged);
           try { chrome.downloads.show(id); } catch (e) {}
@@ -2213,6 +2261,7 @@ if (els.doLater) {
   els.doLater.addEventListener("click", () => {
     els.doUpdate.style.display = "none";
     els.doLater.style.display = "none";
+    els.updateRow.classList.remove("hot");
     els.updateMsg.textContent = "好，先不更新";
   });
 }
@@ -2232,10 +2281,26 @@ if (els.doPreview) {
         url: UPDATE_PREVIEW_ZIP, saveAs: false, conflictAction: "uniquify"
       }, (id) => {
         if (chrome.runtime.lastError || !id) { fallback(); return; }
-        els.updateMsg.textContent =
-          "预览包已下载 —— 解压覆盖到扩展目录，再点「重新加载」，最后 F5。" +
-          "想退回正式版：移除这一枚，重装 omitone.zip。";
-        els.doUntil.style.display = "";
+        const onChanged = (delta) => {
+          if (!delta || delta.id !== id || !delta.state) return;
+          if (delta.state.current === "interrupted") {
+            chrome.downloads.onChanged.removeListener(onChanged);
+            fallback();
+            return;
+          }
+          if (delta.state.current === "canceled") {
+            chrome.downloads.onChanged.removeListener(onChanged);
+            els.updateMsg.textContent = "已取消下载预览包";
+            return;
+          }
+          if (delta.state.current !== "complete") return;
+          chrome.downloads.onChanged.removeListener(onChanged);
+          els.updateMsg.textContent =
+            "预览包已下载 —— 解压覆盖到扩展目录，再点「重新加载」，最后 F5。" +
+            "想退回正式版：移除这一枚，重装 omitone.zip。";
+          els.doUntil.style.display = "";
+        };
+        chrome.downloads.onChanged.addListener(onChanged);
       });
     } catch (e) {
       fallback();
@@ -2400,7 +2465,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // 「打开逗玩窗口」与吉祥物栏的三个入口共用同一发开窗：带 &open= 深链，
     // 让窗口里的她直接落到立绘册 / 聊天 / 体检（pet.js 读 open 参数开面板）。
-    function openPlay(open) {
+    async function openPlay(open) {
+      // 表单是 800ms 防抖落盘的；开新窗口会立刻关掉弹窗，必须先把这一拍写进存储，
+      // 否则刚填的 Key/模型在新窗口里还是旧的（聊天首发的 Key 就是空的）。
+      try {
+        await saveApiConfig(false);
+        await saveToggleConfig(false);
+      } catch (error) {
+        reportSaveError(error);
+        return;
+      }
       var t = immersiveTarget();
       chrome.windows.create({
         url: chrome.runtime.getURL("popup/popup.html") + "?play=1" +

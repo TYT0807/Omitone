@@ -503,6 +503,9 @@
     }
     function openBook() {
       if (!book) return;
+      closeGame();
+      closeChat();
+      closeDiag();
       setPose("sit");   // 打开面板也是明确的用户操作，旧彩蛋/闲置动作立即让位
       mascot._bookOpen = true;
       buildBook();
@@ -645,7 +648,9 @@
     }
     function openGame() {
       if (!gamePanel) return;
-      closeBook();   // 两个面板都钉在屏幕中央，先收册子免得叠着
+      closeBook();   // 两个面板都钉在屏幕中央，先收其余面板免得叠着
+      closeChat();
+      closeDiag();
       setPose("sit");
       gameMoves = 0;
       gameFirst = null;
@@ -711,6 +716,9 @@
     }
     function openChat() {
       if (!chatPanel || chatOpen) return;
+      closeBook();
+      closeGame();
+      closeDiag();
       setPose("sit");
       chatPanel.classList.add("show");
       chatPanel.setAttribute("aria-hidden", "false");
@@ -921,6 +929,9 @@
 
     function openDiag() {
       if (!diagPanel || diagOpen) return;
+      closeBook();
+      closeGame();
+      closeChat();
       setPose("sit");
       diagPanel.classList.add("show");
       diagPanel.setAttribute("aria-hidden", "false");

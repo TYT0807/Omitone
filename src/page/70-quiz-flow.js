@@ -12,7 +12,7 @@
  * 这份卷子属于哪个场景（测试 / 考试）＋该场景的思考档下限（「不乱猜」闸的判据）
  * 重做（redo）弹窗的处理
  *
- * 本段的方法（81 个）：
+ * 本段的方法（82 个）：
  *   _isQuizResultCompletedPage、_shouldReleaseMediaPendingForCurrentCompletion、
  *   _isQuizResultPageFinished、_isQuizClosedInDoc、_documentHasQuiz、_detectQuiz、_skipQuiz、_getQuizFieldValue、
  *   _getQuizWorkKey、_getQuizDocumentIdentity、_syncQuizPaperRunState、_getQuizPaperKeyFromJob、
@@ -33,7 +33,7 @@
  *   _isQuizAnswersCleared、_installSubmitSniffer、_monitorQuizSubmit、
  *   _noteQuizSubmitStall、_getQuizGiveUpJobId、_isQuizGivenUpInDom、_giveUpQuizSubmitAfterStalls、
  *   _setQuizSubmitOutcome、_quizSubmitRejectedBlocksRetry、_shouldHoldQuizBeforeNext、_isQuizLearningPending、_describePendingQuizQuestions、
- *   _handleQuiz、_noteQuizSubmitHung、_loadQuizSubmitHung、
+ *   _handleQuiz、_noteQuizSubmitHung、_rememberClosedQuizLeaf、_loadQuizSubmitHung、
  *   _extractQuestions、_getQuizDocumentFromQuestions、_getQuizDocumentsFromQuestions、
  *   _looksLikeQuizTitle、_paperTierFromTitle、_examThinkingMin、_isNoGuessPaper、_noteNoGuessPaperHold、
  *   _extractFromDocument、_findVisibleQuizRedoDialog、_isQuizRedoRequired、
@@ -1761,6 +1761,12 @@
       if (this._isQuizGivenUpInDom(preferredDoc || null)) return false;
 
       var doc = this._resolveQuizSubmitDocument(preferredDoc || null) || preferredDoc || this._getMainDocument();
+      // SW 已经判过「这一卷提交卡死」：就算本地放弃账暂时写不进去，也不能再把这一节按住。
+      // 叶子的 zero-task 交给 _handleQuiz 的 hung 分支补记。
+      try {
+        var hungPendingKey = this._getQuizWorkKey(doc || null);
+        if (hungPendingKey && this._quizSubmitHung && this._quizSubmitHung[hungPendingKey]) return false;
+      } catch (eHungPending) {}
       if (doc && this._isQuizPassedOrFinished(doc)) return false;
 
       // ⚠️ **自己刚答过这份卷子 → 这一轮不需要再答。**
@@ -1808,18 +1814,63 @@
       }
     },
 
+    _rememberClosedQuizLeaf: function (leaf) {
+      if (!leaf) return false;
+      try {
+        if (!this._closedQuizLeafIds) this._closedQuizLeafIds = Object.create(null);
+        this._closedQuizLeafIds[leaf] = Date.now();
+      } catch (eMem) { return false; }
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          var cid = '';
+          try {
+            var cidEl = document.getElementById('curCourseId');
+            cid = cidEl ? String(cidEl.value || '') : '';
+          } catch (eCidEl) { cid = ''; }
+          if (!/^\d+$/.test(cid)) {
+            try {
+              var mCid = String(location.href || '').match(/[?&]course[iI][dD]=(\d+)/);
+              cid = mCid ? String(mCid[1]) : '';
+            } catch (eCidUrl) { cid = ''; }
+          }
+          var storeKey = 'omitone:closed-quiz-leaves:' + (cid || 'nocourse');
+          var saved = [];
+          try { saved = JSON.parse(sessionStorage.getItem(storeKey) || '[]'); } catch (eSaved) { saved = []; }
+          if (!Array.isArray(saved)) saved = [];
+          if (saved.indexOf(leaf) < 0) {
+            saved.push(leaf);
+            sessionStorage.setItem(storeKey, JSON.stringify(saved.slice(-200)));
+          }
+        }
+      } catch (ePersist) {}
+      return true;
+    },
+
     _loadQuizSubmitHung: function () {
+      if (this._quizSubmitHungLoaded) return Promise.resolve(this._quizSubmitHung || {});
       if (this._quizSubmitHungPromise) return this._quizSubmitHungPromise;
+      if (this._quizSubmitHungRetryAt && Date.now() < this._quizSubmitHungRetryAt) {
+        return Promise.resolve(this._quizSubmitHung || {});
+      }
       var self = this;
-      this._quizSubmitHungPromise = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+      var p = Promise.resolve(bridgeSend('quiz_submit_hung', {}, 6000)).then(function (data) {
+        if (!data || data.success === false) throw new Error(String((data && data.error) || 'hung state unavailable'));
         self._quizSubmitHungLoaded = true;
-        if (data && data.success !== false && Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
+        self._quizSubmitHungRetryAt = 0;
+        if (Array.isArray(data.entries)) self._noteQuizSubmitHung(data.entries);
         return self._quizSubmitHung || {};
       }).catch(function () {
-        self._quizSubmitHungLoaded = true;
+        // 读不出不是“没有账”：保持未加载，60 秒后再问；这期间按没有账继续答题，
+        // 绝不能让一次桥超时把这一页永久钉在“已读”上。
+        self._quizSubmitHungLoaded = false;
+        self._quizSubmitHungRetryAt = Date.now() + 60000;
+        emitRuntimeLog('warn', 'quiz submit hung state unavailable, retry later', { retryMs: 60000 });
         return self._quizSubmitHung || {};
       });
-      return this._quizSubmitHungPromise;
+      this._quizSubmitHungPromise = p;
+      p.then(function () { if (self._quizSubmitHungPromise === p) self._quizSubmitHungPromise = null; },
+        function () { if (self._quizSubmitHungPromise === p) self._quizSubmitHungPromise = null; });
+      return p;
     },
 
     _handleQuiz: async function (preferredDoc) {
@@ -1855,10 +1906,39 @@
                 if (hungActive && hungActive.id) hungLeaf = String(hungActive.id);
               } catch (eHungLeaf) {}
             }
-            this._markTaskGivenUp(earlyQuizKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
-            delete this._quizSubmitHung[earlyQuizKey];
-            emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: earlyQuizKey, leaf: hungLeaf });
-            Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            if (!hungLeaf) {
+              try {
+                var hungChapter = String(this._getCurrentChapterId() || '');
+                if (hungChapter) hungLeaf = 'cur' + hungChapter;
+              } catch (eHungChapter) {}
+            }
+            // 本地放弃账必须写进调度器真正读的 `job:` 键族；写不进去就不能回执 SW，
+            // 否则 SW 的 24h 账被删、下一份文档又把同一卷重交一遍。
+            var hungJobId = '';
+            try { hungJobId = String(this._getQuizGiveUpJobId(closedNowDoc || null, false) || ''); } catch (eHungJob1) {}
+            if (!hungJobId) {
+              try { hungJobId = String(this._getQuizGiveUpJobId(closedNowDoc || null, true) || ''); } catch (eHungJob2) {}
+            }
+            var hungKey = hungJobId ? ('job:' + hungJobId) : earlyQuizKey;
+            var hungMarked = false;
+            try {
+              hungMarked = this._markTaskGivenUp(hungKey, { name: 'quiz submit hung', reason: 'submit-hung', attempts: 0, leaf: hungLeaf });
+            } catch (eHungMark) { hungMarked = false; }
+            if (hungMarked) {
+              delete this._quizSubmitHung[earlyQuizKey];
+              emitRuntimeLog('warn', 'quiz submit hung, skip this quiz', { key: hungKey, hungKey: earlyQuizKey, leaf: hungLeaf });
+              Promise.resolve(bridgeSend('quiz_submit_hung_seen', { key: earlyQuizKey }, 5000)).catch(function () {});
+            } else {
+              // 写不进本地账：保留 SW 的 24h 账（不回执），至少把叶标成 zero-task，
+              // 别让 P2 再点回来；日志只留一次，避免每拍刷屏。
+              if (hungLeaf) this._rememberClosedQuizLeaf(hungLeaf);
+              if (this._quizSubmitHungFailKey !== earlyQuizKey) {
+                this._quizSubmitHungFailKey = earlyQuizKey;
+                emitRuntimeLog('error', 'quiz submit hung, cannot record give-up; keep watchdog account', {
+                  key: hungKey, leaf: hungLeaf
+                });
+              }
+            }
             return;
           }
         } catch (eHungCheck) {}

@@ -9,13 +9,14 @@ const root = path.resolve(__dirname, '..');
 let passed = 0;
 function check(name, condition) { assert.ok(condition, name); passed++; console.log('PASS ' + name); }
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-function harness(transformWorker) {
+function harness(transformWorker, seed) {
   // `forceLearn` 与 `playbackRate` 是**已经退役、正典里不再登记**的键，这里故意留着当"老用户那台机器"：
   // 下面「concurrent patches all accepted」只有在**存储里有不认识的键、正常补丁照样落盘**时才成立。
   // 删掉这两格里的一格，那一条断言就退化成"什么都没测"（`validatePatch` 认不出任何一个键
   // 会顶回**整张补丁** —— 批次 34 的症状是"所有开关都存不住"，不是"这一根滑条坏了"）。
   const local = { config: { apiType: 'openai', apiUrl: 'https://api.test', apiKey: 'secret-key', model: 'text-model',
     captchaModel: 'vision-model', enableCaptcha: true, muted: false, forceLearn: true, playbackRate: 2 } };
+  if (seed && seed.local) Object.assign(local, copy(seed.local));
   const session = {};
   const tabs = new Map([[1, { id: 1, active: true, url: 'https://mooc1.chaoxing.com/course' }],
     [2, { id: 2, active: true, url: 'https://captcha.test/check?token=1' }]]);
@@ -295,10 +296,20 @@ async function main() {
   {
     const hb = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'));
     hb.setPingResponder(() => ({ ok: true }));
-    const g1 = await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1' });
+    const g1 = await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1', doc: 'doc-a' });
     check('B1 学习页提交前能登记 guard，并真的排上 alarm',
       g1.success === true && hb.session.quizSubmitGuards['1'].key === 'quiz-1' &&
       hb.alarmCalls.some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+    const guardAt = hb.session.quizSubmitGuards['1'].at;
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1b', doc: 'doc-a' });
+    check('B1 同一页面实例重复登记只更新 leaf，不把 45 秒起点续命',
+      hb.session.quizSubmitGuards['1'].at === guardAt &&
+      hb.session.quizSubmitGuards['1'].leaf === 'cur1b');
+    await new Promise(resolve => setTimeout(resolve, 8));
+    await hb.send('quiz_submit_guard', study, { key: 'quiz-1', leaf: 'cur1b', doc: 'doc-b' });
+    check('B1 新页面实例重新起算 45 秒，但保留已经用掉的 reloads',
+      hb.session.quizSubmitGuards['1'].at > guardAt &&
+      hb.session.quizSubmitGuards['1'].reloads === 0);
     hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
     hb.triggerAlarm();
     await new Promise(resolve => setTimeout(resolve, 120));
@@ -324,12 +335,16 @@ async function main() {
     check('B1 第三次 → 记 24h 放弃账、清 guard、最后一次重载交页（总 3 次，不再多）',
       hb.reloadCalls.length === 3 && !hb.session.quizSubmitGuards['1'] &&
       hb.session.quizSubmitHung['quiz-2'] && hb.session.quizSubmitHung['quiz-2'].leaf === 'cur2');
+    check('B1 give-up 同时写本地摘要（浏览器重启后 session 没了也认得出同一卷）',
+      !!hb.local.quizSubmitGiveUpMirror && !!hb.local.quizSubmitGiveUpMirror['quiz-2']);
     const hungState = await hb.send('quiz_submit_hung_state', study);
     check('B1 页面重载后能读回 hung 账（key + leaf）',
       hungState.success === true && hungState.entries.some(e => e.key === 'quiz-2' && e.leaf === 'cur2'));
     const seen = await hb.send('quiz_submit_hung_seen', study, { key: 'quiz-2' });
     check('B1 页面接手后清掉 hung 账（本地放弃名单接管 24h）',
       seen.success === true && !hb.session.quizSubmitHung['quiz-2']);
+    check('B1 页面接手后本地摘要也一起清掉（不再把这一卷留成 24h 黑名单）',
+      !hb.local.quizSubmitGiveUpMirror || !hb.local.quizSubmitGiveUpMirror['quiz-2']);
     await hb.send('quiz_submit_guard', study, { key: 'quiz-3', leaf: 'cur3' });
     hb.session.quizSubmitGuards['1'].at = Date.now() - 60000;
     hb.remove(1);
@@ -340,6 +355,79 @@ async function main() {
     const badGuard = await hb.send('quiz_submit_guard', captcha, { key: 'x' });
     check('B1 非学习页不能登记提交看门狗',
       badGuard.success === false && !hb.session.quizSubmitGuards['2']);
+  }
+  // B1 边界：pong 缺失要分“没注入/真卡死”，give-up 后不再重新武装，alarm 读失败要自己续命。
+  {
+    const hb2 = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'));
+    hb2.setPingResponder(() => ({ ok: false, why: 'no-page' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-1', leaf: 'cur1', doc: 'doc-1' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 page.js 未注入（no-page）→ 清账、不重载、不拉黑',
+      !hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.setPingResponder(() => ({ ok: true, doc: 'doc-other' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-2', leaf: 'cur2', doc: 'doc-mine' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 页面实例已换（结果页/下一节）→ 清账、不重载',
+      !hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.tabs.get(1).discarded = true;
+    hb2.setPingResponder(() => ({ ok: true, doc: 'doc-live' }));
+    await hb2.send('quiz_submit_guard', study, { key: 'edge-dorm', leaf: 'cur4', doc: 'doc-dorm' });
+    hb2.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('B1 标签被休眠（discarded）→ 只顺延，不重载、不拉黑',
+      !!hb2.session.quizSubmitGuards['1'] && hb2.reloadCalls.length === 0);
+    hb2.tabs.get(1).discarded = false;
+    delete hb2.session.quizSubmitGuards['1'];
+    hb2.session.quizSubmitGiveUps = { '1|edge-3': { tab: 1, key: 'edge-3', at: Date.now() } };
+    const ignored = await hb2.send('quiz_submit_guard', study, { key: 'edge-3', leaf: 'cur3', doc: 'doc-3' });
+    check('B1 同一卷已 give-up → 新 guard 被忽略，不重新武装',
+      ignored.success === true && !hb2.session.quizSubmitGuards['1']);
+    const realGet = hb2.context.chrome.storage.session.get;
+    hb2.context.chrome.storage.session.get = function () { throw new Error('storage down'); };
+    const beforeAlarms = hb2.alarmCalls.length;
+    hb2.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    hb2.context.chrome.storage.session.get = realGet;
+    check('B1 storage 读超时吃掉一拍时，仍会重新排 alarm（不会永久静默）',
+      hb2.alarmCalls.slice(beforeAlarms).some(call => call.name === 'omitone:quiz-submit-watch' && !call.clear));
+  }
+  // B1 重启：session 会被浏览器清空，本地摘要必须单独认得出同一卷（不靠 tabId）。
+  {
+    const hbRestart = harness(source => source.replace('var SUBMIT_GUARD_PING_MS = 5000;', 'var SUBMIT_GUARD_PING_MS = 80;'), {
+      local: { quizSubmitGiveUpMirror: {
+        'restart-key': { key: 'restart-key', leaf: 'curR', at: Date.now() }
+      } }
+    });
+    const ignoredRestart = await hbRestart.send('quiz_submit_guard', study,
+      { key: 'restart-key', leaf: 'curR', doc: 'doc-restart' });
+    check('B1 session 清空（等价重启）后，本地摘要仍让同一卷的新 guard 被忽略',
+      ignoredRestart.success === true && !(hbRestart.session.quizSubmitGuards || {})['1']);
+  }
+  // B1 顺延到顶：标签长时间未完成加载，不许静默删账；先重载一次交页，仍不 ready 才停表，且不记 24h 放弃账。
+  {
+    const hbDefer = harness();
+    hbDefer.tabs.get(1).status = 'loading';
+    await hbDefer.send('quiz_submit_guard', study, { key: 'defer-slow', leaf: 'curD', doc: 'docD' });
+    hbDefer.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hbDefer.session.quizSubmitGuards['1'].deferredAt = Date.now() - 11 * 60 * 1000;
+    hbDefer.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    check('B1 顺延到顶第一次：先重载一次队页，guard 留在账上（不静默删账）',
+      hbDefer.reloadCalls.length === 1 && !!hbDefer.session.quizSubmitGuards['1'] &&
+      hbDefer.session.quizSubmitGuards['1'].deferReloads === 1);
+    hbDefer.session.quizSubmitGuards['1'].at = Date.now() - 60000;
+    hbDefer.session.quizSubmitGuards['1'].deferredAt = Date.now() - 11 * 60 * 1000;
+    hbDefer.triggerAlarm();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    check('B1 顺延到顶第二次：停表但不记 24h 放弃账（未完成加载不是卷子卡死的证据）',
+      !hbDefer.session.quizSubmitGuards['1'] && hbDefer.reloadCalls.length === 1 &&
+      !(hbDefer.session.quizSubmitGiveUps || {})['1|defer-slow'] &&
+      !hbDefer.local.quizSubmitGiveUpMirror);
   }
   // 负控：把放宽整条撤掉，换章节那一问必须重新变回 'none'（否则上面几条是假绿）。
   const noSwitch = harness(source => mutation(source,
