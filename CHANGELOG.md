@@ -68,6 +68,10 @@
   并重出 `使用说明.pdf`。
 - e2e +2 场（关窗补写那一场 5 条断言、顶栏实底那一场 4 条）：全量 e2e **167 场景 / 1822 项**全绿（`.e2e-260.log`）；
   反向验证 K1–K4（摘 API 补写 / 摘文本补写 / 摘实底 CSS / JS 永不置位）各只红自己那一格。
+- **同步正式版**（仍 1.3.2，不升号、不发新 Release）：`main` → `b41359f`（14 份文件：两枚弹窗、`libs/thinking.js`、`70-quiz-flow.js`、`page.js`、`content.js`、两条测试判据、
+  README / AGENTS / HANDOVER / tools README 的计数、说明书 html 与重出的 PDF）；
+  `omitone.zip` → sha256 `1df16249…`、`Omitone-manual.pdf` → sha256 `94c2b2b9…`，
+  `verify v1.3.2` 通过（两个附件摘要与本地构建一致、dist 不旧于源码、Release 说明逐字一致）。
 - **门面**：不用补（默认档与默认思考那两句随同一轮正式同步改到门面那一页，本支门面此刻还没有这两句）
 
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
