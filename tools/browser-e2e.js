@@ -22131,6 +22131,133 @@ SCENARIOS.push({
   }
 });
 
+/**
+ * 2026-11-29：B1/B2 的**真桥**e2e（不伪造 chrome.* 回包）。
+ *
+ * 走的是真 page → content → background 的那条路：
+ *   ① 页面用真实的 `xxt_app` postMessage 登记 quiz_submit_guard，SW 真把它写进 session；
+ *   ② 同一 key/doc 再登记一次，`at` 不许被续命；
+ *   ③ extension 页面直接 `chrome.tabs.sendMessage({type:'quiz_submit_ping'})`，
+ *      content 转发给 page、page 回 pong，doc 必须等于 `_pageInstanceId`；
+ *   ④ 到点后 SW 的 alarm 真跑 `tickSubmitGuards`：ping → pong → 清账，页面不许被重载；
+ *   ⑤ 把 page 的 pong 拦掉，同一个 ping 必须落 `no-pong`，不许拿 content 活着冒充 page 活着。
+ *
+ * 时间成本：后台闹钟按 45 秒预算排，这一场最多等 60 秒；只跑一次，不拖其它场景。
+ */
+SCENARIOS.push({
+  name: 'B1/B2 真桥：guard 登记不续命、到点 pong 清账、页面不回 pong 落 no-pong',
+  path: '/quiz-real?b1=1',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var writer = await initConfigWriter(ctx.extensionId);
+    var ALARM = 'omitone:quiz-submit-watch';
+    var setup = JSON.parse(await writer.evaluate(
+      'new Promise(function(res){' +
+      'chrome.storage.session.remove("quizSubmitGuards", function(){' +
+      'try{chrome.alarms.clear(' + JSON.stringify(ALARM) + ');}catch(e){}' +
+      'chrome.tabs.query({url:"http://mooc1.chaoxing.com/*"}, function(ts){' +
+      'var t=(ts||[]).filter(function(x){return String(x.url||"").indexOf("/quiz-real")>=0 &&' +
+      ' String(x.url||"").indexOf("b1=1")>=0;})[0]||null;' +
+      'res(JSON.stringify({found:!!t,tab:t?t.id:null,url:t?String(t.url||""):""}));});});})'
+    ));
+    var page = JSON.parse(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;return JSON.stringify({' +
+      'doc:String(app&&app._pageInstanceId||""),ready:document.readyState});})()'
+    ));
+    check('B1 真桥前提：拿到真学习通标签页与页面实例 id，页面已 complete',
+      setup.found === true && typeof setup.tab === 'number' && !!page.doc &&
+      page.ready === 'complete', JSON.stringify({ setup: setup, page: page }));
+
+    async function sendGuard(id) {
+      await ctx.client.evaluate(
+        '(function(){var app=window._xxtApp;window.postMessage({source:"xxt_app",type:"quiz_submit_guard",id:' +
+        JSON.stringify(id) + ',payload:{key:"b1-e2e-key",leaf:"b1-leaf",doc:String(app&&app._pageInstanceId||"")}},"*");' +
+        'return true;})()'
+      );
+      await sleep(700);
+    }
+    async function readGuard() {
+      return JSON.parse(await writer.evaluate(
+        'new Promise(function(res){chrome.storage.session.get("quizSubmitGuards",function(v){' +
+        'var m=(v||{}).quizSubmitGuards||{};var r=m[' + JSON.stringify(String(setup.tab)) + ']||null;' +
+        'res(JSON.stringify({all:Object.keys(m).length,rec:r}));});})'
+      ));
+    }
+    function sendPing() {
+      return writer.evaluate(
+        'new Promise(function(res){chrome.tabs.sendMessage(' + setup.tab + ',{type:"quiz_submit_ping"},function(r){' +
+        'res(JSON.stringify({r:r||null,err:chrome.runtime.lastError?String(chrome.runtime.lastError.message):""}));});})'
+      );
+    }
+
+    await sendGuard('b1-reg-1');
+    var g1 = await readGuard();
+    check('B1 真桥登记：page 的 postMessage 经 content 真到 SW，session 里有 key/doc 且 doc 就是页面实例',
+      !!g1.rec && g1.rec.key === 'b1-e2e-key' && g1.rec.doc === page.doc && Number(g1.rec.at) > 0,
+      JSON.stringify(g1));
+
+    await sendGuard('b1-reg-2');
+    var g2 = await readGuard();
+    check('B1 真桥不续命：同一 key/doc 再登记，session 里的 at 与第一次逐字相同',
+      !!g1.rec && !!g2.rec && g2.rec.key === 'b1-e2e-key' &&
+      String(g2.rec.at) === String(g1.rec.at), JSON.stringify({ g1: g1.rec, g2: g2.rec }));
+
+    var ping = JSON.parse(await sendPing());
+    check('B1 真桥 pong：extension 页直接发 quiz_submit_ping，content 交给 page 回 pong，doc 与页面实例一致',
+      !!ping.r && ping.r.ok === true && ping.r.doc === page.doc, JSON.stringify(ping));
+
+    // 到点清账：把账的 at 回拨 46 秒，再唤醒同名闹钟；最多等 60 秒（原闹钟也在 45 秒后到点）。
+    await writer.evaluate(
+      'new Promise(function(res){chrome.storage.session.get("quizSubmitGuards",function(v){' +
+      'var m=(v||{}).quizSubmitGuards||{};var r=m[' + JSON.stringify(String(setup.tab)) + '];' +
+      'if(!r){res(false);return;}r.at=Date.now()-46000;' +
+      'chrome.storage.session.set({quizSubmitGuards:m},function(){' +
+      'try{chrome.alarms.create(' + JSON.stringify(ALARM) + ',{when:Date.now()+1200});}catch(e){}' +
+      'res(true);});});})'
+    );
+    var cleared = false, waited = 0;
+    for (var i = 0; i < 120; i++) {
+      var g = await readGuard();
+      if (!g.rec) { cleared = true; break; }
+      await sleep(500); waited += 500;
+    }
+    var docAfter = String(await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;return String(app&&app._pageInstanceId||"");})()'
+    ));
+    check('B1 真桥到点：SW 闹钟真 ping、content 转给 page、page 回 pong 后清账；页面实例未变，没有被误重载',
+      cleared === true && docAfter === page.doc,
+      JSON.stringify({ cleared: cleared, waitedMs: waited, before: page.doc, after: docAfter }));
+
+    // B2：把 page 的 pong 拦掉，content 必须报 no-pong（不能拿"content 还在"冒充"page 还活着"）。
+    await ctx.client.evaluate(
+      '(function(){window.__b1OrigPost=window.postMessage;window.postMessage=function(m,t){' +
+      'if(m&&m.source==="xxt_app"&&m.type==="quiz_submit_pong")return;' +
+      'return window.__b1OrigPost.call(window,m,t);};return true;})()'
+    );
+    await sleep(200);
+    var pingNoPage = JSON.parse(await sendPing());
+    check('B2 真桥一：page 没有运行日志时 content 判 no-page，不把"没注入"说成"页面卡死"',
+      !!pingNoPage.r && pingNoPage.r.ok === false && pingNoPage.r.why === 'no-page',
+      JSON.stringify(pingNoPage));
+    await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;window.postMessage({source:"xxt_app",type:"runtime_log",' +
+      'level:"info",message:"b1 e2e page runtime evidence",meta:null,' +
+      'instance:Number(String(app&&app._pageInstanceId||"1"))||1},"*");return true;})()'
+    );
+    await sleep(400);
+    var ping2 = JSON.parse(await sendPing());
+    check('B2 真桥二：page 有运行日志但不回 pong 时 content 判 no-pong，不拿 content 活着冒充 page 活着',
+      !!ping2.r && ping2.r.ok === false && ping2.r.why === 'no-pong', JSON.stringify(ping2));
+    await ctx.client.evaluate(
+      '(function(){if(window.__b1OrigPost){window.postMessage=window.__b1OrigPost;delete window.__b1OrigPost;}return true;})()'
+    );
+    await writer.evaluate(
+      'new Promise(function(res){chrome.storage.session.remove("quizSubmitGuards",function(){' +
+      'try{chrome.alarms.clear(' + JSON.stringify(ALARM) + ');}catch(e){}res(true);});})'
+    );
+  }
+});
+
 // ── 专项：站点确认框晚弹出，第二拍仍要点掉它（近期那次修复的回归）──────────────
 // 现场：`#popok` 不一定在插件第一拍之前就位（实测 1.2s 之后才可见），只补 900ms 那一拍
 // 等于"点了个空"—— 卷子在站点那一侧根本没交出去，而日志看起来一切正常。
