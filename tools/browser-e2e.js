@@ -16542,6 +16542,10 @@ SCENARIOS.push({
       'out.btnLabel=String((document.getElementById("doUpdate")||{}).textContent||"");' +
       'out.higherBtn=getComputedStyle(document.getElementById("doUpdate")).display!=="none";' +
       'out.higherCheckHidden=getComputedStyle(document.getElementById("checkUpdate")).display==="none";' +
+      // 点「不是现在」后不许还亮着待处理高亮（updateRow.hot），否则像有一件事没处理完。
+      'var laterBtn=document.getElementById("doLater");if(laterBtn)laterBtn.click();' +
+      'out.laterMsg=readMsg();' +
+      'out.hotAfterLater=document.getElementById("updateRow").classList.contains("hot");' +
       // ② 网络失败 —— 刚才那次成功已经把限流计时了，先手动放行，否则测的是闸、不是失败文案。
       // 确认有新版后「检测更新」按产品语义已经收起，后面两步直接调 exposed 函数，不再点隐藏按钮。
       'var runCheck=async function(){var before=readMsg();try{await self.checkUpdate({manual:true});}catch(e){}' +
@@ -16554,6 +16558,14 @@ SCENARIOS.push({
       'out.callsBefore=calls;' +
       'out.gatedMsg=await runCheck();' +
       'await nap(200);out.callsAfter=calls;' +
+      // ④ 更新请求挂住：按钮必须到点恢复，不能永远“正在检测…”
+      'setAt("omitone.update.manualAt",0);' +
+      'window.fetch=function(){calls++;return new Promise(function(){});};' +
+      'var hangAt=Date.now();document.getElementById("checkUpdate").click();' +
+      'var hangWaited=0;while(hangWaited<14000){await nap(200);hangWaited=Date.now()-hangAt;' +
+      '  if(!document.getElementById("checkUpdate").disabled)break;}' +
+      'out.hangMs=hangWaited;out.hangMsg=readMsg();' +
+      'out.hangDisabled=!!document.getElementById("checkUpdate").disabled;' +
       'return out;})()'
     );
     check('前置条件：弹窗里有「检测更新」和结果文字',
@@ -16564,10 +16576,10 @@ SCENARIOS.push({
     check('夹具自证：那一次点击真的走进了应用（不是点了个还没挂监听的空按钮）',
       !!probe && probe.probe && probe.probe.mine >= 1 && probe.probe.calls1 >= 1,
       JSON.stringify(probe && probe.probe));
-    check('线上版本更高时，说清有最新版并问是否更新，且「检测更新」按钮收起（不再让人重复点）',
+    check('线上版本更高时，说清有最新版并问是否更新，且「检测更新」按钮收起、选「不是现在」后不再保持高亮',
       !!probe && /有最新版\s*9\.9\.9/.test(String(probe.higherMsg)) &&
       /是否更新/.test(String(probe.higherMsg)) && probe.higherBtn === true &&
-      probe.higherCheckHidden === true,
+      probe.higherCheckHidden === true && probe.hotAfterLater === false,
       JSON.stringify(probe));
     check('按钮是「是，覆盖更新」（更新是覆盖，不是装个新的）',
       !!probe && /覆盖/.test(String(probe.btnLabel)), JSON.stringify(probe));
@@ -16577,6 +16589,9 @@ SCENARIOS.push({
     check('限流是功能不是摆设：刚查过再点，一个请求都不发，且说清什么时候再来',
       !!probe && /刚查过/.test(String(probe.gatedMsg)) && /后再来/.test(String(probe.gatedMsg)) &&
       probe.callsBefore === probe.callsAfter, JSON.stringify(probe));
+    check('更新请求挂住时也有界放手：按钮不会永久禁用，文字不会一直停在“正在检测…”',
+      !!probe && probe.hangMs < 14000 && probe.hangDisabled === false &&
+      !/正在检测/.test(String(probe.hangMsg)), JSON.stringify(probe));
   }
 });
 

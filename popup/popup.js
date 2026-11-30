@@ -2024,8 +2024,6 @@ async function checkUpdate(opts) {
   els.doLater.style.display = "none";
   els.doUntil.style.display = "none";
   els.updateRow.classList.remove("hot");
-  // 已经确认有新版时，更新选择本身就是下一步动作；「检测更新」再挂在旁边只会让人重复点。
-  // 每次检测先恢复，等拿到结论后再由下面那一支决定收不收。
   if (els.checkUpdate) els.checkUpdate.style.display = "";
   // 预览那一格每轮先收掉再问：上一轮亮着的话，这一轮查不到却还挂着按钮，
   // 点下去就是一个已经不存在的预览包（AGENTS §2 #12 ——「没结论」不许借用「有结论」的界面）
@@ -2046,12 +2044,12 @@ async function checkUpdate(opts) {
   markUpdateSeen(kind);
 
   try {
-    const res = await fetch(UPDATE_API, {
+    const res = await withTimeout(fetch(UPDATE_API, {
       cache: "no-store",
       headers: { Accept: "application/vnd.github+json" }
-    });
+    }), 12000, "更新检测超时");
     if (!res.ok) throw new Error("HTTP " + res.status);
-    const rel = await res.json();
+    const rel = await withTimeout(res.json(), 12000, "更新检测超时");
     try { localStorage.setItem(UPDATE_SEEN_KEY, String(Date.now())); } catch (e) {}
 
     const remoteVersion = String(rel.tag_name || "").replace(/^v/i, "");
@@ -2190,6 +2188,7 @@ if (els.doUpdate) {
   els.doUpdate.addEventListener("click", () => {
     els.doUpdate.style.display = "none";
     els.doLater.style.display = "none";
+    els.updateRow.classList.remove("hot");
     els.updateMsg.textContent = "正在下载…";
 
     // 下载完自动在资源管理器里**定位到那个 zip** —— 省掉"去下载文件夹里翻"这一步。
@@ -2221,6 +2220,7 @@ if (els.doLater) {
   els.doLater.addEventListener("click", () => {
     els.doUpdate.style.display = "none";
     els.doLater.style.display = "none";
+    els.updateRow.classList.remove("hot");
     els.updateMsg.textContent = "好，先不更新";
   });
 }
