@@ -185,6 +185,42 @@
     那一趟（`168 场景 / 1829 项`）为准。
 - **门面**：`课程还停在课程首页时，讨论任务点不再反复报「放宽窗口已过期」，日志直接说明这一页是课程首页`
 
+### 批次 265 · 2026-12-01 · 静态扫描不再对着 .qoder 里的旧仓副本重复扫
+
+- 现场（队列 #65）：`.qoder/worktrees/` 躺着两枚 2026-11-25 遗留的 git worktree 旧仓副本
+  （`rev190` 17 MB / `reverse-final` 21 MB）。`check.js` / `publish-audit.js` / `audit-md-tables.js`
+  四处递归走查各自手抄排除名单，新出现的 `.qoder/` 漏在名单外 —— 实测被扫 JS 从 64 份真源码
+  涨到 190 份（126 份是副本），每轮自检与表格审计都对着旧构建多扫一遍；旧副本里的死代码
+  会让「死代码 / 编码损坏」这类报告对着早已不存在的树说话。
+- 收口落在 **`tools/scratch-dirs.js`（唯一真源）**：`SCRATCH_DIRS` 清单六枚
+  （node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` +
+  五组格自证（必需条目逐个在列、`isScratch` 认得每一枚、真源码目录与前缀陷阱一律不命中、
+  无重复、无空串）。四处递归走查（`check.js` 的 JS 走查与 HTML 走查、`publish-audit.js`
+  的未跟踪走查、`audit-md-tables.js` 的 md 兜底走查）全部改为 `require` 它；
+  各走查器自己的局部排除（`check.js` 排 `src/` 切片、`audit-md-tables.js` 排 `legacy/`）
+  留在本地并写明理由 —— 掩码只许有一份，同族口径见 AGENTS §2 #18。
+- `.gitignore` 补 `.qoder/`（Qoder 应用的内部状态：worktree 副本等整仓旧拷贝）。
+- `check.js` 新增**第 40 项**（`checkScratchDirHygiene`）：a) scratch-dirs.js 在、清单含六枚、
+  `--selftest` 真跑绿；b) 扫 `tools/*.js` 手抄走查名单（`'.workbuddy'` 与 `node_modules`
+  同窗出现即算），0 份许过 —— **本项自己的源码先割出去再扫**（needle 割不掉自己，第一版
+  四处命中全是它自己，AGENTS §5「自述 0 处的那句话自己就带着那个 needle」同族）；c)
+  六份路径用法阴性对照（check-concurrency / field-browser / browser-e2e / integration-test
+  等）不许被误伤、也必须真在；d) `.gitignore` 必须有 `.qoder/` 一行。
+- ⚠️ **登记时的一句说法随实测更正**：「`.qoder/` 污染并发门腿 2」**证否** ——
+  `check-concurrency.js` 的腿 2 本来就不数未跟踪（`??`）条目（该文件 :405 注释写明），
+  `.qoder/` 从未进过腿 2 的账；本轮真正的污染只有「扫描量被旧拷贝撑大」那一格。
+  `.gitignore` 那一行仍值得加：`git status` 不再挂着两枚永远不跟踪的目录，
+  publish-audit 的未跟踪走查也不再白白多走。
+- 两枚遗留 worktree 收掉（删前各自复验：`git status --porcelain` 为 0、HEAD（`2bfa101` /
+  `a6363f4`）均为 `exp/1.3.3` 祖先、`git worktree prune -n` 为空，可随时 `git worktree add` 重取）；
+  D 盘回收约 38 MB。`D:/Omite-main-b263` / `-b264` 两枚是发版流程的正式版 worktree，保留。
+- 反向验证两刀，各红 1 条（`.workbuddy/rev-q65-d1.log` / `rev-q65-d2.log` / `rev-q65-green.log`）：
+  ① 摘掉 `.gitignore` 的 `.qoder/` 行 → d 格红；② 种一枚手抄走查名单的探针 `tools/_revprobe.js`
+  → b 格逐字点名它。还原后全表 0 红、EXIT=0。
+- 计数与登记：自检 **39 → 40 项**（`HANDOVER.md`「npm test 全绿」行已同步）；`tools/README.md`
+  登记 `scratch-dirs.js` 表格行（口径同第 37–39 项：表格行 + 正文散记，编号清单止于 36）。
+- **门面**：不用补（只动 tools/ 的走查排除与 .gitignore，用户可见行为与门面一字不变）
+
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
 - 把 `main` 的 1.3.3 正式版整条合入本支：已截止练习卷的账跨刷新、设置页收尾、日志条吸底、

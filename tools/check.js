@@ -53,13 +53,12 @@ function exists(file) {
 // ---------------------------------------------------------------------------
 function collectJsFiles() {
   var out = [];
-      // .debug-profile 是 CDP 调试用的 Edge 独立用户目录（.gitignore 已排除），
-      // 里面全是 Edge 内置 JS，扫进来只会产生死代码误报。
-      // src/ 也要排除：src/page/*.js 是 page.js 的**切片**，不是独立的 JS 文件
+      // scratch 与生成物的排除走 tools/scratch-dirs.js（唯一真源，第 40 项看住它）。
+      // src/ 是这里的**额外**排除：src/page/*.js 是 page.js 的**切片**，不是独立的 JS 文件
       // （单独看必然语法错误）。它们由 tools/concat-page.js 拼成根目录的 page.js，
       // 而 page.js 本身就在扫描范围内 —— 所以排掉 src/ 不会漏检任何东西，
       // 只是避免把「片段语法错误」当成真错误刷屏。
-      var EXCLUDED_DIRS = ['node_modules', '.git', 'dist', '.debug-profile', '.workbuddy', 'src'];
+      var EXCLUDED_DIRS = require('./scratch-dirs.js').SCRATCH_DIRS.concat(['src']);
       function walk(dir) {
         var base = path.join(ROOT, dir);
         if (!fs.existsSync(base)) return;
@@ -839,7 +838,7 @@ function collectHtmlScriptRefs() {
     var base = path.join(ROOT, dir);
     if (!fs.existsSync(base)) return;
     fs.readdirSync(base, { withFileTypes: true }).forEach(function (entry) {
-      if (['node_modules', '.git', 'dist', '.debug-profile', '.workbuddy'].indexOf(entry.name) !== -1) return;
+      if (require('./scratch-dirs.js').isScratch(entry.name)) return;
       var relPath = dir ? dir + '/' + entry.name : entry.name;
       if (entry.isDirectory()) return walk(relPath);
       if (!/\.html$/.test(entry.name)) return;
@@ -6127,6 +6126,115 @@ function checkDarkThemePairing() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 40 项 —— 递归走查的「scratch 目录排除」只许有一份真源（队列 #65）
+//
+// .qoder/worktrees 里躺着两枚旧 worktree 的整仓副本（各 17/21 MB，HEAD 都是
+// exp 的祖先、零独有提交）。四把递归走查尺原先只手抄 .workbuddy 不排 .qoder，
+// 等于每次自检都对着旧构建副本重复跑死代码 / 乱码 / script 引用扫描
+// （实测 190 份被扫 JS 里 126 份是副本；真红也会指到 .qoder 里的旧文件上）。
+// 这一格钉三件事：共享清单只此一份且含 .qoder、走查名单不许再手抄、
+// .gitignore 把 .qoder/ 排掉。阴性对照：只拿 .workbuddy 当「路径」用的文件
+// （check-concurrency / field-browser / browser-e2e / integration-test）不许进候选。
+// ---------------------------------------------------------------------------
+function checkScratchDirHygiene() {
+  var bad = [];
+  var SRC = 'tools/scratch-dirs.js';
+  var REQUIRED = ['node_modules', '.git', 'dist', '.debug-profile', '.workbuddy', '.qoder'];
+
+  // ---- a. 真源在、六枚必需条目逐个在列、--selftest 真跑全绿 ----
+  var listLen = 0;
+  if (!exists(SRC)) {
+    bad.push('共享清单的真源不存在：' + SRC + ' —— 读不出当失败，不许当通过');
+  } else {
+    var mod = null;
+    try { mod = require('./scratch-dirs.js'); } catch (e) { mod = null; }
+    if (!mod || !mod.SCRATCH_DIRS) {
+      bad.push(SRC + ' 没交出 SCRATCH_DIRS —— 真源读不出当失败');
+    } else {
+      listLen = mod.SCRATCH_DIRS.length;
+      REQUIRED.forEach(function (d) {
+        if (mod.SCRATCH_DIRS.indexOf(d) === -1) bad.push('共享清单缺必需条目：' + d);
+      });
+    }
+    var r = spawnSync(process.execPath, [path.join(__dirname, 'scratch-dirs.js'), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    if (r.status !== 0) {
+      bad.push('scratch-dirs 自检没跑绿（exit=' + r.status + '）：' +
+        String(r.stdout || r.stderr || '').slice(0, 200));
+    }
+  }
+
+  // ---- b. 走查名单不许手抄：tools/ 里除真源外，任何「.workbuddy 与 node_modules
+  //        同现（±300 字符窗）」的手抄排除名单都是违例 —— 数一下，必须是 0 ----
+  var violations = [];
+  var workbuddyPathUsers = [];
+  fs.readdirSync(__dirname).forEach(function (name) {
+    if (!/\.js$/.test(name) || name === 'scratch-dirs.js') return;
+    var text;
+    try { text = fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) { return; }
+    // 本项自己的源码里有 needle 字样（REQUIRED 清单与窗口扫描那几行）——
+    // 「自述 0 处的那句话自己就带着那个 needle」同一族：先把这段从被扫文本里割掉，
+    // 割不到就整份跳过并报红，不许拿带着 needle 的文本数违例。
+    if (name === 'check.js') {
+      // 锚点写法见下：调用行锚点带真换行前缀（\n 是字符串里的转义、
+      // 不会匹配到本函数源码里的那份引号文本），保证割的是执行段那一行。
+      var cutA = text.indexOf('function checkScratchDirHygiene');
+      var cutB = text.indexOf('\ncheckScratchDirHygiene();');
+      if (cutA < 0 || cutB <= cutA) {
+        bad.push('check.js 里找不到本项自己的源码边界（function checkScratchDirHygiene 与执行段调用行）—— needle 割不掉，违例数不可信');
+        return;
+      }
+      text = text.slice(0, cutA) + text.slice(cutB + 1);
+    }
+    if (text.indexOf("'.workbuddy'") === -1) return;
+    var idx = text.indexOf("'.workbuddy'");
+    var hit = false;
+    while (idx >= 0) {
+      var win = text.slice(Math.max(0, idx - 300), Math.min(text.length, idx + 300));
+      if (win.indexOf('node_modules') !== -1) { hit = true; break; }
+      idx = text.indexOf("'.workbuddy'", idx + 1);
+    }
+    if (hit) violations.push(name);
+    else workbuddyPathUsers.push(name);
+  });
+  violations.forEach(function (name) {
+    bad.push(name + ' 的排除名单还在手抄 .workbuddy —— scratch 排除只许走 ' + SRC +
+      '（同一件事两种口径，AGENTS §2 #18 同一族；新目录加进去时四把尺不会自己跟上）');
+  });
+
+  // ---- c. 阴性对照两半：路径用法的文件**在**被读（有 .workbuddy 字样）却**不在**候选里 ----
+  ['check-concurrency.js', 'field-browser.js', 'browser-e2e.js', 'integration-test.js'].forEach(function (name) {
+    var text;
+    try { text = fs.readFileSync(path.join(__dirname, name), 'utf8'); } catch (e) {
+      bad.push('阴性对照读不出：' + name);
+      return;
+    }
+    if (text.indexOf("'.workbuddy'") === -1) {
+      bad.push('阴性对照失效：' + name + ' 里已经没有 .workbuddy 字样了 —— 这把尺要么该换对照文件，要么已经量不到东西');
+      return;
+    }
+    if (violations.indexOf(name) !== -1) {
+      bad.push('阴性对照被误伤：' + name + ' 只拿 .workbuddy 当路径用，不该被当成走查名单');
+    }
+  });
+
+  // ---- d. .gitignore 必须排 .qoder/（git status 噪声与误提交的根） ----
+  var gi = read('.gitignore');
+  if (!/^\.qoder\/?\s*$/m.test(gi)) {
+    bad.push('.gitignore 没有排 .qoder/ —— Qoder 应用的内部 worktree 副本会一直挂在 git status 上');
+  }
+
+  if (bad.length) {
+    fail('递归走查的 scratch 排除不成套（症状：自检悄悄对 .qoder 里的旧仓副本多扫上百份 JS，真红也指不到真文件）：\n      ' +
+      bad.join('\n      '));
+    return;
+  }
+  pass('递归走查的 scratch 排除只此一份（' + SRC + ' 清单 ' + listLen +
+    ' 枚含 .qoder，--selftest 真跑全绿）：tools/ 里手抄走查名单 0 份、' +
+    workbuddyPathUsers.length + ' 份路径用法阴性对照没被误伤，.gitignore 已排 .qoder/');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -6170,6 +6278,7 @@ checkWebSearchGate(manifest);
 checkBridgeVerdictGrids();
 checkConcurrencyGate();
 checkDarkThemePairing();
+checkScratchDirHygiene();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });

@@ -94,7 +94,7 @@ function listFiles() {
   var all = [];
   (function walk(dir) {
     fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).forEach(function (entry) {
-      if (['node_modules', '.git', 'dist', '.debug-profile', '.workbuddy'].indexOf(entry.name) !== -1) return;
+      if (require('./scratch-dirs.js').isScratch(entry.name)) return;
       var rel = dir ? dir + '/' + entry.name : entry.name;
       if (entry.isDirectory()) return walk(rel);
       all.push(rel);
