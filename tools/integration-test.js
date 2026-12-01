@@ -4941,6 +4941,12 @@ async function testSeekDeferUntilSeekable() {
   var covers = buildFrom(media, '_seekableCovers', {});
   var defer = buildFrom(media, '_deferSeekUntilSeekable', inj);
   var trySeek = buildFrom(media, '_trySeekToEnd', inj);
+  // 队列 #69：那一发 currentTime 写完要跟一句 `_markTimeWrite`（它自己再经 `_mediaNodeToken`）。
+  // 假 app 少挂这两件就是 TypeError，而它**正好落在那句写操作的 catch 里** → `return false`：
+  // 写已经在 `writes` 里、`_seekTriedKeys` 也登记了，只有返回值和那句日志没了 ——
+  // 症状长得像"防拖拽判定坏了"，根因在夹具（AGENTS §5「生产新增一条判据 = 一次全夹具审计」）。
+  var nodeToken = buildFrom(media, '_mediaNodeToken', {});
+  var markWrite = buildFrom(media, '_markTimeWrite', inj);
   var quarantineTtl = readProductConstant(read('src/page/00-shell-constants.js'), 'TASK_GIVEUP_TTL_MS');
   var quarantine = buildFrom(media, '_isMediaQuarantined', { TASK_GIVEUP_TTL_MS: quarantineTtl });
   var noteSkip = buildFrom(media, '_noteSeekSkip', inj);
@@ -5046,6 +5052,8 @@ async function testSeekDeferUntilSeekable() {
       _mediaStablePath: stablePath,
       _seekableCovers: covers,
       _evictOldestKeys: evictShared,
+      _mediaNodeToken: nodeToken,
+      _markTimeWrite: markWrite,
       _deferSeekUntilSeekable: defer,
       _trySeekToEnd: trySeek,
       _noteSeekSkip: noteSkip,
@@ -10662,7 +10670,11 @@ async function testMediaRecoveryExhaustion() {
     '_isActiveMediaPending', '_isVisibleMedia', '_getVideoEl', '_reloadMediaInPlace', '_evictOldestKeys',
     '_handleVideoEnded',
     '_handleVideoLoaded', '_startSlideMedia', '_waitSlideAudioDone', '_ensurePlaybackRate',
-    '_scheduleMaxRateDetection', '_rearmMediaGuardIfLost'];
+    '_scheduleMaxRateDetection', '_rearmMediaGuardIfLost',
+    // 队列 #69：`_isActiveMediaPending` 里多了一句只读采样 `_observePlayheadRewind`（它再经
+    // `_mediaNodeToken` / `_markTimeWrite`）—— 假 app 少挂就是 TypeError，而这三件都站在
+    // 「正在播放」那条主干上，被 catch 吃掉就等于整条巡检静默失灵（AGENTS §2 #3 同族）。
+    '_observePlayheadRewind', '_mediaNodeToken', '_markTimeWrite'];
   var loopNames = ['_taskPointKey', '_taskGiveUpMap', '_isTaskGivenUp', '_markTaskGivenUp', '_clearTaskGiveUp'];
   var missing = mediaNames.concat(loopNames, ['_runPptAudioJob']).filter(function (name) {
     var src = name === '_runPptAudioJob' ? tasks : (loopNames.indexOf(name) >= 0 ? loop : media);
@@ -13529,6 +13541,311 @@ async function testCourseHomeDiscussionCell() {
     JSON.stringify({ study: isStudy(''), home: isHome(null), cell: JSON.stringify(cell.call(ctx, undefined)) }));
 }
 
+async function testPlayheadRewindAttribution() {
+  console.log('\n[61] 播放头回拨归因尺：六种成因各占一格、换支那格一个字不说，且整尺不动手（队列 #69，批次 269）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var media = read('src/page/40-media.js');
+  var shell = read('src/page/10-config-state.js');
+
+  // 与 [22] 同一套取本体的尺（async 一起认，见那里的注释）
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) at = src.indexOf(name + ': async function');
+    if (at < 0) return { start: -1, end: -1 };
+    var fnAt = src.indexOf('function', at);
+    var start = src.slice(fnAt - 6, fnAt) === 'async ' ? fnAt - 6 : fnAt;
+    return { start: start, end: src.indexOf('\n    },', start) };
+  };
+  var bodyOf = function (src, name) {
+    var r = boundsOf(src, name);
+    return (r.start < 0 || r.end <= r.start) ? '' : src.slice(r.start, r.end);
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, names.map(function (k) { return inj[k]; }));
+  };
+  var firstNum = function (src, re) {
+    var m = src.match(re);
+    return m ? Number(m[1]) : null;
+  };
+
+  var logs = [];
+  var say = function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); };
+  var nowMs = 1700000000000;
+  var FakeDate = { now: function () { return nowMs; } };
+  var inj = { emitRuntimeLog: say, Date: FakeDate };
+
+  var observe = buildFrom(media, '_observePlayheadRewind', inj);
+  var token = buildFrom(media, '_mediaNodeToken', {});
+  var mark = buildFrom(media, '_markTimeWrite', inj);
+  var evict = buildFrom(media, '_evictOldestKeys', {});
+  var getKey = buildFrom(media, '_getMediaSeekKey', {});
+  var stablePath = buildFrom(media, '_mediaStablePath', {});
+  var resetState = buildFrom(shell, '_resetRuntimeState', inj);
+  // 五档数全部从源码读回来，测试里一份都不许写死（生产改了数而断言照旧跑 = 假绿）
+  var slack = firstNum(media, /_PLAYHEAD_BACK_SLACK:\s*([\d.]+)/);
+  var maxGap = firstNum(media, /_PLAYHEAD_SAMPLE_MAX_MS:\s*(\d+)/);
+  var writeWin = firstNum(media, /_PLAYHEAD_WRITE_WINDOW_MS:\s*(\d+)/);
+  var logWin = firstNum(media, /_PLAYHEAD_REWIND_LOG_MS:\s*(\d+)/);
+  var cap = firstNum(media, /_PLAYHEAD_LEDGER_CAP:\s*(\d+)/);
+
+  check('① 六件本体都取得出来、五档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
+    [observe, token, mark, evict, getKey, stablePath, resetState].every(function (f) { return typeof f === 'function'; }) &&
+    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0,
+    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap }));
+  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState) return;
+
+  var SRC_A = 'https://ananas.chaoxing.com/video/910000001/at_1700000000000.mp4';
+  var SRC_B = 'https://ananas.chaoxing.com/video/910000002/at_1700000000000.mp4';
+  var mkMedia = function (opt) {
+    opt = opt || {};
+    var m = { tagName: 'VIDEO', isConnected: true, duration: opt.duration == null ? 1800 : opt.duration };
+    if (opt.throwing) {
+      Object.defineProperty(m, 'currentTime', { get: function () { throw new Error('SecurityError'); }, configurable: true });
+    } else {
+      m.currentTime = opt.t == null ? 0 : opt.t;
+    }
+    if (!opt.noSrc) m.currentSrc = opt.src || SRC_A;
+    return m;
+  };
+  var mkApp = function (chapter) {
+    return {
+      _getMediaSeekKey: getKey, _mediaStablePath: stablePath,
+      _mediaNodeToken: token, _markTimeWrite: mark, _evictOldestKeys: evict,
+      _observePlayheadRewind: observe,
+      _lastChapterKey: chapter === undefined ? 'CH_1' : chapter,
+      _activeJobId: '',
+      // 五档数挂在 app 上（生产也是），假对象没有它们时 `Number(undefined)` = NaN，
+      // 于是尺每一拍都在「回量不够」那一格早退 —— 报出来的是「一条都不说」，真相是夹具缺字段。
+      _PLAYHEAD_BACK_SLACK: slack, _PLAYHEAD_SAMPLE_MAX_MS: maxGap,
+      _PLAYHEAD_WRITE_WINDOW_MS: writeWin, _PLAYHEAD_REWIND_LOG_MS: logWin,
+      _PLAYHEAD_LEDGER_CAP: cap
+    };
+  };
+  // 读数帮手：夹具本身缺格时要交一个明显不是合法读数的值，而不是把整段断言抛死
+  // （integration-test 是 fail-fast 的，一抛后面所有格子都变成「没执行」）。
+  var ledgerSize = function (app) {
+    var l = app && app._playheadRewindAt;
+    return l ? Object.keys(l).length : -1;
+  };
+  var sampleOf = function (app) { return (app && app._playheadSample) || {}; };
+  // 一拍 = 把播放头摆成 t 再让尺看一眼；返回这一拍新出的日志（含归因格）
+  var beat = function (app, m, t, advanceMs, chapter) {
+    nowMs += (advanceMs == null ? 1500 : advanceMs);
+    if (chapter !== undefined) app._lastChapterKey = chapter;
+    if (t != null) m.currentTime = t;
+    var before = logs.length;
+    app._observePlayheadRewind(m, 'pending');
+    return logs.length > before ? logs[logs.length - 1] : null;
+  };
+  var rewindLogs = function () {
+    return logs.filter(function (l) { return l.message === 'playhead moved backwards'; });
+  };
+
+  // ---- ② 第一拍只采样不下结论；往前播、回量不足、样本过期三种都闭嘴 ----
+  logs.length = 0;
+  var a2 = mkApp(), m2 = mkMedia({ t: 900 });
+  var fixtureParity = [a2._PLAYHEAD_BACK_SLACK === slack, a2._PLAYHEAD_SAMPLE_MAX_MS === maxGap,
+    a2._PLAYHEAD_WRITE_WINDOW_MS === writeWin, a2._PLAYHEAD_REWIND_LOG_MS === logWin, a2._PLAYHEAD_LEDGER_CAP === cap]
+    .every(function (b) { return b === true; });
+  beat(a2, m2, 900);
+  var t2 = a2._playheadSample && a2._playheadSample.t;
+  beat(a2, m2, 910);                       // 往前 → 不算回拨
+  beat(a2, m2, 910 - slack / 2);           // 回量小于取整容差 → 不算回拨
+  var a2b = mkApp(), m2b = mkMedia({ t: 1180 });
+  beat(a2b, m2b, 1180);
+  beat(a2b, m2b, 940, maxGap + 1000);      // 样本太久没更新 → 不比（隔几小时重播同一 src 不是回拨）
+  // 正控：同一套夹具、同样两拍，只差「回量」这一维 —— 真回拨必须出话。
+  // 少了这一格，上面那三种沉默可能只是尺根本不会说话（§5「断言绿有两种：走到了、和根本没走到那一层」）。
+  var a2c = mkApp(), m2c = mkMedia({ t: 1180 });
+  beat(a2c, m2c, 1180);
+  beat(a2c, m2c, 940);
+  var positiveControl = rewindLogs().length;
+  check('② 四种「不像回拨」的形状一条日志都不出：首拍、往前播、回量不足容差、样本超过上限没更新；而首拍仍把样本落下来；同一套夹具换成真回拨必须出一句（沉默是判据给的，不是尺坏了），且假 app 的五档数与真源读回来的逐一对上',
+    fixtureParity && positiveControl === 1 &&
+    t2 === 900 && !!a2b._playheadSample && a2b._playheadSample.t === 940,
+    JSON.stringify({ logs: positiveControl, firstSample: t2, staleSample: sampleOf(a2b).t, parity: fixtureParity }));
+
+  // ---- ③ 六种成因各占一格（归因顺序本身就是判据）----
+  logs.length = 0;
+  // ours：窗口内我们对这一枚元素写过 currentTime
+  var aOurs = mkApp(), mOurs = mkMedia({ t: 1180 });
+  beat(aOurs, mOurs, 1180);
+  aOurs._markTimeWrite(mOurs, 1180);
+  var ours = beat(aOurs, mOurs, 940);
+  // unknown：认不出这一支是谁（钥匙为空）⇒ 不猜成 site
+  var aUnk = mkApp(), mUnk = mkMedia({ t: 1180, noSrc: true });
+  beat(aUnk, mUnk, 1180);
+  var unk = beat(aUnk, mUnk, 940);
+  // other-clip：正常换支 ⇒ 静默重采样，一条都不说
+  var aClip = mkApp(), mClipA = mkMedia({ t: 1180 }), mClipB = mkMedia({ t: 940, src: SRC_B });
+  beat(aClip, mClipA, 1180);
+  var clipCountBefore = rewindLogs().length;
+  beat(aClip, mClipB, 940);
+  var clipSample = sampleOf(aClip);
+  // chapter：换节那一拍新节从头播不算回拨异常
+  var aCh = mkApp(), mCh = mkMedia({ t: 1180 });
+  beat(aCh, mCh, 1180);
+  var ch = beat(aCh, mCh, 940, 1500, 'CH_2');
+  // remount：同一支、节点被站点重建
+  var aRe = mkApp(), mRe1 = mkMedia({ t: 1180 }), mRe2 = mkMedia({ t: 940 });
+  beat(aRe, mRe1, 1180);
+  var re = beat(aRe, mRe2, 940);
+  // site：同一支同一节点同一节，我们没写过，而播放头退回去（现场那一格）
+  var aSite = mkApp(), mSite = mkMedia({ t: 1180 });
+  beat(aSite, mSite, 1180);
+  var site = beat(aSite, mSite, 940);
+  var metaOf = function (l) { return (l && l.meta) || {}; };
+  check('③ 六种成因分得开：ours／unknown／chapter／remount／site 各叫各的名，other-clip 一条都不出（换支每节都发生，说话会把 200 条证据窗吃光）',
+    ours && ours.level === 'warn' && metaOf(ours).cause === 'ours' &&
+    metaOf(unk).cause === 'unknown' && metaOf(unk).clip === '(no-key)' &&
+    rewindLogs().length - clipCountBefore === 3 && String(clipSample.key || '').indexOf('910000002') >= 0 &&
+    metaOf(ch).cause === 'chapter' && metaOf(re).cause === 'remount' && metaOf(site).cause === 'site',
+    JSON.stringify({ ours: metaOf(ours).cause, unknown: metaOf(unk).cause, unknownClip: metaOf(unk).clip, afterClip: rewindLogs().length - clipCountBefore, newClipKey: String(clipSample.key || '').slice(-24), chapter: metaOf(ch).cause, remount: metaOf(re).cause, site: metaOf(site).cause }));
+
+  // ---- ④ 「site」那一格要把现场要问的数都交出来 ----
+  check('④ site 那一格带全套取证：回量、间隔、时长、同支／同节点／同节三格各是布尔、reason 照抄调用方（归因没有读数等于白说）',
+    metaOf(site).back === Math.round((1180 - 940) * 10) / 10 && metaOf(site).from === 1180 && metaOf(site).to === 940 &&
+    metaOf(site).gapMs === 1500 && metaOf(site).duration === 1800 &&
+    metaOf(site).sameClip === true && metaOf(site).sameNode === true && metaOf(site).chapterSame === true &&
+    metaOf(site).reason === 'pending' && metaOf(unk).sameClip === false,
+    JSON.stringify(metaOf(site)) + ' | unknown: ' + JSON.stringify({ sameClip: metaOf(unk).sameClip, sameNode: metaOf(unk).sameNode }));
+
+  // ---- ⑤ 样本每拍都重采样：同一件事不许数两次（不靠节流也能自证）----
+  logs.length = 0;
+  var a5 = mkApp(), m5 = mkMedia({ t: 1180 });
+  beat(a5, m5, 1180);
+  beat(a5, m5, 940);
+  var afterFirst = rewindLogs().length;
+  beat(a5, m5, 940);
+  beat(a5, m5, 941);
+  check('⑤ 回拨之后紧接着的两拍（原位、往前一格）不再出第二句：样本每拍先重采样，同一件事不会数成很多次回拨',
+    afterFirst === 1 && rewindLogs().length === 1 && sampleOf(a5).t === 941,
+    JSON.stringify({ afterFirst: afterFirst, total: rewindLogs().length, sample: sampleOf(a5).t }));
+
+  // ---- ⑥ 同一支的回拨日志按节流窗口收口，到点还能再说 ----
+  logs.length = 0;
+  var a6 = mkApp(), m6 = mkMedia({ t: 1180 });
+  beat(a6, m6, 1180);
+  beat(a6, m6, 940);
+  var firstOnly = rewindLogs().length;
+  // 第二次回拨：先回高再退低，仍在节流窗口内 ⇒ 只记账不说话
+  beat(a6, m6, 1180);
+  beat(a6, m6, 940);
+  var stillThrottled = rewindLogs().length;
+  nowMs += logWin + 1000;
+  beat(a6, m6, 1180, 0);
+  beat(a6, m6, 940);
+  check('⑥ 同一支节流窗口内只说一句，窗口到点再让说（每 1500 毫秒一拍，不节流就吃满证据窗；但到点必须还能说）',
+    firstOnly === 1 && stillThrottled === 1 && rewindLogs().length === 2 &&
+    ledgerSize(a6) === 1,
+    JSON.stringify({ firstOnly: firstOnly, stillThrottled: stillThrottled, total: rewindLogs().length, ledger: ledgerSize(a6) }));
+
+  // ---- ⑦ 节流账封顶只清最旧（与 `_seekTriedKeys` 同族，涨到爆不许把尺撑坏）----
+  var a7 = mkApp();
+  for (var i7 = 0; i7 < cap + 7; i7++) {
+    nowMs += 10;
+    a7._playheadRewindAt = a7._playheadRewindAt || Object.create(null);
+    a7._playheadRewindAt['K' + i7] = { at: nowMs };
+    a7._evictOldestKeys(a7._playheadRewindAt, cap);
+  }
+  var keys7 = Object.keys(a7._playheadRewindAt || {});
+  check('⑦ 节流账过封顶只裁最旧：条数停在 ' + cap + '，最新那格还在、最早那格已被裁掉；且尺真的把封顶数交给它（写进账不裁 = 一本永不清的账）',
+    keys7.length <= cap && !a7._playheadRewindAt.K0 && !!a7._playheadRewindAt['K' + (cap + 6)] &&
+    bodyOf(media, '_observePlayheadRewind').indexOf('_evictOldestKeys(ledger, Number(this._PLAYHEAD_LEDGER_CAP))') >= 0,
+    JSON.stringify({ count: keys7.length, cap: cap, hasOldest: !!a7._playheadRewindAt.K0, hasNewest: !!a7._playheadRewindAt['K' + (cap + 6)] }));
+
+  // ---- ⑧ 元素身份三格：同一枚同号、换一枚换号、拿不到号交 -1（不许塌进「同一枚」）----
+  var a8 = mkApp(), e8 = mkMedia({}), f8 = mkMedia({});
+  var same8 = a8._mediaNodeToken(e8) === a8._mediaNodeToken(e8);
+  var diff8 = a8._mediaNodeToken(e8) !== a8._mediaNodeToken(f8);
+  var bad8 = [null, undefined, 0, '', 'str'].map(function (v) { return a8._mediaNodeToken(v); });
+  check('⑧ 节点身份：同一枚元素拿到同一个号、换一枚拿到另一个号，非对象一律 -1（「读不出」单独占一格，不许塌进同一枚或换了一枚）',
+    same8 && diff8 && bad8.every(function (n) { return n === -1; }) && a8._mediaNodeIds instanceof WeakMap,
+    JSON.stringify({ same: same8, diff: diff8, unreadable: bad8.join('/'), store: a8._mediaNodeIds && a8._mediaNodeIds.constructor.name }));
+
+  // ---- ⑨ 读不出与一读就抛：尺自己不许把异常交给 tick（§2 #1 那一族是静默打断整拍循环）----
+  logs.length = 0;
+  var a9 = mkApp(), m9 = mkMedia({ t: 1180 });
+  beat(a9, m9, 1180);
+  var sampleBefore9 = sampleOf(a9).t;
+  var threw9 = false;
+  try {
+    a9._observePlayheadRewind(null, 'pending');
+    a9._observePlayheadRewind(undefined, 'pending');
+    a9._observePlayheadRewind(mkMedia({ throwing: true }), 'pending'); // 一读就抛
+    a9._observePlayheadRewind({ tagName: 'VIDEO' }, 'pending');        // currentTime 是 undefined
+  } catch (e9) { threw9 = true; }
+  var silent9 = rewindLogs().length;
+  // 反面对照：位置读得回来、只是认不出是哪一支 —— 这一格必须说话，而且点名叫 unknown
+  //（「读不出」不许塌进沉默，§2 #12；塌进去现场就变成「尺从没提过这件事」）
+  var m9b = mkMedia({ noSrc: true });
+  beat(a9, m9b, null);
+  var noKeyLog = rewindLogs()[silent9];
+  check('⑨ 空元素、一读就抛、播放头是 undefined 三种「位置都读不出」的输入都不抛异常、不出日志、也不覆盖样本；而「位置读得出、钥匙读不出」那一格必须出一句并点名 unknown（读不出不许塌进沉默）',
+    !threw9 && silent9 === 0 && sampleOf(a9).t === 0 && sampleBefore9 === 1180 &&
+    metaOf(noKeyLog).cause === 'unknown' && metaOf(noKeyLog).clip === '(no-key)',
+    JSON.stringify({ threw: threw9, silent: silent9, before: sampleBefore9, after: sampleOf(a9).t, noKeyCause: metaOf(noKeyLog).cause }));
+
+  // ---- ⑩ 三格账活过一次整体复位（§2 #13：换节那一拍正是回拨最像异常的时刻）----
+  logs.length = 0;
+  var a10 = mkApp(), m10 = mkMedia({ t: 1180 });
+  a10._clearCheckInterval = function () {};
+  beat(a10, m10, 1180);
+  a10._markTimeWrite(m10, 1180);
+  var sampleKey10 = sampleOf(a10).key;
+  beat(a10, m10, 940);                       // ours：窗口内我们写过这一枚
+  var ours10 = metaOf(rewindLogs()[0] || {});
+  var resetThrew10 = false;
+  try { resetState.call(a10); } catch (e10) { resetThrew10 = true; }   // 跑真的复位，不是"我以为它不清"
+  var held10 = !!sampleOf(a10).key && sampleOf(a10).key === sampleKey10 && !!a10._lastTimeWrite && ledgerSize(a10) === 1;
+  beat(a10, m10, 1180);
+  beat(a10, m10, 940);                       // 仍在节流窗口内 → 只记账不说话
+  var throttledAcrossReset = rewindLogs().length;
+  nowMs += logWin + 1000;
+  beat(a10, m10, 1180, 0);
+  beat(a10, m10, 940);                       // 窗口到点、写点也过期 → 这一发归给站点
+  var last10 = metaOf(rewindLogs()[rewindLogs().length - 1] || {});
+  check('⑩ 跑一遍真的 `_resetRuntimeState`：样本、节流账、写点记账三格都活着 —— 复位后那一发回拨仍被节流挡住（账没被抹掉），窗口到点后仍能再说话并归给 site（被复位抹掉 = 每数一次立刻抹账，判据永远攒不满）',
+    !resetThrew10 && ours10.cause === 'ours' && held10 && throttledAcrossReset === 1 &&
+    rewindLogs().length === 2 && last10.cause === 'site' && sampleOf(a10).t === 940,
+    JSON.stringify({ threw: resetThrew10, ours: ours10.cause, held: held10, throttled: throttledAcrossReset, total: rewindLogs().length, last: last10.cause, sample: sampleOf(a10).t, ledger: ledgerSize(a10) }));
+
+  // ---- ⑪ 静态接线：钩子真挂在现场走得到的那一格、四个写点全登记 ----
+  var pendingBody = bodyOf(media, '_isActiveMediaPending');
+  var writerLines = media.split('\n').filter(function (l) { return /\.currentTime\s*=[^=]/.test(l) && l.trim().indexOf('//') !== 0; });
+  var allLines = media.split('\n');
+  var unmarked = writerLines.filter(function (line) {
+    var at = allLines.indexOf(line);
+    return allLines.slice(at, at + 2).join(' ').indexOf('_markTimeWrite') < 0;
+  });
+  check('⑪ 尺挂在 `_isActiveMediaPending` 里（现场两种页形都走这一格），且 40 片段里每一处 currentTime 写点都登记了自己（漏一处 = 那一族的回拨永远被归给站点）',
+    pendingBody.indexOf('this._observePlayheadRewind(') >= 0 && writerLines.length >= 4 && unmarked.length === 0,
+    JSON.stringify({ hook: pendingBody.indexOf('this._observePlayheadRewind(') >= 0, writers: writerLines.length, unmarked: unmarked.length }));
+
+  // ---- ⑫ 只诊断不动手（AGENTS §2 #17/#12 的机器版边界：尺多做一个动作就是越界）----
+  var obsBody = bodyOf(media, '_observePlayheadRewind');
+  var clean = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
+    .filter(function (needle) { return obsBody.indexOf(needle) >= 0; });
+  check('⑫ 归因尺整段不碰播放器、不写任何一笔动作账：只读 currentTime／不新增延时（尺一旦开始动手，"少动手"就变成"永不试"）',
+    clean.length === 0 && obsBody.indexOf('emitRuntimeLog(') >= 0 && obsBody.indexOf('setTimeout') < 0,
+    JSON.stringify({ dirty: clean.join(','), says: obsBody.indexOf('emitRuntimeLog(') >= 0, delay: obsBody.indexOf('setTimeout') >= 0 }));
+
+  // ---- ⑬ 复位函数里不许出现这三格的名字（行为断言之外的第二把尺：防止有人顺手加清账）----
+  var resetBody = bodyOf(shell, '_resetRuntimeState');
+  var wiped = ['_playheadSample', '_playheadRewindAt', '_lastTimeWrite', '_mediaNodeIds']
+    .filter(function (name) { return resetBody.indexOf(name) >= 0; });
+  check('⑬ `_resetRuntimeState` 本体里没有这四格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"）',
+    resetBody.length > 200 && wiped.length === 0,
+    JSON.stringify({ resetLen: resetBody.length, wiped: wiped.join(',') }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -13607,6 +13924,7 @@ async function main() {
   await testClosedQuizNotPending();
   await testQuizSubmitRecoveryWiring();
   await testCourseHomeDiscussionCell();
+  await testPlayheadRewindAttribution();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

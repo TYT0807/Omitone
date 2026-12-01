@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'e163c6a2ca';
+var OMITONE_CODE_REV = '6e5b7d07a6';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -2573,6 +2573,8 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
         return false;
       }
 
+      // 归因尺（队列 #69）：只读播放头，不碰播放器，见下面「播放头回拨归因」那一节
+      this._observePlayheadRewind(media, reason || 'pending');
       this._activeMediaJobPending = true;
       this._ensurePlaybackRate(media, reason || 'pending');
       if (media.paused) {
@@ -3285,6 +3287,7 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
       this._seekTriedKeys[key] = true; // 检查完成：此后无论成败都不再动这个视频
       try {
         video.currentTime = target;
+        this._markTimeWrite(video, target);
       } catch (e) {
         return false;
       }
@@ -3316,7 +3319,7 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
             return;
           }
           if (attempt < 2) {
-            try { video.currentTime = target; } catch (eRetry) { return; }
+            try { video.currentTime = target; self._markTimeWrite(video, target); } catch (eRetry) { return; }
             emitRuntimeLog('info', 'seek reverted by site, retry', {
               attempt: attempt + 1,
               from: Number(now.toFixed(1)),
@@ -4050,6 +4053,140 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
     },
 
 
+    // ==================== 播放头回拨归因尺（队列 #69，批次 269）====================
+    // 现场症状（2026-12-01 上午，同一支视频）：播放头先按实时往前走了约 4 分钟，随后**回拨约 240 秒**，
+    // 而插件全程一句「位置变了」都没说。根因不在行为，在尺的形状 —— 上面 `_checkVideoStatus` 里那句
+    // `Math.abs(current - this._guardLastTime) < 0.01` 取的是**绝对差**：向前一格与倒退 240 秒
+    // 在这一把尺上都叫「没前进」，于是回拨**结构上没有证人**（AGENTS §2 #12 那一族：读不出被压成了结论）。
+    // 出事那一窗已经拿不回来了：现场当前这支（时长 1725.696 秒）严格 1x 单调推进，盘上也没有别的尺
+    // 能追认那一刻（批次 188 只修了探针形状，没修这条判据）。所以这一轮**只做尺**，不改任何动作。
+    //
+    // ⚠️ 三条边界一条都不许松：
+    //   1) **只诊断不动手**：这一族永远不碰播放器、不改判定、不新增动作（AGENTS §2 #17 同族）。
+    //   2) **样本不许被复位抹掉**：`_resetRuntimeState`（10-config-state.js）不清这几格 ——
+    //      换章节那一拍正是回拨最像异常的时刻，抹掉样本等于替站点把话说圆（AGENTS §2 #13）。
+    //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
+    //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉 200 条环形日志一格，
+    //      真证据反而被挤没（批次 51 那一族的成因）。
+    _PLAYHEAD_BACK_SLACK: 0.5,        // 秒：小于这个回量算取整/抖动，不算回拨
+    _PLAYHEAD_SAMPLE_MAX_MS: 120000,  // 样本超过这么久没更新就不比（隔几小时重播同一 src 不是回拨）
+    _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
+    _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流
+    _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
+
+    // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
+    // WeakMap 按元素发一个自增号，节点被回收即随之释放；拿不到号交 `-1`（「读不出」那一格，
+    // 不许塌进「同一枚」或「换了一枚」任何一边）。
+    _mediaNodeToken: function (el) {
+      try {
+        if (!el || (typeof el !== 'object' && typeof el !== 'function')) return -1;
+        if (typeof WeakMap !== 'function') return -1;
+        var wm = this._mediaNodeIds;
+        if (!wm || typeof wm.get !== 'function') {
+          wm = new WeakMap();
+          this._mediaNodeIds = wm;
+        }
+        var hit = wm.get(el);
+        if (hit !== undefined) return Number(hit);
+        var seq = (Number(this._mediaNodeSeq) || 0) + 1;
+        this._mediaNodeSeq = seq;
+        wm.set(el, seq);
+        return seq;
+      } catch (eToken) {
+        return -1;
+      }
+    },
+
+    // 我们动过播放头的**唯一**登记处：本文件四处 `currentTime =` 写点各调一次
+    // （`_trySeekToEnd` 首发与重试、重载后补位置、坏源修复后补位置）。只记账，不改行为。
+    _markTimeWrite: function (el, value) {
+      try {
+        this._lastTimeWrite = {
+          at: Date.now(),
+          node: this._mediaNodeToken(el),
+          to: Number(value) || 0
+        };
+      } catch (eMark) {}
+    },
+
+    // 每拍一次的播放头样本 → 判「有没有往回走」，并把归因写成读得回来的一格。
+    // 归因顺序本身就是判据（前面成立就不往后走）：
+    //   ours     —— 窗口内我们真对**这一枚**元素写过 currentTime
+    //   unknown  —— 认不出这一支是谁（钥匙为空）⇒ **不猜**
+    //   other-clip —— 钥匙变了：正常换支，静默重采样，不出日志
+    //   chapter  —— 章节键变了：那是换节，新节从头播不算回拨
+    //   remount  —— 同一支、节点换了：站点重建了播放器
+    //   site     —— 同一支、同一节点、同一节、我们没写过，而播放头退回去
+    // ⚠️ 整段包 try：这一族每拍都跑，且要读跨帧元素的属性 —— 裸读抛出的 SecurityError
+    //    会静默打断整个 tick 循环（AGENTS §2 #1），而归因尺把活儿干掉是绝对不能接受的方向。
+    _observePlayheadRewind: function (media, reason) {
+      try {
+        if (!media) return;
+        var now = Date.now();
+        var t = Number(media.currentTime);
+        if (!isFinite(t)) return;               // 播放头读不出 = 这一拍没样本，不产结论
+        var key = this._getMediaSeekKey(media) || '';
+        var node = this._mediaNodeToken(media);
+        var chapter = String(this._lastChapterKey || '');
+        var prev = this._playheadSample;
+        // 每拍**先重采样**再判断：样本必须是「最近一次看到的位置」，
+        // 否则回拨之后下一拍还拿旧的高位置比，同一件事会被数成很多次回拨。
+        this._playheadSample = {
+          at: now, t: t, key: key, node: node,
+          dur: Number(media.duration) || 0, chapter: chapter
+        };
+        if (!prev || typeof prev.t !== 'number' || !isFinite(prev.t)) return;
+        var back = Number(prev.t) - t;
+        if (!(back > Number(this._PLAYHEAD_BACK_SLACK))) return;
+        var gap = now - (Number(prev.at) || 0);
+        if (!(gap > 0 && gap <= Number(this._PLAYHEAD_SAMPLE_MAX_MS))) return;
+
+        var w = this._lastTimeWrite;
+        var writeAge = w ? now - (Number(w.at) || 0) : -1;
+        var writeNode = w ? Number(w.node) : -1;
+        var prevNode = Number(prev.node);
+        var cause = '';
+        if (writeAge >= 0 && writeAge <= Number(this._PLAYHEAD_WRITE_WINDOW_MS)
+          && writeNode >= 0 && prevNode >= 0 && writeNode === prevNode) {
+          cause = 'ours';
+        } else if (!key || !prev.key) {
+          cause = 'unknown';
+        } else if (key !== String(prev.key)) {
+          cause = 'other-clip';
+        } else if (chapter !== String(prev.chapter)) {
+          cause = 'chapter';
+        } else if (node >= 0 && prevNode >= 0 && node !== prevNode) {
+          cause = 'remount';
+        } else {
+          cause = 'site';
+        }
+        if (cause === 'other-clip') return;
+
+        var ledger = this._playheadRewindAt || (this._playheadRewindAt = Object.create(null));
+        var bucketKey = key || '(no-key)';
+        var lastAt = Number(ledger[bucketKey] && ledger[bucketKey].at) || 0;
+        ledger[bucketKey] = { at: now };
+        this._evictOldestKeys(ledger, Number(this._PLAYHEAD_LEDGER_CAP));
+        if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) return;
+
+        emitRuntimeLog('warn', 'playhead moved backwards', {
+          cause: cause,
+          from: Math.round(Number(prev.t) * 10) / 10,
+          to: Math.round(t * 10) / 10,
+          back: Math.round(back * 10) / 10,
+          gapMs: gap,
+          clip: bucketKey.slice(0, 120),
+          sameClip: !!key && key === String(prev.key),
+          sameNode: (node >= 0 && prevNode >= 0) ? (node === prevNode) : false,
+          chapterSame: chapter === String(prev.chapter),
+          duration: Math.round((Number(prev.dur) || 0) * 10) / 10,
+          writeAgeMs: writeAge,
+          reason: reason || ''
+        });
+      } catch (eObs) {}
+    },
+
+
     /**
      * 当前视频"播完了"的统一收尾。
      *
@@ -4340,7 +4477,7 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
             if (self._isMediaQuarantined(media)) return;
             // `load()` 会把 currentTime 归零，位置必须等元数据回来再补 ——
             // 现在就设会被 readyState 0 的状态吞掉，症状是「重载过了，却从第一秒重新播」。
-            try { media.currentTime = resumeAt; } catch (e0) {}
+            try { media.currentTime = resumeAt; self._markTimeWrite(media, resumeAt); } catch (e0) {}
             self._ensurePlaybackRate(media, 'reload');
           }, { once: true });
         }
@@ -4679,7 +4816,7 @@ var OMITONE_CODE_REV = 'e163c6a2ca';
         if (this._isMediaQuarantined(media)) return false;
 
         if (resumeAt > 0) {
-          try { media.currentTime = resumeAt; } catch (e0) {}
+          try { media.currentTime = resumeAt; this._markTimeWrite(media, resumeAt); } catch (e0) {}
         }
         this._ensurePlaybackRate(media, 'repair');
         if (this._isMediaQuarantined(media)) return false;
