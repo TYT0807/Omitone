@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '8e29af9c1b';
+var OMITONE_CODE_REV = 'e163c6a2ca';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -813,6 +813,9 @@ var OMITONE_CODE_REV = '8e29af9c1b';
     _discussionPageResult: false,
 
     _studyDeclineAnnounced: false,
+
+    // 队列 #64：课程首页那一格的「这一份文档说过没有」，与上面那枚各记各的
+    _courseHomeDeclineAnnounced: false,
 
     _discussionEditorEl: null,
 
@@ -13714,7 +13717,10 @@ var OMITONE_CODE_REV = '8e29af9c1b';
         // 只有"是我们自己刚跳过去的讨论页"才允许靠正文文案认 —— 且**刷课页网址永远不算**：
         // 真讨论页有自己的网址形状（groupweb / course/topic / bbscircle），
         // 靠一句导航里的「讨论」就把课程页当成回帖页，代价是往用户班群里发垃圾帖。
-        if (this._isStudyCourseHref(href)) return this._declineDiscussionPage('study-page', { href: href.slice(0, 90) });
+        // 队列 #64：课程首页（`/mycourse/stu?…`）原先两个谓词都不认，于是走到最下面那一支，
+        // 每 120 秒说一句「放宽窗口过期」—— 可我们从来没往这一页跳过回帖页，那句是空话。
+        var courseCell = this._discussionCoursePageCell(href);
+        if (courseCell) return this._declineDiscussionPage(courseCell, { href: href.slice(0, 90) });
         // ⚠️ 批次 89：正文里连一个讨论字样都没有的页面，「放宽窗口过期」这句是空话 ——
         // 它承诺的是"我们本来要跳去回帖页、窗口过了才认不出"，可这页压根没像过讨论页，
         // 什么东西都没被跳过。现场实测这一支 16 分钟里在用户中心刷了 8 条。
@@ -13739,6 +13745,27 @@ var OMITONE_CODE_REV = '8e29af9c1b';
     // 刷课页网址形状（批次 9-A）：这些页面上**永不**靠正文文案认讨论页
     _isStudyCourseHref: function (href) {
       return /\/mycourse\/studentstudy|\/mycourse\/student|\/course\/study|\/ananas\/|mooc-ans|\/knowledge\/|\/chapter|studentcourse/i.test(String(href || ''));
+    },
+
+
+    /**
+     * 课程首页网址形状（队列 #64 现场量回来的）：`mooc2-ans…/mooc2-ans/mycourse/stu?courseid=&clazzid=&cpi=&enc=`。
+     *
+     * ⚠️ **不许并进 `_isStudyCourseHref`** —— 那一串同时喂给 `62-tasks-run.js` 的
+     * `_pageCouldHoldTaskList()`，把它放宽等于宣布"课程首页有资格说任务列表那句话"，
+     * 批次 16 刚把 `search job:` 从 48/200 压到 0 条的那道静音闸就重新打开了。
+     * 负向断言 `stu(?![a-z])` 是为了 `studentstudy` / `studentcourse` 不被这一支抢走。
+     */
+    _isCourseHomeHref: function (href) {
+      return /\/mycourse\/stu(?![a-z])/i.test(String(href || ''));
+    },
+
+
+    /** 讨论判据的「这是课程自己的页、不是回帖页」那一格叫什么名字（认不出交空串，不猜）。 */
+    _discussionCoursePageCell: function (href) {
+      if (this._isStudyCourseHref(href)) return 'study-page';
+      if (this._isCourseHomeHref(href)) return 'course-home';
+      return '';
     },
 
 
@@ -13799,7 +13826,7 @@ var OMITONE_CODE_REV = '8e29af9c1b';
       var now = Date.now();
       var href = String(location.href || '');
       /**
-       * 刷课页这一支**只由网址决定**（`_isStudyCourseHref` 是一串纯网址正则），所以提到缓存判定
+       * 刷课页这一支**只由网址决定**（`_discussionCoursePageCell` 里两串都是纯网址正则），所以提到缓存判定
        * 之前问一次（批次 54）。不提的话，为了得出"这一页不是回帖页"这个永远不会变的结论，
        * `_computeDiscussionPage` 每 2 秒要把 `document.body.innerText` 前 3000 字读出来
        * 再跑一遍正则。
@@ -13812,15 +13839,21 @@ var OMITONE_CODE_REV = '8e29af9c1b';
        *   现在一份页面只说一次：翻到第几节都不再补，但**换页面／刷新之后还会说**，
        *   所以"平台真把回帖页搬到 study 形状的网址上"这种怪事仍然看得见 ——
        *   这一族不许被永久消音（AGENTS §2 #7：静默永久跳过是不可接受的）。
+       *
+       * 队列 #64：新增的 `course-home` 那一格**自己有一枚旗子**，不与 `study-page` 共用 ——
+       *   两格说的是两种页，共用一枚的话"先在首页说过一句"会把后面那节刷课页的话挤掉（§2 #12）。
        */
-      if (this._isStudyCourseHref(href.toLowerCase())) {
-        var announced = this._studyDeclineAnnounced === true;
-        this._studyDeclineAnnounced = true;
+      var courseCell = this._discussionCoursePageCell(href.toLowerCase());
+      if (courseCell) {
+        var onHome = courseCell === 'course-home';
+        var announced = onHome ? this._courseHomeDeclineAnnounced === true : this._studyDeclineAnnounced === true;
+        if (onHome) this._courseHomeDeclineAnnounced = true;
+        else this._studyDeclineAnnounced = true;
         this._discussionPageUrl = href;
         this._discussionPageAt = now;
         this._discussionPageResult = false;
         if (announced) return false;
-        return this._declineDiscussionPage('study-page', { href: href.slice(0, 90) });
+        return this._declineDiscussionPage(courseCell, { href: href.slice(0, 90) });
       }
       if (this._discussionPageUrl !== href) {
         this._discussionPageUrl = href;

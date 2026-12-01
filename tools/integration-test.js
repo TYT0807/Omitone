@@ -13469,6 +13469,66 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ discarded: bgSrc.indexOf('tab.discarded'), doc: bgSrc.indexOf('rec.doc !== ping.doc'), giveup: bgSrc.indexOf('addSubmitGiveUp'), rearm: bgSrc.indexOf('armSubmitAlarmFallback') }));
 }
 
+/** ---- [60] 队列 #64：课程首页在讨论判据里单独占一格，而共用谓词一个字都不许松 ---- */
+/**
+ * 为什么下沉到集成层：这一族判据是**纯网址正则**，不需要真浏览器就能钉住形状；
+ * 而它承重的那一半恰恰是"没被放宽"—— `_isStudyCourseHref` 同时喂给
+ * `62-tasks-run.js` 的 `_pageCouldHoldTaskList()`，把课程首页并进去会重新打开
+ * 批次 16 那道 `search job:` 静音闸（AGENTS §2 #16）。这种"改动不在被验那一支上"的回归，
+ * 只有拿网址摆到谓词面前判才量得到。
+ */
+async function testCourseHomeDiscussionCell() {
+  console.log('\n[60] 讨论判据：课程首页单独一格 course-home，共用谓词照旧不认它（队列 #64）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var disc = read('src/page/65-discussion.js');
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    return { start: start, end: src.indexOf('\n    },', start) };
+  };
+  var buildFrom = function (src, name) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    return Reflect.construct(Function, ['return (' + src.slice(r.start, r.end) + '\n    })'])();
+  };
+
+  var isStudy = buildFrom(disc, '_isStudyCourseHref');
+  var isHome = buildFrom(disc, '_isCourseHomeHref');
+  var cell = buildFrom(disc, '_discussionCoursePageCell');
+  // ① 是闸门：取不出本体时后面每一条都是"没执行"，而"没执行"在报告里和"通过"长得一模一样（AGENTS §5）
+  check('三把谓词都从 65 片段取出了本体', !!isStudy && !!isHome && !!cell,
+    JSON.stringify({ study: !!isStudy, home: !!isHome, cell: !!cell }));
+  if (!isStudy || !isHome || !cell) return;
+  var ctx = { _isStudyCourseHref: isStudy, _isCourseHomeHref: isHome };
+
+  // 三列各自都是正题：`study` 那一列证**共用谓词没被放宽**（放宽会重新打开批次 16 的静音闸），
+  // `home` 那一列证 `stu(?![a-z])` 不把 `studentstudy` / `studentcourse` 抢进新格，
+  // `cell` 那一列证讨论判据最终说出的是哪一种页（认不出必须是空串，不猜）。
+  var shapes = [
+    ['刷课页', 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=9&courseId=2', true, false, 'study-page'],
+    ['课程首页（与 e2e 同一份合成夹具号）', 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=900000012&clazzid=900000022&cpi=900000033&enc=abc', false, true, 'course-home'],
+    ['课程首页的另一种写法', 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=1&clazzid=2&ut=s', true, false, 'study-page'],
+    ['用户中心（被顶下线那页）', 'https://i.mooc.chaoxing.com/space/index?t=1700000000', false, false, ''],
+    ['真讨论页', 'https://groupweb-stu.chaoxing.com/front/group/topic?courseid=1', false, false, '']
+  ];
+  shapes.forEach(function (s) {
+    check(s[0] + '：共用谓词 `_isStudyCourseHref` 照旧交 ' + (s[2] ? 'true' : 'false'),
+      isStudy(s[1]) === s[2], s[1].slice(0, 46) + ' → ' + isStudy(s[1]));
+    check(s[0] + '：新谓词 `_isCourseHomeHref` 交 ' + (s[3] ? 'true' : 'false'),
+      isHome(s[1]) === s[3], s[1].slice(0, 46) + ' → ' + isHome(s[1]));
+    check(s[0] + '：讨论判据那一格叫 ' + (s[4] || '(空串)'), cell.call(ctx, s[1]) === s[4],
+      s[1].slice(0, 46) + ' → ' + JSON.stringify(cell.call(ctx, s[1])));
+  });
+  // 「认不出交空串」这一格两把尺都要装（§2 #18 同族）：URL 读不出时不许猜成任何一种页
+  check('空／非字符串的网址两把尺都交 false，那一格交空串',
+    isStudy('') === false && isHome(null) === false && cell.call(ctx, undefined) === '',
+    JSON.stringify({ study: isStudy(''), home: isHome(null), cell: JSON.stringify(cell.call(ctx, undefined)) }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -13546,6 +13606,7 @@ async function main() {
   await testGivenUpMediaPaused();
   await testClosedQuizNotPending();
   await testQuizSubmitRecoveryWiring();
+  await testCourseHomeDiscussionCell();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——
