@@ -172,7 +172,6 @@
 - ⚠️ **现场复验仍欠**：这一轮改的是盘上源码，现场那台（CDP 9334）跑的仍是旧构建
   （`OMITONE_CODE_REV=e163c6a2ca`）。装新构建要重载扩展 + F5，而队列 #69 正在同一枚标签页上观察
   播放头，两件事的读数会互相污染 —— 已排进队列尾（#70），**不许拿"沙盒绿"当现场对**（§2 #14 同一族）。
-
 - **同步正式版**：`main` = `aff2fed`（`git ls-remote` 读回与本地逐字相同）；临时 worktree
   `D:/Omite-main-b264` 里 `npm run build` 后 `replace-asset v1.3.2` —— `omitone.zip` sha256 由
   `4e89b947…` 换成 `8f9dfcc5…`，`Omitone-manual.pdf` 未动（`ddcf442b…`）；`notes v1.3.2`（2412 → 2531 字）、
@@ -220,6 +219,30 @@
 - 计数与登记：自检 **39 → 40 项**（`HANDOVER.md`「npm test 全绿」行已同步）；`tools/README.md`
   登记 `scratch-dirs.js` 表格行（口径同第 37–39 项：表格行 + 正文散记，编号清单止于 36）。
 - **门面**：不用补（只动 tools/ 的走查排除与 .gitignore，用户可见行为与门面一字不变）
+
+### 批次 266 · 2026-12-01 · 正式版门面冻结口径追平进实验支（main → exp 合并）
+
+- 收口队列 #66：本地 `main` 引用落后 `origin/main` 21 轮，先 fast-forward 对齐（`d28b376 → aff2fed`，
+  `git ls-remote` 读回逐字一致）；`D:/Omite-main` 那枚旧 worktree 的 10 份脏文件定性为
+  「被后续重写取代的草稿」—— 补丁留档 `.workbuddy/main-worktree-20261201.patch` 后丢弃，
+  不把它当别人的在制品护着。
+- 按「每轮把 main 合进 exp/1.3.3」的规矩做合并。合并对 exp HEAD 的净差异只有 4 份：
+  `tools/check.js`（+22 行，门面冻结逃生格与版本感知格）、`README.md`（冲突裁决）、
+  `CHANGELOG.md`（main 侧收掉批次 264 两段之间的一行空行）、`使用说明.pdf`（取 main 的较新构建）。
+  **`src/page/` 零变化、`page.js` 与 `content.js` 与 exp HEAD 逐字一致**（concat 重算桥戳仍为
+  `85feb7e712`），弹窗视觉调试件 exp HEAD 已有加载器，本次由 main 补上文件本体。
+- 冲突解决口径：8 份 UU 全清。README 按 hunk 逐格裁决（脚本断言 8 块、保留 main 侧恰好 1 处
+  ——「模型与费用」措辞，与合并后的弹窗 `<summary>` 逐字对上）；版本串五处 + 弹窗 + 说明书
+  一律保持 exp 身份 `1.3.3 experimental`（git 自动合并曾把 default_title / content 品牌位 /
+  弹窗 `.ver` / manual 五处静默带到 main 的 1.3.2，逐处翻回）；`release-notes-1.3.3.md`
+  保留（第 34 项门面按通道取它，删了就是两条新红）。
+- 门面冻结口径随合并进场：main 的门面写着「实验版已冻结：不更新、不提供下载渠道」，
+  `check.js` 第 34 项的 `facadeFrozen` 逃生格随之生效 —— 此前支线上两条门面红当场痊愈
+  （「工作树=工作笔记（指针已带，未抄门面）」与「门面那一份（main:README.md）带实验版入口且不撞稳定名字」）。
+- `npm test` 全绿（集成 **976 / 976**、worker 149、验收 46、自检 40 项带 1 条 visual-debug 告警）。
+  e2e 本轮不跑：相对 exp HEAD 只有 README / check.js / CHANGELOG / pdf 四份非运行时文件变化，
+  答题、抠题、媒体、任务点调度零触碰（AGENTS §3.1 只在动到浏览器行为时要求）。
+- **门面**：不用补（合并轮，门面在 main 上本轮一字未动；支线工作树 README 的改动是冲突裁决，不是门面写作）
 
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
