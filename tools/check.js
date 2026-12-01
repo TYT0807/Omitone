@@ -908,6 +908,7 @@ function checkTestCounts() {
   // 踩过：itestChecked 原先声明在集成校验块后面，块里刚置的真被后面的 var 重置回 false ——
   // 症状是明明跑过 itest、守卫却说「集成条数未校验」。
   var assertionsChecked = false;
+  var ledgerAt = '';
   var itestChecked = false;
   var itestPairHits = 0;
   var selfCheckChecked = false;
@@ -1098,6 +1099,9 @@ function checkTestCounts() {
     try {
       var counts = JSON.parse(fs.readFileSync(countsFile, 'utf8'));
       var actualAssertions = Number(counts.assertions);
+      // 批次 267：写账失败那一格出声后（browser-e2e 不再空 catch），汇报里也要说清
+      // 这一次核的是**哪一刻**的账 —— 「断言总数一致」如果对的是旧账，那句话没有内容。
+      ledgerAt = String(counts.at || '(账本里没有时刻字段)');
       if (actualAssertions > 0) {
         assertionsChecked = true;
         targets.forEach(function (t) {
@@ -1174,8 +1178,49 @@ function checkTestCounts() {
     } catch (e) {}
   }
 
+  // 批次 267：本项的原始 bug 是「写盘抛错被空 catch 吞掉」，而 trap 那一趟只证这一趟 ——
+  // 下次有人把 catch 写回空壳，账照样静默不落地。所以这里要一把**常驻尺**，钉行为不钉实现：
+  // catch 体非空 + 点名出声 + 把这一趟当失败收口。锚点先剥注释（块里那句说明自己就写着
+  // 「计数账」，拿原文比等于把散文当代码 —— AGENTS §5 批次 98 同一族）。
+  var ledCode = stripComments(src);
+  var ledWrite = ledCode.indexOf("fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json')");
+  if (ledWrite === -1) {
+    problems.push('e2e 记账块的尺失效：tools/browser-e2e.js 里找不到写 e2e-counts.json 那一发 —— ' +
+      '守卫读不到目标就等于没有守卫，请同步锚点');
+  } else {
+    var ledCatch = ledCode.indexOf('catch (', ledWrite);
+    var ledBody = null;
+    if (ledCatch !== -1) {
+      var ledOpen = ledCode.indexOf('{', ledCatch);
+      var ledDepth = 0;
+      for (var li = ledOpen; li >= 0 && li < ledCode.length; li++) {
+        var lc = ledCode.charAt(li);
+        if (lc === '{') ledDepth += 1;
+        else if (lc === '}') {
+          ledDepth -= 1;
+          if (ledDepth === 0) { ledBody = ledCode.slice(ledOpen + 1, li); break; }
+        }
+      }
+    }
+    if (ledBody === null) {
+      problems.push('e2e 记账块读不出 catch 体（尺失效）—— 写账失败必须有自己那一格出口，' +
+        '整块被外层兜住时，全绿的一趟没落账而文档核对继续拿旧账');
+    } else {
+      if (!ledBody.trim()) {
+        problems.push('e2e 记账块的 catch 是空的：writeFileSync 抛错会被吞掉，check 第 9 项照旧拿上一份旧账核文档（批次 267 的原始 bug）');
+      }
+      if (ledBody.indexOf('console.') === -1 || ledBody.indexOf('计数账') === -1) {
+        problems.push('e2e 记账块失败时没点名出声（要一句带「计数账」的输出）—— 沉默的旧账比没有账更糟');
+      }
+      if (ledBody.indexOf('process.exitCode') === -1 && ledBody.indexOf('throw ') === -1) {
+        problems.push('e2e 记账块失败时没把这一趟当失败收口（置 process.exitCode 或抛出）—— ' +
+          '否则「退出码 0」与「账没写成」会同时成立，收口六件套读不出这一趟废了');
+      }
+    }
+  }
+
   var sceneNote = '场景数与代码一致: ' + actualScenes + ' 个' +
-    (assertionsChecked ? '；断言总数与 e2e 实测一致' : '（断言总数未校验：还没跑过 e2e，跑一次即可）') +
+    (assertionsChecked ? '；断言总数与 e2e 实测一致（账本时刻 ' + ledgerAt + '）' : '（断言总数未校验：还没跑过 e2e，跑一次即可）') +
     // ⚠️ 这一格要说清**扫到几对**：一条都没扫到时上面已经报错，但"扫到 1 对"与"扫到 8 对"
     //    是完全不同的覆盖面 —— 数字印出来，下一次改措辞的人才有东西可对照。
     (scenePairChecked ? '；「N 场景 / M 项」并排承诺 ' + scenePairHits + ' 处逐个与代码同数'

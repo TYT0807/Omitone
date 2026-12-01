@@ -28379,21 +28379,28 @@ async function main() {
   // 断言总数是**运行期**才算出来的（含每场景动态断言），静态数不出来 ——
   // 所以只能由 e2e 自己交出来，否则文档里的数字永远靠人肉同步（已经漏过两次）。
   // 落在 .workbuddy/ 下（已在 .gitignore），不入版本库。
-  try {
-    if (!E2E_FILTER && scenariosRan === selected.length) {
+  if (!E2E_FILTER && scenariosRan === selected.length) {
+    // 写账失败必须单独占一格出声并当失败收口（批次 267）：以前整个块包在一个空 catch 里，
+    // writeFileSync 抛错被吞 —— 全绿的一趟账却没写成，check 第 9 项照旧拿上一份旧账核文档，
+    // 「文档写 1829、实测 1829」的绿可能来自一份与这趟无关的账。沉默的旧账比没有账更糟。
+    try {
       fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json'), JSON.stringify({
         scenarios: SCENARIOS.length,
         assertions: checks,
         passed: failures.length === 0,
         at: new Date().toISOString()
       }, null, 2));
-    } else if (!E2E_FILTER) {
-      // 这一句必须出声：批次 105 撞了四次「浏览器中途被带走」，而账照旧被半途的 checks 写脏，
-      // 于是 check.js 第 9 项报的是「文档写 1529、实测 1308」—— 红的是文档，文档一字没错。
-      console.log('  计数账未更新：这一趟只真跑到 ' + scenariosRan + ' / ' + selected.length +
-        ' 个场景，项数不是全套读数（文档核对继续用上一份完整账）。');
+    } catch (eLedger) {
+      console.log('  计数账写入失败：' + (eLedger && eLedger.message ? eLedger.message : eLedger) +
+        ' —— 本次实测 ' + checks + ' 项没有落账，文档核对将拿上一份旧账，这一趟不许当收口。');
+      process.exitCode = 1;
     }
-  } catch (e) {}
+  } else if (!E2E_FILTER) {
+    // 这一句必须出声：批次 105 撞了四次「浏览器中途被带走」，而账照旧被半途的 checks 写脏，
+    // 于是 check.js 第 9 项报的是「文档写 1529、实测 1308」—— 红的是文档，文档一字没错。
+    console.log('  计数账未更新：这一趟只真跑到 ' + scenariosRan + ' / ' + selected.length +
+      ' 个场景，项数不是全套读数（文档核对继续用上一份完整账）。');
+  }
 
   console.log('');
   if (FIXTURE_PROBLEMS.length) {
