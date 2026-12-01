@@ -268,6 +268,59 @@
   字节留在 `.workbuddy/rel-b263-1.3.2.zip`；b264 那份与线上逐字节相同，不必留。
 - **门面**：不用补（本轮只动 `tools/` 两把尺与本机 worktree，都不在打包白名单里，也没新增对用户承诺的数字或界面字样）
 
+### 批次 268 · 2026-12-01 · 正式版那一包已带上前后端全部修复，核验落在盘上（队列 #72）
+
+用户口径：「1.3.3 是实验版，鉴于我们更新又频繁了，最好百分百确定正式版的、由于我们修理后端和前端产生的
+BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的四格，而不是回答"应该是吧"。
+
+- **线上 == main 工作树**：`releases/latest` 指向 tag `v1.3.2`（prerelease=false），附件 `omitone.zip`
+  2467463 字节、updated_at `2026-12-01T02:31:05Z`（本地 10:31，就在 `aff2fed` 提交 10:30:51 之后一分钟）。
+  解包逐文件比：**逐字节相同 134 / 有差异 1**，唯一差异是 `manifest.version_name`
+  （包里 `1.3.2 b20261201-1030`，盘上 `1.3.2`）—— 那是 `tools/build.js` 只盖的一枚构建戳。
+  说明书附件 `Omitone-manual.pdf` 两侧同 2321080 字节、sha256 前缀同为 `ddcf442b…`，
+  且 `git log --since="2026-11-30 19:17" -- docs/manual.html 使用说明.pdf` 空。
+  **⚠️ 不许拿整包 sha 比**：戳在包里，整包摘要必然不等，比出来的是"不一致"这句假话。
+- **main == 拼接产物**：`node tools/concat-page.js --check` 在 main 上 EXIT=0
+  （`16 个片段，1300127 字节` + `content.js 桥戳已是最新（e1c2543d49，15 个注入文件）`）。
+- **exp 相对 main 没有任何生产页面改动**：`git diff --name-only main exp/1.3.3 -- src/ libs/ page.js
+  content.js background.js popup/ manifest.json resources/` 只列出 `content.js` / `manifest.json` /
+  `popup/popup.html` 三份，逐行看全是版本身份字串（1.3.2 对 1.3.3、`version_name` 带 `experimental`）
+  加 `content.js` 首行那枚桥戳；`src/`、`libs/`、`page.js`、`background.js` **零差异**。
+  `git merge-base --is-ancestor main exp/1.3.3` 为真，`main..exp/1.3.3` 22 个提交。
+- **全量套件在 main 那一侧跑过一遍**（不是拿 exp 的绿代替）：`npm run itest` → `976 / 976 项`；
+  `npm run e2e` → `功能交叉检验全部通过：1829 / 1829 项`、`[FAIL]` 计数 **0**、日志里 `EXIT=0`
+  （`.workbuddy/e2e72-main.log:2182`，账本时刻 `2026-12-01T11:11:07.985Z`）；
+  收完再跑整条 `npm test` → `[FAIL]` 0 条、npm 自身退出码 0（`.workbuddy/test72b-main.log`，无管道所以退出码是真的）。
+- **25 个发版后提交的「谁在承重」对照表**落 `notes/release-132-guard-map.md`（notes/ 在 gitignore 里）：
+  有尺 15 家族 / 无尺 2 家族 / 无运行时面 8 提交。表体由子代理交回，我在 main 上抽 9 条复量，
+  改掉了两处（AGENTS §5「对端交回的行号落进判据前自己复量」）：
+  ① dea97c3 那行原先把 `isAssignmentQuestion` 当判据名，实测它是 `src/page/75-quiz-dom.js:119` 的**局部变量**、
+     `grep -rn isAssignmentQuestion tools/` **0 命中** —— 尺是按行为承重的（夹具 12503/12504 喂 `workTextWrap` +
+     `typename` 走 `_parseQuestionElement`，断言在 12518 / 12521 / 12527）；
+  ② 9aa278f 那行原引 :25679，钉回 **25678**（`idx.counts.locked === 1 && idx.counts.unreadable === 0`），
+     并把 :25662 那格夹具自证一起列上。
+- **两条无尺已排队列尾 #74**，其中更贵的那条本轮自己复量：`47eac87` 撤回弹窗根宽时把整块场景
+  （`git show 47eac87 --stat` → `tools/browser-e2e.js | 40 ------------`，场景名「极窄弹窗：320 / 340 宽下…」）
+  一起删了，而 `popup/popup.html:42` 的 `html{ width:356px; }` 是**用户正常弹窗的定尺寸那一条**。
+  盘上唯一还在读 `htmlW` 的是 `tools/browser-e2e.js:5186`，那是**沉浸式**那一档
+  （:5121 那段注释就是它自己说根因是这条规则没人覆盖）—— 把 `html{width:356px}` 整行删掉它照样绿。
+  exp 侧同一把尺也数过：`grep -rn "356 基线|innerW === 356" tools/` **0 命中**，两支线都无尺。
+  另一条是 `9a6d3e6` 的 `overflow-wrap:anywhere`（全仓只在 `popup/popup.html:281`，`tools/` 0 处消费）。
+- **诚实边界（这一格不许被上面几句盖掉）**：现场那台浏览器（CDP 9334）加载的是 `D:/Omite`（exp），
+  而扩展 ID 由解包目录路径哈希而来 —— 所以「正式版在真人页面上刷得动」这一格**本轮没有证**，
+  证的只是"那一包含的代码 == 已通过全量套件的 main"。现场只读数：`studentstudy` **恰好 1 枚**（§2 #15 成立），
+  日志环里播放头 388.08 → 689.58 秒单调推进（墙钟 305 秒内），#69 那一族**此刻没有复现**。
+- 本轮副产品：main 首次跑 `npm run check` 报 2 条红（README 体积表 + 「976/1829 没扫到并排承诺」），
+  真相是**这台 worktree 的账本停在 11-29**（`itest-counts.json` 甚至写着 `passed:false`），文档一个字没错；
+  刷新账本与构建后两条红自己消失。`tools/check.js:1094` 只有 `fs.existsSync` 一道闸、`counts.at` 全仓无人消费 ——
+  这一族"账比源码旧"没有任何格，登记成队列 **#75**。
+- ✅ 本轮顺手量到第 34 项 i 格**真的在咬人**（不是"看起来在跑"）：台账那一行我最初写成折行的
+  「不用补（…没有新的用户可见变化，\n  也没有改…」，`npm run check` 当场 1 条红并打印它读到的前半截
+  （`tools/check.js:5078` 那个 `^不用补[（(]([^）)]+)[）)]` 只在**同一物理行**上闭合才成立）——
+  改写成单行后 `CHECK_EXIT=0`，`[ok]` 那句读回「批次 ≥141 共 **121** 节，引门面 **55** 条、写明不用补 **66** 条」——
+  55 + 66 = 121 逐字对上，说明这一节确实是被那一格算进承重名单的，不是靠"扫不到就当没有"过关。
+- **门面**：不用补（本轮只读核验正式版 1.3.2，盘上动的只有 notes/ 那本 gitignore 对照表与这两本台账，没有新的用户可见变化，也没改对用户承诺的数字或界面字样）
+
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
 - 把 `main` 的 1.3.3 正式版整条合入本支：已截止练习卷的账跨刷新、设置页收尾、日志条吸底、
