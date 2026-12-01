@@ -5242,6 +5242,91 @@ SCENARIOS.push({
   }
 });
 
+// ── 前端专项：正常弹窗的根宽（批次 270，补 47eac87 撤回时一起删掉的那三格）───
+// `html{ width:356px; }`（popup.html:42）是扩展弹窗唯一的外形真源：弹窗按文档根
+// 自己的宽度定尺寸，所以这一行没了 / 被 `max-width:100vw` 之类的相对值盖掉，用户看到的
+// 就是"弹窗被拉宽"或"右侧裁一半"。而 47eac87 撤回根宽改动时把整块场景删了 40 行，
+// 于是**正常弹窗这一档从此没有任何尺** —— 沉浸式那一档的 `htmlW === inner.w`
+// （上面 :5185）量的是 `.im` 覆盖之后的形状，把 356 那一行改成 300 它照样绿。
+// ⚠️ 320 / 340 那两档**故意不钉**：撤回后 `body{min-width:340px}` 在极窄视口下本来就会溢出，
+// 那是用户 2026-11-30 选定「恢复原版滚动与布局」时接受的代价。把被否掉的方案写成验收，
+// 下一轮只会得到一条"必须再改布局"的假红线。
+// 数从 CSSOM 读回来比，不在断言里写死 356（口径同 AGENTS §5「断言里出现的每一个数，
+// 都要说得出它是从页面读回来的」）。
+SCENARIOS.push({
+  name: '正常弹窗根宽：跟着 popup.html 声明的那个数，宽视口下不许被拉宽',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
+  inject: false,
+  run: async function (ctx) {
+    var client = ctx.client;
+    // 一次问齐三样：声明宽（CSSOM）、渲染几何（根/body/滚动宽）、最右内容边。
+    var READ = '(function(){' +
+      'function pxOf(sel){var hits=[];' +
+      ' var sheets=document.styleSheets;' +
+      ' for(var s=0;s<sheets.length;s++){var rules=null;' +
+      '   try{rules=sheets[s].cssRules;}catch(e){continue;}' +
+      '   if(!rules) continue;' +
+      '   for(var r=0;r<rules.length;r++){var ru=rules[r];' +
+      '     if(!ru.selectorText) continue;' +
+      '     var parts=ru.selectorText.split(",");' +
+      '     for(var p=0;p<parts.length;p++){if(parts[p].trim()!==sel) continue;' +
+      '       var w=ru.style.width; if(!w) continue; hits.push(w);}}}' +
+      ' return hits;}' +
+      'function firstPx(hits){ if(hits.length!==1) return null;' +
+      ' var m=/^(-?\\d+(?:\\.\\d+)?)px$/.exec(hits[0]); return m?Math.round(Number(m[1])):null; }' +
+      'var hHtml=pxOf("html"), hBody=pxOf("body"), hIm=pxOf("html.im");' +
+      'var maxR=0; var els=document.querySelectorAll(".row, .toggle, .group, .container");' +
+      'for(var i=0;i<els.length;i++){var b=els[i].getBoundingClientRect();' +
+      ' if(b.width>0&&b.right>maxR)maxR=b.right;}' +
+      'var de=document.documentElement, bd=document.body;' +
+      'return JSON.stringify({htmlHits:hHtml,bodyHits:hBody,imHits:hIm,' +
+      ' declHtml:firstPx(hHtml),declBody:firstPx(hBody),declIm:hIm.length?String(hIm[0]):null,' +
+      ' inner:{w:window.innerWidth,h:window.innerHeight},' +
+      ' htmlW:Math.round(de.getBoundingClientRect().width),bodyW:Math.round(bd.getBoundingClientRect().width),' +
+      ' scrollW:de.scrollWidth,maxR:Math.round(maxR),imClass:bd.classList.contains("im")});})()';
+
+    async function measure(width) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: width, height: 800, deviceScaleFactor: 1, mobile: false
+      });
+      await sleep(250);
+      return JSON.parse(await client.evaluate(READ));
+    }
+
+    // ⓪ 「读不出」单独占一格：声明宽读不回来时后面每一格都是空的比较。
+    var base = await measure(800);
+    check('声明宽读得回来：popup.html 里 html 的 width 必须是一条、且是 px（不是 % / vw / 没有）',
+      base && Array.isArray(base.htmlHits) && base.htmlHits.length === 1 && typeof base.declHtml === 'number' && base.declHtml > 0,
+      JSON.stringify({ htmlHits: base && base.htmlHits, declHtml: base && base.declHtml, imClass: base && base.imClass }));
+    check('正常弹窗不带 .im 类（带了就是在测沉浸式那一档，这一格失去意义）',
+      base && base.imClass === false, JSON.stringify(base && { imClass: base.imClass }));
+    var D = base && typeof base.declHtml === 'number' ? base.declHtml : 0;
+
+    // ① html 与 body 声明同数：只改一边是这一族最典型的半修（根跟着缩、内容还按旧宽排）。
+    check('body 的声明宽与 html 同数（只改一边就是把右侧裁掉一半的那一族）',
+      D > 0 && Array.isArray(base.bodyHits) && base.bodyHits.length === 1 && base.declBody === D,
+      JSON.stringify({ bodyHits: base && base.bodyHits, declBody: base && base.declBody, declHtml: D }));
+
+    // ② 宽视口下根宽纹丝不动：这就是「弹窗按声明宽开起来」的全部机制。
+    check('视口比声明宽还宽时，文档根仍是声明那一档（不许被拉宽，加 max-width:100vw 之类当场红）',
+      D > 0 && base.inner.w >= D + 200 && base.htmlW === D, JSON.stringify(base && { inner: base.inner, htmlW: base.htmlW, declHtml: D }));
+
+    // ③ 视口正好等于声明宽：内容一个像素都不许溢出去（右侧裁切的用户症状）。
+    var fit = D > 0 ? await measure(D) : null;
+    check('视口等于声明宽时：根与 body 都占满这一档，最右内容与 scrollWidth 都不越界',
+      !!fit && fit.inner.w === D && fit.htmlW === D && fit.bodyW === D &&
+      fit.scrollW <= D + 1 && fit.maxR <= D + 1, JSON.stringify({ declHtml: D, got: fit }));
+
+    // ④ 覆盖那一档的规则在场：`html.im{width:auto}`（pet.css:358）是沉浸式能铺满窗口的唯一原因。
+    //    它与 :5185 的几何断言各承重不同的事 —— 这一格点名"是谁盖的"，那一格证明"盖住了"。
+    check('.im 那一档确有覆盖规则（html.im 的 width 必须是非 px 的相对值，否则沉浸式又留一条弹窗列）',
+      base && Array.isArray(base.imHits) && base.imHits.length >= 1 && !/px/.test(String(base.declIm)),
+      JSON.stringify({ imHits: base && base.imHits, declIm: base && base.declIm }));
+
+    await client.send('Emulation.clearDeviceMetricsOverride');
+  }
+});
+
 // ── 前端专项：设置页不再画她（1.3.1 起角色只在逗玩窗口与刷课页现身） ─────────
 // 设置页是"控制中心"：等级/好感状态行 + 四枚入口按钮（深链进逗玩窗口对应面板）。
 // 这里断三层：JS 出场判过 body.im；CSS 兜底 body:not(.im) #mascot 恒藏；
