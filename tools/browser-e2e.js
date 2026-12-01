@@ -1624,6 +1624,33 @@ function buildCourseHomeEmptyHtml() {
     '</body></html>';
 }
 
+/**
+ * 课程首页的**另一种网址形状**（队列 #64，2026-11-30 22:30:52 现场读回，
+ * 探针 `.workbuddy/probe64b.expr` 只跑纯谓词、不导航不点击）。
+ *
+ * 现场那一页五格读数，夹具逐格对齐（缺任何一格就测不到这一族）：
+ *   · `pathname` = `/mooc2-ans/mycourse/stu`，query 带 `courseid` / `clazzid` / `cpi` / `enc`；
+ *   · `_isStudyCourseHref(href)` = **false**（那串里没有 `studentstudy` / `studentcourse` 可对上）；
+ *   · `_documentHasCourseShape()` = **false**（`.ans-attach-ct` / `[id^=cur]` / `.posCatalog_select` /
+ *     `.prev_title` 一个都不长 —— 目录在别的页上，这一页只有顶部导航）；
+ *   · 于是 `_pageCouldHoldTaskList()` = **false**（批次 89 那道静音闸在这一页本来就是关的）；
+ *   · 网址与标题都没有讨论字样，**正文里「讨论」恰好出现 1 次**（导航那一枚标签），
+ *     而 `omitone_return_url_at` 早过期 → `_discussionReturnFresh()` = false。
+ *
+ * 这五格叠起来，旧写法每 120 秒说一句 `return-jump-expired`：那句承诺的是
+ * "本来要跳去回帖页、窗口过了才认不出"，可我们从来没往这一页跳过回帖页 —— 空话，
+ * 而且这一门课一直停在这页，于是它就一直说。
+ */
+function buildCourseHomeStuHtml() {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<title>课程首页</title></head><body>' +
+    '<div id="headTitle">夹具课程（这一页只有导航，目录在别处）</div>' +
+    '<div id="homeTabs"><a href="#">章节</a><a href="#">讨论</a><a href="#">作业</a><a href="#">考试</a></div>' +
+    // 现场这一页挂的是作业列表帧（id 不是 `iframe`，所以 `_getMainDocument()` 拿不到主帧）
+    '<iframe id="zyFrame" src="/mooc2/work/list?courseId=900000012" style="width:800px;height:400px"></iframe>' +
+    '</body></html>';
+}
+
 /** 没有主帧、没有正文那一份：`/no-course` 用来钉「非刷课页不许点前进」 */
 function buildNoCourseHtml() {
   return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
@@ -2910,6 +2937,8 @@ var MOCK_PAGES = {
   '/mooc2-ans/mycourse/studentcourse-nofn': buildCourseHomeNoFnHtml,
   '/mooc2-ans/mycourse/studentcourse-oddargs': buildCourseHomeOddArgsHtml,
   '/mooc2-ans/mycourse/studentcourse-empty': buildCourseHomeEmptyHtml,
+  // 队列 #64：课程首页的**另一种网址**（`/mycourse/stu`，不带 `ut=s`）—— 现场那门课正停在这页
+  '/mooc2-ans/mycourse/stu': buildCourseHomeStuHtml,
   '/no-course': buildNoCourseHtml,
   '/vote': buildVoteTopHtml,
   '/vote-cards': buildVoteCardsHtml,
@@ -20106,6 +20135,127 @@ SCENARIOS.push({
       JSON.stringify(perDoc));
     check('但换页面（拨回「这一份还没说过」）它仍然会说一条 —— 这一族没有被永久消音',
       perDoc && perDoc.gate2 === false && perDoc.afterReload === 2, JSON.stringify(perDoc));
+  }
+});
+
+/** ---- 41-C. 课程首页单独一格 course-home，不再每 120 秒说过期（队列 #64） ---- */
+SCENARIOS.push({
+  name: '课程首页的讨论判据不再说过期且两格各说各的',
+  path: '/mooc2-ans/mycourse/stu?courseid=900000012&clazzid=900000022&cpi=900000033&enc=synthetic',
+  run: async function (ctx) {
+    // 现场五格读数（2026-11-30 22:30:52，`.workbuddy/probe64b.expr` 只跑纯谓词）先逐格钉住：
+    // 少钉一格，后面那几条读到的就是"夹具恰好像别的页"，而不是"像现场那一页"。
+    // ⚠️ `returnFresh` 必须由这一场自己钉：`/study-discussion-decoy` 那枚夹具在**加载时**就把
+    // `omitone_return_url_at` 写成「刚刚」，而所有夹具同源共享 localStorage —— 全量跑到这一场时
+    // 只要距上一场不足 120 秒就读出 `true`（现场 1829 项里唯一的红就是这么来的），定向跑恒绿。
+    var shape = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;try{app._clearTickLoop();}catch(e){}' +
+      'try{localStorage.removeItem("omitone_return_url");' +
+      'localStorage.removeItem("omitone_return_url_at");}catch(e9){}' +
+      'var href=String(location.href||"");var t=String(document.body.innerText||"").slice(0,3000);' +
+      'return {' +
+      '  pathname:(function(){try{return location.pathname;}catch(e){return "(throw)";}})(),' +
+      '  studyHref:app._isStudyCourseHref(href.toLowerCase()),' +
+      '  homeHref:app._isCourseHomeHref(href.toLowerCase()),' +
+      '  cell:app._discussionCoursePageCell(href.toLowerCase()),' +
+      '  courseShape:app._documentHasCourseShape(),' +
+      '  couldHold:app._pageCouldHoldTaskList(),' +
+      '  urlHit:/discuss|discus|bbs|topic|thread|forum|reply|comment|talk|group/.test(href.toLowerCase()),' +
+      '  titleHit:/讨论|话题|回帖|发帖/.test(String(document.title||"")),' +
+      '  bodyDiscussions:(t.split("讨论").length-1),' +
+      '  returnFresh:app._discussionReturnFresh()};})()'
+    );
+    check('装配闸门：这一页五格逐字对上现场读数（网址两把尺、形状、能否挂清单、正文只有一枚「讨论」）',
+      shape && shape.pathname === '/mooc2-ans/mycourse/stu' &&
+      shape.studyHref === false && shape.homeHref === true && shape.cell === 'course-home' &&
+      shape.courseShape === false && shape.couldHold === false &&
+      shape.urlHit === false && shape.titleHit === false &&
+      shape.bodyDiscussions === 1 && shape.returnFresh === false, JSON.stringify(shape));
+    if (!shape || shape.homeHref !== true) return;
+
+    // 正题一：旧写法在这一页走到最下面那一支，每 120 秒说一句 `return-jump-expired`
+    //（那句承诺"本来要跳去回帖页、窗口过了"，可我们从来没往这一页跳过回帖页）。
+    // 现在由 `_discussionCoursePageCell` 提前收下，理由要说成 `course-home`。
+    var first = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){var app=window._xxtApp;' +
+      'var got=[];window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(m&&m.source==="xxt_app"&&m.type==="runtime_log")got.push(m);});' +
+      'app.configs=Object.assign({},app.configs,{enableDiscussion:true});' +
+      'app._quizSubmitPending=false;app._quizReadyToSubmit=false;app._quizInProgress=false;' +
+      'app._discussionPageUrl="";app._discussionPageAt=0;' +
+      'app._studyDeclineAnnounced=false;app._courseHomeDeclineAnnounced=false;' +
+      'app._discussionDeclineLogAt=0;app._discussionDeclineSignature="";' +
+      'var page=app._computeDiscussionPage();' +
+      // 抢占那一格自己的读数：紧接直调之后读签名，后面 `_isDiscussionPage` 那层覆盖不到它
+      'var sigCompute=String(app._discussionDeclineSignature||"");' +
+      'var gate=app._isDiscussionPage();' +
+      'setTimeout(function(){var decl=null;got.forEach(function(m){' +
+      '  if(m.message==="discussion page declined")decl=m;});' +
+      '  res({page:page,gate:gate,sigCompute:sigCompute,seen:got.length,' +
+      '    reason:decl?String((decl.meta&&decl.meta.reason)||""):"(无)"});},300);});})()'
+    );
+    check('生产判据自己说这不是回帖页，且指认到「课程首页」那一格（不再是空话 return-jump-expired）',
+      first && first.page === false && first.gate === false && first.reason === 'course-home',
+      JSON.stringify(first));
+    check('课程首页的抢占在计算层自己就说了话（只调 `_computeDiscussionPage`，不靠后面那层覆盖）',
+      first && first.sigCompute === 'course-home', JSON.stringify(first));
+
+    // 正题二：这一页的结论同样**只由网址决定** —— 五轮里一次都不许读整页文字，
+    // 也只许播一条（旧写法每过 120 秒补一条，这一门课会一直停在这页）。
+    var cost = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){var app=window._xxtApp;' +
+      'var got=[];window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(m&&m.source==="xxt_app"&&m.type==="runtime_log")got.push(m);});' +
+      'app.configs=Object.assign({},app.configs,{enableDiscussion:true});' +
+      'app._quizSubmitPending=false;app._quizReadyToSubmit=false;app._quizInProgress=false;' +
+      'var proto=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"innerText");' +
+      'var reads=0;Object.defineProperty(document.body,"innerText",{configurable:true,' +
+      '  get:function(){reads++;return proto.get.call(this);}});' +
+      'app._discussionPageUrl="";app._courseHomeDeclineAnnounced=false;' +
+      'var gateBad=false;var r0=reads;' +
+      'for(var i=0;i<5;i++){' +
+      '  app._discussionPageAt=Date.now()-3000;app._discussionDeclineLogAt=Date.now()-121000;' +
+      '  app._discussionDeclineSignature="";' +
+      '  if(app._isDiscussionPage()!==false)gateBad=true;}' +
+      'var readsDuring=reads-r0;delete document.body.innerText;' +
+      'setTimeout(function(){var n=0;got.forEach(function(m){' +
+      '  if(m.message==="discussion page declined"&&m.meta&&m.meta.reason==="course-home")n++;});' +
+      '  res({readsDuring:readsDuring,declined:n,gateBad:gateBad});},400);});})()'
+    );
+    check('判据五轮都不说这是讨论页、一次都没读整页文字（结论只由网址决定，不必重算）',
+      cost && cost.gateBad === false && cost.readsDuring === 0, JSON.stringify(cost));
+    check('同一份课程首页上 course-home 只播一条（旧写法每过 120 秒重播一遍那句过期）',
+      cost && cost.declined === 1, JSON.stringify(cost));
+
+    // 正题三：两格各记各的「这一份文档说过没有」。共用的话，先在首页说过一句
+    // 就会把后面那节刷课页的话挤掉（§2 #12），表现成"换了课日志反而不报了"。
+    var twoCells = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){var app=window._xxtApp;' +
+      'var got=[];window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(m&&m.source==="xxt_app"&&m.type==="runtime_log")got.push(m);});' +
+      'app.configs=Object.assign({},app.configs,{enableDiscussion:true});' +
+      'app._quizSubmitPending=false;app._quizReadyToSubmit=false;app._quizInProgress=false;' +
+      'var count=function(){var n=0;got.forEach(function(m){' +
+      '  if(m.message==="discussion page declined")n++;});return n;};' +
+      'var base=location.pathname;' +
+      // 首页这一格先"说过"，再拨成刷课页那一格"还没说过"（网址也换成刷课页形状）
+      'app._courseHomeDeclineAnnounced=true;app._studyDeclineAnnounced=false;' +
+      'app._discussionPageUrl="";app._discussionPageAt=0;' +
+      'app._discussionDeclineLogAt=0;app._discussionDeclineSignature="";' +
+      'history.replaceState(null,"",base+"?courseid=900000012&clazzid=900000022");' +
+      'var g1=app._isDiscussionPage();' +
+      // 日志走 postMessage 是异步送达的，计数必须等一拍再读，否则"没发"与"没到"同形
+      'setTimeout(function(){var afterHome=count();' +
+      '  history.replaceState(null,"",base.replace(/\\/stu$/,"/studentstudy")+"?chapterId=900001&courseid=900000012");' +
+      '  app._discussionPageAt=0;app._discussionDeclineLogAt=0;app._discussionDeclineSignature="";' +
+      '  var g2=app._isDiscussionPage();' +
+      '  setTimeout(function(){res({g1:g1,g2:g2,afterHome:afterHome,afterStudy:count(),' +
+      '    hrefNow:location.pathname});},400);},400);});})()'
+    );
+    check('两格各说各的：首页"已经说过"挡不掉刷课页那一条（共用一枚旗子就会在这里少一条）',
+      twoCells && twoCells.g1 === false && twoCells.g2 === false &&
+      twoCells.afterHome === 0 && twoCells.afterStudy === 1 &&
+      /\/mycourse\/studentstudy$/.test(String(twoCells.hrefNow || '')), JSON.stringify(twoCells));
   }
 });
 
