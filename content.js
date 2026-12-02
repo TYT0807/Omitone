@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
+var OMITONE_CODE_REV_BRIDGE = 'a54b58edab';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -217,6 +217,12 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
   let pageInjectReloadAtMem = 0;
   const PAGE_INJECT_RECOVERY_KEY = 'omitone:page-inject-reload-at';
   const PAGE_INJECT_RECOVERY_WINDOW_MS = 10 * 60 * 1000;
+  // 批次 271-A：这一份文档**有没有被要求跑起来**。三态，「读不出」单独占一格：
+  //   true = 挂过启动标记；false = 读到过"没挂"；null = 一次都没读出来（按老路子走）。
+  // ⚠️ 只能抓早，不能抓晚：page.js 的 `shouldAutoStart()` 读一次就把属性摘掉
+  // （src/page/90-console-api-startup.js:24-25），注入之后再读恒为 false ——
+  // 那时"真被要求过、但脚本死了"会被读成"没人要求"，自愈从此永不触发。
+  let pageRunRequested = null;
   // B1：content 只是桥。提交看门狗问“page.js 还活着吗”时必须由页面世界回 pong，
   // 不能由 content 无条件答 ok —— 否则 page.js 卡死、content 还在跑时永远不重载。
   const quizSubmitPings = new Map();
@@ -1130,6 +1136,59 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     return { success: false, error: lastError, parseError: true, who };
   }
 
+  // 批次 271-E：面板要说「正在看第几题、什么题型」，不要只说「AI 分批答题中 · 第 2/7 批」。
+  // 题号的出处是 `src/page/70-quiz-flow.js:2454-2456` —— `index` 就是该题在整份卷子里的位置
+  // （0 基），content 侧原样透传，所以 `origin + 1` 是卷面上人眼看到的那一道题号。
+  var QUIZ_TYPE_CN = {
+    single: '单选题',
+    multiple: '多选题',
+    judge: '判断题',
+    fill: '填空题',
+    short: '简答题',
+    number: '数字填空题',
+    email: '邮箱填空题',
+    tel: '电话填空题',
+    text: '文本题'
+  };
+
+  function quizTypeCn(type) {
+    var key = String(type || '');
+    return QUIZ_TYPE_CN[key] || (key ? '未识别题型' : '题型没读回来');
+  }
+
+  // 把一批条目缩成面板要的三个读数。题号只在**这一批每一条的 `origin` 都是有限数**时才报，
+  // 否则交空串 —— 面板那一格单独说「题号没读回来」，不许拿数组下标冒充卷面题号（读不出单独占一格）。
+  function chunkProgress(chunk, askedTotal) {
+    var list = Array.isArray(chunk) ? chunk : [];
+    var lo = -1;
+    var hi = -1;
+    var numbersOk = list.length > 0;
+    var kinds = [];
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i] || {};
+      var n = Number(entry.origin);
+      if (!Number.isFinite(n) || n < 0) {
+        numbersOk = false;
+      } else {
+        var shown = n + 1;
+        if (lo < 0 || shown < lo) lo = shown;
+        if (shown > hi) hi = shown;
+      }
+      // ⚠️ 取**原始题目**的 type，不取 `entry.type`：同文件 `toChunkEntry` 里那句
+      // `type: (question && question.type) || 'single'` 在页面没给题型时会兜成 `'single'`，
+      // 那是我们的猜测、不是卷面上的读数 —— 面板拿它说话就等于替用户伪造「这是单选题」
+      // （§2 #2 同一族：不许把兜底值变成一个合法读数）。
+      var label = quizTypeCn(entry.question && entry.question.type);
+      if (kinds.indexOf(label) < 0) kinds.push(label);
+    }
+    var total = Number(askedTotal);
+    return {
+      at: numbersOk ? (lo === hi ? String(lo) : lo + '-' + hi) : '',
+      kinds: kinds.join('、'),
+      askedTotal: Number.isFinite(total) && total >= 0 ? total : -1
+    };
+  }
+
   async function handleLLMRequestDirect(payload) {
     const questions = payload && payload.questions ? payload.questions : [];
     const kind = String((payload && payload.kind) || '');
@@ -1161,6 +1220,9 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     appendRuntimeLog('info', 'llm_request direct', {
       questionCount: questions.length,
       kind: kind || 'popup-or-legacy',
+      // 批次 271-E：面板要说「这是作业/考试还是章节测验」，而这句话的出处只有页面自己知道的
+      // `_paperTierFromTitle`（src/page/70-quiz-flow.js:2710）。它随请求带过来，不在这里重判。
+      paperKind: paperKind || '',
       // 把"这次算哪个场景、哪段区间、哪家渠道、发了什么参数"记下来。
       // 换渠道出问题时，第一个要问的就是这个 —— 否则只能靠猜。
       thinking: thinkingDescribe(effConfig)
@@ -1373,9 +1435,13 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
 
     for (let ci = 0; ci < chunks.length; ci++) {
       const chunk = chunks[ci];
-      if (chunks.length > 1) {
-        appendRuntimeLog('info', 'llm request chunk', { chunk: ci + 1, total: chunks.length, questions: chunk.length });
-      }
+      // 批次 271-E：这一句以前套了一层「拆成多批才发」的守卫，于是三五题的小卷
+      // 整卷一批 —— 面板从开始答题到结束一个字不改，停在上一件事（现场就是「扫描任务点」）。
+      // 现在每一批都发，并把「这批是卷面第几题、什么题型」带上：用户要的是方向，不是安慰。
+      appendRuntimeLog('info', 'llm request chunk', Object.assign(
+        { chunk: ci + 1, total: chunks.length, questions: chunk.length },
+        chunkProgress(chunk, questions.length)
+      ));
 
       await requestChunkWithSplit(chunk, 0);
       if (permanentFailure) break;
@@ -1743,6 +1809,25 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     return labels[kind] || kind || '任务';
   }
 
+  // ── 批次 271-J：卷子在路上时，把「还在找活干」那一族按住 ──────────────────
+  // 现场实测（2026-12-01 作业页一趟 19 题，同一 200 条日志环）：`study begin` 占 **35 条**、
+  // `llm request chunk` 只有 **7 条**，而两句都点名面板（`named:true`）—— 于是右下角每几秒
+  // 就从「正在看第 3 题」被盖回「扫描任务点」，用户看到的那句永远与这张卷子无关
+  // （原话「右下角一直显示扫描，有些时候甚至显示正在等待视频播放，给人摸不着头脑」）。
+  // 按住的方式是**让那几格不点名面板**，由调用方按既有规矩（批次 58：没点名的 info 续上一句
+  // 真状态）把它留在屏幕上 —— 不是在这里伪造一句新话：**只减动手，不加动手**。
+  // ⚠️ 窗口只对**作业/考试的卷子**（`paperKind:'exam'`）打开：章节测验就长在刷课页上，
+  //    那一路的「视频播放中」是真话，按住等于替用户把进度藏起来。
+  // ⚠️ `warn` / `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）。
+  // 常数不写进断言 —— 集成层从这一行把毫秒数读回来再比（AGENTS §4）。
+  const PAPER_PANEL_HOLD_MS = 60000;
+  let paperPanelLiveUntil = 0;
+  function paperPanelHolds(level) {
+    if (Number(paperPanelLiveUntil) <= Date.now()) return false;
+    const lv = String(level || '');
+    return lv !== 'warn' && lv !== 'error';
+  }
+
   function runtimeLogToStatus(level, message, meta) {
     const msg = String(message || '');
     const data = meta || {};
@@ -1756,18 +1841,18 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     if (msg === 'start') {
       task = '已启动';
       detail = '正在检测当前章节任务';
-    } else if (/chapter changed|learning card changed/.test(msg)) {
+    } else if (/chapter changed|learning card changed/.test(msg) && !paperPanelHolds(level)) {
       state = 'wait';
       task = '章节/任务卡片切换中';
       detail = '正在重新识别任务点';
-    } else if (/study begin/.test(msg)) {
+    } else if (/study begin/.test(msg) && !paperPanelHolds(level)) {
       state = 'wait';
       task = '扫描任务点';
       detail = '附件数：' + (data.attachments == null ? '-' : data.attachments);
     } else if (/study matched job/.test(msg)) {
       task = '执行任务：' + jobKindLabel(data.kind);
       detail = '任务处理中';
-    } else if (/media pending|waiting for element/.test(msg)) {
+    } else if (/media pending|waiting for element/.test(msg) && !paperPanelHolds(level)) {
       state = 'wait';
       task = '视频播放中';
       detail = '等待视频播放完成';
@@ -1797,6 +1882,13 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     } else if (/quiz submit finished|quiz already finished|study quiz fallback completed/.test(msg)) {
       task = '测验任务完成';
       detail = '准备继续后续任务';
+      paperPanelLiveUntil = 0;
+    } else if (/quiz submit network/.test(msg)) {
+      // 批次 271-J：这一句**不点名面板**（走到末尾落 `named:false`，屏幕上续着卷子的最后一句），
+      // 但窗口在这里关掉 —— 卷子已经交出去了，之后主循环再说「扫描任务点」是真话，不该再按住。
+      // 现场实测（2026-12-01 作业页那一趟）：交卷读得回来的收尾句是这一条，
+      // 而上面那句 `quiz submit finished` 在作业页 0 条 —— 只挂那一句等于关不上窗。
+      paperPanelLiveUntil = 0;
     } else if (/captcha detected, recognizing|captcha llm request/.test(msg)) {
       state = 'warn';
       task = '检测到验证码';
@@ -1838,9 +1930,38 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
       task = 'AI 返回解析失败';
       detail = (data.error || '正在重试');
     } else if (/llm request chunk/.test(msg)) {
+      // 批次 271-E：这一句以前只说「AI 分批答题中 · 第 2/7 批」—— 批是**我们**的计量单位，
+      // 用户看不到批，他只关心「这一卷做到哪儿了」。现在报卷面题号与题型。
+      // 三个数全从日志读数来：`at` 空 = 题号没读回来（单独一格，不许拿批号算题号），
+      // `askedTotal` 小于 0 = 总题数读不出，`kinds` 空 = 题型没读回来。
       state = 'wait';
-      task = 'AI 分批答题中';
-      detail = '第 ' + (data.chunk || '-') + '/' + (data.total || '-') + ' 批（' + (data.questions || 0) + ' 题）';
+      task = data.at ? ('正在看第 ' + data.at + ' 题') : '正在问 AI 答案';
+      detail = [
+        Number(data.askedTotal) >= 0 ? ('这一卷要问 ' + data.askedTotal + ' 题') : '卷面题数没读回来',
+        data.kinds ? String(data.kinds) : '题型没读回来',
+        (data.chunk && data.total) ? ('第 ' + data.chunk + '/' + data.total + ' 批') : '批次读数没拿回来'
+      ].join(' · ');
+      // 批次 271-J：批号自己**不开窗** —— 章节测验的 chunk 与整卷同源，这里只把已经开好的窗往后续，
+      // 于是「谁开的窗」始终只有整卷那一发，读得出、也关得上。
+      if (Number(paperPanelLiveUntil) > Date.now()) paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+    } else if (/llm_request direct/.test(msg)) {
+      // 批次 271-E：整卷请求的第一句 —— 让面板在第一批日志之前先落到「在看这份卷子」，
+      // 否则它会一直停在上一件事（现场那句「扫描任务点」）。
+      // `kind`／`paperKind` 读不出时不许谎报成整卷，只说「正在问 AI」；题数读不出单独占一格。
+      state = 'wait';
+      task = data.kind === 'paper' ? '正在答这份卷子' : '正在问 AI';
+      detail = [
+        data.kind !== 'paper' ? '' : (data.paperKind === 'exam' ? '作业/考试的卷子'
+          : (data.paperKind === 'quiz' ? '章节测验的卷子' : '卷面类型没读回来')),
+        Number(data.questionCount) >= 0
+          ? ('这一趟要问 ' + data.questionCount + ' 题') : '题数没读回来，正在按批次问 AI'
+      ].filter(Boolean).join(' · ');
+      // 批次 271-J：整卷这一发是窗口唯一的开闸处，且只认作业/考试档（`paperKind:'exam'`）。
+      // 章节测验长在刷课页上，那一路的「视频播放中 / 扫描任务点」是真话，不许按住；
+      // `paperKind` 读不出（空串）也一律不开 —— 宁可照旧，不许拿"像是卷子"猜成考试档（§2 #18）。
+      if (data.kind === 'paper' && data.paperKind === 'exam') {
+        paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+      }
     } else if (/llm partial chunk failure/.test(msg)) {
       state = 'warn';
       task = '部分题目请求失败';
@@ -2005,7 +2126,7 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
         task = '这一门刷完了';
         detail = '没往下换课，原因写在这一条日志里';
       }
-    } else if (/study no runnable job|no runnable job|waiting task|search job:/.test(msg)) {
+    } else if (/study no runnable job|no runnable job|waiting task|search job:/.test(msg) && !paperPanelHolds(level)) {
       state = state === 'warn' ? 'warn' : 'wait';
       task = '等待任务识别';
       detail = '正在等待可执行任务';
@@ -3828,6 +3949,15 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     if (oldScript) oldScript.remove();
   }
 
+  function readAutoStartAttr() {
+    try {
+      return document.documentElement.getAttribute(AUTO_START_ATTR) === '1';
+    } catch (eAttr) {
+      // 读不出 ≠ 没要求：交回 null，让看门狗走改动之前的那一支。
+      return null;
+    }
+  }
+
   function hasPageRuntimeEvidence() {
     if (!pageRuntimeActivityAt) return false;
     // 同文档重注入时，旧 page.js 的日志也会进同一条流；只认“本次注入之后、
@@ -3898,8 +4028,19 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
           everSawLog: pageRuntimeActivityAt > 0,
           lastLogAgoMs: pageRuntimeActivityAt ? Date.now() - pageRuntimeActivityAt : -1,
           docConnected: document.isConnected === true,
+          // 批次 271-A 的那一格：`no` = 这一页从没人要求跑起来（弹窗没点开始、存储里也不是运行态），
+          // `unreadable` = 标记读不出来，`yes` = 要求过而脚本确实没答话。三格不许压成两格。
+          runRequested: pageRunRequested === true ? 'yes' : (pageRunRequested === false ? 'no' : 'unreadable'),
           href: String(location.href || '').slice(0, 90)
         };
+        // 批次 271-A：「没人要求跑」不是故障，是这本该安静 —— 现场（2026-12-01 作业页 dowork）
+        // 在这一格里照样先重注入一次、再**整页重载**，而那次重载把用户已经打好的字整页抹掉。
+        // 只在这一格早退；`yes` 与 `unreadable` 两支照旧走下面的自愈，
+        // 所以「部署真坏了」仍然会说到（老那句 error 留在原地，不塌进安静）。
+        if (pageRunRequested === false) {
+          appendRuntimeLog('info', 'page script idle, no run requested', failureMeta);
+          return;
+        }
         // B2：只有学习页才做自愈；验证码页重载会把用户刚输的码/授权流程打断。
         if (scopeIsCurrent('study') && pageInjectRetries < 1) {
           pageInjectRetries++;
@@ -3936,6 +4077,16 @@ var OMITONE_CODE_REV_BRIDGE = '85feb7e712';
     pageRuntimeArmedInstance = pageRuntimeInstance;
     pageRuntimeNewInstanceSeen = false;
     pageRuntimeArmedAt = Date.now();
+    // ⚠️ 必须排在挂 <script> 之前（上面那三行之后就行）：page.js 的 `shouldAutoStart()` 读一次就把标记摘掉，
+    // 晚一步读到的是「没人要求」，而事实是「要求过、但它死了」 —— 那正是自愈该说话的那一格。
+    // 所以只有**这一份文档第一次**挂脚本那一次的 false 才可信；`true` 一旦拿到就永远粘住。
+    // 剩下那一格（首读抛异常）留在 `null` 里 —— 按改动之前的老路子走，不许塌进「没人要求」。
+    const asked = readAutoStartAttr();
+    if (asked === true) {
+      pageRunRequested = true;
+    } else if (asked === false && pageRunRequested === null && pageInjectSeq === 0) {
+      pageRunRequested = false;
+    }
     const seq = ++pageInjectSeq;
 
     const scriptUrl = getPageScriptUrl();

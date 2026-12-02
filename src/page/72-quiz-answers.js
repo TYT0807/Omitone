@@ -165,7 +165,16 @@
       if (!raw) return '';
 
       var judgeAny = this._normalizeJudgeAnswerValue(raw);
-      if ((judgeAny === 'true' || judgeAny === 'false') && /^(true|false|yes|no|y|n|1|0|正确|對|对|是|错误|錯|错|否|不正确)/i.test(raw.replace(/\s+/g, ''))) {
+      // ⚠️ 捷径只认**整串**就是判定词，不许按前缀收（批次 271-K）。
+      //    旧写法只锚 `^`，于是任何以 对/是/否/错/1/0/y/n 开头的**文字答案**都被压成
+      //    'true'/'false' —— 现场 12-01 作业页 19 题实录里，7 道简答题有 2 道是这么塌的
+      //    （「对矩阵A=[[1,1,1],[2,3,0…」「对矩阵B=[[0,0,-1],[1,4,…」，那个「对」是介词）。
+      //    塌掉的不是提交文本（`item.answer || item.canonical` 交的是原文），塌掉的是
+      //    **错题账的身份键**：`_addWrongQuizAnswer` 按 `entry.canonical === canonical` 去重，
+      //    两道不同的简答题共用一个键 = 第二道的错误从来没记进去，而且一条日志都不留。
+      //    type==='judge' 那一支在下面仍按前缀读，判断题「正确，因为…」照旧收。
+      if ((judgeAny === 'true' || judgeAny === 'false') &&
+        /^(?:true|false|yes|no|y|n|1|0|正确|對|对|是|错误|錯|错|否|不正确)[。.．，,、！!？?；;]*$/i.test(raw.replace(/\s+/g, ''))) {
         return judgeAny;
       }
 

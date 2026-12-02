@@ -6502,13 +6502,13 @@ async function testCanonicalMultipleAnswerOrEmpty() {
     JSON.stringify({ capTotal: capTotal, canonBound: canonInfo.bound, regexBoundOfClickPath: clickBound, bad: rejectBad }));
 
   // ---- ④ 认不出来的形状一律交空串（改前实测：ABEFHLOTV / ERTU / AC / AB，全是凭空造出来的选项）----
-  var garbage = ['ALL OF THE ABOVE', 'TURE', 'A-C', 'AB,正确', '甲、乙', '选项1'];
+  var garbage = ['ALL OF THE ABOVE', 'TURE', 'A-C', 'AB,正确', '甲、乙', '选项1', 'NONE'];
   var garbageBad = [];
   garbage.forEach(function (v) {
     var got = ask(v, 'multiple');
     if (got !== '') garbageBad.push(JSON.stringify(v) + '=' + JSON.stringify(got));
   });
-  check('④ 六种认不出来的形状（选项原文、拼错的字母组、破折号分隔、字母混中文、中文顿号、带数字）全部交空串，绝不猜（AGENTS §2 #18：凭空多出九个「选项」比「没有结论」危险得多）',
+  check('④ 七种认不出来的形状（选项原文、拼错的字母组、破折号分隔、字母混中文、中文顿号、带数字、整串不是判定词的英文词 NONE）全部交空串，绝不猜（AGENTS §2 #18：凭空多出九个「选项」比「没有结论」危险得多）',
     garbageBad.length === 0,
     JSON.stringify({ bad: garbageBad, all: garbage.map(function (v) { return v + '=' + JSON.stringify(ask(v, 'multiple')); }) }));
 
@@ -6516,10 +6516,10 @@ async function testCanonicalMultipleAnswerOrEmpty() {
   var multiBody = canonCode;
   var judgeBeforeMulti = multiBody.indexOf('judgeAny') >= 0 &&
     multiBody.indexOf("type === 'multiple'") > multiBody.indexOf('var judgeAny');
-  var judgeShapes = [['TRUE', 'true'], ['true', 'true'], ['对', 'true'], ['正确', 'true'], ['YES', 'true'], ['NONE', 'false']];
+  var judgeShapes = [['TRUE', 'true'], ['true', 'true'], ['对', 'true'], ['正确', 'true'], ['YES', 'true']];
   var judgeBad = judgeShapes.filter(function (p) { return ask(p[0], 'multiple') !== p[1]; })
     .map(function (p) { return p[0] + '=' + JSON.stringify(ask(p[0], 'multiple')); });
-  check('⑤ 判定形状在 type=multiple 下照旧给出 true/false（TRUE、对、正确、YES、NONE 六枚）且静态钉住判定预查排在 multiple 分支之前 —— 任务里那句「TRUE 交空串」实测是错的，TRUE 根本走不到多选那一支',
+  check('⑤ 整串判定词形状在 type=multiple 下照旧给出 true（TRUE、true、对、正确、YES 五枚）且静态钉住判定预查排在 multiple 分支之前 —— 任务里那句「TRUE 交空串」实测是错的，TRUE 根本走不到多选那一支（旧名单里的 NONE 按 271-K 移到 ④：它整串不是判定词，前缀撞上 no 才曾被收成 false）',
     judgeBeforeMulti && judgeBad.length === 0,
     JSON.stringify({ ordered: judgeBeforeMulti, bad: judgeBad }));
 
@@ -6537,6 +6537,44 @@ async function testCanonicalMultipleAnswerOrEmpty() {
     ask('A', 'single') === 'A' && ask('TRUE', 'judge') === 'true' && ask('hello', 'fill') === 'HELLO' &&
       ask('', 'multiple') === '' && ask(null, 'multiple') === '' && ask(undefined, 'single') === '',
     JSON.stringify({ single: ask('A', 'single'), judge: ask('TRUE', 'judge'), fill: ask('hello', 'fill'), empty: ask('', 'multiple'), nul: ask(null, 'multiple') }));
+
+  // ---- ⑧ 批次 271-K：判定词捷径只许认「整串就是判定词」，不许按前缀塌掉文字题 ----
+  // 现场读数（12-01 作业页 courseId=263，19 题，按 submittedById 分组数出的 canonTrue）：
+  // 7 道简答题里 2 道 canonical 收成 "true"，原话前缀分别是「对矩阵A=[[1,1,1],[2,3,0」
+  // 与「对矩阵B=[[0,0,-1],[1,4,」—— 那个「对」是介词不是判断。两句是**截断读回**的，尾巴没有。
+  var FIELD_SHORT = ['对矩阵A=[[1,1,1],[2,3,0', '对矩阵B=[[0,0,-1],[1,4,'];
+  var fieldCollapsed = FIELD_SHORT.filter(function (v) { return ask(v, 'short') === 'true'; });
+  var fieldKeptText = FIELD_SHORT.every(function (v) { return ask(v, 'short') === v.toUpperCase(); });
+  var prefixReaderAlive = app._normalizeJudgeAnswerValue(FIELD_SHORT[0]) === 'true';
+  check('⑧ 现场钉住的那两句简答题前缀（「对矩阵A=[[1,1,1],[2,3,0」「对矩阵B=[[0,0,-1],[1,4,」，12-01 作业页截断读回的原话）不再塌成 "true" 而是交回自己大写形，且前缀那把尺 `_normalizeJudgeAnswerValue` 对同一串仍读回 true —— 证明收紧的是捷径，不是把读判定词那半截一起砍掉',
+    fieldCollapsed.length === 0 && fieldKeptText && prefixReaderAlive,
+    JSON.stringify({ collapsedStill: fieldCollapsed.length, keptText: fieldKeptText, prefixReader: prefixReaderAlive, got: FIELD_SHORT.map(function (v) { return ask(v, 'short'); }) }));
+
+  // ---- ⑨ 同一族的五枚构造对照（数字／单字母／介词／否定开头）—— 这五串是我自己造的边界对照，现场没读到过 ----
+  var CTRL_TEXT = [['1+2=3', 'short'], ['0.5 mol/L', 'fill'], ['y = 2x + 1', 'short'], ['是矩阵A的转置', 'short'], ['否定的看法', 'short']];
+  var ctrlBad = CTRL_TEXT.filter(function (p) { return ask(p[0], p[1]) !== p[0].toUpperCase(); })
+    .map(function (p) { return p[0] + '=' + JSON.stringify(ask(p[0], p[1])); });
+  // 反向那一半：整串确实就是判定词时不许误伤（含带一个尾部标点的形状），四种 type 各钉一枚
+  var WHOLE_JUDGE = [['对', 'short', 'true'], ['正确', 'fill', 'true'], ['是', 'single', 'true'], ['否', 'short', 'false'],
+    ['不正确', 'judge', 'false'], ['True', 'short', 'true'], ['对。', 'short', 'true'], ['错，', 'short', 'false']];
+  var wholeBad = WHOLE_JUDGE.filter(function (p) { return ask(p[0], p[1]) !== p[2]; })
+    .map(function (p) { return p[0] + '(' + p[1] + ')=' + JSON.stringify(ask(p[0], p[1])); });
+  check('⑨ 五枚构造对照（「1+2=3」「0.5 mol/L」「y = 2x + 1」「是矩阵A的转置」「否定的看法」，注明是我造的、不是现场读回的）一律交回原文大写形，八枚整串判定词（对／正确／是／否／不正确／True／「对。」／「错，」）在 short fill single judge 四种 type 下照旧收成 true 或 false —— 放宽与误伤两栏各占各的谓词，只测一栏就是只测了半边',
+    ctrlBad.length === 0 && wholeBad.length === 0,
+    JSON.stringify({ ctrlBad: ctrlBad, wholeBad: wholeBad, whole: WHOLE_JUDGE.map(function (p) { return p[0] + '=' + JSON.stringify(ask(p[0], p[1])); }) }));
+
+  // ---- ⑩ 这一格为什么贵：canonical 是错题账的去重键（不是打印字段） ----
+  var wrongBodyForK = codeOf(bodyOf(quiz, '_addWrongQuizAnswer'));
+  var dedupByKey = wrongBodyForK.indexOf('entry.canonical === canonical') >= 0;
+  var distinctCanonical = ask(FIELD_SHORT[0], 'short') !== ask(FIELD_SHORT[1], 'short');
+  check('⑩ 现场那两句简答题的 canonical 改后互不相等（改前两句都是 "true"，同一个键），且错题账仍按 canonical 去重（`_addWrongQuizAnswer` 里那句 `entry.canonical === canonical` 还在盘上）—— 键相同就等于第二道的错误从来没记进去，这条不报错、只让发给模型的 previousWrongAnswers 少一条',
+    dedupByKey && distinctCanonical,
+    JSON.stringify({ dedupByKeyInSource: dedupByKey, first: ask(FIELD_SHORT[0], 'short'), second: ask(FIELD_SHORT[1], 'short') }));
+
+  // ---- ⑪ 未修的那半截也要钉住，免得下一轮把它读成已修 ----
+  check('⑪ 边界一格（本轮没动）：整串恰好是「1」或「0」时，填空题与判断题的 canonical 照旧收成 true 与 false —— token 表里那两枚本来就是给判断题写的，271-K 只收紧了前缀这一刀；这一格哪天变了，说明有人做了第二处改动（那要另立一轮，不许顺手）',
+    ask('1', 'fill') === 'true' && ask('0', 'fill') === 'false' && ask('1', 'judge') === 'true',
+    JSON.stringify({ one: ask('1', 'fill'), zero: ask('0', 'fill'), judgeOne: ask('1', 'judge') }));
 }
 
 /** ---- [24] 批次 99：多选弹题的本地兜底要凑出一整组，而且两把尺先收敛成一种写法 ---- */
@@ -13360,6 +13398,230 @@ async function testQuizSubmitRecoveryWiring() {
     dog.indexOf('page script no response, reload page') >= 0 &&
     dog.indexOf('pageInjectReloadAllowed') >= 0 && dog.indexOf("scopeIsCurrent('study')") >= 0,
     JSON.stringify({ reinject: dog.indexOf('page script no response, reinject once'), reload: dog.indexOf('page script no response, reload page'), scope: dog.indexOf("scopeIsCurrent('study')") }));
+
+  // 批次 271-A（现场 2026-12-01 作业页 dowork）：没人要求跑起来时，看门狗照样重注入一次再**整页重载**，
+  // 而那次重载把用户已经打好的字整页抹掉。这一族四格各自承重，名字与谓词一一对应。
+  var idleAt = dog.indexOf('page script idle, no run requested');
+  var reinjectAt = dog.indexOf('page script no response, reinject once');
+  check('271-A 没人要求跑起来时早退，且早退那一格排在重注入与重载之前',
+    idleAt >= 0 && reinjectAt >= 0 && idleAt < reinjectAt &&
+    dog.indexOf('if (pageRunRequested === false) {') >= 0 && dog.indexOf('if (pageRunRequested === false) {') < reinjectAt,
+    JSON.stringify({ idleAt: idleAt, gateAt: dog.indexOf('if (pageRunRequested === false) {'), reinjectAt: reinjectAt, dogLen: dog.length }));
+
+  check('271-B 失败读数把「要求过／没要求／读不出」写成三格，不许压成两格',
+    dog.indexOf("runRequested: pageRunRequested === true ? 'yes' : (pageRunRequested === false ? 'no' : 'unreadable')") >= 0,
+    JSON.stringify({ field: dog.indexOf('runRequested:') }));
+
+  var injBody = bodyOf("injectPageScript(reason = 'default') {");
+  var askedAt = injBody.indexOf('readAutoStartAttr()');
+  var firstOnlyAt = injBody.indexOf('pageInjectSeq === 0');
+  check('271-C 读启动标记必须早于挂 <script>，且只有首挂那一次的 false 才可信',
+    askedAt >= 0 && askedAt < injBody.indexOf("document.createElement('script')") &&
+    askedAt < injBody.indexOf('appendChild(script)') &&
+    injBody.indexOf('if (asked === true) {') >= 0 && firstOnlyAt > injBody.indexOf('asked === false'),
+    JSON.stringify({ bodyLen: injBody.length, askedAt: askedAt, createAt: injBody.indexOf("document.createElement('script')"), firstOnlyAt: firstOnlyAt }));
+
+  var attrBody = bodyOf('readAutoStartAttr() {');
+  var mkAttr = function (doc) {
+    try {
+      var fn = Reflect.construct(Function, ['document', 'AUTO_START_ATTR', 'return (' + attrBody + ')'])(doc, 'data-xxt-auto-start');
+      return typeof fn === 'function' ? String(fn()) : 'NOT-A-FUNCTION';
+    } catch (eAttrFn) { return 'THREW'; }
+  };
+  var attrYes = mkAttr({ documentElement: { getAttribute: function () { return '1'; } } });
+  var attrNo = mkAttr({ documentElement: { getAttribute: function () { return null; } } });
+  var attrBad = mkAttr({ documentElement: { getAttribute: function () { return '0'; } } });
+  var attrUnreadable = mkAttr({ get documentElement() { throw new Error('no root'); } });
+  check('271-D 标记读数分四格：挂了「1」才是 true，没挂／挂了别的值都是 false，读不出才是 null',
+    attrYes === 'true' && attrNo === 'false' && attrBad === 'false' && attrUnreadable === 'null',
+    JSON.stringify({ yes: attrYes, no: attrNo, bad: attrBad, unreadable: attrUnreadable, bodyLen: attrBody.length }));
+
+  // 批次 271-E（队列 #81，现场 2026-12-01 作业页）：面板原来停在「扫描任务点」，因为整卷一批时
+  // 那句分批日志根本不发，而答题链路其余的日志名都不在映射表里 —— 面板就没人写。
+  // 下面四格分别钉：发不发、读数对不对、面板说人话不说、失败句会不会被进度句抢走。
+  var directBody = bodyOf('handleLLMRequestDirect(payload) {');
+  var loopAt = directBody.indexOf('for (let ci = 0; ci < chunks.length; ci++)');
+  var chunkLogAt = directBody.indexOf("appendRuntimeLog('info', 'llm request chunk'");
+  check('271-E 每一批都发进度日志（旧那层「只在多批才发」的守卫已摘），且把题号/题型/卷面题数一起带上',
+    loopAt >= 0 && chunkLogAt > loopAt &&
+    directBody.slice(loopAt, chunkLogAt).indexOf('chunks.length > 1') < 0 &&
+    directBody.slice(chunkLogAt, chunkLogAt + 240).indexOf('chunkProgress(chunk, questions.length)') >= 0,
+    JSON.stringify({ bodyLen: directBody.length, loopAt: loopAt, chunkLogAt: chunkLogAt,
+      guardLeft: directBody.slice(loopAt, chunkLogAt).indexOf('chunks.length > 1') }));
+
+  var cpBody = bodyOf('chunkProgress(chunk, askedTotal) {');
+  var qtcBody = bodyOf('quizTypeCn(type) {');
+  var tblAt = content.indexOf('var QUIZ_TYPE_CN = {');
+  var tblEnd = tblAt < 0 ? -1 : content.indexOf('\n  };', tblAt);
+  // 三个件（表 + 映射 + 缩读数）一起装进同一个作用域，测的是**盘上那一份真表**，
+  // 不是测试台自己另写的一张 —— 否则改了表这一族照样绿。
+  var cp = (function () {
+    try {
+      if (tblEnd < 0 || !cpBody || !qtcBody) return null;
+      var outer = Reflect.construct(Function, ['return function(){ ' +
+        content.slice(tblAt, tblEnd + 5) + qtcBody + cpBody + ' return chunkProgress; }']);
+      var factory = outer();
+      return typeof factory === 'function' ? factory() : null;
+    } catch (eCpFn) { return null; }
+  })();
+  var cpRange = cp ? cp([{ origin: 2, type: 'single', question: { type: 'single' } },
+    { origin: 4, type: 'fill', question: { type: 'fill' } }], 19) : null;
+  var cpSingle = cp ? cp([{ origin: 0, type: 'judge', question: { type: 'judge' } }], 19) : null;
+  var cpHalf = cp ? cp([{ origin: 5, type: 'single', question: { type: 'single' } }, { type: 'fill', question: { type: 'fill' } }], 19) : null;
+  var cpUnknown = cp ? cp([{ origin: 1, type: 'matching', question: { type: 'matching' } }], 19) : null;
+  var cpGuessed = cp ? cp([{ origin: 7, type: 'single' }], 19) : null;
+  var cpNoTotal = cp ? cp([{ origin: 1, type: 'single', question: { type: 'single' } }], undefined) : null;
+  check('271-F 进度读数六格：跨题给区间、单题给一个号、有一条没题号就整批不报号、认不出的题型点名、兜底题型不说成单选、卷面题数读不出交负数',
+    !!cp && !!cpRange && cpRange.at === '3-5' && cpRange.kinds === '单选题、填空题' && cpRange.askedTotal === 19 &&
+    cpSingle.at === '1' && cpSingle.kinds === '判断题' &&
+    cpHalf.at === '' && cpUnknown.kinds === '未识别题型' &&
+    cpGuessed.kinds === '题型没读回来' && cpNoTotal.askedTotal === -1,
+    JSON.stringify({ range: cpRange, single: cpSingle, half: cpHalf, unknown: cpUnknown,
+      guessed: cpGuessed.kinds, noTotal: cpNoTotal.askedTotal, tblAt: tblAt, tblEnd: tblEnd }));
+
+  // ⚠️ 批次 271-J 之后，窗口那一格（`paperPanelLiveUntil`）躺在 `runtimeLogToStatus` **所在的闭包**里，
+  // 用 `bodyOf` 只切函数体拿不到它 —— 所以这里换成整段抽取（起点在 `jobKindLabel`，
+  // 把窗口常数、状态格、判据函数一起带进同一个作用域）。真源只有 `extractPanelClassifier` 那一份，
+  // 测试台不再自己另写切法（§4「掩码函数只许有一份」同一族）。
+  var pcJ = extractPanelClassifier(content);
+  var panel = pcJ.fn;
+  var mkPanel = function () {
+    var again = extractPanelClassifier(content);
+    return typeof again.fn === 'function' ? again.fn : null;
+  };
+  // 抽不出来时不许把整段测试顶死（§5「红 0 条的第一嫌疑人是根本没跑到」）—— 每一发都走这一层。
+  var sayTo = function (f, level, msg, meta) { return typeof f === 'function' ? f(level, msg, meta) : null; };
+  var sayChunk = panel ? panel('info', 'llm request chunk', { chunk: 1, total: 7, questions: 3, at: '1-3', kinds: '单选题、填空题', askedTotal: 19 }) : null;
+  var sayNoNum = panel ? panel('info', 'llm request chunk', { chunk: 2, total: 2, questions: 3, at: '', kinds: '题型没读回来', askedTotal: -1 }) : null;
+  var sayDirect = panel ? panel('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' }) : null;
+  var sayDirectBlind = panel ? panel('info', 'llm_request direct', { questionCount: -1, kind: 'popup-or-legacy', paperKind: '' }) : null;
+  var sayFailed = panel ? panel('info', 'llm_request direct failed', { error: '余额不足' }) : null;
+  check('271-G 面板把分批日志念成卷面进度：题号与题型各占一格，读不出就说读不出，不拿批次冒充题号',
+    !!panel && !!sayChunk && sayChunk.named === true && sayChunk.state === 'wait' &&
+    sayChunk.task === '正在看第 1-3 题' && sayChunk.detail.indexOf('这一卷要问 19 题') >= 0 &&
+    sayChunk.detail.indexOf('单选题、填空题') >= 0 && sayChunk.detail.indexOf('第 1/7 批') >= 0 &&
+    sayNoNum.task === '正在问 AI 答案' && sayNoNum.detail.indexOf('卷面题数没读回来') >= 0 &&
+    sayNoNum.detail.indexOf('题型没读回来') >= 0 && sayNoNum.detail.indexOf('这一卷要问') < 0,
+    JSON.stringify({ chunk: sayChunk, noNum: sayNoNum, extract: pcJ.err || 'ok' }));
+
+  check('271-H 整卷第一句也让面板落到「卷子」上：类型与题数各自有读不出的那一格',
+    !!panel && sayDirect.named === true && sayDirect.task === '正在答这份卷子' &&
+    sayDirect.detail.indexOf('作业/考试的卷子') >= 0 && sayDirect.detail.indexOf('这一趟要问 19 题') >= 0 &&
+    sayDirectBlind.task === '正在问 AI' && sayDirectBlind.detail.indexOf('题数没读回来') >= 0 &&
+    sayDirectBlind.detail.indexOf('卷面类型') < 0,
+    JSON.stringify({ direct: sayDirect, blind: sayDirectBlind }));
+
+  // `/llm_request direct/` 这一句会**同时**命中成功与失败两条日志名，所以顺序是承重的。
+  // 只比源码位置不算证据（谁先写不等于谁先生效），这里直接把失败那条喂进映射函数看它落在哪一格。
+  check('271-I 映射顺序承重：失败那一句没被进度句抢走，面板仍说「AI 请求出错」',
+    !!panel && !!sayFailed && sayFailed.task === 'AI 请求出错' && sayFailed.detail === '余额不足' &&
+    sayFailed.state === 'warn',
+    JSON.stringify({ failed: sayFailed }));
+
+  // ── 批次 271-J（队列 #81）：卷子在路上时，右下角不再被「还在找活干」那一族抢走 ──
+  // 现场读数（2026-12-01 作业页一趟 19 题，同一 200 条日志环）：`study begin` **35 条**、
+  // `llm request chunk` **7 条**，两句都 `named:true` —— 面板每几秒就从「正在看第 3 题」被盖回
+  // 「扫描任务点」（用户原话「右下角一直显示扫描，有些时候甚至显示正在等待视频播放」）。
+  // 修法不是新写一句安慰话，是**让那四格不点名面板**，由调用方按批次 58 的规矩续上上一句真状态。
+  // ⚠️ 窗口格 `paperPanelLiveUntil` 是闭包里的可变状态 —— 每一组**自己重新抽一份函数**，
+  //    复用同一个实例等于把上一组的窗口带进这一组（§5「夹具必须自己钉住它依赖的共享状态」）。
+  var holdLine = content.match(/\n  const PAPER_PANEL_HOLD_MS = (\d+);/);
+  var HOLD_MS = holdLine ? Number(holdLine[1]) : -1;
+  check('271-J0 窗口那一族能随分类器一起取出来真跑，且窗口时长从源码读回来（断言里不许抄那个毫秒数）',
+    typeof panel === 'function' && HOLD_MS > 0,
+    JSON.stringify({ extract: pcJ.err || 'ok', at: pcJ.at, holdMs: HOLD_MS,
+      guards: (content.match(/!paperPanelHolds\(level\)/g) || []).length }));
+
+  var pJ1 = mkPanel();
+  var openExam = pJ1 ? pJ1('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' }) : null;
+  var heldBegin = pJ1 ? pJ1('info', 'study begin attachments:1', { attachments: 1 }) : null;
+  var heldMedia = pJ1 ? pJ1('info', 'media pending, waiting for element', {}) : null;
+  var heldCard = pJ1 ? pJ1('info', 'chapter changed to a new node', {}) : null;
+  var heldIdle = pJ1 ? pJ1('info', 'no runnable job in this section', {}) : null;
+  check('271-J1 作业/考试的卷子开窗后，扫描/等视频/切卡片/没活干这四句都不再点名面板（开窗那一发自己照旧点名）',
+    !!pJ1 && openExam.named === true && openExam.task === '正在答这份卷子' &&
+    heldBegin.named === false && heldMedia.named === false && heldCard.named === false && heldIdle.named === false,
+    JSON.stringify({ open: openExam, begin: heldBegin, media: heldMedia, card: heldCard, idle: heldIdle }));
+
+  // §2 #16c：降噪闸不许吞掉该留的声音 —— warn / error 一律放行。
+  var pJ2 = mkPanel();
+  sayTo(pJ2, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var warnBegin = pJ2 ? pJ2('warn', 'study begin attachments:0', { attachments: 0 }) : null;
+  var errMedia = pJ2 ? pJ2('error', 'media pending, waiting for element', {}) : null;
+  check('271-J2 窗开着也挡不住该留的声音：warn 与 error 那两句照旧点名面板',
+    !!pJ2 && warnBegin.named === true && warnBegin.task === '扫描任务点' &&
+    errMedia.named === true && errMedia.task === '视频播放中',
+    JSON.stringify({ warn: warnBegin, err: errMedia }));
+
+  // ⚠️ 章节测验就长在刷课页上，那一路的「视频播放中」是真话；`paperKind` 读不出也不许猜成考试档（§2 #18）。
+  var pJ3a = mkPanel();
+  sayTo(pJ3a, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var quizSpeak = pJ3a ? pJ3a('info', 'media pending, waiting for element', {}) : null;
+  var pJ3b = mkPanel();
+  sayTo(pJ3b, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: '' });
+  var blindSpeak = pJ3b ? pJ3b('info', 'study begin attachments:1', { attachments: 1 }) : null;
+  var pJ3c = mkPanel();
+  sayTo(pJ3c, 'info', 'llm_request direct', { questionCount: 6, kind: 'popup-or-legacy', paperKind: 'exam' });
+  var legacySpeak = pJ3c ? pJ3c('info', 'study begin attachments:1', { attachments: 1 }) : null;
+  check('271-J3 只有「作业/考试的卷子」才开窗：章节测验、卷面类型读不出、不是卷子这三格都照旧说话',
+    !!pJ3a && !!pJ3b && !!pJ3c && quizSpeak.named === true && quizSpeak.task === '视频播放中' &&
+    blindSpeak.named === true && blindSpeak.task === '扫描任务点' &&
+    legacySpeak.named === true && legacySpeak.task === '扫描任务点',
+    JSON.stringify({ quiz: quizSpeak, blind: blindSpeak, legacy: legacySpeak }));
+
+  // 时间用假钟：真墙上等 60 秒既跑不动也测不出「续期」与「到点」这两格。
+  var realNowFn = Date.now;
+  var T0 = 1780000000000;
+  var clockT = T0;
+  Date.now = function () { return clockT; };
+  var jClock = null;
+  try {
+    var pNoWin = mkPanel();
+    pNoWin('info', 'llm request chunk', { chunk: 1, total: 2, questions: 3, at: '1-3', kinds: '单选题', askedTotal: 6 });
+    var chunkAlone = pNoWin ? pNoWin('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    var pExt = mkPanel();
+    pExt('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    clockT = T0 + HOLD_MS - 1000;
+    pExt('info', 'llm request chunk', { chunk: 2, total: 7, questions: 3, at: '4-6', kinds: '填空题', askedTotal: 19 });
+    clockT = T0 + HOLD_MS + 400;
+    var chunkExtended = pExt ? pExt('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    var pExp = mkPanel();
+    clockT = T0;
+    sayTo(pExp, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    var insideWin = pExp ? pExp('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    clockT = T0 + HOLD_MS + 1;
+    var pastWin = pExp ? pExp('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    var pRel = mkPanel();
+    pRel('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    var netLine = pRel ? pRel('info', 'quiz submit network', { ok: true, status: 200 }) : null;
+    var afterNet = pRel ? pRel('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    var pRel2 = mkPanel();
+    pRel2('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    var finLine = pRel2 ? pRel2('info', 'quiz submit finished', {}) : null;
+    var afterFin = pRel2 ? pRel2('info', 'study begin attachments:1', { attachments: 1 }) : null;
+    jClock = { chunkAlone: chunkAlone, chunkExtended: chunkExtended, insideWin: insideWin,
+      pastWin: pastWin, netLine: netLine, afterNet: afterNet, finLine: finLine, afterFin: afterFin };
+  } catch (eClock) {
+    jClock = { threw: String(eClock && eClock.message) };
+  } finally {
+    Date.now = realNowFn;
+  }
+  check('271-J4 批号只续不开的窗：没有窗时 chunk 不开闸，有窗时把窗口往后续（从开窗那刻已超窗、从续期那刻还没超）',
+    !!jClock && !jClock.threw && jClock.chunkAlone && jClock.chunkAlone.named === true &&
+    jClock.chunkExtended && jClock.chunkExtended.named === false,
+    JSON.stringify({ alone: jClock.chunkAlone, extended: jClock.chunkExtended, threw: jClock.threw || '' }));
+
+  check('271-J5 到点就重新说话：窗口过期后「扫描任务点」那一句照旧点名面板（不是永久按住）',
+    !!jClock && !!jClock.insideWin && jClock.insideWin.named === false &&
+    !!jClock.pastWin && jClock.pastWin.named === true && jClock.pastWin.task === '扫描任务点',
+    JSON.stringify({ inside: jClock.insideWin, past: jClock.pastWin, holdMs: HOLD_MS }));
+
+  check('271-J6 交卷即关窗：网络回那一句自己不点名面板但把窗关掉，收尾那句也关（作业页读得回来的是前者）',
+    !!jClock && !!jClock.netLine && jClock.netLine.named === false &&
+    !!jClock.afterNet && jClock.afterNet.named === true &&
+    !!jClock.finLine && jClock.finLine.named === true && jClock.finLine.task === '测验任务完成' &&
+    !!jClock.afterFin && jClock.afterFin.named === true,
+    JSON.stringify({ net: jClock.netLine, afterNet: jClock.afterNet, fin: jClock.finLine, afterFin: jClock.afterFin }));
 
   function bodyOf(signature) {
     var at = content.indexOf('function ' + signature);
