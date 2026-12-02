@@ -92,10 +92,29 @@ function collect(extra) {
   return { fp: digestOf(parts), parts: parts, missing: missing, count: Object.keys(parts).length };
 }
 
+/**
+ * 两份摘要是不是「同一份内容」—— 两侧宽度可以不等。
+ *
+ * ⚠️ 这里必须按**短的那一侧比前缀**：账本 json 里存的是 `shortParts` 裁过的 16 位
+ * （见上面那句「不至于撑到几十 KB」），而核对方现算的是整串 64 位。逐字比会让
+ * 「每一份都动了」每次成立 —— 批次 280 实测：一次 `git checkout --ours` 只翻了
+ * `content.js` 的换行，红名清单却点了 **42 份**文件，而那份账实际只旧了一格。
+ * 一句点错名的取证比没有取证更贵：它会让人去重跑整套 20 分钟的套件。
+ * - 等长 → 前缀就是整串，等价于逐字比；
+ * - 一侧被裁到 <8 位 → 只当线索，进 `weak` 单独说话，不许与"没差异"塌成一格（§2 #12）。
+ */
+var MIN_TRUSTED_PREFIX = 8;
+function sameDigest(a, b) {
+  var sa = String(a), sb = String(b);
+  if (!sa.length || !sb.length) return { same: sa === sb, weak: true };
+  var n = Math.min(sa.length, sb.length);
+  return { same: sa.slice(0, n) === sb.slice(0, n), weak: n < MIN_TRUSTED_PREFIX };
+}
+
 /** 两份 parts 表之间：哪些文件变了 / 新增 / 少了。用于把「账本比源码旧」说到文件名。 */
 function diffParts(oldParts, newParts) {
-  var changed = [], added = [], removed = [];
-  if (!oldParts || !newParts) return { changed: changed, added: added, removed: removed, unreadable: true };
+  var changed = [], added = [], removed = [], weak = [];
+  if (!oldParts || !newParts) return { changed: changed, added: added, removed: removed, weak: weak, unreadable: true };
   var keys = {};
   Object.keys(oldParts).forEach(function (k) { keys[k] = 1; });
   Object.keys(newParts).forEach(function (k) { keys[k] = 1; });
@@ -103,9 +122,13 @@ function diffParts(oldParts, newParts) {
     var a = oldParts[k], b = newParts[k];
     if (a === undefined) added.push(k);
     else if (b === undefined) removed.push(k);
-    else if (a !== b) changed.push(k);
+    else {
+      var r = sameDigest(a, b);
+      if (!r.same) changed.push(k);
+      if (r.weak) weak.push(k);
+    }
   });
-  return { changed: changed, added: added, removed: removed, unreadable: false };
+  return { changed: changed, added: added, removed: removed, weak: weak, unreadable: false };
 }
 
 /**
@@ -120,7 +143,7 @@ function shortParts(parts, len) {
 }
 
 // ---------------------------------------------------------------------------
-// 自证：纯内存造表，一个字节都不落盘。六格各对应本模块的一处判据。
+// 自证：纯内存造表，一个字节都不落盘。每格各对应本模块的一处判据。
 // ---------------------------------------------------------------------------
 function selftest() {
   var cells = [];
@@ -150,6 +173,18 @@ function selftest() {
   var diff3 = diffParts(null, { 'a.js': '11' });
   cell('⑥读不出表单独占一格，不许当成"没有差异"',
     diff2.added.length === 1 && diff3.unreadable === true && diff3.changed.length === 0);
+
+  // ⑦ 账本存的是裁过的 16 位，核对方现算整串 64 位 —— 逐字比会让「每份都动了」每次成立。
+  var full = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  var cut = full.slice(0, 16);
+  var d16 = diffParts({ 'content.js': cut }, { 'content.js': full });
+  var dreal = diffParts({ 'content.js': cut }, { 'content.js': 'bbbbbbbbbbbbbbbb' + full.slice(16) });
+  var dthin = diffParts({ 'content.js': 'aaa' }, { 'content.js': full });
+  cell('⑦等前缀不点名（16 位账本 vs 64 位现算）／真变了仍点名／裁太短进 weak 单独说话',
+    d16.changed.length === 0 && d16.weak.length === 0 &&
+    dreal.changed.length === 1 && dreal.changed[0] === 'content.js' &&
+    dthin.weak.length === 1,
+    JSON.stringify([d16.changed, dreal.changed, dthin.weak]));
 
   return cells;
 }

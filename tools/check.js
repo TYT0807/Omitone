@@ -1292,6 +1292,9 @@ function ledgerFpVerdict(book, c) {
       (names.length
         ? '动的文件：' + names.slice(0, 6).join(' / ') + (names.length > 6 ? '（共 ' + names.length + ' 份）' : '')
         : '那份账没带逐份摘要，点名不到是哪几份文件') +
+      (d.weak && d.weak.length
+        ? '；另有 ' + d.weak.length + ' 份的摘要裁得太短（<8 位），那几处只能当线索不是结论'
+        : '') +
       '；于是' + book.claims + '核的是旧读数 —— 先重跑 `' + book.rerun + '` 再解读文档那条红名（队列 #75）',
     note: ''
   };
