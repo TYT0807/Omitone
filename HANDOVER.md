@@ -1312,7 +1312,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1016 项 + worker 149 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1018 项 + worker 149 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
@@ -2000,6 +2000,35 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+
+### 0.87 倍速那一问在日志环里说得出「谁写的、谁挡的」（批次 275，队列 #76，主会话）
+现场那句「倍速为什么上不去」以前**只能靠探针现问**：`_rateLockedBy` / `detectedMaxRate` / `_rateUnknownTries`
+三格在代码里算得出来，却只写进 console，日志环（弹窗看得见、能导出的那一本）一个字都没有。
+本轮把这三格**变成读得回来的日志**，并且不新增任何一次"动手"。
+- **落点**（行号按 2026-12-02 盘上 `grep -n "lockedBy" src/page/40-media.js` 坐实）：四处既有日志各补
+  `lockedBy` —— `:1480` 问不出、`:1507` 自动探测、`:1567` 菜单问价成功、`:946` 课程格那句；
+  再加新方法 `_noteRateApplied`（`:1414`，meta 在 `:1432`；唯一调用点在 `_ensurePlaybackRate`
+  写入倍速之后 `:1403`）。
+- **三条纪律各自有格钉着**，不许合并成"加个字段"：
+  ① **只说话不动判据**（§2 #17「只许减少动手」）—— 说话那一发不许拨 `_rateUnknownTries`、不许写课程账；
+  ② **去重按（媒体钥匙, 目标档）**（§2 #16 降噪族）—— 站点每 1.5 秒把倍速拽回来时环里只许多一句，
+  而 console 那句照旧每次打；钥匙拿不到时**不记账也不报错**（§2 #12）；
+  ③ **拖拽那句不许借用速度格** —— `speed ? (this._rateLockedBy || '') : ''`，
+  否则「卡片说不能拖」会被读成「站点按住倍速」。**摘掉任何一条都当场红一格**（⑮⑯ 各测一半）。
+- **顺手收掉一处真 bug**：`_noteRateApplied` 原先「先裁后写」，封顶 300 落成交 **301**；
+  改成本文件惯例「写完再裁」（同 `_seekSkipLedger`）。断言从源码把 cap 读回来比，不写死。
+- **队列原话那格行号是错的**，登记在此防下一轮照抄：条子写 `src/page/40-media.js:1473` 补 `reason`，
+  而那一行的作用域里没有 `reason`（它在 `_ensurePlaybackRate(video, reason)` 的入参上，只有写入点拿得到）。
+  **落点要由现场读数选，不由条子里的行号选**（§2 #26 同族）。
+- **机检**：集成 [31] 新增 ⑮⑯，1016 → **1018**；反向验证 6 刀各红 1 条无越界
+  （`.workbuddy/reverse275.log`；R1 拖拽照抄速度格 / R2 摘掉问不出的 lockedBy / R3 摘掉去重 /
+  R4 改回先裁后写 / R5 摘掉 reason / R6 让说话顺手拨问价的账）。
+  ⚠️ 本轮学到的一条便宜手法：**该段断言直接 `read('src/page/40-media.js')`，所以注入切片不需要 `npm run concat`** ——
+  构建产物整轮零改动，"注入被烘进 page.js"那一族（§5 批次 44）结构上不可能发生。
+  ⚠️ 另一条：`.workbuddy/itest-counts.json` 的 `fp` 只覆盖 `tools/integration-test.js`，注入切片时
+  `fp` 不变而 `failed/passed` 会变 —— **它仍是共享状态，要一起捕获还原**（本轮第三栏 `absent` 之外多钉一句"账回到 1018"）。
+- **仍欠**：新日志在现场看得见要**重载扩展 + F5**；现场那一门正在健康刷课，用户口径「刷课必须继续」，
+  本轮不打断它做诊断复验 —— 与 #77（首证 `playhead moved backwards`）并到同一轮做。
 
 ### 0.86 计数账本带上源码身份：「跑的是旧构建」从此与「文档过期」分得开（批次 274，队列 #75，主会话）
 

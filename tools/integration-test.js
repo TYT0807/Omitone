@@ -9243,6 +9243,14 @@ async function testRateAskBound() {
   var menuFn = buildFrom(media, '_readRateMenuMax', {
     textOf: function (el) { return String((el && (el.textContent || el.innerText)) || ''); }
   });
+  // 队列 #76：「是谁那一发把倍速写下去的」以前只进 console，日志环读不到。
+  //   这一族的话**另开一本账**（`applyLogs`）：① – ⑭ 数的是 `logs` 里按前缀筛出的句子，
+  //   把「写了一档」混进同一本，会让它们读到本不属于问价那一族的条数（口径同 `guardLogs`）。
+  var applyLogs = [];
+  var sayApply = function (level, message, meta) { applyLogs.push({ level: level, message: String(message || ''), meta: meta }); };
+  var appliedFn = buildFrom(media, '_noteRateApplied', { emitRuntimeLog: sayApply });
+  // 封顶那一手要真跑生产那份（`_evictOldestKeys`），别在测试里另写一遍清单 —— 两份口径必然各自漂移
+  var evictFn = buildFrom(media, '_evictOldestKeys', {});
   // 批次 173 / #199：问价那一族的**前置**是课程格，八件都要真取出来挂上假 app ——
   // 挂不上就是 `TypeError` 顶掉整段（§5「红 0 条的第一嫌疑人是根本没跑到」，本轮实测撞过）。
   // ⚠️ 课程格那八件的话**另开一本账**（`guardLogs`）：① – ⑫ 数的是 `logs` 里按前缀筛出的句子，
@@ -9263,17 +9271,22 @@ async function testRateAskBound() {
   var quarantineTtlR = readProductConstant(read('src/page/00-shell-constants.js'), 'TASK_GIVEUP_TTL_MS');
   var quarantineFn = buildFrom(media, '_isMediaQuarantined', { TASK_GIVEUP_TTL_MS: quarantineTtlR });
   var parts = [ensureFn, targetFn, clampFn, resetFn, noteFn, schedFn, detectFn, tryFn, waitFn, menuFn,
-    guardIdFn, guardCellFn, guardPersistFn, guardHitFn, guardNoteFn, guardClearFn, guardSayFn, guardSkipFn, quarantineFn];
+    guardIdFn, guardCellFn, guardPersistFn, guardHitFn, guardNoteFn, guardClearFn, guardSayFn, guardSkipFn, quarantineFn,
+    appliedFn, evictFn];
   var gotCount = parts.filter(function (f) { return typeof f === 'function'; }).length;
+  // 封顶那一格也从源码读回来，别抄成测试里的字面量（改了生产数而断言照旧 = 假绿）
+  var applyCapR = firstNum(bodyOf(media, '_noteRateApplied'), /_evictOldestKeys\(this\._rateAppliedKeys,\s*(\d+)\)/);
 
-  check('⓪ 十九件本体都能从 `40-media.js` 原样取出来真跑（三件 `async` 的那一支也取得到，课程格那八件与隔离谓词也算在内），'
+  check('⓪ ' + parts.length + ' 件本体都能从 `40-media.js` 原样取出来真跑（三件 `async` 的那一支也取得到，'
+    + '课程格那八件、隔离谓词、以及「写入之后说话」那一族两件都算在内 —— 件数由 `parts.length` 现算，'
+    + '不许在名字里手抄一个数，那正是批次 142 那一族「手抄的格数」），'
     + '问不出的预算、暂停那一族的等待上限、写入后的稳态窗口与隔离窗口也从源码读回来'
     + '（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
     gotCount === parts.length && askBound > 0 && pausedBound > 0 && settleMs > 0 && quarantineTtlR > 0 &&
-    guardNeedR > 0 && guardTtlR > 0 && guardKeyR.length > 0,
-    JSON.stringify({ got: gotCount, need: parts.length, ask: askBound, paused: pausedBound, settle: settleMs, quarantineTtl: quarantineTtlR, guardNeed: guardNeedR, guardTtl: guardTtlR, guardKey: guardKeyR }));
+    guardNeedR > 0 && guardTtlR > 0 && guardKeyR.length > 0 && applyCapR > 0,
+    JSON.stringify({ got: gotCount, need: parts.length, ask: askBound, paused: pausedBound, settle: settleMs, quarantineTtl: quarantineTtlR, guardNeed: guardNeedR, guardTtl: guardTtlR, guardKey: guardKeyR, applyCap: applyCapR }));
   if (!(gotCount === parts.length && askBound > 0 && pausedBound > 0 && settleMs > 0 && quarantineTtlR > 0
-    && guardNeedR > 0 && guardTtlR > 0 && guardKeyR.length > 0)) return;
+    && guardNeedR > 0 && guardTtlR > 0 && guardKeyR.length > 0 && applyCapR > 0)) return;
 
   // 夹具只桩到「播放器接不接这一档」那一层：写入次数就是问了几发，判据读的数来自这里。
   // 站点拒写 = 问不出（`_tryRateOnce` 交回 0）；站点按住某一档 = 量到了，交回非 0。
@@ -9335,6 +9348,10 @@ async function testRateAskBound() {
     app._noteCourseGuardRateSkipped = function () { return guardSkipFn.call(app); };
     app._isMediaQuarantined = function (v) { return quarantineFn.call(app, v); };
     app._getMediaSeekKey = function () { return ''; };
+    // 队列 #76：写入之后那一发「说话」也接上生产本体 —— 默认钥匙读不出（上面那支桩恒 `''`），
+    //   于是 ① – ⑭ 的条数与接线前逐字相同；只有 ⑯ 自己把钥匙换成一个值来验它真在说。
+    app._evictOldestKeys = function (m, c) { return evictFn.call(app, m, c); };
+    app._noteRateApplied = function (v, t, r) { return appliedFn.call(app, v, t, r); };
     app._ensurePlaybackRate = function (v, r) { return ensureFn.call(app, v, r); };
     app._getTargetPlaybackRate = function () { return targetFn.call(app); };
     app._clampAutoRate = function (r) { return clampFn.call(app, r); };
@@ -9608,6 +9625,109 @@ async function testRateAskBound() {
     JSON.stringify({ armed: armed14, hitBefore: hitBefore14, menuRate: menuRate14,
       hitAfter: g14._courseGuardHit('speed'), n: cell14.n, srcs: (cell14.srcs || []).join(','),
       lockedBy: g14._rateLockedBy }));
+
+  // ⑮ 队列 #76：三档归因**在日志环里各占一格**。现场实测（`.workbuddy/rate276.log`，2026-12-02 13:5x）：
+  //   同一时刻 app 上读得出 `rateLockedBy:"course"`、`detectedMaxRate:0`、`rateUnknownTries:1`，
+  //   而 200 行环里 `rate` **命中 0 条** —— 「谁挡的」只活在 console 里，弹窗导出那本读不到。
+  //   ⚠️ 本轮**只加字段，一个字都不改判据**（`_rateLockedBy` 的写入点与三档语义照旧在 §2 #17）。
+  var unreadableLine15 = spoke('rate max unreadable')[0] || {};
+  var v15 = mkVideo({ startRate: 1, menuCells: [{ textContent: '1.0x' }] });
+  var app15 = mkApp({});
+  app15.attach(v15);
+  app15._ensurePlaybackRate(v15.video, 'menu15');
+  await flush();
+  var menuFound15 = spoke('rate menu max found').filter(function (m) {
+    return Number(m.meta && m.meta.rate) === 1 && m.meta && m.meta.lockedBy === 'menu';
+  });
+  var menuDetected15 = spoke('auto playback rate detected').filter(function (m) {
+    return Number(m.meta && m.meta.rate) === 1 && m.meta && m.meta.lockedBy === 'menu';
+  });
+  // 拖拽那一句讲的是「不可拖拽」，把速度格抄上去等于给下一轮的人留一句假话 ⇒ 故意先把速度格点亮
+  var appSeek15 = mkApp({});
+  appSeek15._currentStudyParams = function () { return { courseid: 'S15', clazzid: 'Z15' }; };
+  appSeek15._rateLockedBy = 'course';
+  appSeek15._noteCourseGuard('seek', 'reverted');
+  var seekLines15 = guardLogs.filter(function (m) {
+    return m.message.indexOf('course says not draggable') === 0
+      && String((m.meta || {}).course) === 'S15|Z15';
+  });
+  var courseLine15 = skipSays13[0] || {};
+  var cellSet15 = [String(unreadableLine15.meta && unreadableLine15.meta.lockedBy),
+    String(menuFound15.length ? menuFound15[0].meta.lockedBy : 'absent'),
+    String((courseLine15.meta || {}).lockedBy)];
+  check('⑮ 三档归因各占一格且**都进得了日志环**：「问不出」那格带 `lockedBy:""`、「菜单只列 1x」那格带 `"menu"`、'
+    + '「同一门课免问」那格带 `"course"`（三值两两不等，塌成一格就红）；拖拽那一句即使速度格正亮着也不许带上它（`""`）。'
+    + '现场取证是「环里 `rate` 0 条而 app 上读得出 course」—— 这一格证的是**话说得出来**，不是重新判一次谁挡的',
+    typeof (unreadableLine15.meta || {}).lockedBy === 'string' && cellSet15[0] === ''
+      && menuFound15.length >= 1 && menuDetected15.length >= 1 && cellSet15[1] === 'menu'
+      && cellSet15[2] === 'course' && new Set(cellSet15).size === 3
+      && seekLines15.length === 1 && seekLines15[0].meta.lockedBy === '' && appSeek15._rateLockedBy === 'course',
+    JSON.stringify({ cells: cellSet15, menuFound: menuFound15.length, menuDetected: menuDetected15.length,
+      unreadableHas: Object.prototype.hasOwnProperty.call(unreadableLine15.meta || {}, 'lockedBy'),
+      seekSays: seekLines15.length, seekLockedBy: seekLines15.length ? seekLines15[0].meta.lockedBy : 'absent',
+      seekSpeedCell: appSeek15._rateLockedBy }));
+
+  // ⑯ 队列 #76：`reason` 以前**只进 console**（`rate guard <reason>: <target>x`），环里读不到「哪一拍写的」。
+  //   新增那一发按（媒体钥匙, 目标档）去重：站点反复把倍速拽回来时不许变成每 1.5 秒一条（§2 #16 降噪那一族），
+  //   而 console 那句照旧每次都打 ⇒ 判据要同时钉「环里只 1 条」与「播放器上真被重写了好几发」。
+  //   ⚠️ 这一发只许说话、不许动判据：不拨 `_rateUnknownTries`、不写课程账（§2 #17「只许减少动手」）。
+  var v16 = mkVideo({ startRate: 1, menuCells: [{ textContent: '2.0x' }] });
+  var app16 = mkApp({});
+  app16._getMediaSeekKey = function () { return 'K16'; };
+  app16.attach(v16);
+  var appliesBefore16 = applyLogs.length;
+  var triesBefore16 = Number(app16._rateUnknownTries);
+  var unreadableBefore16 = spoke('rate max unreadable').length;
+  app16._ensurePlaybackRate(v16.video, 'tick16');
+  await flush();
+  var firstApply16 = applyLogs[appliesBefore16] || {};
+  var writesAfterFirst16 = v16.rec.writes.length;
+  // 站点把档拽回 1x（直接改夹具底层值，绕开 setter ⇒ 不算我们写的那一发）：再拍 5 次
+  for (var z16 = 0; z16 < 5; z16++) {
+    v16.rec.rate = 1;
+    app16._ensurePlaybackRate(v16.video, 'fight' + z16);
+    await flush();
+  }
+  var applyLines16 = applyLogs.slice(appliesBefore16);
+  var writesAfterFight16 = v16.rec.writes.length;
+  // 对照一：**钥匙读不出**那一格不记账也不报错（§2 #12「读不出」不许实现成"做了点什么"）—— 写照样写
+  var v17 = mkVideo({ startRate: 1, menuCells: [{ textContent: '2.0x' }] });
+  var app17 = mkApp({});
+  app17.attach(v17);
+  var appliesBefore17 = applyLogs.length;
+  for (var z17 = 0; z17 < 3; z17++) { v17.rec.rate = 1; app17._ensurePlaybackRate(v17.video, 'nokey' + z17); await flush(); }
+  // 对照二：另一支媒体（新钥匙）要能再说一句，且封顶那一格真在收账（长跑 17 小时不许把这本账撑爆）
+  var app18 = mkApp({});
+  var appliesBefore18 = applyLogs.length;
+  var capPlus2 = applyCapR + 2;
+  for (var z18 = 0; z18 < capPlus2; z18++) {
+    (function (kk) {
+      app18._getMediaSeekKey = function () { return 'K18-' + kk; };
+      app18._noteRateApplied({}, 2, 'cap' + kk);
+    })(z18);
+  }
+  var ledgerSize18 = Object.keys(app18._rateAppliedKeys || {}).length;
+  check('⑯ 「写入之后」那一发进得了环且只说一次：带 `reason`（现场以前只有 console 说得出）、带 `rate` 与 `lockedBy:""`；'
+    + '站点连拽 5 回照旧**只 1 条**而播放器真被重写 6 发（去重不是因为没动手）；'
+    + '钥匙读不出的对照**一条都不说**（写照旧）；换钥匙说得出来，且账本按源码读回的封顶 '
+    + applyCapR + ' 收得住（' + capPlus2 + ' 枚钥匙之后只剩 ' + applyCapR + ' 枚，先裁后写会停在 +' + 1 + ' 枚）；'
+    + '三把夹具合起来只多出 ' + (capPlus2 + 1) + ' 句（没有第三处在说话）；'
+    + '整个过程不拨「问不出」的账、不多一句 warn',
+    applyLines16.length === 1 && String(firstApply16.meta && firstApply16.meta.reason) === 'auto-rate'
+      && Number(firstApply16.meta && firstApply16.meta.rate) === 2 && firstApply16.meta && firstApply16.meta.lockedBy === ''
+      && writesAfterFirst16 >= 1 && writesAfterFight16 - writesAfterFirst16 >= 5
+      && applyLogs.length - appliesBefore16 === capPlus2 + 1
+      && appliesBefore18 - appliesBefore17 === 0 && v17.rec.writes.length >= 1
+      && applyLogs.length - appliesBefore18 === capPlus2 && ledgerSize18 === applyCapR
+      && Number(app16._rateUnknownTries) === triesBefore16
+      && spoke('rate max unreadable').length === unreadableBefore16,
+    JSON.stringify({ lines: applyLogs.length - appliesBefore16, reason: firstApply16.meta && firstApply16.meta.reason,
+      rate: firstApply16.meta && firstApply16.meta.rate, lockedBy: firstApply16.meta && firstApply16.meta.lockedBy,
+      writesFirst: writesAfterFirst16, writesFight: writesAfterFight16,
+      nokeyLines: appliesBefore18 - appliesBefore17, nokeyWrites: v17.rec.writes.length,
+      perKeyLines: applyLogs.length - appliesBefore18, ledger: ledgerSize18, cap: applyCapR,
+      triesDelta: Number(app16._rateUnknownTries) - triesBefore16,
+      warnDelta: spoke('rate max unreadable').length - unreadableBefore16 }));
 }
 
 

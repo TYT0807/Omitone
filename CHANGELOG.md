@@ -707,6 +707,47 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - **门面**：不用补（本轮只动测试台与审计文档，`tools/` 不在 `build.js` 的打包白名单里 —— 用户下载到的字节一个都没变）
 
 
+### 批次 275 · 2026-12-02 · 日志终于说得清「这一档倍速是谁写下去的」（队列 #76）
+- **症状**：现场那门课倍速一直停在 1x，而弹窗里能导出、能看见的那本日志环 200 行里 `rate` 命中 **0 条**；
+  同一时刻用探针现问 app 却读得出 `rateLockedBy:"course"` / `detectedMaxRate:0` / `rateUnknownTries:1`
+  （取证 `.workbuddy/rate276.log`，2026-12-02 13:5x）。三格「是谁挡的」在代码里**算得出来**，
+  但只活在 console —— 于是现场看起来是「扩展在跑，就是不知道倍速为什么上不去」，每一轮都得重新插探针。
+- **补法（只加读数，一个字都不动判据）**：`src/page/40-media.js` 四处 `emitRuntimeLog` 的 meta 各补一枚
+  `lockedBy` —— `rate max unreadable, keep native speed` / `auto playback rate detected` /
+  `rate menu max found` / 课程格那句 `course says not draggable, stop trying to seek to end`。
+  最后一句**只有速度那一支带**（`speed ? (this._rateLockedBy || '') : ''`）：拖拽那一支不许借用速度格，
+  否则现场会把「不能拖」读成「不能提速」（⑮ 专门钉这一格）。
+- **新增 `_noteRateApplied`**：真把倍速写下去之后出一句 `rate applied`，带 `rate` / `reason` / `lockedBy`；
+  `reason` 由调用方传（`_ensurePlaybackRate` 的入参，现场能读到的有 `tick` / `auto-rate` / `play` /
+  `ratechange` / `visibility-resume` 等十余种）。去重按**（媒体钥匙, 目标档）**：站点反复把倍速拽回来时
+  不许变成每 1.5 秒一发（§2 #16 降噪那一族），而 console 那句照旧每次都打；钥匙拿不到时
+  **既不记账也不报错**（§2 #12「读不出」不许实现成"做了点什么"）。
+  ⚠️ 这一发**只说话**：不拨 `_rateUnknownTries`、不写课程账（§2 #17「只许减少动手」—— 由 ⑯ 拿增量钉死）。
+- **顺手修掉一处真缺陷**：`_noteRateApplied` 原先按「先裁后写」，封顶 300 枚实际停在 **301**
+  （`_evictOldestKeys` 跑在插入之前）。改成本文件既有惯例「**写完再裁**」（口径同 `_seekSkipLedger` 那一族），
+  ⑯ 直接断 `ledgerSize === cap`，且 cap **从源码读回来**、不在测试里写死（§5「断言里出现的每一个数都要说得出出处」）。
+- **更正队列 #76 原话**：条子说在 `src/page/40-media.js:1473` 补 `reason` —— 那一行的作用域里
+  **没有 `reason` 这个变量**（它在 `_ensurePlaybackRate` 的入参上，只有写入点拿得到「是谁那一发写的」）。
+  真落点是写入点调用 `_noteRateApplied`。登记时把行号当事实抄，是 §1.0 那一族「名字要带出处」的第二次现场。
+- **机检**：集成 [31] `testRateAskBound` 新增 ⑮（四处 lockedBy 三格互不相同 + 拖拽那句不借用速度格）
+  与 ⑯（`rate applied` 带 reason／按（钥匙,档）去重／换一支新钥匙会说话／封顶对上／说话那一发不拨问价的账），
+  集成 **1016 → 1018 项**；三处文档同步：`AGENTS.md` §1 那行、`README.md` §11 那行、`HANDOVER.md` §5 那张表。
+- **反向验证 6 刀，各红 1 条、零越界**（`.workbuddy/reverse275.log`）：R1 拖拽那句照抄速度格 /
+  R2 摘掉「问不出」那一发的 lockedBy / R3 摘掉按（钥匙,档）去重 / R4 封顶改回先裁后写 /
+  R5 摘掉 meta 里的 `reason` / R6 让说话那一发顺手拨问价的账。
+  注入只动 `src/page/40-media.js` 与 `tools/integration-test.js`（该段断言**直接读切片**，不经过 `page.js`，
+  所以整轮构建产物没被碰），`.workbuddy/itest-counts.json` 当共享状态一起捕获还原 ——
+  收尾「标记残留 0 份、账本已回到干净那趟（1018）」。
+- **验证**：集成 **1018 / 1018**（`.workbuddy/it275c.log`）、全量 e2e **169 场景 / 1836 项**全绿、
+  `npm test` **EXIT=0**（告警那一条是既有那一格，不是本轮新造的），e2e 取证见 `.workbuddy/e2e275a.log`。
+- **体积行不改**：`npm run build` 后体积尺读回 `page.js` 1,311,380 字节 / 进包总计 3,999,074 字节，
+  README §12.1 那行 `1.25 MB (32.8%)` 仍对得上，`tools/audit-readme-size.js` 交回 `verdict: ok`。
+- **仍欠一件（已排进队列）**：新日志要**重载扩展 + F5** 才在现场看得见。用户口径「刷课必须继续」，
+  现场那一门此刻健康在刷，本轮不为诊断打断它 —— 现场首证排在 #77 那一轮一起做。
+- **不发预览包**（§3.8 用户口径：「课刷完了，没有实地可测的新场景，后续所有改动直接进正式版」，预览通道暂停）。
+- **门面**：不用补（本轮改的是"日志里读不读得出谁挡的"这一层，预览通道暂停、不转正；用户看得见的说法等转正那一轮随正式版 Release 说明一并写）
+
+
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
 - 把 `main` 的 1.3.3 正式版整条合入本支：已截止练习卷的账跨刷新、设置页收尾、日志条吸底、

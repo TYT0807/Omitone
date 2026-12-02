@@ -14,7 +14,7 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（77 个）：
+ * 本段的方法（78 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
@@ -23,7 +23,7 @@
  *   _clearCourseGuard、_sayCourseGuard、_noteCourseGuardRateSkipped、_seekNoDragSource、
  *   _trySeekToEnd、_deferSeekUntilSeekable、_seekableCovers、
  *   _playChaoxingMediaJob、_startSlideMedia、_waitSlideAudioDone、
- *   _ensurePlaybackRate、_getTargetPlaybackRate、_clampAutoRate、
+ *   _ensurePlaybackRate、_noteRateApplied、_getTargetPlaybackRate、_clampAutoRate、
  *   _resetRateDetection、_scheduleMaxRateDetection、_detectMaxPlaybackRate、
  *   _readRateMenuMax、_tryRateOnce、_noteRateUnreadable、_waitRateSettle、
  *   _startVideoMonitoring、_clearCheckInterval、_rearmMediaGuardIfLost、_startAudioKeepalive、
@@ -940,6 +940,10 @@
           course: id,
           evidence: Number(rec.n) || 0,
           from: String(src || ''),
+          // 与上面三发同名的一格：**只有倍速那一支**才带（`seek` 那一发讲的是拖拽，把速度格
+          // 抄上去等于给下一轮的人留一句假话）。三档 `'' / menu / course` 在导出里要能对上
+          // 同一个键名，否则"谁挡的"只有部分句子说得出口（队列 #76；AGENTS §2 #12）。
+          lockedBy: speed ? (this._rateLockedBy || '') : '',
           sources: (rec.srcs || []).join(','),
           hint: speed ? '这一门课里已经量到过倍速被锁在 1x，后面每一枚不再往播放器上写倍速'
             : '这一门课里已经认出来不可拖拽，后面每一枚不再试拖进度条'
@@ -1396,8 +1400,38 @@
         if (Math.abs(Number(video.playbackRate || 1) - target) > 0.01) {
           video.playbackRate = target;
           console.log('%c[Omitone] rate guard ' + reason + ': ' + target + 'x', 'color:#607D8B');
+          this._noteRateApplied(video, target, reason);
         }
       } catch (e2) {}
+    },
+
+
+    // 队列 #76：`reason` 此前只进 console，日志环（弹窗里看得见、能导出的那一本）读不到
+    // 「是谁那一发把倍速写下去的」—— 现场实测环里 200 行 `rate` 0 条，只能靠探针现问。
+    // 去重按（媒体钥匙, 目标档）：每支每档只说一句。站点反复把倍速拽回来时不许变成
+    // 每 1.5 秒一发（§2 #16 降噪那一族），而 console 那句照旧每次都打。
+    // ⚠️ 这一发**只说话、不动任何判据**：不拨 `_rateUnknownTries`、不写课程账（§2 #17「只许减少动手」）。
+    _noteRateApplied: function (video, target, reason) {
+      try {
+        var key = this._getMediaSeekKey(video);
+        if (!key) return; // 连钥匙都拿不到 ⇒ 这一格不记账也不报错（§2 #12：读不出不许实现成"做了点什么"）
+        if (!this._rateAppliedKeys) this._rateAppliedKeys = Object.create(null);
+        var cell = String(target);
+        var book = this._rateAppliedKeys[key];
+        if (book && book.has && book.has[cell]) return;
+        if (!book) {
+          book = { at: Date.now(), has: Object.create(null) };
+          this._rateAppliedKeys[key] = book;
+          // 写完再裁（口径同本文件 `_seekSkipLedger` 那一族）：先裁后写会让账停在封顶 +1 枚
+          this._evictOldestKeys(this._rateAppliedKeys, 300);
+        }
+        book.has[cell] = true;
+        emitRuntimeLog('info', 'rate applied', {
+          rate: target,
+          reason: reason || '',
+          lockedBy: this._rateLockedBy || ''
+        });
+      } catch (e3) {}
     },
 
 
@@ -1443,7 +1477,7 @@
       }
       this._rateUnknownTries = Number(this._rateUnknownTries || 0) + 1;
       if (this._rateUnknownTries < 3) { this._rateDetectVideo = null; return; }
-      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries });
+      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries, lockedBy: this._rateLockedBy || '' });
     },
 
 
@@ -1470,7 +1504,7 @@
           }
           if (Number(rate) > 0) {
             self._detectedMaxRate = rate;
-            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate });
+            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate, lockedBy: self._rateLockedBy || '' });
             // 真读回了一档 ⇒ 量到 1x 就是「这一门课倍速按住」的正面证据，量到更高就是反面证据（批次 173 §3 第 2 条）。
             // `measured-1x` 与 `menu-1x` 两条来源在 `srcs` 里要分得开（§2 #12）—— 前者真写过播放器，后者只是菜单自己列出来的。
             if (rate <= 1.001) self._noteCourseGuard('speed', self._rateLockedBy === 'menu' ? 'menu-1x' : 'measured-1x');
@@ -1530,7 +1564,7 @@
         // 读菜单是纯 DOM、不写播放器，所以这一路**永远照走**，不受课程格影响。
         this._rateLockedBy = menuMax > 1 ? '' : 'menu';
         if (menuMax > 1) this._clearCourseGuard('speed', 'menu');
-        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax });
+        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax, lockedBy: this._rateLockedBy || '' });
         return this._clampAutoRate(menuMax);
       }
       // 同一门课里已经认出来过一次「按不住」⇒ 这一枚连问都不必（批次 173 / issue #2「试过一回就整门课别再试」）。
