@@ -707,6 +707,64 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - **门面**：不用补（本轮只动测试台与审计文档，`tools/` 不在 `build.js` 的打包白名单里 —— 用户下载到的字节一个都没变）
 
 
+### 批次 276 · 2026-12-02 · 同一门课「一边刷一边考」从此说得出口（队列 #78）
+- **欠账**：用户口径是「刷课和考试不冲突，但不能出现刷这门课的同时考这门课的考试」，而这一族
+  **改动前一个字都没有**：`git show HEAD:<f> | grep -c "sameCourseExam\|same_course_exam"` 在
+  `background.js` / `src/page/64-tasks-loop.js` / `tools/integration-test.js` 三份里**各 0 处**（本轮量回）。
+  现场表现就是"考试页开着、学习页照刷"，日志环里一句不说 —— 既看不出我们知不知道，也看不出我们判错了。
+- **落点**（行号按 2026-12-02 `grep -n` 坐实）：后台复用既有的 `EXAM_URL_RE`（`background.js:492`），
+  新增 `urlCourseKey()`（`:729` —— 把课号与班号折成一把全序钥匙，参数名大小写两种都认）与纯函数
+  `sameCourseExamVerdict()`（`:759`，四格 `no-exam / other-course / same-course / unreadable`，
+  另交 `examTabs / sameTabs / halfKnown` 三格计数），调用点 `:1279`；**没加 `tabs` 权限**，
+  `chrome.tabs.query` 的 URL 由 `host_permissions` 就够了（§2 #15 那条边界）。
+  content 侧只读路由在 `content.js:3955`，转后台那一发带 **6000 毫秒**超时（`:3959`）。
+  页面侧挂在 `src/page/64-tasks-loop.js`：`_syncSameCourseExam`（`:1224`，拆成**问／判／说**三口，
+  不写成一个方法）、`_askSameCourseExam`（`:1238`，节流 + `_withTimeout(…, SAME_EXAM_ASK_MS)`）、
+  `_sameCourseExamCell`（`:1298`，五格含 `asking`）、`_saySameCourseExam`（`:1318`，
+  只有 `same-course` 与 `unreadable` 两格说话）；钩子在 `:110`，**刻意排在 `if (this._tickRunning) return;` 之前**。
+  四枚地板在 `src/page/00-shell-constants.js`：`SAME_EXAM_PENDING_MS 20000 / FRESH 60000 / ASK 8000 / SAY 300000`。
+- **三条纪律各占格，不许压成"加个提示"**：
+  ① **只说话不接管** —— 本轮不新增任何一次"动手"，`blocks` 只进日志；"要不要因此按住刷课"是下一轮
+     拿现场读数裁的事（`src/page/README.md` 里那段 ⚠️ 就是钉这一格）；
+  ② **「读不出」单独占一格**（§2 #12）—— `halfKnown>0` 或自己身份读不出时不许塌进 `other-course`，
+     那等于替用户宣布"不同课，放心并行"；
+  ③ **硬证据排在读不出之前**（§2 #5 判断顺序族）—— `sameTabs>0` 先返回，"另一枚认不出"不许盖掉已成立的冲突。
+  两条更便宜的边界一起钉着：**自己那一枚标签页必须排掉**（否则学习页自己拦自己），
+  **超时只能由外到内包着**（content 6 秒 < 页面 8 秒；反了就变成桥还在问、页面先记"读不出"）。
+- **机检**：集成 [62] `testSameCourseExamMutex()` 15 条（①–⑮ 共用一份 `build` 出来的两个原语），
+  集成 **1018 → 1033 项**；三处文档同步：`AGENTS.md` §1 那行、`README.md` §11 那行、`HANDOVER.md` §5 那张表。
+- **反向验证 14 刀，各红到位、零越界**（`.workbuddy/reverse78b.log`：`REVERSE-GREEN 刀数=14`、
+  `FINAL marker 残留=0`、末趟 **1033/1033 红 0**）：C1「读不出」塌成不同课 / C2 把自己那枚塞进交回的读数 /
+  C3 不排掉自己 / C4 参数名不折大小写 / C5 后台词表漂一支 / C6 判据顺序倒了 / C7「还在问」地板失效 /
+  C8 说话地板丢掉按格名那一半 / C9 重问不把「说过没有」搬进新格子 / C10「问不到」记成 0 /
+  C11「还没问到」那一格也开口 / C12 只读那一族伸手动跨轮账 / C13 钩子整个摘掉 / C14 content 超时改得比页面长。
+  ⚠️ **这一轮真正修掉的三处都在测试台，不在生产**：
+  **C4 先前报的「注入越界」是我判错了** —— `urlCourseKey` 是 ①③④⑥⑦ **共用的同一个原语**（同一份 build 出来的），
+  断它一根天然红五格；按 §5「预期表按谁在读这一栏写」把声明栏重算成五格（取证
+  `.workbuddy/rev78-C4.log:1196-1202`，五块红全是本族名），**没有放宽任何判据**。
+  **C9 第一刀红 0 条** —— 断言 ⑬ 原先只在答案落地之后读 `saidAt`，而答案那一份是从函数开头（`:1244`）
+  重新取的，「搬账」那一支坏了照样绿；补一个**站在等待窗口那一拍**的证人（`midSlot`）才抓得住 ——
+  干净树上 ⑬ 照旧绿（1033/1033），证明新尺不误报。
+  **C12 自杀过一次** —— 注入写成在锚点行**后面追加一句**，`from` 成了 `to` 的子串，"已落盘"判定必假，
+  整轮根本没跑到那把尺；改成同行替换形状才有效（§5「`from`/`to` 互不为子串」的同族第 N 次现场）。
+- **两处尺的缺口，登记不为它编断言**（排进队列 #88）：⑧ 的 `disagree.length === 0` 与 `bgReTxt === pgReTxt`
+  读同一份比对结果，前者没有独立证人；`64-tasks-loop.js:1252` 那一支（空白 pending 格子）判成 `asking` 后
+  `_saySameCourseExam` 第一行就早退，**「账搬没搬」在这一支行为上不可观测**。
+  另：`grep -n "same_course_exam" tools/browser-e2e.js` **0 处** —— 真实浏览器里那一发桥从没端上来过（同一轮收）。
+- **顺手收一处文档假话**：`AGENTS.md` §3.8 那句写「稳定版在 `main`（当前 **1.3.3**）」，
+  而 `git show main:manifest.json` 实测 **1.3.2 / 1.3.2** —— 那句会让下一轮把"1.3.3 已转正"当事实、排错转正目标。
+  本轮已把那句改成 **1.3.2**（`AGENTS.md:826`）；**改了数不等于立了尺** —— 那句仍然没有任何东西对着
+  `main:manifest.json` 核，main 再发一版而支线忘改时一条测试都不会红，故另立**队列 #90** 补那道闸（落点建议：第 34 项已在支线上跑 `git show main:README.md`，同一处把 main 的 `version` 一并读回来比）。
+- **验证**：`npm test` **EXIT=0**（`.workbuddy/npmtest78d.log`，`FAIL` 字样 0 行）、集成 **1033 / 1033**、
+  全量 e2e **169 场景 / 1836 项全绿、EXIT=0**（`.workbuddy/e2e78b.log`，17:13:23 起跑；收尾自动清临时
+  profile「删 1 枚 / 失败 0 枚 / 在跑没动 0 枚 / 带登录态留 0 枚」，现场那台 9334 没动）。
+  本轮**没有新增 e2e 场景**（同课互斥那一发只读桥在真实浏览器里仍零覆盖 → 队列 #88），两本计数与
+  `README.md` / `AGENTS.md` / `tools/README.md` / `HANDOVER.md` 里承诺的 `169 场景 / 1836 项` 逐字对上，
+  账本 `.workbuddy/e2e-counts.json` 读回 `scenarios:169 assertions:1836 passed:true`。
+- **不发预览包**（§3.8 用户口径：「课刷完了，没有实地可测的新场景，后续所有改动直接进正式版」）。
+- **门面**：不用补（本轮新增的是"知不知道 + 说不说得出口"这一层，预览通道暂停、不转正，用户看得见的说法等转正那一轮随正式版 Release 说明一并写）
+
+
 ### 批次 275 · 2026-12-02 · 日志终于说得清「这一档倍速是谁写下去的」（队列 #76）
 - **症状**：现场那门课倍速一直停在 1x，而弹窗里能导出、能看见的那本日志环 200 行里 `rate` 命中 **0 条**；
   同一时刻用探针现问 app 却读得出 `rateLockedBy:"course"` / `detectedMaxRate:0` / `rateUnknownTries:1`

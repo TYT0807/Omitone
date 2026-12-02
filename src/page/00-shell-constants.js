@@ -112,6 +112,24 @@
   var COURSE_PROBE_DEFER_MS = 24000;            // 换课最多为探针等这么久
   var COURSE_PROBE_SPOKE_MS = 8000;             // 「还在问」这句话最少隔多久说一次
   var DISPLACED_SILENCE_MS = 5 * 60 * 1000;
+  /**
+   * 队列 #78：同课「刷课 + 考试」互斥 —— 三个地板 + 一发桥上限（判据在 `64-tasks-loop.js`）。
+   *
+   * ⚠️ 这四个数是**从外到内包着**的，改任何一条都要对着另外几条重看一遍（集成测试按名字拦顺序）：
+   *   content 那一头转给后台的超时 `SAME_EXAM_BRIDGE_MS` 6 秒 → 页面等这一发桥的上限必须比它长
+   *   （`SAME_EXAM_ASK_MS` 8 秒）；否则桥还没放弃、页面先记一格"读不出"，
+   *   而那一格会说出「说不清有没有」这种其实没依据的话（AGENTS §2 #2「新增 await 必须可超时」）。
+   *
+   * `PENDING_MS` 管「还在问」—— 这一族**只说话不接管**，所以不接管时也不许每拍敲后台；
+   * `FRESH_MS` 管「答过了」—— 2 秒一拍，不封顶等于自己造轮询；标签页开合考试页这件事
+   *   分钟级才变，60 秒已经够快；
+   * `SAY_MS` 管「同一格说过之后」—— `same-course` 与 `unreadable` 两格都受它管，
+   *   但**不许被它永久静音**（AGENTS §2 #7：静默跳过不可接受，同 §2 #12：读不出要单独说话）。
+   */
+  var SAME_EXAM_PENDING_MS = 20000;
+  var SAME_EXAM_FRESH_MS = 60000;
+  var SAME_EXAM_ASK_MS = 8000;
+  var SAME_EXAM_SAY_MS = 5 * 60 * 1000;
 
   var DEFAULT_CONFIG = {
     autoMaxPlaybackRate: true,

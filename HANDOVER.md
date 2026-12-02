@@ -1312,7 +1312,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1018 项 + worker 149 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1033 项 + worker 149 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
@@ -2000,6 +2000,35 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+
+### 0.88 同课「刷课 + 考试」互斥从此有尺（批次 276，队列 #78，主会话）
+用户那条规矩（「刷课和考试不冲突，但不能出现刷这门课的同时考这门课的考试」）以前**没有任何东西对它**：
+`git show HEAD:<f>` 里 `sameCourseExam` 在后台、页面、测试台三份各 **0 处**（本轮量回，不是推的）。
+本轮把这一族落成**只读判据 + 会说话**，并且刻意**不接管** —— 「要不要因此按住刷课」要拿现场读数另裁。
+- **落点**（`grep -n` 于 2026-12-02 坐实）：`background.js:729` `urlCourseKey()` / `:759` `sameCourseExamVerdict()`
+  （调用点 `:1279`，复用既有 `EXAM_URL_RE` `:492`，**没加 `tabs` 权限**）；`content.js:3955` 只读路由
+  + `:3959` 的 6000 毫秒；`src/page/64-tasks-loop.js:1224/1238/1298/1318` 四口（问／判／说 各一口），
+  钩子 `:110` 排在 `if (this._tickRunning) return;` **之前**；四枚地板 `:1238` 那族常量在
+  `src/page/00-shell-constants.js`（`PENDING 20000 / FRESH 60000 / ASK 8000 / SAY 300000`）。
+- **五格不许压成四格**（§2 #12）：`asking / same-course / other-course / no-exam / unreadable` ——
+  `asking` 是"还在问"，只有它允许不说话；`unreadable` 是"问到过但答案没用"，**必须单独说话**。
+  判据顺序（§2 #5）：`sameTabs>0` 先返回 → 没有考试页 → `halfKnown>0 || !self.ok` 落 `unreadable` → 才 `other-course`。
+  倒过来的代价是**硬证据被"另一枚读不出"盖掉**，现场看起来就是"明明在考这门课却说什么冲突都没有"。
+- **两条容易写反的边界**，各有格钉着：① **自己那枚标签页要排掉**（`t.id === selfTabId` 早跳），
+  否则哪天考试在同一枚标签页里以顶层网址打开，就会把「我在考试」读成「别处有人在考」然后自己拦自己；
+  ② **超时由外到内包着**（content 6 秒 < 页面 `SAME_EXAM_ASK_MS` 8 秒），反了就是桥还在问、
+  页面先记一格"读不出"，而那一格会说出其实没依据的话。
+- **机检**：集成 [62] `testSameCourseExamMutex()` 15 条，1018 → **1033**；
+  ⚠️ 这一段用 `topFnText` 从 `background.js` 取**同一份 build** 出来的两个原语，所以断一根会红五格
+  （①③④⑥⑦ 共用 `urlCourseKey`）—— 这是**机制**，不是覆盖不全，写反向验证预期表时要按"谁读这一栏"填（§5）。
+- **反向验证 14 刀全绿**（`.workbuddy/reverse78b.log`）：三处教训都落在测试台 ——
+  C4 我一度判成"注入越界"（其实是共享原语的必然扇出，取证 `.workbuddy/rev78-C4.log:1196-1202`）、
+  C9 第一刀红 0 条（⑬ 缺一个站在等待窗口那一拍的证人，补 `midSlot` 之后干净树照旧 1033/1033 绿）、
+  C12 注入写成"锚点后追加一句"让 `from` 变成 `to` 的子串（"已落盘"判定必假 = 整轮根本没跑到）。
+- **仍欠（已排进队列 #88）**：`grep -n "same_course_exam" tools/browser-e2e.js` **0 处** —— 那一发桥在真实浏览器里
+  从没端上来过；另两格**尺的缺口**登记在此，**别为它们编一条不会红的断言**：⑧ 的 `disagree.length === 0`
+  与 `bgReTxt === pgReTxt` 读同一份结果（前者无独立证人）、`64-tasks-loop.js:1252` 那一支判成 `asking` 后
+  `_saySameCourseExam` 第一行早退（"账搬没搬"在行为上不可观测）。
 
 ### 0.87 倍速那一问在日志环里说得出「谁写的、谁挡的」（批次 275，队列 #76，主会话）
 现场那句「倍速为什么上不去」以前**只能靠探针现问**：`_rateLockedBy` / `detectedMaxRate` / `_rateUnknownTries`

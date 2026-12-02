@@ -14315,6 +14315,404 @@ async function testPlayheadRewindAttribution() {
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped.join(',') }));
 }
 
+/**
+ * 队列 #78：同课「刷课 + 考试」互斥的**只读判据**（用户口径原话：
+ * 「刷课是不能双开，刷课和考试是不冲突的，但是不能出现刷这门课的同时考这门课的考试」）。
+ *
+ * 本轮只立尺不做仲裁，所以断言分两半：
+ *   ①–⑧ 后台那两件纯函数（课号成对取、四态判定）—— 从盘上取出去 node 里真跑；
+ *   ⑨–⑮ 页面那四件（问／判／说／接线）—— 两个地板的毫秒数全部从 `00-shell-constants.js` 读回来比。
+ */
+async function testSameCourseExamMutex() {
+  console.log('\n[62] 同课「刷课 + 考试」：四态各占一格、只读不动手、问到过没用必须说话（队列 #78）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var bg = read('background.js');
+  var shell = read('src/page/00-shell-constants.js');
+  var loop = read('src/page/64-tasks-loop.js');
+  var cTxt = read('content.js');
+  var quiz = read('src/page/70-quiz-flow.js');
+
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var bodyOf = function (src, name) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return '';
+    return src.slice(r.start, r.end + 5);
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var args = names.map(function (k) { return inj[k]; });
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, args);
+  };
+  var topFnText = function (src, name) {
+    var at = src.indexOf('\n  function ' + name + '(');
+    if (at < 0) return null;
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n  }', start);
+    if (end < 0) return null;
+    var text = src.slice(start, end + 4);
+    return text.indexOf('\n  function ') >= 0 ? null : text;
+  };
+  var evalNum = function (expr) {
+    try { return Number(new Function('return (' + expr + ')')()); } catch (e) { return null; }
+  };
+  var numVar = function (src, name) {
+    var m = src.match(new RegExp('var ' + name + ' = ([^;\\n]+);'));
+    return m ? evalNum(m[1]) : null;
+  };
+
+  // ── 后台那一支：两件纯函数 + 那枚词表，全部从盘上取 ─────────────────────────
+  var bgBox = null;
+  (function () {
+    var varsAt = bg.indexOf('var STUDY_URL_RE');
+    var varsEnd = bg.indexOf('Object.create(null);', varsAt);
+    var varsBlock = (varsAt >= 0 && varsEnd > varsAt)
+      ? bg.slice(varsAt, varsEnd + 'Object.create(null);'.length) : '';
+    var fKey = topFnText(bg, 'urlCourseKey');
+    var fVer = topFnText(bg, 'sameCourseExamVerdict');
+    if (!varsBlock || !fKey || !fVer) return;
+    try {
+      bgBox = new Function('return (function () {\n' + varsBlock + '\n' + fKey + '\n' + fVer +
+        '\nreturn { key: urlCourseKey, verdict: sameCourseExamVerdict, examRe: EXAM_URL_RE, cap: COURSE_ID_MAX };\n})()')();
+    } catch (eBuild) { bgBox = null; }
+  })();
+
+  var PENDING = numVar(shell, 'SAME_EXAM_PENDING_MS');
+  var FRESH = numVar(shell, 'SAME_EXAM_FRESH_MS');
+  var ASK = numVar(shell, 'SAME_EXAM_ASK_MS');
+  var SAY = numVar(shell, 'SAME_EXAM_SAY_MS');
+
+  var STUDY = 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=7&clazzid=3&cpi=9';
+  var EXAM_SAME = 'https://mooc1.chaoxing.com/ananas/modules/work/index.html?courseId=7&clazzid=3&examtestpaper=1';
+  var EXAM_OTHER = 'https://mooc2-ans.chaoxing.com/mooc2-ans/exam/test?courseId=88&clazzid=99';
+  var EXAM_HALF = 'https://mooc1.chaoxing.com/ananas/modules/work/index.html?courseId=7';
+  var EXAM_NOKEY = 'https://mooc1.chaoxing.com/exam/test/reVersionTestStartNew';
+  var PORTAL = 'https://i.mooc.chaoxing.com/space/index?t=1700000000000';
+
+  var V = function (selfUrl, tabs, selfId) {
+    return bgBox ? bgBox.verdict(selfUrl, tabs, selfId) : null;
+  };
+  var tab = function (id, url) { return { id: id, url: url }; };
+
+  // ---- ① 四态各占一格，只有 `same-course` 交 blocks ----
+  var vNone = V(STUDY, [tab(1, STUDY), tab(2, PORTAL)], 1);
+  var vOther = V(STUDY, [tab(1, STUDY), tab(2, EXAM_OTHER)], 1);
+  var vSame = V(STUDY, [tab(1, STUDY), tab(2, EXAM_SAME)], 1);
+  var vHalf = V(STUDY, [tab(1, STUDY), tab(2, EXAM_HALF)], 1);
+  var cells = [vNone && vNone.cell, vOther && vOther.cell, vSame && vSame.cell, vHalf && vHalf.cell];
+  check('① 后台四态各占一格（no-exam / other-course / same-course / unreadable），四格互不相同，' +
+    '且**只有 `same-course` 交 blocks=true** —— 别的课并行是用户明确允许的，读不出不是冲突',
+    !!bgBox && cells.join('|') === 'no-exam|other-course|same-course|unreadable' &&
+    vNone.blocks === false && vOther.blocks === false && vHalf.blocks === false && vSame.blocks === true,
+    JSON.stringify({ built: !!bgBox, cells: cells.join(','), blocks: [vNone, vOther, vSame, vHalf].map(function (x) { return x && x.blocks; }).join(',') }));
+
+  // ---- ② 自己那一枚必须排掉 ----
+  var vSelf = V(STUDY, [tab(1, EXAM_SAME), tab(2, PORTAL)], 1);
+  check('② 考试页与学习页是同一枚标签页时不许自己拦自己（`t.id === selfTabId` 排掉自己 ——' +
+    ' 站点会把考试在同一枚标签页里以顶层网址打开，不排掉就把「我在考」读成「别处有人在考这门课」）',
+    vSelf.cell === 'no-exam' && vSelf.examTabs === 0 && vSelf.sameTabs === 0 && vSelf.says === false,
+    JSON.stringify({ cell: vSelf.cell, examTabs: vSelf.examTabs, sameTabs: vSelf.sameTabs }));
+
+  // ---- ③ 课号成对取，参数名大小写两种都要认 ----
+  var kMix = bgBox && bgBox.key('https://x/chaoxing/a?CourseID=7&Clazzid=3');
+  var kLower = bgBox && bgBox.key('https://x/chaoxing/a?courseid=7&clazzid=3');
+  var vCase = V(STUDY, [tab(1, STUDY), tab(2, 'https://mooc1.chaoxing.com/exam/test?CLAZZID=3&COURSEID=7')], 1);
+  check('③ 身份必须**成对**取自同一张地址（`courseId` 与 `clazzid` 少一个就不算数），且参数名大小写两种写法都认' +
+    '（站点两种都在发；认不出就退成"没在考"，正是用户那条规矩被踩掉的形状）',
+    !!kMix && kMix.ok === true && kMix.courseId === '7' && kMix.clazzId === '3' &&
+    !!kLower && kLower.ok === true && kLower.courseId === '7' && kLower.clazzId === '3' &&
+    vCase.cell === 'same-course',
+    JSON.stringify({ mix: kMix, lower: kLower, upperCaseCell: vCase.cell }));
+
+  // ---- ④ 只给一半 → unreadable，绝不塌进 other-course ----
+  var vTwoHalf = V(STUDY, [tab(1, STUDY), tab(2, EXAM_OTHER), tab(3, EXAM_HALF)], 1);
+  check('④ 「另一枚只给出一半身份」单独占 `unreadable`，**不许塌进 `other-course`**：' +
+    '塌过去等于替用户宣布"不同课，放心并行"，而这一族一条日志都不会留（AGENTS §2 #12）',
+    vTwoHalf.cell === 'unreadable' && vTwoHalf.blocks === false && vTwoHalf.says === true &&
+    vTwoHalf.examTabs === 2 && vTwoHalf.halfKnown === 1 && vTwoHalf.sameTabs === 0,
+    JSON.stringify({ cell: vTwoHalf.cell, examTabs: vTwoHalf.examTabs, halfKnown: vTwoHalf.halfKnown }));
+
+  // ---- ⑤ 这一门自己读不出课号 → 也是 unreadable ----
+  var vSelfBlind = V(PORTAL, [tab(1, PORTAL), tab(2, EXAM_OTHER)], 1);
+  check('⑤ 连这一门自己的课号都读不出时判 `unreadable`（不是 `other-course`、也不是 `no-exam`），且 `selfKnown=false` 要如实带回来',
+    vSelfBlind.cell === 'unreadable' && vSelfBlind.selfKnown === false && vSelfBlind.says === true &&
+    vSelfBlind.examTabs === 1 && vSelfBlind.sameTabs === 0,
+    JSON.stringify({ cell: vSelfBlind.cell, selfKnown: vSelfBlind.selfKnown, examTabs: vSelfBlind.examTabs }));
+
+  // ---- ⑥ same-course 的排序赢过 unreadable ----
+  var vBeat = V(STUDY, [tab(1, STUDY), tab(2, EXAM_SAME), tab(3, EXAM_HALF)], 1);
+  check('⑥ 硬证据不被"另一枚读不出"盖掉：同课考试 + 半身份考试 → 仍判 `same-course`（判据顺序承重，' +
+    '顺序倒了现场就变成"明明在同考这门课，日志只说读不出"）',
+    vBeat.cell === 'same-course' && vBeat.blocks === true && vBeat.examTabs === 2 &&
+    vBeat.sameTabs === 1 && vBeat.halfKnown === 1,
+    JSON.stringify({ cell: vBeat.cell, examTabs: vBeat.examTabs, sameTabs: vBeat.sameTabs, halfKnown: vBeat.halfKnown }));
+
+  // ---- ⑦ 答案不带任何网址 + 课号封顶 ----
+  var vLeak = V(STUDY, [tab(1, STUDY), tab(2, EXAM_SAME), tab(3, EXAM_OTHER), tab(4, EXAM_HALF)], 1);
+  var leakJson = JSON.stringify(vLeak);
+  var longTail = 'Z';
+  while (longTail.length < bgBox.cap * 4) longTail += longTail;
+  var kLong = bgBox && bgBox.key('https://x/a?courseId=' + longTail + '&clazzid=' + longTail.slice(0, 8));
+  check('⑦ 交回页面的只有格名、三个计数与这一门自己的课号（**别人的网址一个字都不回**：整份读数里 ' +
+    '`chaoxing.com` 出现 0 次）；脏值按 `COURSE_ID_MAX` 截断，封顶数从源码读回来不许在测试里写死',
+    leakJson.indexOf('chaoxing.com') < 0 && leakJson.indexOf('http') < 0 &&
+    !!kLong && kLong.courseId.length === bgBox.cap && kLong.clazzId.length === 8,
+    JSON.stringify({ leak: leakJson.slice(0, 120), cap: bgBox && bgBox.cap, longLen: kLong && kLong.courseId.length }));
+
+  // ---- ⑧ 与页面 `_detectQuiz` 那句佐证逐支对上 ----
+  var bgReTxt = (bg.match(/var EXAM_URL_RE = (\/[^;\n]+\/[a-z]*)/) || [])[1] || '';
+  var pgReTxt = (quiz.match(/return (\/[^;\n]+\/[a-z]*)\.test\(u\);/) || [])[1] || '';
+  var pgRe = null;
+  try { pgRe = pgReTxt ? new Function('return (' + pgReTxt + ')')() : null; } catch (ePgRe) { pgRe = null; }
+  var probeUrls = [EXAM_SAME, EXAM_OTHER, EXAM_HALF, EXAM_NOKEY,
+    'https://mooc1.chaoxing.com/api/work/answer?courseId=1&clazzid=1',
+    'https://mooc1.chaoxing.com/ananas/modules/attachment/preview.html?courseId=1&clazzid=1',
+    STUDY, PORTAL];
+  var disagree = [];
+  probeUrls.forEach(function (u, i) {
+    var a = bgBox ? bgBox.examRe.test(u) : null;
+    var b = pgRe ? pgRe.test(u) : null;
+    if (a !== b) disagree.push(i + ':' + a + '/' + b);
+  });
+  var trues = bgBox ? probeUrls.filter(function (u) { return bgBox.examRe.test(u); }).length : 0;
+  check('⑧ 后台那枚考试词表与页面 `70-quiz-flow.js` 里 `_detectQuiz` 的佐证**逐支判定相同**（两份各写一份必然漂移，' +
+    '漂移之后"这一门正在被考"读回来的是假的"没在考"）。样例带正带负：' +
+    trues + '/' + probeUrls.length + ' 支算考试页 —— 全真或全假都说明样例没区分力',
+    !!bgBox && !!pgRe && bgReTxt === pgReTxt && disagree.length === 0 && trues > 0 && trues < probeUrls.length,
+    JSON.stringify({ bgLit: bgReTxt.slice(0, 40), pgLit: pgReTxt.slice(0, 40), disagree: disagree.join(' '), trues: trues }));
+
+  // ── 页面那一支：四件方法 + Date 由测试控制 ─────────────────────────────────
+  var fakeNow = 1700000000000;
+  var FakeDate = { now: function () { return fakeNow; } };
+  var fSync = buildFrom(loop, '_syncSameCourseExam', { Date: FakeDate });
+  var fAsk = buildFrom(loop, '_askSameCourseExam', {
+    Date: FakeDate, SAME_EXAM_PENDING_MS: PENDING, SAME_EXAM_FRESH_MS: FRESH, SAME_EXAM_ASK_MS: ASK,
+    // 桥要晚一点才装（下面那个可手动交回的那一支），所以这里注的是**间接层**而不是桩本身
+    bridgeSend: function (type) { return bridge(type); }
+  });
+  var fCell = buildFrom(loop, '_sameCourseExamCell', { SAME_EXAM_PENDING_MS: PENDING });
+  var fSay = buildFrom(loop, '_saySameCourseExam', {
+    Date: FakeDate, SAME_EXAM_SAY_MS: SAY, emitRuntimeLog: function (lvl, msg, meta) { LOGS.push({ level: lvl, message: msg, meta: meta }); }
+  });
+  var LOGS = [];
+  var ASKS = [];
+  var bridge = function (type) {
+    var settle = {};
+    var p = new Promise(function (res, rej) { settle.res = res; settle.rej = rej; });
+    ASKS.push({ type: type, settle: settle });
+    return p;
+  };
+  var mkApp = function (cache) {
+    return {
+      _sameCourseExamCache: cache || null,
+      _withTimeout: function (p) { return p; },
+      _syncSameCourseExam: fSync, _askSameCourseExam: fAsk,
+      _sameCourseExamCell: fCell, _saySameCourseExam: fSay
+    };
+  };
+  var cacheOf = function (o) {
+    return Object.assign({
+      pendingAt: 0, at: 0, answered: true, carried: false, ok: true, cell: '', blocks: false,
+      examTabs: 0, sameTabs: 0, halfKnown: 0, why: '', saidAt: 0, saidCell: ''
+    }, o || {});
+  };
+  var flush = function () { return new Promise(function (r) { setTimeout(r, 0); }); };
+  var builtAll = !!(fSync && fAsk && fCell && fSay) && PENDING > 0 && FRESH > 0 && ASK > 0 && SAY > 0;
+
+  // ---- ⑨ 三种「问不到有用答案」的形状：都落 unreadable，谁都不许落 no-exam ----
+  LOGS.length = 0;
+  // (a) 超时那一路 —— `_withTimeout` 交回的是 `undefined`（AGENTS §2 #2：它不是合法读数）
+  var appTo = mkApp(null);
+  fAsk.call(appTo, fakeNow);
+  ASKS[ASKS.length - 1].settle.res(undefined);
+  await flush();
+  var toCell = fCell.call(appTo, appTo._sameCourseExamCache, fakeNow + 1000);
+  var toSaid = fSay.call(appTo, fakeNow + 1000);
+  // (b) 后台答上了、格名认不出（ok 为真，但那一格不可信 → 只许退 unreadable，不许退 no-exam）
+  var appBad = mkApp(null);
+  fAsk.call(appBad, fakeNow + 2000);
+  ASKS[ASKS.length - 1].settle.res({ success: true, cell: 'no-exam-but-unknown-shape' });
+  await flush();
+  var badCell = fCell.call(appBad, appBad._sameCourseExamCache, fakeNow + 3000);
+  // (c) 桥自己抛了
+  var appThrow = mkApp(null);
+  fAsk.call(appThrow, fakeNow + 4000);
+  ASKS[ASKS.length - 1].settle.rej(new Error('bridge down'));
+  await flush();
+  var throwCell = fCell.call(appThrow, appThrow._sameCourseExamCache, fakeNow + 5000);
+  check('⑨ 三种「拿不到可用答案」各占一格但同落 `unreadable`：超时（`undefined`）· 答上了却认不出格名 · 桥自己抛。' +
+    '三个计数一律退 `-1`（不是 0：把"问不到"记成"确认没有考试页"就是凭空多出一条方向为放行的断言），' +
+    '且这一格**必须说一句话并把 why 带回来**（AGENTS §2 #7：静默永久跳过不可接受）',
+    builtAll && toCell === 'unreadable' && toSaid === true &&
+    appTo._sameCourseExamCache.ok === false && appTo._sameCourseExamCache.why === '后台没给答案' &&
+    appTo._sameCourseExamCache.examTabs === -1 && appTo._sameCourseExamCache.sameTabs === -1 &&
+    appTo._sameCourseExamCache.halfKnown === -1 && badCell === 'unreadable' &&
+    appBad._sameCourseExamCache.cell !== 'no-exam' && appBad._sameCourseExamCache.examTabs === -1 &&
+    throwCell === 'unreadable' && /抛/.test(appThrow._sameCourseExamCache.why) &&
+    LOGS.length === 1 && LOGS[0].level === 'warn' && /unreadable/.test(LOGS[0].message) &&
+    LOGS[0].meta.examTabs === -1,
+    JSON.stringify({ built: builtAll, toCell: toCell, toSaid: toSaid, toWhy: appTo._sameCourseExamCache.why,
+      toOk: appTo._sameCourseExamCache.ok, badCell: badCell, badOk: appBad._sameCourseExamCache.ok,
+      throwCell: throwCell, why: appThrow._sameCourseExamCache.why,
+      counts: [appTo._sameCourseExamCache.examTabs, appTo._sameCourseExamCache.sameTabs, appTo._sameCourseExamCache.halfKnown].join(','),
+      logs: LOGS.length }));
+
+  // ---- ⑩ asking 与 unreadable 分家 ----
+  var appPend = mkApp(cacheOf({ ok: false, answered: false, pendingAt: fakeNow, cell: '' }));
+  var askingCell = fCell.call(appPend, appPend._sameCourseExamCache, fakeNow + 1000);
+  var staleCell = fCell.call(appPend, appPend._sameCourseExamCache, fakeNow + PENDING + 1000);
+  var askingSaid = fSay.call(appPend, fakeNow + 1000);
+  check('⑩ 「还没问到」与「问到过但没用」是两格：`asking` 不说话（地板日志由 `_runTick` 那侧照旧留话），' +
+    '过了 PENDING 地板就升成 `unreadable` 并立刻说 —— 压成一格要么把旧账说成新真相，要么整族哑掉',
+    askingCell === 'asking' && staleCell === 'unreadable' && askingSaid === false &&
+    fSay.call(appPend, fakeNow + PENDING + 1000) === true,
+    JSON.stringify({ asking: askingCell, stale: staleCell, askingSaid: askingSaid }));
+
+  // ---- ⑪ 两个地板各占一格（毫秒数全部从源码读回来）----
+  var appTh = mkApp(null);
+  var asksBefore = ASKS.length;
+  fSync.call(appTh, fakeNow);
+  var n1 = ASKS.length - asksBefore;
+  // ⚠️ 必须把这一发答掉：`pendingAt` 那道地板排在新鲜度之前，挂着不应答就等于「还在问」，
+  //    下面三发一律早退 —— 那读出来的是"地板生效"，其实整族根本没轮到判定。
+  ASKS[ASKS.length - 1].settle.res({ success: true, cell: 'no-exam', examTabs: 0, sameTabs: 0, halfKnown: 0 });
+  await flush();
+  var answeredAt = appTh._sameCourseExamCache.at;
+  var marks = [ASKS.length];
+  fAsk.call(appTh, fakeNow + 1000);
+  var n2 = ASKS.length - marks[0]; marks.push(ASKS.length);
+  fAsk.call(appTh, answeredAt + FRESH - 1);
+  var n3 = ASKS.length - marks[1]; marks.push(ASKS.length);
+  fAsk.call(appTh, answeredAt + FRESH + 1);
+  var n4 = ASKS.length - marks[2]; marks.push(ASKS.length);
+  var appPending = mkApp(cacheOf({ ok: true, cell: 'no-exam', answered: false, pendingAt: fakeNow, at: 0 }));
+  fAsk.call(appPending, fakeNow + PENDING - 1000);
+  var n5 = ASKS.length - marks[3];
+  check('⑪ 两个地板各自承重（`PENDING=' + PENDING + 'ms`、`FRESH=' + FRESH + 'ms` 都从 `00-shell-constants.js` 读回来，' +
+    '测试里不写死）：答案新鲜时不重问、过了 FRESH 才重问；还在问的路上也不重问 ——' +
+    ' 这一族每 250ms 就来一拍，地板失效等于把只读探针做成热路径',
+    builtAll && n1 === 1 && n2 === 0 && n3 === 0 && n4 === 1 && n5 === 0 && answeredAt === fakeNow &&
+    appTh._sameCourseExamCache.cell === 'no-exam' && appTh._sameCourseExamCache.examTabs === 0 &&
+    appTh._sameCourseExamCache.pendingAt === answeredAt + FRESH + 1,
+    JSON.stringify({ pending: PENDING, fresh: FRESH, n1: n1, n2: n2, n3: n3, n4: n4, n5: n5,
+      answeredAt: answeredAt, at: appTh._sameCourseExamCache.at,
+      pendingAt: appTh._sameCourseExamCache.pendingAt, cell: appTh._sameCourseExamCache.cell }));
+
+  // ---- ⑫ 说话地板：同格不说第二遍、换格立刻说、过地板再说 ----
+  var appSay = mkApp(cacheOf({ cell: 'same-course', blocks: true, examTabs: 2, sameTabs: 1, halfKnown: 0 }));
+  LOGS.length = 0;
+  var s1 = fSay.call(appSay, fakeNow);
+  var s2 = fSay.call(appSay, fakeNow + 5000);
+  var s3 = fSay.call(appSay, fakeNow + SAY + 1000);
+  appSay._sameCourseExamCache.cell = 'unreadable';
+  var s4 = fSay.call(appSay, fakeNow + SAY + 2000);
+  check('⑫ 说话地板按**格名**记账：同一格连拍只说一句（每 250ms 一条会把日志环刷爆），' +
+    '过了 `SAME_EXAM_SAY_MS=' + SAY + 'ms` 再说一次，换成一格（same-course → unreadable）立刻再说 ——' +
+    ' 换态时哑掉等于把新真相藏起来。两句要点名各自的格，且 `same-course` 那句要把三个计数带回来',
+    s1 === true && s2 === false && s3 === true && s4 === true && LOGS.length === 3 &&
+    /open elsewhere/.test(LOGS[0].message) && LOGS[0].meta.examTabs === 2 && LOGS[0].meta.sameTabs === 1 &&
+    LOGS[0].meta.halfKnown === 0 && /open elsewhere/.test(LOGS[1].message) &&
+    /state unreadable/.test(LOGS[2].message),
+    JSON.stringify({ say: SAY, s: [s1, s2, s3, s4].join(','), logs: LOGS.length, msgs: LOGS.map(function (l) { return l.message; }).join(' | ') }));
+
+  // ---- ⑬ 「说过没有」活过一次新答案 + 迟到的旧答案不许盖新答案 ----
+  // (L) 两发问：A 先问、B 后问，A 的答案迟到 —— 只许 B 落地
+  var appLate = mkApp(null);
+  fAsk.call(appLate, fakeNow);
+  var settleA = ASKS[ASKS.length - 1].settle;
+  var afterA = ASKS.length;
+  fAsk.call(appLate, fakeNow + PENDING - 1000);          // 地板内不重问
+  var noRecall = ASKS.length === afterA;
+  fAsk.call(appLate, fakeNow + PENDING + 1);             // 过了 PENDING → 换 slot B 再问
+  var slotB = appLate._sameCourseExamCache;
+  var settleB = ASKS[ASKS.length - 1].settle;
+  settleA.res({ success: true, cell: 'no-exam', examTabs: 0, sameTabs: 0, halfKnown: 0 });
+  await flush();
+  var stillB = appLate._sameCourseExamCache === slotB && slotB.answered === false;
+  settleB.res({ success: true, cell: 'same-course', blocks: true, examTabs: 3, sameTabs: 1, halfKnown: 0 });
+  await flush();
+  var bLanded = appLate._sameCourseExamCache !== slotB &&
+    appLate._sameCourseExamCache.cell === 'same-course' && appLate._sameCourseExamCache.sameTabs === 1;
+  // (S) 重问要把「说过没有」那本账带过去 —— 不带就等于每过一次刷新窗口重新喊一遍
+  // ⚠️ 证人只能站在**答案还没落地那一拍**：落地那一份的 `saidAt`/`saidCell` 是从函数开头（1244 行）
+  //    重新取的，等答完再读，「搬账」那一支坏了也照样绿（批次 276 反向验证 C9 实测红 0 条抓不住）。
+  var appSaid = mkApp(cacheOf({ cell: 'same-course', blocks: true, at: fakeNow, saidAt: fakeNow, saidCell: 'same-course' }));
+  fAsk.call(appSaid, fakeNow + FRESH + 1);
+  var midSlot = appSaid._sameCourseExamCache;
+  LOGS.length = 0;
+  var midSilent = midSlot.carried === true && midSlot.pendingAt === fakeNow + FRESH + 1 &&
+    fSay.call(appSaid, fakeNow + FRESH + 2000) === false && LOGS.length === 0;
+  var midSaid = midSlot.saidAt === fakeNow && midSlot.saidCell === 'same-course';
+  ASKS[ASKS.length - 1].settle.res({ success: true, cell: 'same-course', blocks: true, examTabs: 4, sameTabs: 2, halfKnown: 0 });
+  await flush();
+  var keptSaid = appSaid._sameCourseExamCache.saidAt === fakeNow &&
+    appSaid._sameCourseExamCache.saidCell === 'same-course';
+  LOGS.length = 0;
+  var noReShout = fSay.call(appSaid, fakeNow + FRESH + 5000) === false && LOGS.length === 0;
+  check('⑬ 跨轮记账不许被同一轮动作清零（AGENTS §2 #13）：重问时 `saidAt`/`saidCell` 要跟着搬进新格子，' +
+    '而且**答案还没回来的那一拍就要认得这本账**（等待窗口每 250ms 来一拍，账没搬过去就是把同一句 `same-course` 重喊）；' +
+    '答案落地后同一格**不会重新喊一遍**；而迟到的那份旧答案（A 先问后到）一个字都不许盖掉更新的 B，' +
+    '否则现场看到的是"同课考试闪一下就没了"',
+    stillB && bLanded && midSilent && midSaid && keptSaid && noReShout && noRecall,
+    JSON.stringify({ stillB: stillB, bLanded: bLanded, midCarried: midSlot.carried, midSaidAt: midSlot.saidAt,
+      midSaidCell: midSlot.saidCell, midSilent: midSilent, midSaid: midSaid,
+      saidAt: appSaid._sameCourseExamCache.saidAt,
+      saidCell: appSaid._sameCourseExamCache.saidCell, kept: keptSaid, reShout: !noReShout, recall: !noRecall }));
+
+  // ---- ⑭ 只读不动手 + 不接管这一拍 ----
+  var fourBodies = [bodyOf(loop, '_syncSameCourseExam'), bodyOf(loop, '_askSameCourseExam'),
+    bodyOf(loop, '_sameCourseExamCell'), bodyOf(loop, '_saySameCourseExam')];
+  var touchy = ['.href =', 'location.reload', 'window.open', 'top.location', '.play(', '.pause(',
+    '_seekRevertedKeys', '_seekTriedKeys', '_courseSwitchBudget', '_nextUnitNoop', 'this._stop('];
+  var dirty = [];
+  fourBodies.forEach(function (b, i) {
+    touchy.forEach(function (needle) { if (b.indexOf(needle) >= 0) dirty.push(i + ':' + needle); });
+  });
+  var tickAt = loop.indexOf('_runTick: async function');
+  var tickBody = tickAt >= 0 ? loop.slice(tickAt, loop.indexOf('\n    },', tickAt)) : '';
+  var hookAt = tickBody.indexOf('this._syncSameCourseExam();');
+  var guardAt = tickBody.indexOf('if (this._tickRunning) return;');
+  var arb = ['_sameCourseExamCell', '_sameCourseExamCache', 'same-course', 'blocks']
+    .filter(function (needle) { return tickBody.indexOf(needle) >= 0 && needle !== 'this._syncSameCourseExam();'; });
+  check('⑭ 本轮**只立尺不做仲裁**：四件方法本体一个动作都不做（不导航、不停播放器、不动那三本跨轮账）；' +
+    '钩子排在 `_tickRunning` 之前且不带 await（被长任务占着的拍也要能看到读数），而 `_runTick` 的判定链里' +
+    '没有任何一格读这一族的格名（§2 #8 高风险顺序不许顺手改）',
+    fourBodies.every(function (b) { return b.length > 20; }) && dirty.length === 0 &&
+    hookAt >= 0 && guardAt >= 0 && hookAt < guardAt &&
+    tickBody.indexOf('await this._syncSameCourseExam') < 0 && arb.length === 0,
+    JSON.stringify({ empty: fourBodies.filter(function (b) { return b.length <= 20; }).length, dirty: dirty.join(','), hookBeforeGuard: hookAt >= 0 && hookAt < guardAt, arbitrates: arb.join(',') }));
+
+  // ---- ⑮ 三端接线与只读边界 ----
+  var cRouteAt = cTxt.indexOf("if (msg.type === 'same_course_exam') {");
+  var cRoute = cRouteAt >= 0 ? cTxt.slice(cRouteAt, cTxt.indexOf("\n    if (msg.type", cRouteAt + 10)) : '';
+  var cMsRaw = (cRoute.match(/sendRuntimeMessageWithTimeout\(\{ type: 'same_course_exam' \}, (\d+)/) || [])[1];
+  var cMs = cMsRaw ? Number(cMsRaw) : 0;
+  var bgRouteAt = bg.indexOf("if (message.type === 'same_course_exam') {");
+  var bgRoute = bgRouteAt >= 0 ? bg.slice(bgRouteAt, bg.indexOf("\n      if (message.type", bgRouteAt + 10)) : '';
+  check('⑮ 三端各就各位且边界是"只读"：页面 `bridgeSend(\'same_course_exam\')` → content 有路由并**带超时**（' +
+    cMs + 'ms）→ 后台只认 study 域内的发送者、带 payload 一律拒（`invalid_payload`），' +
+    '问的是标签页列表而不是任何写接口。超时要**内短外长**（content ' + cMs + ' < 页面 ' + ASK + '），否则页面那层永远等不到兜底',
+    loop.indexOf("bridgeSend('same_course_exam')") >= 0 && cRoute.length > 60 &&
+    cRoute.indexOf("source: 'xxt_bridge'") >= 0 && cRoute.indexOf('msg.id') >= 0 &&
+    cMs > 0 && cMs < ASK &&
+    bgRoute.indexOf('invalid_payload') >= 0 && bgRoute.indexOf("scope.scope !== 'study'") >= 0 &&
+    bgRoute.indexOf('forbidden_sender') >= 0 && bgRoute.indexOf('chrome.tabs,') >= 0 &&
+    bgRoute.indexOf('sameCourseExamVerdict(') >= 0 && bgRoute.indexOf('chrome.tabs, \'create\'') < 0 &&
+    bgRoute.indexOf('reload') < 0,
+    JSON.stringify({ page: loop.indexOf("bridgeSend('same_course_exam')") >= 0, cMs: cMs, ask: ASK, cRouteLen: cRoute.length, bgRouteLen: bgRoute.length, bgRouteHasGuard: bgRoute.indexOf('invalid_payload') >= 0 }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -14394,6 +14792,7 @@ async function main() {
   await testQuizSubmitRecoveryWiring();
   await testCourseHomeDiscussionCell();
   await testPlayheadRewindAttribution();
+  await testSameCourseExamMutex();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

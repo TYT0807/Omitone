@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'e6958ee584';
+var OMITONE_CODE_REV_BRIDGE = '78b1ba1d1d';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -3950,6 +3950,14 @@ var OMITONE_CODE_REV_BRIDGE = 'e6958ee584';
       //    页面那一侧把这种情况单独归成「读不出」那一格，绝不因为问不到而原地等。
       const stateResponse = await sendRuntimeMessageWithTimeout({ type: 'study_tab_state' }, 6000, 'study_tab_state timeout');
       window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: stateResponse }, '*');
+      return;
+    }
+    if (msg.type === 'same_course_exam') {
+      // 队列 #78：只读地问后台「账号里有没有别的标签页正在考这一门课」。不带 payload（后台会拒），
+      // 也不许把别人的地址带回页面 —— 只回一格判定与几个计数。⚠️ 必须带超时（AGENTS §2 #2）：
+      //    问不到时页面那一格要落成「读不出」，而不是原地等或当成「没在考」。
+      const examResponse = await sendRuntimeMessageWithTimeout({ type: 'same_course_exam' }, 6000, 'same_course_exam timeout');
+      window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: examResponse }, '*');
       return;
     }
     if (msg.type === 'course_home_probe') {

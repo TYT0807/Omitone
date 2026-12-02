@@ -11,7 +11,7 @@
  * ⚠️ _isJobCompleted 拿不准时必须返回 true（它喂给放弃计数，误判会把必做任务点跳过）
  * 章节内学习卡片（小节）的定位与切换、下一步推进
  *
- * 本段的方法（51 个）：
+ * 本段的方法（55 个）：
  *   _tickProgress、_startTickLoop、_clearTickLoop、_runTick、_tick、_taskGiveUpMap、_taskPointKey、
  *   _isTaskGivenUp、_markTaskGivenUp、_clearTaskGiveUp、_taskGiveUpList、
  *   _isJobCompleted、_taskProgressSnapshot、_countTaskIncomplete、
@@ -23,6 +23,7 @@
  *   _coursePickRequested、_courseHomeUrl、_courseCardEndedByText、_readCourseCards、_pickNextCourseFromUserCenter、
  *   _askStudyTabState、_courseProbeCounts、_courseProbeWeight、_orderBlindByProbe、
  *   _askCourseProbe、_courseProbeDeferred、_displacedStudyPagePlan、_speakDisplacedStudyPage、
+ *   _syncSameCourseExam、_askSameCourseExam、_sameCourseExamCell、_saySameCourseExam、
  *   _enterChapterFromCourseHome、_enterCourseHomeChapter、
  *   _advanceLearningStep、
  *   _bindStepNavigation、_initCellData、_getTreeContainer
@@ -103,6 +104,10 @@
       // 每拍量一次保活音轨：这一族页面里可能再也没有任何播放事件来触发它 ——
       // 尤其文档 / PPT 这类从没起过 _startVideoMonitoring 的页。
       this._syncAudioKeepalive();
+      // 队列 #78：只读地问一遍「这一门课有没有被另一页考着」，该说话时说话。
+      // 放在 `_tickRunning` 之前是故意的：这一族不接管这一拍，刷课被长任务占着时照样要能看到读数
+      //（否则考试页开了半小时，日志环里一个字都没有 —— §2 #20 那种「0 条有两种成因」）。
+      this._syncSameCourseExam();
       if (this._tickRunning) return;
       this._tickRunning = true;
       var myEpoch = this._tickEpoch = (this._tickEpoch || 0) + 1;
@@ -1202,6 +1207,131 @@
           studyHref: '', studyAgeMs: -1, awayMs: 0, otherStudyTabs: -1, rescues: -1, mayRescue: false
         };
       });
+    },
+
+    /**
+     * 队列 #78：把「这一门课是不是正被另一页考着」变成**读得回来**的状态（用户口径原话：
+     * 「刷课是不能双开，刷课和考试是不冲突的，但是不能出现刷这门课的同时考这门课的考试」）。
+     *
+     * 三格各管各的，不许压成一格：
+     *  - `_askSameCourseExam` 只管**问**（节流 + 只读桥，问不到落 `unreadable`，绝不落回 `no-exam`）；
+     *  - `_sameCourseExamCell` 只管**判**（四态，AGENTS §2 #12）；
+     *  - `_saySameCourseExam` 只管**说**（`same-course` 与 `unreadable` 两格说话，且带节流地板）。
+     *
+     * ⚠️ 本轮**只立尺不做仲裁**：这一族不碰 `_runTick` 的判定顺序（AGENTS §2 #8 高风险），
+     *    也不由它停掉刷课。先把状态和一句日志落上盘，"要不要因此按住刷课"要拿现场读数裁。
+     */
+    _syncSameCourseExam: function () {
+      var now = Date.now();
+      this._askSameCourseExam(now);
+      this._saySameCourseExam(now);
+    },
+
+    /**
+     * 队列 #78：只读地问后台一次。判据与 `_askStudyTabState` 同一族（两个地板分家、
+     * 借一份可用答案过一个刷新窗口、迟到答案不许盖新答案），差别只在**问的是别针标签页的网址**。
+     *
+     * ⚠️ 三个数只在「答案可用」时读：桥超时交回的是 `undefined`，而 `Number(undefined)` 是 NaN、
+     *    `Number(undefined && x)` 是 0 —— 把「问不到」记成「确认没有考试页」就是凭空多出一条断言
+     *    （AGENTS §2 #2 那族在取证里的形状）。拿不到一律写 `-1`，`-1` 不是合法读数。
+     */
+    _askSameCourseExam: function (now) {
+      var cache = this._sameCourseExamCache;
+      if (cache && cache.pendingAt && now - cache.pendingAt < SAME_EXAM_PENDING_MS) return;
+      if (cache && cache.answered && now - cache.at < SAME_EXAM_FRESH_MS) return;
+      // 「说过没有」那本账要跟着答案走，但**不能跟着答案被抹掉** ——
+      // 抹掉等于每一轮刷新都把同一句 `same-course` 重新说一遍（§2 #13：跨轮记账不许被同轮动作清零）。
+      var saidAt = cache ? cache.saidAt : 0;
+      var saidCell = cache ? cache.saidCell : '';
+      var carryMax = SAME_EXAM_FRESH_MS + SAME_EXAM_PENDING_MS;
+      var carry = (cache && cache.answered && cache.ok === true && now - cache.at < carryMax) ? cache : null;
+      var slot = carry
+        ? Object.assign({}, carry, { pendingAt: now, carried: true, saidAt: saidAt, saidCell: saidCell })
+        : {
+            pendingAt: now, at: 0, answered: false, carried: false, ok: false, cell: '', blocks: false,
+            examTabs: -1, sameTabs: -1, halfKnown: -1, why: '', saidAt: saidAt, saidCell: saidCell
+          };
+      this._sameCourseExamCache = slot;
+      var self = this;
+      // ⚠️ `_withTimeout` 超时是 `resolve(undefined)`（AGENTS §2 #2），所以下面必须先认 `!data`
+      Promise.resolve(this._withTimeout(bridgeSend('same_course_exam'), SAME_EXAM_ASK_MS)).then(function (data) {
+        if (self._sameCourseExamCache !== slot) return;   // 迟到的答案不许盖掉更新的那一份
+        var ok = !!(data && data.success === true && typeof data.cell === 'string' && data.cell);
+        var count = function (v) {
+          var n = ok ? Number(v) : NaN;
+          return Number.isFinite(n) && n >= 0 ? n : -1;
+        };
+        self._sameCourseExamCache = {
+          pendingAt: 0,
+          at: Date.now(),
+          answered: true,
+          carried: false,
+          ok: ok,
+          // ⚠️ 认不出的格名一律退成 `unreadable`，不许退成 `no-exam`（§2 #12 不许塌进任何一格）
+          cell: ok && (data.cell === 'same-course' || data.cell === 'other-course' || data.cell === 'no-exam' || data.cell === 'unreadable') ? String(data.cell) : 'unreadable',
+          blocks: ok && data.blocks === true,
+          examTabs: count(data && data.examTabs),
+          sameTabs: count(data && data.sameTabs),
+          halfKnown: count(data && data.halfKnown),
+          why: ok ? '' : String((data && data.error) || '后台没给答案').slice(0, 80),
+          saidAt: saidAt,
+          saidCell: saidCell
+        };
+      }).catch(function () {
+        if (self._sameCourseExamCache !== slot) return;
+        self._sameCourseExamCache = {
+          pendingAt: 0, at: Date.now(), answered: true, carried: false, ok: false,
+          cell: 'unreadable', blocks: false, examTabs: -1, sameTabs: -1, halfKnown: -1,
+          why: '问后台这条路本身抛了', saidAt: saidAt, saidCell: saidCell
+        };
+      });
+    },
+
+    /**
+     * 队列 #78：四态判定（`tools/integration-test.js` 把它取出来真跑）。
+     *
+     * @returns {string} 'asking' 还没问到答案（不说话）· 'no-exam' 账号里没有考试/作业页
+     *                   'other-course' 有，但是别的课（**用户明确说这不算冲突**）
+     *                   'same-course' 同一门课正在被考（要说话，也是未来仲裁的唯一依据）
+     *                   'unreadable' 问了没答案 / 答案残缺（要说话，但**不许**当冲突处理）
+     */
+    _sameCourseExamCell: function (cache, now) {
+      if (!cache) return 'asking';
+      if (!cache.ok) {
+        // ⚠️ 只有「还没问到答案」才允许不说话；「问到过、但答案没用」必须单独占一格并说话
+        //    （AGENTS §2 #7：静默永久跳过不可接受）。
+        if (!cache.answered && cache.pendingAt && now - cache.pendingAt < SAME_EXAM_PENDING_MS) return 'asking';
+        return 'unreadable';
+      }
+      var cell = cache.cell;
+      return cell === 'same-course' || cell === 'other-course' || cell === 'no-exam' || cell === 'unreadable'
+        ? cell : 'unreadable';
+    },
+
+    /**
+     * 队列 #78：只有 `same-course` 与 `unreadable` 两格说话，各带自己的节流地板。
+     *
+     * ⚠️ `unreadable` 那句不许省：现场一旦把「问不到」读成「没冲突」，用户看到的就是
+     *    「一边刷这门课一边考这门课」而我们一个字没说 —— 这正是用户那条规矩被踩掉的形状。
+     * @returns {boolean} 这一拍是否真说了一句（供断言按名字归因，不按"有没有日志"归因）
+     */
+    _saySameCourseExam: function (now) {
+      var cache = this._sameCourseExamCache;
+      var cell = this._sameCourseExamCell(cache, now);
+      if (cell !== 'same-course' && cell !== 'unreadable') return false;
+      if (cache.saidCell === cell && cache.saidAt && now - cache.saidAt < SAME_EXAM_SAY_MS) return false;
+      cache.saidCell = cell;
+      cache.saidAt = now;
+      if (cell === 'same-course') {
+        emitRuntimeLog('warn', 'same-course exam open elsewhere', {
+          examTabs: cache.examTabs, sameTabs: cache.sameTabs, halfKnown: cache.halfKnown
+        });
+      } else {
+        emitRuntimeLog('warn', 'same-course exam state unreadable', {
+          examTabs: cache.examTabs, sameTabs: cache.sameTabs, halfKnown: cache.halfKnown, why: cache.why
+        });
+      }
+      return true;
     },
 
     /**
