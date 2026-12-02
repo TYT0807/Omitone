@@ -3649,7 +3649,13 @@ function startMockServer() {
     res.end('not found');
   });
 
-  return new Promise(function (resolve) {
+  return new Promise(function (resolve, reject) {
+    // ⚠️ 没有这一发，端口被占时 listen 抛的是**裸 EADDRINUSE**：堆栈顶到进程外，
+    //    读起来像"runner 自己坏了"，而真原因是 8899 上躺着别人的服务（队列 #68 另一半）。
+    server.on('error', function (err) {
+      reject(new Error('mock 端口 ' + PORT + ' 起不来：' + (err && err.code ? err.code : (err && err.message) || '未知') +
+        '（端口来自 OMITONE_E2E_PORT，占用者不是我们这一族时不许乱杀，换一枚端口跑）'));
+    });
     server.listen(PORT, '127.0.0.1', function () {
       resolve({
         server: server,
@@ -3800,6 +3806,41 @@ async function waitForPortFree(timeoutMs) {
     if (Date.now() - started > timeoutMs) return false;
     await sleep(400);
   }
+}
+
+/**
+ * 开局端口自收（队列 #68）：上一轮被中途打断时，孤儿 `node tools/browser-e2e.js`
+ * 与它派生的 `omitone-e2e-*` 浏览器会一直占着 8899 / 9222，于是这一轮开局就死在
+ * 「端口仍被占用」那句上，把活儿交回人 —— 而那两台明确是我们的，凭什么让人去收。
+ *
+ * 判据在**命令行**上，不在端口上：端口只能证明"有人占着"，认不出那是谁。
+ * 现场那台（CDP 9334 / real-edge-profile，带学习通登录态）与用户自己的 Edge 一律放过，
+ * 归属读不出来时一枚都不杀（AGENTS §7.8 表 + §7.9 三层）。
+ *
+ * ⚠️ `require` 写在函数体里而不是文件顶上：`omitone-sandbox.cjs` 会把锚点
+ *    `main().catch(function (err) {` **之前的整段**切进 VM 执行，那里的 `process`
+ *    只有 env/platform/cwd（批次 48 的坑）。沙盒只定义不调用本函数，才敢这么引。
+ * ⚠️ 本函数**任何情况下都不抛**：收不掉只变成一句话，下面那道 waitForPortFree 照旧当兜底闸。
+ */
+function clearPortsForRun(ports) {
+  return new Promise(function (resolve) {
+    var mod = null;
+    try { mod = require('./clear-e2e-ports.js'); } catch (e) {
+      resolve({ ok: null, reason: '端口自收工具加载失败：' + e.message });
+      return;
+    }
+    var res = null;
+    try {
+      res = mod.clearE2ePorts({ ports: ports, apply: true, log: function (line) { console.log(line); } });
+    } catch (e) {
+      resolve({ ok: null, reason: '端口自收抛异常：' + (e && e.message) });
+      return;
+    }
+    if (!res || !res.plan) { resolve({ ok: null, reason: '端口自收没交出计划' }); return; }
+    var free = res.freeAfter || {};
+    if (free.ok === null || free.ok === undefined) resolve({ ok: null, reason: free.reason || res.blocked || '复核没跑成' });
+    else resolve({ ok: free.ok === true && !res.blocked, reason: free.reason || res.blocked || '' });
+  });
 }
 
 /**
@@ -28355,16 +28396,38 @@ async function main() {
   // 于是"所有扩展 ID 都注入失败" —— 这个症状极具误导性，所以先明确拦下来。
   // 但**要等一等**：连续跑两次时，上一次的 Edge 被杀掉后端口未必立刻回收，
   // 立刻报错会让"连跑三轮"这种正常场景出现假失败。
+  // ⚠️ 等之前先**自收**：占着 8899 / 9222 的若是上一轮遗留的我们那一族（孤儿 runner +
+  //    omitone-e2e-* 浏览器），那台该由我们收，不该把人挡在门口（队列 #68）。
+  //    探活从此**两枚端口都覆盖**：老代码只看 CDP，mock 端口被占时抛的是裸 EADDRINUSE。
+  console.log('\n  开局端口自收（只认命令行，不按端口乱杀）：' + CDP_PORT + ' / ' + PORT);
+  var reclaimed = await clearPortsForRun([
+    CDP_PORT, PORT
+  ]);
+  if (reclaimed.ok === false) {
+    console.log('  端口自收没能腾干净：' + (reclaimed.reason || '原因见上面点名') + ' —— 继续走下面那道等待。');
+  } else if (reclaimed.ok === null) {
+    console.log('  端口自收读不出：' + (reclaimed.reason || '未知') + ' —— 不猜"没人占"，交给下面那道等待。');
+  }
   if (!(await waitForPortFree(12000))) {
     var stale = null;
     try { stale = await httpGetJson('http://127.0.0.1:' + CDP_PORT + '/json/version'); } catch (e) {}
     console.log('\n  端口 ' + CDP_PORT + ' 在等待 12 秒后仍被占用（' + ((stale && stale.Browser) || '未知浏览器') + '）。');
-    console.log('  通常是上一次测试的 Edge 没退干净。请先结束它，或用 OMITONE_CDP_PORT 换端口。\n');
+    console.log('  上面「开局端口自收」那几行点名了占用者：不是我们这一族的**不许由 runner 杀**（AGENTS §7.8 表：' +
+      '现场那台带学习通登录态）。请先结束它，或用 OMITONE_CDP_PORT 换端口。\n');
     process.exitCode = 1;
     return;
   }
 
-  var mock = await startMockServer();
+  var mock = null;
+  try {
+    mock = await startMockServer();
+  } catch (e) {
+    console.log('\n  ' + ((e && e.message) || 'mock 服务起不来'));
+    console.log('  这枚端口的占用者**不是我们这一族**时，runner 不许杀它（上面已逐枚点名）。' +
+      '换端口并行跑是批次 105 定下的更便宜的办法：OMITONE_E2E_PORT=8901 npm run e2e\n');
+    process.exitCode = 1;
+    return;
+  }
   var edgeProc = null;
 
   try {

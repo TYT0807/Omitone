@@ -67,6 +67,23 @@ function isOurs(name) {
 }
 
 /**
+ * 一整条路径里**有没有哪一段目录名**属于我们这一族。
+ * e2e / 沙盒的 --user-data-dir 是 `omitone-e2e-XXXX\profile`（父目录才是我们的那一枚），
+ * 所以只比 basename 会漏 —— 与闸 1 后半「跑着的浏览器在孙层」是同一个形状的另一种问法。
+ * ⚠️ 只认「完整的目录段」，不认子串：`D:\tmp\not-omitone-e2e-1` 里那串连字符前缀不是我们的台。
+ *    命令行是外部输入，大小写不稳，所以这一段比 isOurs 放宽大小写（真源仍是同一份 PREFIXES）。
+ */
+function isOursPath(dirPath) {
+  if (!dirPath) return false;
+  var parts = String(dirPath).replace(/"/g, '').split(/[\\/]+/);
+  for (var i = 0; i < parts.length; i++) {
+    var seg = parts[i].toLowerCase();
+    for (var j = 0; j < PREFIXES.length; j++) if (seg.indexOf(PREFIXES[j]) === 0) return true;
+  }
+  return false;
+}
+
+/**
  * 闸 1 的第二半：正在跑的那枚**在这枚目录里面**也要算「在跑」。
  * 沙盒的 --user-data-dir 是 `omitone-sandbox-XXXX\profile`（孙层），
  * 只比「等于」会漏掉它 —— 于是浏览器还在里面写，我们把整枚父目录删了。
@@ -317,4 +334,4 @@ function selfTest() {
 }
 
 if (require.main === module) main();
-module.exports = { classify: classify, isOurs: isOurs, runningUnder: runningUnder, norm: norm };
+module.exports = { classify: classify, isOurs: isOurs, isOursPath: isOursPath, runningUnder: runningUnder, norm: norm, PREFIXES: PREFIXES };

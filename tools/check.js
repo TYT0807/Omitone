@@ -4673,6 +4673,11 @@ function fnBodyAt(src, name) {
 function checkProfileSweep() {
   var bad = [];
   var cells = null;
+  // 批次 273（队列 #68）把「开局端口自收」并进这一项而不新开项号（口径同批次 148/151/157/168/184）：
+  //   项数是 tools/README.md 与台账里手抄的数，多一项要动一串文档。两把尺共用的还是同一条纪律 ——
+  //   **认人靠命令行，不靠端口**（AGENTS §7.8 表：现场那台 CDP 9334 带学习通登录态，杀不起）。
+  var PORT_CELLS_MIN = 17;   // 实测 17 格，钉到实际值：删任何一格对照都当场红
+  var portCells = null;
 
   // ---- a. 逐闸自证 ----
   // 本轮实测 8 格（闸 1 的两半各一格），只钉下限：有人删对照格就红，加格不会碍事
@@ -4761,13 +4766,168 @@ function checkProfileSweep() {
     bad.push('AGENTS.md 里没有"每次跑完都要清理"这一句 —— 这条规矩是用户点名要写进去的');
   }
 
+  // ---- e. 开局端口自收（批次 273 / 队列 #68）—— 同一族不新开项号，口径同批次 148/151/157/168/184 ----
+  //   要拦的是这族的原始症状：上一轮被打断后留下孤儿 runner，占着 8899 / 9222，
+  //   于是每一轮开局都死在「端口仍被占用」那句上、把活儿交回人 —— 而那两台明确是我们自己的。
+  //   判据全部围绕**一条纪律**：认人靠命令行，不靠端口（现场那台 CDP 9334 带学习通登录态，杀不起）。
+  var portTool = path.join(__dirname, 'clear-e2e-ports.js');
+  if (!exists('tools/clear-e2e-ports.js')) {
+    bad.push('端口自收的真源不存在：tools/clear-e2e-ports.js —— runner 里那一发 require 会直接失败');
+  } else {
+    var pstOut = '';
+    var pstStatus = null;
+    var pr = spawnSync(process.execPath, [portTool, '--selftest'], { encoding: 'utf8', timeout: 60000 });
+    pstOut = String(pr.stdout || '') + String(pr.stderr || '');
+    pstStatus = pr.status;
+    if (pr.error) {
+      bad.push('端口自收的逐格自证没跑成（' + String(pr.error.code || pr.error.message) + '）—— 读不出当失败，不当通过');
+    } else {
+      var pm = pstOut.match(/自检：(\d+)\s*\/\s*(\d+)\s*格通过/);
+      if (pstStatus !== 0 || !pm) {
+        bad.push('端口自收自证退出码 ' + pstStatus + '，或那句「自检：N / M 格通过」根本没打印（末行=' +
+          JSON.stringify(pstOut.trim().split(/\r?\n/).pop()) + '）');
+      } else if (Number(pm[1]) !== Number(pm[2])) {
+        bad.push('端口自收自证自己报了 ' + pm[1] + ' / ' + pm[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+      } else if (Number(pm[2]) < PORT_CELLS_MIN) {
+        bad.push('端口自收的对照格数从下限 ' + PORT_CELLS_MIN + ' 掉到 ' + pm[2] +
+          ' —— 删掉的那格不会自己喊（"现场那台不许杀"那一格正是这一族最贵的一格）');
+      } else {
+        portCells = Number(pm[2]);
+      }
+    }
+    // ⚠️ 自证必须**纯内存**：`npm run check` 是每一次提交都要跑的，
+    //    它要是真去杀进程，跑测试就等于把人正在用的浏览器收掉。这一格是那条红线的机器闸。
+    var portCode = stripComments(read('tools/clear-e2e-ports.js'));
+    var stBody = fnBodyAt(portCode, 'selfTest');
+    if (!stBody) {
+      bad.push('tools/clear-e2e-ports.js 里找不到 selfTest 的函数体 —— 那一族对照格是否纯内存无从可查');
+    } else if (/\b(killTree|spawnSync|execSync|execFile|spawn|process\.kill)\s*\(/.test(stBody)) {
+      // needle 只认**调用形状**：断言名里那句「不能把自己 taskkill 掉」是文档不是代码 ——
+      //   按裸词匹配会让这一格在干净树上恒红（AGENTS §5「注释也照样进证据」同族）。
+      bad.push('端口自收的 selfTest 里真调了杀进程的那一手（killTree( / spawnSync( / process.kill( 之类）—— ' +
+        '`npm run check` 每轮都跑它，那等于每次自检都可能杀掉一台浏览器');
+    }
+    // 认人靠命令行：两份真源缺任何一个，"归属"就退化成"按端口乱杀"
+    if (!exists('tools/list-port-candidates.ps1')) {
+      bad.push('tools/list-port-candidates.ps1 不存在 —— 命令行读不回来，端口自收就只能按端口猜人');
+    } else {
+      var ps1 = read('tools/list-port-candidates.ps1');
+      if (!/exit\s+2/.test(ps1)) {
+        bad.push('tools/list-port-candidates.ps1 读不到进程列表时没有单独退出码 —— ' +
+          '"不知道哪台在跑"会被读成"没有在跑"，那是 §7.8 第一道闸的反面');
+      }
+      if (!/CommandLine/.test(ps1)) {
+        bad.push('tools/list-port-candidates.ps1 没把 CommandLine 交回来 —— 归属无从判起，只能退回按进程名乱杀');
+      }
+    }
+    // 默认端口必须与 runner 同源同数：runner 改默认而这里没改 = 自收去收一枚没人用的端口
+    var cdpLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_CDP_PORT\s*=\s*(\d+)/);
+    var mockLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_MOCK_PORT\s*=\s*(\d+)/);
+    var rCdp = read('tools/browser-e2e.js').match(/OMITONE_CDP_PORT\s*\|\|\s*(\d+)/);
+    var rMock = read('tools/browser-e2e.js').match(/OMITONE_E2E_PORT\s*\|\|\s*(\d+)/);
+    if (!cdpLine || !mockLine) {
+      bad.push('读不出端口自收的默认端口（DEFAULT_CDP_PORT / DEFAULT_MOCK_PORT）—— 两枚各占一格，不许压成一枚');
+    } else if (!rCdp || !rMock) {
+      bad.push('读不出 runner 的默认端口（OMITONE_CDP_PORT / OMITONE_E2E_PORT）—— 对账断了，别把"读不出"当一致');
+    } else if (cdpLine[1] !== rCdp[1] || mockLine[1] !== rMock[1]) {
+      bad.push('端口自收的默认端口（' + cdpLine[1] + ' / ' + mockLine[1] + '）与 runner 的（' + rCdp[1] + ' / ' + rMock[1] +
+        '）对不上 —— runner 换了默认端口而自收还盯着旧的，等于开局什么都没收');
+    }
+  }
+
+  // ---- f. runner 真的接了这一发，且**两枚端口都覆盖**、且排在等端口之前 ----
+  var reclaim = fnBodyAt(e2eCode, 'clearPortsForRun');
+  if (!reclaim) {
+    bad.push('runner 里找不到 clearPortsForRun 的函数体 —— 端口自收没接进 npm run e2e');
+  } else {
+    if (reclaim.indexOf('clear-e2e-ports.js') === -1) {
+      bad.push('clearPortsForRun 没指向真源 ./clear-e2e-ports.js —— 自己另写一份归属判据，两把尺必然各自漂移');
+    }
+    if (!/apply\s*:\s*true/.test(reclaim)) {
+      bad.push('runner 那一发没带 apply:true —— 干跑一枚都不动，表现与没接自收完全一样');
+    }
+    if (!/try\s*\{/.test(reclaim) || !/catch/.test(reclaim)) {
+      bad.push('clearPortsForRun 没有 try/catch —— 自收抛异常会把整轮 e2e 顶掉（那族症状是"e2e 起不来"而不是"端口坏了"）');
+    }
+  }
+  var callAt = e2eCode.search(/clearPortsForRun\s*\(\s*\[/);
+  var waitAt = e2eCode.search(/waitForPortFree\s*\(\s*12000/);
+  if (callAt === -1) {
+    bad.push('runner 里没有任何一处**调用** clearPortsForRun([...]) —— 函数留着不叫，等于还是那句"请先结束它"');
+  } else {
+    var argList = e2eCode.slice(callAt, e2eCode.indexOf(']', callAt) + 1);
+    if (!/CDP_PORT/.test(argList) || !/\bPORT\b/.test(argList)) {
+      bad.push('那一发只传了一枚端口（实读 ' + argList.replace(/\s+/g, ' ') + '）—— 队列 #68 要的就是**两枚都覆盖**，' +
+        '只看 CDP 时 mock 端口被占抛的是裸 EADDRINUSE');
+    }
+    if (waitAt !== -1 && callAt > waitAt) {
+      bad.push('端口自收排在 waitForPortFree **之后** —— 先等再收等于先把自己挡在门外，那一发永远轮不到');
+    }
+  }
+
+  // ---- g. mock 端口起不来时必须出**名字**，不许裸抛 EADDRINUSE ----
+  var mockBody = fnBodyAt(e2eCode, 'startMockServer');
+  if (!mockBody) {
+    bad.push('runner 里找不到 startMockServer 的函数体 —— 这一族无从核对');
+  } else {
+    if (!/server\.on\s*\(\s*['"]error['"]/.test(mockBody)) {
+      bad.push('startMockServer 没挂 error 处理 —— 8899 被占时抛的是裸 EADDRINUSE，堆栈顶到进程外，' +
+        '读起来像"runner 自己坏了"');
+    }
+    // ⚠️ 只认**那句 error 自己**把端口号拼进去了：整段函数体里 `server.listen(PORT, …)` 恒带 PORT，
+    //    而消息尾那句「端口来自 OMITONE_E2E_PORT」也含 PORT 子串 —— 反向验证 K6 把 `+ PORT +` 摘掉，
+    //    原口径照样绿，那是一条空守卫。要的是「运行时能把真端口号打出来」这一手。
+    var errAt = mockBody.search(/server\.on\s*\(\s*['"]error['"]/);
+    var errTail = errAt === -1 ? '' : mockBody.slice(errAt);
+    var errCut = errTail.indexOf('server.listen');
+    var errSeg = errCut === -1 ? errTail.slice(0, 600) : errTail.slice(0, errCut);
+    if (!/'\s*\+\s*PORT\s*\+\s*'/.test(errSeg)) {
+      bad.push('那句 error 里没有把端口号拼进句子（`+ PORT +`）—— 报"起不来"却不说是哪一枚端口，' +
+        '交回人还是得自己猜（实读 error 段长 ' + errSeg.length + '）');
+    }
+  }
+  if (!/try\s*\{[\s\S]{0,160}startMockServer\s*\(\s*\)/.test(e2eCode)) {
+    bad.push('调用 startMockServer 的那一发没包在 try 里 —— 起了个错就整轮崩，而不是一句人能照着办的事');
+  }
+
+  // ---- h. 手工入口：三条各占一格，且干跑那条**不许**带 --apply ----
+  ['e2e:unblock', 'e2e:unblock:dry', 'e2e:unblock:selftest'].forEach(function (key) {
+    var v = String(sc[key] || '');
+    if (!v) { bad.push('package.json 少了脚本 ' + key + ' —— 现场想手工腾端口没有入口'); return; }
+    if (v.indexOf('clear-e2e-ports.js') === -1) {
+      bad.push(key + ' 没指向真源 tools/clear-e2e-ports.js（写的是 ' + v + '）');
+    }
+  });
+  if (sc['e2e:unblock'] && sc['e2e:unblock'].indexOf('--apply') === -1) {
+    bad.push('npm run e2e:unblock 是干跑 —— 名字里没 dry 而行为是 dry，用户按名字跑完端口还是占着');
+  }
+  if (sc['e2e:unblock:dry'] && sc['e2e:unblock:dry'].indexOf('--apply') !== -1) {
+    bad.push('npm run e2e:unblock:dry 带着 --apply —— "先看一眼名单"那一格变成真杀进程，这一族最不该错的一格');
+  }
+  if (sc['e2e:unblock:selftest'] && sc['e2e:unblock:selftest'].indexOf('--selftest') === -1) {
+    bad.push('npm run e2e:unblock:selftest 没带 --selftest —— 那一格会去真收盘上的进程');
+  }
+
+  // ---- i. 文档登记：工具表那一行 + AGENTS 里那句纪律（只在别处出现过名字不算登记） ----
+  var treadmePort = read('tools/README.md');
+  if (!/^\|\s*`?clear-e2e-ports\.js`?\s*\|/m.test(treadmePort)) {
+    bad.push('tools/README.md 那张工具表里没有 `clear-e2e-ports.js` 那一行（行首竖线 + 反引号名字）—— ' +
+      '下一轮找不到真源就会在 runner 里重写第二份归属判据');
+  }
+  if (agents.indexOf('clear-e2e-ports.js') === -1) {
+    bad.push('AGENTS.md 没写端口自收这一族 —— 现场再来一次"端口被占、交回人"，接手的人只会照老句子去 kill');
+  }
+  if (agents.indexOf('e2e:unblock') === -1) {
+    bad.push('AGENTS.md 没写手工入口 npm run e2e:unblock —— 规矩要能一条命令执行，不然还是没人跑');
+  }
+
   if (bad.length) {
-    fail('临时 profile 自动清理没接牢（这族 bug 的表现是"C 盘又被堆满"，而一条测试都不会红）：\n      ' +
+    fail('临时 profile 自动清理没接牢（这族 bug 的表现是"C 盘又被堆满"或"e2e 开局说端口被占"，而一条测试都不会红）：\n      ' +
       bad.join('\n      '));
     return;
   }
-  pass('临时 profile 跑完即清（逐闸自证 ' + cells + ' 格全对；runner 收尾带 --apply 那一发已接进 e2e，' +
-    'npm 入口与 AGENTS §7.9 规矩同真源）');
+  pass('临时 profile 跑完即清 + e2e 开局端口自收（逐闸自证 ' + cells + ' 格、端口自收 ' + portCells +
+    ' 格全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
 }
 
 // ---------------------------------------------------------------------------

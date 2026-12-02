@@ -30,6 +30,8 @@
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
+| `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当"不知道"（AGENTS §7.9b） |
+| `list-port-candidates.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-port-candidates.ps1` | 上面那把尺的探针：出 node / msedge / chrome 的 `{pid, ppid, name, created, cmd}` JSON 行。**读不到进程列表退出 2** —— 端口自收把"不知道"当"读不出"那一格单独说话，不当"没人在跑"（AGENTS §7.8 第 1 道闸同规矩） |
 | `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删） |
 | `fix-bom.js` | `node tools/fix-bom.js --write` | 清除被编辑器写回的 UTF-8 BOM |
 | `ext-id.js` | `node tools/ext-id.js <目录> [已知ID]` | 反推未打包扩展的确定性 ID 编码 |
@@ -381,15 +383,26 @@
 32. **说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句** —— `audit-manual-log-names.js`
     真源 = 代码里作为 `emitRuntimeLog` / `appendRuntimeLog` **名字那一格**出现的字面量（+ `console.*` 那一族，
     各自记面别）；**比整句而不是比前缀**，表找不到就 FATAL（批次 117 立的，抓到三条教错的字样）。
-33. **临时测试浏览器的 profile 跑完就清** —— `clean-e2e-profiles.js`
+33. **临时测试浏览器的 profile 跑完就清 + e2e 开局的端口自己收** —— `clean-e2e-profiles.js` / `clear-e2e-ports.js`
     **为什么要单独守**：`%LOCALAPPDATA%\Temp` 里实测积了 **106 枚** Edge 临时 profile / **10.2 GB**，
     而 `browser-e2e.js` 每次只打印一句「可手动删除」—— 一句**没有任何东西执行**的承诺。
     现在三层缺一不可：runner 收尾自动清（`sweepE2eProfiles()`）+ 手工入口 `npm run clean:profiles` +
-    这一项闸。闸钉四格：工具自带的 **8 格逐闸对照**全绿且**格数不许掉**（掉一格 = 有一道闸坏了也没人响）、
+    这一项闸。profile 那一族钉四格：工具自带的逐闸自证全绿且**格数不许掉**（掉一格 = 有一道闸坏了也没人响）、
     runner 真的**调用**了它并带 `--apply`（**剥注释后比**，AGENTS §5「注释也照样进证据」）、
     npm 入口指向真源、`AGENTS.md` §7.9 那条规矩还在。
     反向验证五刀各红 1 条（I1 摘调用点 / I2 改成干跑 / I3 入口指向别处 / I4 摘掉 AGENTS 那句 /
     I5 删一格对照），记录在 CHANGELOG「批次 125」段。
+    批次 273 起**同一项**再并端口自收那一族（**不新开项号**，口径同批次 148 / 151 / 157 / 168 / 184）——
+    要拦的是现场「e2e 开局说端口被占，交回人」那一族：遗留进程本来就是我们自己造的。
+    钉的是这些：`clear-e2e-ports.js` 存在且它的逐格自证**全绿、格数不许掉**（格数由它自己打印那一行读回来，
+    **不在文档里手抄**，口径同批次 142 那一族）；**自证函数体里不许出现真杀**（`killTree(` / `spawnSync(` / `taskkill`）——
+    `npm run check` 每次提交都跑它，会杀进程的自证迟早把现场那台端掉；两枚端口常数与 runner 的
+    `OMITONE_CDP_PORT` / `OMITONE_E2E_PORT` 默认值**对得上**（读不出算红，不当"没东西要核"）；
+    runner 开局**真的**调 `clearPortsForRun([CDP_PORT, PORT])`、带 `apply: true`、指向真源，
+    且**排在 `waitForPortFree` 之前**（排在后面就等于每轮白等 12 秒再交回人）；
+    `startMockServer` 自己带 `server.on('error')` 且**调用点包在 try 里**（起了个错要变成一句能照着办的事）；
+    三条 npm 入口各占一格，**`e2e:unblock:dry` 不许带 `--apply`**（"先看名单"变成真杀是这一族最不该错的一格）；
+    `tools/README.md` 这张工具表里有那一行、`AGENTS.md` §7.9b 那节纪律还在（只在别处出现过文件名不算登记）。
 34. **实验支线发布闸 + 门面的归属** —— `channel-gate.js`
     **为什么要单独守**：`exp/1.3.2` 那条线的规矩原本是 AGENTS §3.8 里一句「别跑那条命令」，
     而这一族事故的形状不是报错，是**发版命令自己会把实验版推成同学下载到的那一份** ——

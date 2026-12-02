@@ -2001,6 +2001,44 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 0.85 e2e 开局的端口自己收，收不掉的点名（批次 273，队列 #68，主会话）
+
+那句「9222 被上一轮遗留的 e2e profile 占着，交回人」在现场活了很久，而**遗留进程本来就是我们自己造的**
+（`tools/browser-e2e.js` 每跑一次起一台 `--user-data-dir` 落在临时目录的 Edge；上一轮被杀就留在那儿）。
+本文件 §7.2 那句「端口只保证"我不抢别人"」只做了半件事：起跑探活，撞上就整轮不跑。本轮补另外半件。
+
+- **归属只从命令行判，永远不从端口判**（这一族唯一的生死线）：真源 [`tools/clear-e2e-ports.js`](tools/clear-e2e-ports.js)
+  （474 行），五格 `ours-node / ours-browser / not-ours / unknown / self`（`tools/clear-e2e-ports.js:124-129`）。
+  **"读不出"不许塌进"不是我们的"，也不许塌进"是我们的"**（§2 #12）—— 前者会杀到用户自己的浏览器，
+  后者会把现场那台（CDP 9334，带学习通登录态）端掉，只能人肉重登。
+  `ours-browser` 的目录段判据**复用** `tools/clean-e2e-profiles.js` 的 `isOursPath`（本轮把它导出去，
+  `tools/clear-e2e-ports.js:127`），**不另写第二份名单** —— 两份名单必然各自漂移，同 §3.7 那族。
+- **runner 那一发排在等待之前**：`tools/browser-e2e.js:3825` 定义 `clearPortsForRun`，
+  调用点 `tools/browser-e2e.js:28403`（`clearPortsForRun([CDP_PORT, PORT])`）在 `waitForPortFree(12000)`
+  （`:28411`）**之前** —— 先等再收等于那一发永远轮不到。两枚端口都要覆盖：CDP 口被占是"连到旧实例"，
+  mock 口被占是"整个服务起不来"，两种死法不同层。
+- **杀完必须把两枚端口的读数都打印回来**（`free` / `仍被占（pid …）` / `读不出`）；
+  **干跑不产生复核行** —— 干跑时打印"杀完之后 free"是凭空造出来的证据。
+  `tools/list-port-candidates.ps1:12` 读不到进程列表**退出码 2**（"不知道"≠"没人在跑"，§7.8 第一道闸同规矩）。
+- **mock 端口起不来现在报具名错**：`tools/browser-e2e.js:3656` 把端口号与它来自 `OMITONE_E2E_PORT` 拼进句子，
+  出口是一句能照着办的事（换一枚端口并行跑，批次 105 的老办法），不是一屏 `EADDRINUSE` 栈。
+- **并进第 33 项，不新开项号**（口径同批次 148/151/157/168/184）：`tools/check.js:4769` 起是 e 格那一族，
+  现打印「逐闸自证 8 格、端口自收 17 格全对」。**自证一格都不许真杀**（`npm run check` 每次提交都跑它），
+  这一格由正则钉住 `selfTest` 函数体（K9 摘掉那道门就红）。
+- **现场两半都真跑过**（2026-12-02）：起一台遗留形状的 e2e Edge 占住 9222 → `--apply` 只杀那一枚，
+  复核 `free`，同一窗口 9334 那台没动（netstat + tasklist 都在）；另拿一枚外来 node 占 8899 →
+  点名 `not-ours`、拒绝杀、退出码 1、那枚服务之后还答得出探针。**"收掉了"与"放过了"各有一格证人**。
+- **反向验证 16 刀全承重**（`.workbuddy/reverse273.log` + `.workbuddy/reverse273-k14.log`；
+  收尾复跑 EXIT=0、红 0 块，`git grep REV273-INJECT` 0 处）。第一趟 15/16：K14 报"越界红"，
+  查下来是**一处 AGENTS.md 改名合法地同时顶红两道闸**（第 33 项那句「没写端口自收这一族」
+  + 第 5 项「文档里有指向不存在文件的链接」，`tools/check.js:532-553` 把 `AGENTS.md` 也算进被扫文档）。
+  **没动判据**，改成给驱动脚本补 `neighbors` 栏（声明的邻居必须真红、且允许它红），重跑 `[ok]` ——
+  这是 §5「预期表按谁在读这一栏写」在本仓库的**第三次**，故把"动手前先 grep 谁读这一栏"落成动作。
+- **三处入口**：`npm run e2e:unblock`（真收）/ `:dry`（只看名单，不许带 `--apply`）/ `:selftest`（逐格对照），
+  三条各占第 33 项一格，名字与行为错边就红（K12 把 `:dry` 注成带 `--apply` 即红）。
+- **仍欠一件**：#68 只覆盖 e2e 开局这一族；`npm run field-bridge` / `tools/debug-probe.js` 那几台**命名 profile**
+  的端口遗留仍走 §7.8 的表（现场那台不许动），本轮没有为它们加尺。
+
 ### 0.84 学习页视频那两句分家：合并正则把"没挂上"和"在播"说成同一句话（批次 272，队列 #81 的学习页半，主会话）
 
 - **一条正则管两件事 = 两格塌成一格**：`content.js` 旧的 `/media pending|waiting for element/` 把
