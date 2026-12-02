@@ -329,12 +329,12 @@ function selfTest() {
     console.log((ok ? '  [ok]   ' : '  [FAIL] ') + label + (ok ? '' : ' → ' + detail));
   }
 
-  var TMP = 'C:/Users/x/AppData/Local/Temp';
+  var TMP = 'C:/Windows/Temp';
   var rows = [
     { pid: 100, ppid: 1, name: 'node.exe', created: '2026-12-02 10:41:02', cmd: '"node"  "D:\\Omite\\tools\\browser-e2e.js"' },
     { pid: 101, ppid: 100, name: 'msedge.exe', created: '2026-12-02 10:41:05', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-aa11\\profile --remote-debugging-port=9222' },
     { pid: 102, ppid: 1, name: 'msedge.exe', created: '2026-12-02 09:00:00', cmd: 'msedge.exe --user-data-dir="D:\\Omite\\.workbuddy\\real-edge-profile" --remote-debugging-port=9334' },
-    { pid: 103, ppid: 1, name: 'msedge.exe', created: '2026-12-02 08:00:00', cmd: 'msedge.exe --user-data-dir="C:\\Users\\x\\AppData\\Local\\Microsoft\\Edge\\User Data"' },
+    { pid: 103, ppid: 1, name: 'msedge.exe', created: '2026-12-02 08:00:00', cmd: 'msedge.exe --user-data-dir="C:\\ProgramData\\Microsoft\\Edge\\User Data"' },
     { pid: 104, ppid: 1, name: 'node.exe', created: '2026-12-02 08:30:00', cmd: 'node  D:\\Omite\\tools\\debug-live.js' },
     { pid: 105, ppid: 1, name: 'node.exe', created: '', cmd: '' },
     { pid: 106, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-sandbox-bb22\\profile' },

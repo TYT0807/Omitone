@@ -22,7 +22,7 @@ var path = require('path');
 var http = require('http');
 var crypto = require('crypto');
 var { spawn } = require('child_process');
-var fixtureGuard = require('./fixture-parse-guard.js');
+var fixtureGuard = require('./fixture-parse-guard.js'), sourceFp = require('./source-fingerprint.js');   // 批次 274：账本指纹真源（并成一行是不想让盘上那些 `文件:行号` 指针整体错位）
 
 var ROOT = path.join(__dirname, '..');
 
@@ -28531,12 +28531,19 @@ async function main() {
     // 写账失败必须单独占一格出声并当失败收口（批次 267）：以前整个块包在一个空 catch 里，
     // writeFileSync 抛错被吞 —— 全绿的一趟账却没写成，check 第 9 项照旧拿上一份旧账核文档，
     // 「文档写 1829、实测 1829」的绿可能来自一份与这趟无关的账。沉默的旧账比没有账更糟。
+    // 批次 274（队列 #75）：账本带上「这一趟跑的是哪一份源码」的内容指纹（不用 mtime）。
+    // 名单真源在 tools/source-fingerprint.js，与 check.js 第 9 项共用同一份（AGENTS §2 #23）。
+    var e2eLedger = sourceFp.collect(['tools/browser-e2e.js']);
     try {
       fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json'), JSON.stringify({
         scenarios: SCENARIOS.length,
         assertions: checks,
         passed: failures.length === 0,
-        at: new Date().toISOString()
+        at: new Date().toISOString(),
+        fp: e2eLedger.fp,
+        fpFiles: e2eLedger.count,
+        fpOf: 'tools/browser-e2e.js',
+        parts: sourceFp.shortParts(e2eLedger.parts)
       }, null, 2));
     } catch (eLedger) {
       console.log('  计数账写入失败：' + (eLedger && eLedger.message ? eLedger.message : eLedger) +

@@ -32,6 +32,7 @@
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
 | `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当"不知道"（AGENTS §7.9b） |
 | `list-port-candidates.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-port-candidates.ps1` | 上面那把尺的探针：出 node / msedge / chrome 的 `{pid, ppid, name, created, cmd}` JSON 行。**读不到进程列表退出 2** —— 端口自收把"不知道"当"读不出"那一格单独说话，不当"没人在跑"（AGENTS §7.8 第 1 道闸同规矩） |
+| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（4 份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把两本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
 | `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删） |
 | `fix-bom.js` | `node tools/fix-bom.js --write` | 清除被编辑器写回的 UTF-8 BOM |
 | `ext-id.js` | `node tools/ext-id.js <目录> [已知ID]` | 反推未打包扩展的确定性 ID 编码 |
@@ -136,6 +137,20 @@
     > ⚠️ **它不区分"声明"和"举例"**：正文里引用一条报错示例（"…写的是 99 项…"）
     > 也会被当成文档声明扫到 —— 写 CHANGELOG 时被自己的守卫拦过一次。
     > 所以**一行里只放一个数字**。
+
+    **账本还得能证明"跑的是当前源码"**（批次 274 / 队列 #75）：两个 runner 写账时把
+    `source-fingerprint.js` 算出的那批摘要一起落进去，本项读回来比一次。判据五格各占一格 ——
+    `match` / `stale` / `no-fp` / `fp-error` / `unreadable`：**只有 `stale` 红**，
+    账本带不出身份与字段畸形各走**告警**，账本压根不存在沿用上面那句"没跑过就跳过"。
+    ok 线因此多印一句「且跑的是当前源码（N 份摘要对上）」，N 由 `collect()` 当场数回来、
+    **不在测试里写死**。
+
+    > 为什么加这一维：只有"时刻"时，「文档真过期」与「改完源码没重跑套件」**报出来是同一句话**，
+    > 而人的第一反应是去改文档 —— 那是把尺对准错的成因。判据必须能把"跑的是哪一份源码"
+    > 变成读得回来的值，而不是靠人记得刚才跑没跑。
+    > ⚠️ 反过来这条尺**只管测试台的账本**："用户装到手里的那份 == 磁盘"仍由 §7.7 那两样读数闭合
+    > （`OMITONE_CODE_REV` + SHA-256），拿它替代那一族会读出一句假话。
+
 14. **`page.js` 与 `src/page/` 一致** —— 见上文「拼接机制」。拦的是"直接改根目录产物、
     下次拼接全丢"这种**跑起来是对的**的静默失效
 15. **片段头部与实际一致** —— 每个片段的头部注释必须与文件里真实的 `app` 成员一一对上：

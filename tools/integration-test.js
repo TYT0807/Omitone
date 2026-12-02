@@ -19,7 +19,7 @@
 
 var fs = require('fs');
 var path = require('path');
-var vm = require('vm');
+var vm = require('vm'), sourceFp = require('./source-fingerprint.js');   // 批次 274：账本指纹真源（并成一行是不想让盘上那些 `文件:行号` 指针整体错位）
 
 var ROOT = path.join(__dirname, '..');
 
@@ -14282,14 +14282,36 @@ async function main() {
   // 为什么需要它：改了测试条数就得手工同步十几处文档（AGENTS / README /
   // tools/README / HANDOVER / CHANGELOG 最新段），**漏一处不会有任何提示**。
   // 1.2.7 那次 77 → 106 就是手工改了 14 处，全靠人眼。
+  // 批次 274（队列 #75）：账本要带上「这一趟跑的是哪一份源码」的内容指纹。
+  // 为什么不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，
+  // 拿 mtime 当尺会一直红（AGENTS §1.05 腿 2 同一族）。真源在 tools/source-fingerprint.js，
+  // 写入方与核对方共用同一份名单，不许各写一份（AGENTS §2 #23）。
+  // 写账失败必须出声并当失败收口（口径同批次 267 的 e2e 那半）：以前是空 catch，
+  // 全绿的一趟账没写成，check 第 9 项照旧拿上一份旧账核文档 —— 沉默的旧账比没有账更糟。
+  var itestLedger;
+  try {
+    itestLedger = sourceFp.collect(['tools/integration-test.js']);
+  } catch (eFp) {
+    itestLedger = null;
+    console.log('  指纹算不出来：' + (eFp && eFp.message ? eFp.message : eFp) +
+      ' —— 本次账本不带「跑的是哪一份源码」，文档核对只能当旧账读。');
+  }
   try {
     fs.writeFileSync(path.join(ROOT, '.workbuddy', 'itest-counts.json'), JSON.stringify({
       assertions: checks,
       failed: failures.length,
       passed: failures.length === 0,
-      at: new Date().toISOString()
+      at: new Date().toISOString(),
+      fp: itestLedger ? itestLedger.fp : '',
+      fpFiles: itestLedger ? itestLedger.count : 0,
+      fpOf: 'tools/integration-test.js',
+      parts: itestLedger ? sourceFp.shortParts(itestLedger.parts) : {}
     }, null, 2));
-  } catch (e) {}
+  } catch (eLedger) {
+    console.log('  计数账写入失败：' + (eLedger && eLedger.message ? eLedger.message : eLedger) +
+      ' —— 本次实测 ' + checks + ' 项没有落账，文档核对将拿上一份旧账，这一趟不许当收口。');
+    process.exitCode = 1;
+  }
 
   console.log('');
   if (failures.length) {

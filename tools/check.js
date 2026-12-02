@@ -16,7 +16,7 @@ var fs = require('fs');
 var path = require('path');
 var vm = require('vm');
 var os = require('os');
-var spawnSync = require('child_process').spawnSync;
+var spawnSync = require('child_process').spawnSync, sourceFp = (function () { try { return require('./source-fingerprint.js'); } catch (e) { return null; } })();   // 取不到交给第 9 项「尺失效」那一格说话，不许让 require 抛死顶掉整项
 
 var ROOT = path.join(__dirname, '..');
 
@@ -908,8 +908,8 @@ function checkTestCounts() {
   // 踩过：itestChecked 原先声明在集成校验块后面，块里刚置的真被后面的 var 重置回 false ——
   // 症状是明明跑过 itest、守卫却说「集成条数未校验」。
   var assertionsChecked = false;
-  var ledgerAt = '';
-  var itestChecked = false;
+  var ledgerAt = '', e2eFpNote = '';      // 批次 274（队列 #75）：账本「跑的是哪一份源码」那一格的措辞
+  var itestChecked = false, itestFpNote = '';
   var itestPairHits = 0;
   var selfCheckChecked = false;
   // ⚠️ 同上一条教训：这两格也必须声明在所有用到它的代码块之前（下面「N 场景 / M 项」那一段才置位）。
@@ -1178,60 +1178,229 @@ function checkTestCounts() {
     } catch (e) {}
   }
 
+  // ---- 批次 274（队列 #75）：这两本账各自「跑的是哪一份源码」----
+  // 要拦的是现场那类**假过期**：跑完测试之后又改了 `src/page/` 或文档，本项还在拿上一趟的
+  // 读数核文档 —— 于是「文档写 1016、账本写 1016」这句绿证明的是**那份旧源码**，而红出来的
+  // 那句听起来像"文档写错了"，真相是账本旧。原先没有任何一格能把这两件事分开。
+  // 尺用**内容指纹**不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间
+  // （AGENTS §1.05 腿 2 记着同一族教训 —— 只看 mtime 的尺会一直红）。
+  // 名单的唯一真源是 tools/source-fingerprint.js，两个写入方与本项都 require 它，
+  // 不许各自再抄一份（AGENTS §2 #23：同一件事的基准有两份，早晚会漂）。
+  //
+  // ⚠️ 五格各占一格，不许压成「对不对」两态（AGENTS §2 #12）：
+  //   match      → 不红，ok 行那句升级成「跑的是当前源码」；
+  //   stale      → 红：文档核对读的是旧账，点名动了哪几份文件 + 该重跑哪条命令；
+  //   no-fp      → **告警** + ok 行改口：盘上那两份账是这批之前那版 runner 写的，
+  //                判红会让 `npm test` 在本轮收口之前恒红 —— 而"改判据迁就现场"是错的方向；
+  //   fp-error   → 告警：runner 自己算指纹失败（那一发它自己会出声），这里只补一句身份缺失；
+  //   unreadable → 红（尺自己失效），不许塌进「账本对得上」；
+  //   账本压根不存在／没交出项数 → 沿用 ok 行「还没跑过」那句，不新增红。
+  var fpBooks = [
+    { label: '集成', file: '.workbuddy/itest-counts.json', runner: 'tools/integration-test.js',
+      anchor: "fs.writeFileSync(path.join(ROOT, '.workbuddy', 'itest-counts.json')",
+      claims: '「集成 N 项」', rerun: 'node tools/integration-test.js',
+      get: function () { return typeof itestCounts === 'undefined' ? null : itestCounts; },
+      note: function (n) { itestFpNote = n; } },
+    { label: 'e2e', file: '.workbuddy/e2e-counts.json', runner: 'tools/browser-e2e.js',
+      anchor: "fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json')",
+      claims: '「N 场景 / M 项」并排承诺与 e2e 实测项数', rerun: 'npm run e2e',
+      get: function () { return typeof counts === 'undefined' ? null : counts; },
+      note: function (n) { e2eFpNote = n; } }
+  ];
+  fpBooks.forEach(function (book) {
+    var c = null;
+    try { c = book.get(); } catch (e) { c = null; }
+    if (!c || !(Number(c.assertions) > 0)) return;   // 没跑过 / 读不出 json / 没交出项数：那是「未校验」那一格
+    var v = ledgerFpVerdict(book, c);
+    if (v.problem) problems.push(v.problem);
+    if (v.warning) warn(v.warning);
+    book.note(v.note || '');
+  });
+
   // 批次 267：本项的原始 bug 是「写盘抛错被空 catch 吞掉」，而 trap 那一趟只证这一趟 ——
   // 下次有人把 catch 写回空壳，账照样静默不落地。所以这里要一把**常驻尺**，钉行为不钉实现：
   // catch 体非空 + 点名出声 + 把这一趟当失败收口。锚点先剥注释（块里那句说明自己就写着
   // 「计数账」，拿原文比等于把散文当代码 —— AGENTS §5 批次 98 同一族）。
-  var ledCode = stripComments(src);
-  var ledWrite = ledCode.indexOf("fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json')");
-  if (ledWrite === -1) {
-    problems.push('e2e 记账块的尺失效：tools/browser-e2e.js 里找不到写 e2e-counts.json 那一发 —— ' +
-      '守卫读不到目标就等于没有守卫，请同步锚点');
-  } else {
-    var ledCatch = ledCode.indexOf('catch (', ledWrite);
-    var ledBody = null;
-    if (ledCatch !== -1) {
-      var ledOpen = ledCode.indexOf('{', ledCatch);
-      var ledDepth = 0;
-      for (var li = ledOpen; li >= 0 && li < ledCode.length; li++) {
-        var lc = ledCode.charAt(li);
-        if (lc === '{') ledDepth += 1;
-        else if (lc === '}') {
-          ledDepth -= 1;
-          if (ledDepth === 0) { ledBody = ledCode.slice(ledOpen + 1, li); break; }
-        }
-      }
-    }
-    if (ledBody === null) {
-      problems.push('e2e 记账块读不出 catch 体（尺失效）—— 写账失败必须有自己那一格出口，' +
-        '整块被外层兜住时，全绿的一趟没落账而文档核对继续拿旧账');
-    } else {
-      if (!ledBody.trim()) {
-        problems.push('e2e 记账块的 catch 是空的：writeFileSync 抛错会被吞掉，check 第 9 项照旧拿上一份旧账核文档（批次 267 的原始 bug）');
-      }
-      if (ledBody.indexOf('console.') === -1 || ledBody.indexOf('计数账') === -1) {
-        problems.push('e2e 记账块失败时没点名出声（要一句带「计数账」的输出）—— 沉默的旧账比没有账更糟');
-      }
-      if (ledBody.indexOf('process.exitCode') === -1 && ledBody.indexOf('throw ') === -1) {
-        problems.push('e2e 记账块失败时没把这一趟当失败收口（置 process.exitCode 或抛出）—— ' +
-          '否则「退出码 0」与「账没写成」会同时成立，收口六件套读不出这一趟废了');
-      }
-    }
-  }
+  // 锚点先剥注释（块里那句说明自己就写着「计数账」，拿原文比等于把散文当代码 —— AGENTS §5 批次 98 同一族）。
+  // 批次 274（队列 #75）：这一族原先只盯 e2e 那一本，集成那本写盘失败照样静默；两块挪进
+  // ledgerBookGuard 各走一次，并补上「写账那一发得带上源码指纹」那一格。
+  fpBooks.forEach(function (book) { ledgerBookGuard(book, problems); });
+  // 新尺自己的在场对照（模块在不在、自证跑不跑、名单有没有第二份）——
+  // 「尺读不到目标就当通过」是这一族最坏的一种绿，AGENTS §2 #22 / §5 同一族。
+  ledgerFpRuler(problems);
 
   var sceneNote = '场景数与代码一致: ' + actualScenes + ' 个' +
-    (assertionsChecked ? '；断言总数与 e2e 实测一致（账本时刻 ' + ledgerAt + '）' : '（断言总数未校验：还没跑过 e2e，跑一次即可）') +
+    (assertionsChecked ? '；断言总数与 e2e 实测一致（账本时刻 ' + ledgerAt + e2eFpNote + '）' : '（断言总数未校验：还没跑过 e2e，跑一次即可）') +
     // ⚠️ 这一格要说清**扫到几对**：一条都没扫到时上面已经报错，但"扫到 1 对"与"扫到 8 对"
     //    是完全不同的覆盖面 —— 数字印出来，下一次改措辞的人才有东西可对照。
     (scenePairChecked ? '；「N 场景 / M 项」并排承诺 ' + scenePairHits + ' 处逐个与代码同数'
                       : '（并排的场景数未校验：还没跑过 e2e 交账）') +
-    (itestChecked ? '；集成条数与实测一致（在检 ' + itestPairHits + ' 处）'
+    (itestChecked ? '；集成条数与实测一致（在检 ' + itestPairHits + ' 处' + itestFpNote + '）'
                       : '（集成条数未校验：还没跑过 itest，跑一次即可）') +
     (selfCheckChecked ? '；自检项数与实际一致' : '（自检项数未校验：守卫失效）') +
     '（CHANGELOG 只查最新一段，历史记录不查）';
 
   if (problems.length) fail('测试数字检查未通过:\n      ' + problems.join('\n      '));
   else pass(sceneNote);
+}
+
+// ---------------------------------------------------------------------------
+// 批次 274（队列 #75）：计数账本的「跑的是哪一份源码」读数，与这把新尺的在场对照。
+//
+// ⚠️ 这几个函数写在 checkTestCounts() **之后**，靠函数声明提升在调用点可见
+// （本文件早就这样用：stripComments 定义在 :1671、用在它上面那一段）。
+// 插在 checkTestCounts 之前会把盘上那些指向本文件的「check.js:行号」指针整体顶移 ——
+// 指针是会烂的引用，能不动就不动。
+// ---------------------------------------------------------------------------
+
+// 账本指纹的读数：只回 {problem? / warning? / note}。红与告警各走各的出口，
+// 「读不出」单独占一格，不许压成「对不对」两态。
+function ledgerFpVerdict(book, c) {
+  var at = String(c.at || '(账本里没有时刻字段)');
+  if (!Object.prototype.hasOwnProperty.call(c, 'fp')) {
+    return {
+      warning: book.label + '账本不带源码身份（' + at + '）—— 那是这批之前那版 runner 写的账，' +
+        book.claims + '只证明与**那份旧源码**相等，证不到「跑的是当前源码」；重跑 `' + book.rerun + '` 一次即可补上（队列 #75）',
+      note: '，但那份账没带源码身份，只能当旧账读'
+    };
+  }
+  var want = String(c.fp);
+  if (want.length < 8) {
+    return {
+      warning: book.label + '账本里的 fp 是空/畸形（"' + want.slice(0, 12) + '"，' + at + '）—— runner 那一趟算指纹失败了，' +
+        '原因看它自己打印的那句「计数账」告警；这一趟' + book.claims + '同样只能当旧账读（队列 #75）',
+      note: '，但那份账的源码身份算不出来，只能当旧账读'
+    };
+  }
+  var now = null, why = '';
+  try { now = sourceFp.collect([book.runner]); } catch (e) { why = String((e && e.message) || e); }
+  if (!now || !now.fp) {
+    return {
+      problem: '指纹尺读不出（' + book.label + '）' + (why ? '：' + why : '') + ' —— 这一格不许塌进「账本对得上」：' +
+        '没有身份读数时，本项对文档的核对一律只能当旧账（队列 #75）',
+      note: '，但源码身份读不出'
+    };
+  }
+  if (now.fp === want) {
+    return { note: '，且跑的是当前源码（' + now.count + ' 份摘要对上' +
+      (now.missing.length ? '，缺件 ' + now.missing.length + ' 份' : '') + '）' };
+  }
+  var d = sourceFp.diffParts(c.parts && typeof c.parts === 'object' ? c.parts : null, now.parts);
+  var names = d.changed.concat(d.added, d.removed);
+  return {
+    problem: book.label + '账本比源码旧：这份账（' + at + '）跑的不是当前源码 —— ' +
+      (names.length
+        ? '动的文件：' + names.slice(0, 6).join(' / ') + (names.length > 6 ? '（共 ' + names.length + ' 份）' : '')
+        : '那份账没带逐份摘要，点名不到是哪几份文件') +
+      '；于是' + book.claims + '核的是旧读数 —— 先重跑 `' + book.rerun + '` 再解读文档那条红名（队列 #75）',
+    note: ''
+  };
+}
+
+// 从 from 往后找 needle，返回它后面第一个花括号块的**内容**；取不出交 null
+// （交空串会被「空 catch」那一格当成真凶，两种成因必须分开）。
+function braceBlockAfter(code, from, needle) {
+  var hit = code.indexOf(needle, from);
+  if (hit === -1) return null;
+  var open = code.indexOf('{', hit);
+  if (open === -1) return null;
+  var depth = 0;
+  for (var i = open; i < code.length; i++) {
+    var ch = code.charAt(i);
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return code.slice(open + 1, i);
+    }
+  }
+  return null;
+}
+
+// 记账块得是「失败会出声」的形状（批次 267），且写账那一发要带上源码身份（批次 274）。
+// 钉行为不钉实现；两本账各走一次，读不到目标单独说话，不许当通过。
+function ledgerBookGuard(book, probs) {
+  var code = '';
+  try { code = stripComments(read(book.runner)); } catch (e) {
+    probs.push(book.label + ' 记账块的尺读不到 ' + book.runner + '：' + String((e && e.code) || e) +
+      ' —— 读不到目标不等于没问题');
+    return;
+  }
+  var at = code.indexOf(book.anchor);
+  if (at === -1) {
+    probs.push(book.label + ' 记账块的尺失效：' + book.runner + ' 里找不到写 ' +
+      book.file.replace('.workbuddy/', '') + ' 那一发 —— 守卫读不到目标就等于没有守卫，请同步锚点');
+    return;
+  }
+  var body = braceBlockAfter(code, at, 'catch (');
+  if (body === null) {
+    probs.push(book.label + ' 记账块读不出 catch 体（尺失效：锚点之后没有 catch）—— 写账失败必须有自己那一格出口，' +
+      '整块被外层兜住时，全绿的一趟没落账而文档核对继续拿旧账');
+  } else {
+    if (!body.trim()) {
+      probs.push(book.label + ' 记账块的 catch 是空的：writeFileSync 抛错会被吞掉，check 第 9 项照旧拿上一份旧账核文档（批次 267 的原始 bug）');
+    }
+    if (body.indexOf('console.') === -1 || body.indexOf('计数账') === -1) {
+      probs.push(book.label + ' 记账块失败时没点名出声（要一句带「计数账」的输出）—— 沉默的旧账比没有账更糟');
+    }
+    if (body.indexOf('process.exitCode') === -1 && body.indexOf('throw ') === -1) {
+      probs.push(book.label + ' 记账块失败时没把这一趟当失败收口（置 process.exitCode 或抛出）—— ' +
+        '否则「退出码 0」与「账没写成」会同时成立，收口六件套读不出这一趟废了');
+    }
+  }
+  if (code.indexOf('sourceFp.collect(') === -1) {
+    probs.push(book.runner + ' 没调 sourceFp.collect —— 名单的真源是 tools/source-fingerprint.js，' +
+      '写入方自己另算一份等于把基准抄成第二份（AGENTS §2 #23）');
+  }
+  // fp 字段要落在同一发写账之内（取锚点后 1600 字符窗口；那块 json 实际只有 8 行）。
+  if (!/[^A-Za-z_]fp\s*:/.test(code.slice(at, at + 1600))) {
+    probs.push(book.label + ' 记账块写的那份 json 里没有 fp 字段 —— 没有源码身份，' +
+      'check 第 9 项的文档核对只能当旧账读（批次 274，队列 #75）');
+  }
+}
+
+// 这把新尺自己的在场对照：真源在不在、自证跑不跑、名单有没有第二份定义。
+// ⚠️ 格数从模块自己打印的那一行读回来，不在文档里手抄（批次 142 那一族：手抄的格数本身就是一条没人钉的假设）。
+function ledgerFpRuler(probs) {
+  var modRel = 'tools/source-fingerprint.js';
+  if (!fs.existsSync(path.join(ROOT, modRel))) {
+    probs.push('指纹真源缺失：' + modRel + ' 不存在 —— 「跑的是哪一份源码」这一格从此恒读不出（这是**尺失效**，不是账本没问题）');
+    return;
+  }
+  var mod = '';
+  try { mod = stripComments(read(modRel)); } catch (e) {}
+  if (mod.indexOf('LOOSE_FILES') === -1 || mod.indexOf('LOOSE_DIRS') === -1) {
+    probs.push('指纹真源里读不到那份名单（LOOSE_FILES / LOOSE_DIRS）—— 正控断了：名单形状改了而本项的对照照旧绿，等于没有对照');
+  }
+  var run = null, spawnErr = '';
+  try {
+    run = spawnSync(process.execPath, [path.join(ROOT, modRel), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  } catch (e) { spawnErr = String((e && e.message) || e); }
+  var out = String((run && run.stdout) || '');
+  var m = out.match(/自证：(\d+)\s*\/\s*(\d+)\s*格通过/);
+  if (spawnErr || !run || run.error) {
+    probs.push('指纹模块自证跑不动：' + (spawnErr || (run && run.error && run.error.message) || '子进程一个字都没交回来') +
+      ' —— 读不出当失败，不许当通过');
+  } else if (!m) {
+    probs.push('指纹模块自证读不出总账行（退出码 ' + (run && run.status) + '）—— 拿「没扫到」当「通过」是最坏的一种绿，请同步这句 needle');
+  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < 6) {
+    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 6）');
+  }
+  // 名单只许有一份：**定义**在别的 tools/*.js 里才算第二份（提到这些名字的注释与句子不算 —— 本函数自己就写着）。
+  var dup = [];
+  try {
+    fs.readdirSync(path.join(ROOT, 'tools')).forEach(function (n) {
+      if (!/\.js$/.test(n) || n === 'source-fingerprint.js') return;
+      var t = '';
+      try { t = stripComments(read('tools/' + n)); } catch (e) { return; }
+      if (/(?:var|let|const)\s+LOOSE_(?:FILES|DIRS)\s*=/.test(t)) dup.push('tools/' + n);
+    });
+  } catch (e) {
+    probs.push('指纹名单在场对照读不到 tools/ 目录：' + String((e && e.message) || e) + ' —— 这一格读不出时不许当通过');
+  }
+  if (dup.length) {
+    probs.push('指纹名单出现了第二份定义：' + dup.join(' / ') + ' 里也定义了 LOOSE_FILES / LOOSE_DIRS —— ' +
+      '写入方与核对方各有一份基准，早晚会漂（AGENTS §2 #23：同一份配置的指纹三处必须用同一个基准）');
+  }
 }
 
 function checkConfigDefaults() {
