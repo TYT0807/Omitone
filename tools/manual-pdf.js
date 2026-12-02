@@ -121,6 +121,20 @@ function waitForPdf(file, timeoutMs) {
   });
 }
 
+// 收尾清理只是卫生，绝不能把一次**已经成功**的生成说成失败（2026-12-02 实测）：
+// 产物已复制到根目录、字节与临时那份相同，只因为 Edge 还攥着 profile 里的缓存，
+// rmSync 抛 EPERM 就被外层 catch 打成「生成失败」—— 而它排在 verify 之前，
+// 于是页数 / 字体数这些要回填 README 的读数也一并没了，人只能重跑一次赌它这次不锁。
+// 判据同 AGENTS §7.9：清理那一发任何情况下都不许顶掉验收结论，失败只变成一句话。
+function dropWork(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    console.log('  临时目录   没清掉（' + (e.code || e.message) + '）—— 不影响产物，' +
+      '稍后跑 npm run clean:profiles 收');
+  }
+}
+
 async function main() {
   if (!fs.existsSync(SRC)) {
     console.error('找不到源文件 ' + path.relative(ROOT, SRC));
@@ -165,14 +179,14 @@ async function main() {
     console.error('\n生成失败：等待 30 秒仍没有产出 PDF。');
     if (run.error) console.error('  ' + run.error.message);
     if (run.stderr) console.error('  ' + String(run.stderr).trim().split('\n').slice(0, 5).join('\n  '));
-    fs.rmSync(work, { recursive: true, force: true });
+    dropWork(work);
     process.exitCode = 1;
     return;
   }
 
   // 先输出到 ASCII 临时路径再改名 —— 避免把中文路径交给浏览器命令行
   fs.copyFileSync(tmpPdf, OUT);
-  fs.rmSync(work, { recursive: true, force: true });
+  dropWork(work);
 
   var info = verify(OUT);
   console.log('  产物       ' + path.basename(OUT) + '  ' + (info.bytes / 1024).toFixed(1) + ' KB');

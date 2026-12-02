@@ -13550,10 +13550,11 @@ async function testQuizSubmitRecoveryWiring() {
   var errMedia = pJ2 ? pJ2('error', 'media pending, waiting for element', {}) : null;
   check('271-J2 窗开着也挡不住该留的声音：warn 与 error 那两句照旧点名面板',
     !!pJ2 && warnBegin.named === true && warnBegin.task === '扫描任务点' &&
-    errMedia.named === true && errMedia.task === '视频播放中',
+    errMedia.named === true && errMedia.task === '视频还没挂上',
     JSON.stringify({ warn: warnBegin, err: errMedia }));
 
-  // ⚠️ 章节测验就长在刷课页上，那一路的「视频播放中」是真话；`paperKind` 读不出也不许猜成考试档（§2 #18）。
+  // ⚠️ 章节测验就长在刷课页上，那一路的视频字样是真话；`paperKind` 读不出也不许猜成考试档（§2 #18）。
+  // 批次 272 之后那句改成「视频还没挂上」—— 这里断的仍是**照旧说话**，不是那四个字本身。
   var pJ3a = mkPanel();
   sayTo(pJ3a, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
   var quizSpeak = pJ3a ? pJ3a('info', 'media pending, waiting for element', {}) : null;
@@ -13564,7 +13565,7 @@ async function testQuizSubmitRecoveryWiring() {
   sayTo(pJ3c, 'info', 'llm_request direct', { questionCount: 6, kind: 'popup-or-legacy', paperKind: 'exam' });
   var legacySpeak = pJ3c ? pJ3c('info', 'study begin attachments:1', { attachments: 1 }) : null;
   check('271-J3 只有「作业/考试的卷子」才开窗：章节测验、卷面类型读不出、不是卷子这三格都照旧说话',
-    !!pJ3a && !!pJ3b && !!pJ3c && quizSpeak.named === true && quizSpeak.task === '视频播放中' &&
+    !!pJ3a && !!pJ3b && !!pJ3c && quizSpeak.named === true && quizSpeak.task === '视频还没挂上' &&
     blindSpeak.named === true && blindSpeak.task === '扫描任务点' &&
     legacySpeak.named === true && legacySpeak.task === '扫描任务点',
     JSON.stringify({ quiz: quizSpeak, blind: blindSpeak, legacy: legacySpeak }));
@@ -13622,6 +13623,92 @@ async function testQuizSubmitRecoveryWiring() {
     !!jClock.finLine && jClock.finLine.named === true && jClock.finLine.task === '测验任务完成' &&
     !!jClock.afterFin && jClock.afterFin.named === true,
     JSON.stringify({ net: jClock.netLine, afterNet: jClock.afterNet, fin: jClock.finLine, afterFin: jClock.afterFin }));
+
+  /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
+   * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，
+   * 最好加一些安慰类型的话语，不能是完全安慰 …… 纯情绪安慰=垃圾」。
+   * 现场第一证：`.workbuddy/panel-watch272.log`（同一枚学习页，23.3 分钟的视频已播到 36%
+   * （cur 505.3 / dur 1398.8，paused:false、rate:1、err:0 都是从页面读回来的），
+   * 而面板从 09:37:44 到 10:00:24 三趟读数一句「视频播放中 / 等待视频播放完成」一个字没变）。
+   * ⚠️ 六格各独立承重，少任何一格都是半个契约：进度实算 / 读不出单独占一格 / 播完那一格 /
+   *    两条消息分家（含生产那句完整消息的顺序） / 新分支自己带窗闸 / 源码顺序防回退。 */
+  var p272 = mkPanel();
+  var sayProgress = sayTo(p272, 'info', 'media pending, delay completion', { currentTime: 185, duration: 1470 });
+  check('272-A 视频那一格把进度播报出来：百分比与剩余分钟都由日志读数算，不写安慰话',
+    !!sayProgress && sayProgress.named === true && sayProgress.state === 'wait' &&
+    sayProgress.task === '视频播放中' &&
+    sayProgress.detail.indexOf('已看 12%') >= 0 && sayProgress.detail.indexOf('还剩约 22 分钟') >= 0,
+    JSON.stringify(sayProgress));
+
+  // §2 #12：「读不出」单独占一格。`Number(undefined)` 是 NaN，但任何一次算术/布尔转换都会把它
+  // 洗成合法的 0（§2 #2 那一条在本仓库咬过），所以这一格必须**既没有百分号也没有分钟数**。
+  var p272b = mkPanel();
+  var sayBlind = sayTo(p272b, 'info', 'media pending, delay completion', { heldMs: 5000 });
+  var sayNull = sayTo(p272b, 'info', 'media pending, delay completion', null);
+  var sayHalf = sayTo(p272b, 'info', 'media pending, delay completion', { currentTime: 30, duration: Infinity });
+  check('272-B 进度读数没回来时只说「读不出」：meta 空、只有 heldMs、时长是 Infinity 这三形状都不许算成 0%',
+    !!sayBlind && !!sayNull && !!sayHalf &&
+    sayBlind.detail.indexOf('进度读数暂时没回来') >= 0 && sayBlind.detail.indexOf('%') < 0 &&
+    sayNull.detail.indexOf('进度读数暂时没回来') >= 0 && sayNull.detail.indexOf('分钟') < 0 &&
+    sayHalf.detail.indexOf('进度读数暂时没回来') >= 0 && sayHalf.detail.indexOf('Infinity') < 0 &&
+    sayHalf.task === '视频播放中',
+    JSON.stringify({ blind: sayBlind, nullMeta: sayNull, infDur: sayHalf }));
+
+  var p272c = mkPanel();
+  var sayEnded = sayTo(p272c, 'info', 'media pending, delay completion', { currentTime: 1470, duration: 1470 });
+  var sayNear = sayTo(p272c, 'info', 'media pending, delay completion', { currentTime: 1469.9, duration: 1470 });
+  check('272-C 差最后一秒与已经播完是两格：还剩不足一分钟说约 1 分钟，正好到头才说「已播完、等平台记账」',
+    !!sayEnded && !!sayNear &&
+    sayEnded.detail.indexOf('已播完') >= 0 && sayEnded.detail.indexOf('已看') < 0 &&
+    sayNear.detail.indexOf('已看 99%') >= 0 && sayNear.detail.indexOf('还剩约 1 分钟') >= 0,
+    JSON.stringify({ ended: sayEnded, near: sayNear }));
+
+  // 生产那句**完整消息**是 `media pending, waiting for element`（`src/page/40-media.js:181`，
+  // 在 `if (!media)` 那一支里，播放器压根没挂上）—— 两条正则都对它成立，所以顺序就是判据：
+  // 「还没挂上」必须排在前，否则会被读成「视频播放中 · 读数没回来」，替一支没出现的播放器谎报进度。
+  var p272d = mkPanel();
+  var sayNoPlayer = sayTo(p272d, 'info', 'media pending, waiting for element', { reason: 'no media element' });
+  var sayPlaying = sayTo(p272d, 'info', 'media pending, delay completion', { currentTime: 60, duration: 600 });
+  check('272-D 「播放器还没挂上」与「正在等它播完」分家：生产那句完整消息走前者，两格 task 互不相同',
+    !!sayNoPlayer && !!sayPlaying &&
+    sayNoPlayer.task === '视频还没挂上' && sayNoPlayer.detail.indexOf('找不到播放器') >= 0 &&
+    sayNoPlayer.detail.indexOf('已看') < 0 && sayNoPlayer.detail.indexOf('%') < 0 &&
+    sayPlaying.task === '视频播放中' && sayPlaying.detail.indexOf('已看 10%') >= 0,
+    JSON.stringify({ noPlayer: sayNoPlayer, playing: sayPlaying }));
+
+  // §2 #18 那一族的正解：**新增一型必须自己带上那道窗闸**，否则考试页上「已看 12%」会盖住卷面字样。
+  // 271-J1 只钉了 `waiting for element` 那一支被按住，这一支是新写的分支，得单独有一格证人。
+  var p272e = mkPanel();
+  sayTo(p272e, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var heldProgress = sayTo(p272e, 'info', 'media pending, delay completion', { currentTime: 185, duration: 1470 });
+  var warnProgress = sayTo(p272e, 'warn', 'media pending, delay completion', { currentTime: 185, duration: 1470 });
+  check('272-E 新分支自己带着考试页那道窗闸：窗开着时进度那一格不点名面板，warn 级照旧放行（§2 #16c）',
+    !!heldProgress && !!warnProgress && heldProgress.named === false &&
+    warnProgress.named === true && warnProgress.detail.indexOf('已看 12%') >= 0,
+    JSON.stringify({ held: heldProgress, warn: warnProgress }));
+
+  // 顺序防回退：把「还没挂上」那一支挪到 `media pending` 之后，272-D 在真实消息上就红了，
+  // 而这一格静态尺能更早点名（不依赖运行时先后）。
+  var atNoPlayer = content.indexOf("/waiting for element/.test(msg)");
+  var atPending = content.indexOf("/media pending/.test(msg)");
+  var mergedGone = content.indexOf("/media pending|waiting for element/") < 0;
+  check('272-F 源码顺序防回退：合并正则已消失，且「还没挂上」那一支排在 `media pending` 之前',
+    atNoPlayer > 0 && atPending > 0 && atNoPlayer < atPending && mergedGone,
+    JSON.stringify({ atNoPlayer: atNoPlayer, atPending: atPending, mergedGone: mergedGone }));
+
+  // 队列 #225 那条 bug 就长在这同一个 payload 上（`_mediaErrorCode` 非 0 时仍写「正在播放」）——
+  // 面板现在读的是生产自己填的那一枚 `errCode`，不许由这里另判一次。
+  var p272g = mkPanel();
+  var sayBroken = sayTo(p272g, 'info', 'media pending, delay completion', { currentTime: 628, duration: 1345, errCode: 4 });
+  var sayBrokenBlind = sayTo(p272g, 'info', 'media pending, delay completion', { errCode: 3 });
+  var sayZeroErr = sayTo(p272g, 'info', 'media pending, delay completion', { currentTime: 628, duration: 1345, errCode: 0 });
+  check('272-G 解码器报错那一格不再播报「播放中」：说出错误代码与停在哪儿，errCode 为 0 才是正常进度格',
+    !!sayBroken && !!sayBrokenBlind && !!sayZeroErr &&
+    sayBroken.task === '视频放不出来' && sayBroken.detail.indexOf('代码 4') >= 0 &&
+    sayBroken.detail.indexOf('停在 46%') >= 0 && sayBroken.detail.indexOf('已看') < 0 &&
+    sayBrokenBlind.detail.indexOf('代码 3') >= 0 && sayBrokenBlind.detail.indexOf('进度读数') >= 0 &&
+    sayZeroErr.task === '视频播放中' && sayZeroErr.detail.indexOf('已看 46%') >= 0,
+    JSON.stringify({ broken: sayBroken, blind: sayBrokenBlind, zero: sayZeroErr }));
 
   function bodyOf(signature) {
     var at = content.indexOf('function ' + signature);

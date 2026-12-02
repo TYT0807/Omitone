@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'a54b58edab';
+var OMITONE_CODE_REV_BRIDGE = 'e6958ee584';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1828,6 +1828,36 @@ var OMITONE_CODE_REV_BRIDGE = 'a54b58edab';
     return lv !== 'warn' && lv !== 'error';
   }
 
+  // 批次 272：视频那一格要播报「播到哪儿了」，不再只写一句「等待视频播放完成」。
+  // 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉 …
+  // 不能是完全安慰 … 纯情绪安慰=垃圾」—— 所以这句只能是**从日志里读回来的进度**，不是安慰话。
+  // ⚠️ 「读数没拿回来」单独占一格（§2 #12）：不许把 `undefined` 经 `Number()` 洗成合法的 0%
+  //    （§2 #2 同一族），那一格照旧说真话，只是不假装知道进度。
+  // ⚠️ 剩余只说「影片还剩约 N 分钟」，不说墙钟：倍速要运行时才量得到（现场读过 `rate:1`），
+  //    按 1x 报「还有几分钟」在 2x 那一路上就成了假话。
+  function mediaPanelWords(data) {
+    const d = data || {};
+    const cur = Number(d.currentTime);
+    const dur = Number(d.duration);
+    const readable = (dur > 0) && isFinite(dur) && (cur >= 0) && isFinite(cur);
+    const pct = readable ? Math.floor((cur / dur) * 100) : -1;
+    // 解码器死了（`errCode` 非 0）时最不该说的就是「正在等它播完」—— 那会把一支放不出来的
+    // 视频说成还在推进（队列 #225 那条「读成正在播放并无限等」就长在同一个 payload 上）。
+    const errCode = Number(d.errCode);
+    if (errCode > 0) {
+      return { task: '视频放不出来', detail: '播放器报错（代码 ' + errCode + '）' +
+        (pct >= 0 ? ' · 停在 ' + pct + '%，插件正在想别的办法' : '，进度读数也没拿回来') };
+    }
+    if (!readable) {
+      return { task: '视频播放中', detail: '这一支的进度读数暂时没回来，正在等它播完' };
+    }
+    const left = dur - cur;
+    if (left <= 0) {
+      return { task: '视频播放中', detail: '这一支已播完，正在等平台把它记成完成' };
+    }
+    return { task: '视频播放中', detail: '已看 ' + pct + '% · 影片还剩约 ' + Math.ceil(left / 60) + ' 分钟' };
+  }
+
   function runtimeLogToStatus(level, message, meta) {
     const msg = String(message || '');
     const data = meta || {};
@@ -1852,10 +1882,17 @@ var OMITONE_CODE_REV_BRIDGE = 'a54b58edab';
     } else if (/study matched job/.test(msg)) {
       task = '执行任务：' + jobKindLabel(data.kind);
       detail = '任务处理中';
-    } else if (/media pending|waiting for element/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/waiting for element/.test(msg) && !paperPanelHolds(level)) {
+      // 「播放器还没挂上」和「正在等它播完」是两件事 —— 混成同一句，用户就只能看到
+      // 一句「正在等待视频播放」而不知道到底有没有在播（批次 272 的动机）。
       state = 'wait';
-      task = '视频播放中';
-      detail = '等待视频播放完成';
+      task = '视频还没挂上';
+      detail = '这一会儿找不到播放器，插件正在等它出现';
+    } else if (/media pending/.test(msg) && !paperPanelHolds(level)) {
+      state = 'wait';
+      const mw = mediaPanelWords(data);
+      task = mw.task;
+      detail = mw.detail;
     } else if (/media play interrupted by site player/.test(msg)) {
       // 站点播放器自己抢了一下方向盘，插件下一拍会重新接上 —— 不能报「异常运行」
       state = 'wait';
