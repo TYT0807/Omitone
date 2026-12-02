@@ -6617,6 +6617,155 @@ function checkScratchDirHygiene() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 41 项 —— 「发布线版本号」那几句文档口径对账（批次 279，队列 #89 + #90）
+//
+// 用户原话：「那条还写着稳定版 1.3.1 的旧口径就在 AGENTS §3.8，这轮收口时连尺一起改成 1.3.2；
+// 还是强调！正式版必须可用！那样才叫做正式版！」—— 现场量到的正是这一族：AGENTS.md:902 写
+// 「支线推 `exp/1.3.2`」而盘上与 git 都是 1.3.3；`:826` 那句「稳定版在 `main`（当前 1.3.2）」
+// 当时**碰巧是对的**，而没有任何东西保证它一直对。失败形状与批次 85/86 那句「换课上限改了
+// 而 Release 页活了 8 个批次」逐字相同：**线上状态改了而文档没改，一条测试都不会红**。
+// 第 34 项门面闸比的是门面句与 CHANGELOG 引句，版本号一致性那一格拿的是**工作树**的 version，
+// 两者都量不到 `main:manifest.json` —— 所以这一族要新立一把尺，而真源必须从 git 读回来。
+// ---------------------------------------------------------------------------
+function checkReleaseLineClaims() {
+  var bad = [];
+  var TOOL = 'tools/audit-release-line-claims.js';
+
+  // ---- a. 真源在、API 交得回来（取不回单独红，不许当成"没东西要核"）----
+  var rel = null;
+  try {
+    rel = require('./audit-release-line-claims.js');
+  } catch (e1) {
+    bad.push(TOOL + ' 加载失败：' + String((e1 && e1.message) || e1) +
+      ' —— 它被改名或删除时，这半把闸会**静默消失**');
+  }
+  var cellKeys = [];
+  if (rel) {
+    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible'].forEach(function (k) {
+      if (!rel[k]) bad.push(TOOL + ' 没交出 ' + k + ' —— 真源读不出当失败');
+    });
+    if (Array.isArray(rel.CELLS)) {
+      cellKeys = rel.CELLS.map(function (c) { return c.key; });
+      if (cellKeys.length < 4) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 4）—— 有句式被删时，"文档全对"这句话就少了内容');
+      if (new Set(cellKeys).size !== cellKeys.length) bad.push(TOOL + ' 的句式 key 有重复：' + cellKeys.join(' / ') + ' —— 命中数会被并成一格，静默少核一条');
+    } else bad.push(TOOL + ' 的 CELLS 不是数组 —— 命中数无法逐条句式要求');
+    // 掩码只许有一份（口径同第 30/31 项那条硬规矩）
+    try {
+      if (rel.maskInvisible !== require('./audit-switch-budget.js').maskInvisible) {
+        bad.push(TOOL + ' 自己写了一份掩码 —— 同一件事两种口径，改一处另一处会静默过期（围栏/注释/script 里用户看不见这条只许有一个真源）');
+      }
+    } catch (e2) {
+      bad.push('掩码尺对不上：读不出第 30 项那份真源（' + String((e2 && e2.message) || e2) + '）—— 读不出不许读成"没写第二份"');
+    }
+  }
+
+  // ---- b. 文档一份都不许缺（文件被改名时这条闸正在"少查一处还打印全绿"）----
+  var docs = {};
+  var rmissing = [];
+  if (rel && Array.isArray(rel.DOCS)) {
+    rel.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) docs[f] = fs.readFileSync(p, 'utf8');
+      else rmissing.push(f);
+    });
+    if (rmissing.length) bad.push('有 ' + rmissing.length + ' 份文档没读进来：' + rmissing.join(' / ') + ' —— 改名或删除会让这一族静默变成 0 命中');
+  }
+
+  // ---- c. 真源从 git／盘上读回来，再拿真文档比 ----
+  var truth = null;
+  var verdict = null;
+  if (rel && !bad.length) {
+    try {
+      truth = rel.readTruth();
+    } catch (e3) {
+      bad.push('真源读不出（readTruth 抛了 ' + String((e3 && e3.message) || e3) + '）—— 这一格不许塌进"文档没问题"');
+    }
+    if (truth) {
+      if (!truth.line) bad.push('发布线判定是空串 —— 分支读不出时这一族必须说话，不许当通过');
+      try {
+        verdict = rel.auditFiles({ docs: docs, truth: truth });
+      } catch (e4) {
+        bad.push('审计本身抛了：' + String((e4 && e4.message) || e4));
+      }
+    }
+  }
+  if (verdict) {
+    verdict.problems.forEach(function (p) { bad.push(p); });
+    // 卫生格自己再要求一次：摘掉工具里「每条句式至少 1 处」那一格时，这里要响
+    var hits = {};
+    verdict.claims.forEach(function (c) { if (c.key) hits[c.key] = (hits[c.key] || 0) + 1; });
+    cellKeys.forEach(function (k) {
+      if (!hits[k]) bad.push('句式「' + k + '」整套文档一处都没扫到 —— 静默 0 命中是最坏的一种绿（§2 #21）');
+    });
+    if (verdict.line === 'main' && !(verdict.skipped && verdict.skipped.length)) {
+      bad.push('站在稳定线上却没有一格标成"本轮没比" —— 支线那一侧被静默读成"比过且一致"了（§2 #12）');
+    }
+  }
+
+  if (bad.length) {
+    fail('发布线版本号文档对账不成立（症状：文档写着某个版本号，git 里早已不是那一份，而一条测试都不红）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：把文档那一处改成 git／盘上真有的那个数（`git show main:manifest.json` 与工作树各读一次），别改判据迁就现状');
+    return;
+  }
+
+  // ---- d. 工具自带的逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来 ----
+  // 不许在 check.js 或文档里手抄一个数当判据（批次 142 / 151 那一族）。
+  var selfCells = null;
+  var selfErr = null;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, 'audit-release-line-claims.js'), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = String(rr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else selfCells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  if (selfErr) {
+    fail('发布线对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      '\n      读不出当失败，不许因为"文档那几处都对上了"就打印通过');
+    return;
+  }
+  if (selfCells < 21) {
+    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 21）—— ' +
+      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」与「史实句不算承诺」两族尤其承重');
+    return;
+  }
+
+  // ---- e. 登记面：AGENTS 要指到这一项与真源，tools/README 表行与专节分开承重 ----
+  // 只在表里露过脸不算登记（口径同第 39 项 f 格）；文档里那句手抄的「第 41 项」现在有尺比了。
+  var agentsText = read('AGENTS.md');
+  if (!/第\s*41\s*项[^。]{0,120}audit-release-line-claims\.js|audit-release-line-claims\.js[^。]{0,120}第\s*41\s*项/.test(agentsText)) {
+    bad.push('AGENTS.md 没有一处把「第 41 项」与 ' + TOOL + ' 写在一起 —— 规矩与尺脱钩时，下一轮只会照 §3.8 那句手抄');
+  }
+  var toolsText = read('tools/README.md');
+  var rowHit = new RegExp('^\\|[^\\n]*audit-release-line-claims\\.js[^\\n]*$', 'm').test(toolsText);
+  var sectHit = new RegExp('^#+[^\\n]*audit-release-line-claims\\.js[^\\n]*$', 'm').test(toolsText);
+  if (!rowHit) bad.push('tools/README.md 的工具表里没有 ' + TOOL + ' 那一行 —— 表行与专节各承重，少一格就是登记不完整');
+  if (!sectHit) bad.push('tools/README.md 没有以 ' + TOOL + ' 为标题的专节 —— 只在表里露过脸不算登记');
+  if (bad.length) {
+    fail('发布线对账的登记面断了（尺还在跑，但没人知道它存在）：\n      ' + bad.join('\n      '));
+    return;
+  }
+
+  pass('发布线版本号文档对账（' + verdict.stats[0].replace(/^真源：/, '') + '；文档 ' +
+    verdict.claims.length + ' 处逐个与 git／盘上比过，分布在 ' +
+    new Set(verdict.claims.map(function (c) { return c.file; })).size + ' 份；' +
+    verdict.stats[3] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    'AGENTS 与 tools/README 两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -6661,6 +6810,7 @@ checkBridgeVerdictGrids();
 checkConcurrencyGate();
 checkDarkThemePairing();
 checkScratchDirHygiene();
+checkReleaseLineClaims();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });

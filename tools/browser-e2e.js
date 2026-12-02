@@ -8264,6 +8264,280 @@ SCENARIOS.push({
 });
 
 /**
+ * ---- 批次 279-A：关门原话在第三层帧里 —— 这份卷子不抠题、不填、也不交（真浏览器） ----
+ *
+ * 队列 #79 量到的零覆盖（`grep -c` 数回来的磁盘读数，不是推的）：`已截止` 集成 14 / e2e **0**，
+ * `不能作答` 集成 4 / e2e **0**。集成层那 18 格全是把 `doc` 打桩成一段合成 HTML，而现场
+ * 2026-11-29 那门练习卷的关门原话躺在**第三层** `api/work` 帧里（外层卡片帧、二级 work 壳都读不到）——
+ * 「只有 `_walkDocuments` 走帧才认得回来」这一族在真浏览器里从来没有证人：把
+ * `src/page/70-quiz-flow.js:204` 那一次走帧整段删掉，一条 e2e 都不会红。
+ *
+ * 三层帧由场景自己 `document.createElement("iframe")` 现挂（`about:blank` 同源，`contentDocument`
+ * 读得回来），帧树是浏览器自己长的，`_walkDocuments` 递归 ≤4 层那一支走的是同一条真代码。
+ *
+ * ⚠️ 场景之间不共享状态：先真写一次配置（`enableQuiz` + key），否则 `_isQuizLearningPending`
+ *   第一支就被「链路答不上来」挡下（批次 13-B 那条教训），"停手"就成了蒙出来的而不是闸门给的。
+ * ⚠️ 2 秒缓存（`70-quiz-flow.js:182`）是活的：摘掉原话而**不清缓存**时读回来仍是 true。
+ *   所以⑤⑥分两格写 —— ⑤ 证缓存生效、⑥ 才证闸门读的是 DOM。合并成一格就看不出自己在防什么。
+ */
+SCENARIOS.push({
+  name: '作业页关门原话只写在第三层帧里：这份卷子不填也不交',
+  path: '/exam-work',
+  noAutoResume: true,
+  run: async function (ctx) {
+    await writeConfig(ctx.extensionId, {
+      apiType: 'openai', apiUrl: 'http://127.0.0.1:' + PORT, apiKey: 'e2e-key',
+      model: 'e2e-model', enableQuiz: true, enableCaptcha: false,
+      enableDiscussion: false, autoNext: false
+    });
+    await sleep(600);
+
+    // ① 夹具自证：三层帧真挂上且逐层读得回来，关门原话**只在**第 3 层
+    var built = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'function ownText(d){try{return String((d.body&&(d.body.innerText||d.body.textContent))||"");}catch(e){return "(读不出)";}}' +
+      'var l1=document.createElement("iframe");l1.setAttribute("data-om","L1");' +
+      'l1.style.width="460px";l1.style.height="150px";document.body.appendChild(l1);' +
+      'var d1=l1.contentDocument;' +
+      'var l2=d1.createElement("iframe");l2.setAttribute("data-om","L2");d1.body.appendChild(l2);' +
+      'var d2=l2.contentDocument;' +
+      'var l3=d2.createElement("iframe");l3.setAttribute("data-om","L3");d2.body.appendChild(l3);' +
+      'var d3=l3.contentDocument;' +
+      'var tip=d3.createElement("div");tip.id="om-closed-tip";' +
+      'tip.textContent="本次考试已结束，不能作答（已截止 2026-02-16）";d3.body.appendChild(tip);' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      // 帧数要**逐层数**：嵌套帧不在顶层 document 里，只在顶层查是量不到第 2、3 层的
+      // （这一族第一版就写成 document.querySelectorAll，读出 frames:1 —— 报的是"夹具没挂上"，
+      //  真相是尺只伸到第一层）。这里自己走一遍，不复用被测的 _walkDocuments。
+      'var frameCount=0;(function walk(d,dep){if(!d||dep>4)return;' +
+      '  frameCount+=d.querySelectorAll("iframe[data-om]").length;' +
+      '  var fs=d.querySelectorAll("iframe");' +
+      '  for(var i=0;i<fs.length;i++){try{walk(fs[i].contentDocument,dep+1);}catch(eW){}}})(document,0);' +
+      'return {appLoaded:!!app,frames:frameCount,' +
+      'readable:[!!d1,!!d2,!!d3].filter(function(x){return x===true;}).length,' +
+      'd1Has:/不能作答|已截止/.test(ownText(d1)),d2Has:/不能作答|已截止/.test(ownText(d2)),' +
+      'd3Has:/不能作答|已截止/.test(ownText(d3)),' +
+      'topHas:/不能作答|已截止/.test(ownText(document)),' +
+      'mainDocNull:app._getMainDocument()===null,' +
+      'realControls:document.querySelectorAll(ks).length};})()'
+    );
+    check('夹具自证：三层帧逐层读得回来，关门原话只在第 3 层（顶层、第 1、2 层都没有它）',
+      built.appLoaded === true && built.frames === 3 && built.readable === 3 &&
+      built.d3Has === true && built.d2Has === false && built.d1Has === false &&
+      built.topHas === false && built.realControls > 0,
+      JSON.stringify(built));
+
+    // ② 闸门本身：顶层文档与主帧都给不出这句话，只有走帧那一支认得回来
+    var gate = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app._quizClosedCacheAt=0;' +
+      'var closed=app._isQuizClosedInDoc(document);' +
+      'var cacheVal=!!app._quizClosedCacheVal,cacheAge=Date.now()-Number(app._quizClosedCacheAt||0);' +
+      'return {closed:closed,cacheVal:cacheVal,cacheAgeMs:cacheAge,' +
+      'mainDocNull:app._getMainDocument()===null,' +
+      'topHas:/不能作答|已截止/.test(String(document.body.innerText||""))};})()'
+    );
+    check('走帧才认得回来：顶层文档与主帧都没有这句话，`_isQuizClosedInDoc` 仍为 true',
+      gate.closed === true && gate.topHas === false && gate.mainDocNull === true &&
+      gate.cacheVal === true,
+      JSON.stringify(gate));
+
+    // ③ 停手（谓词层）：已截止的卷子不再算「有待答的题」，也不再算「这一节还有活」
+    var stop = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app._resetRuntimeState();app._quizClosedCacheAt=0;' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'var ins=Array.prototype.slice.call(document.querySelectorAll(ks));' +
+      'return {apiDown:app._isQuizApiUnavailable(),reason:String(app._getQuizApiUnavailableReason()||""),' +
+      'forceSkip:app._isQuizForceSkipping(document),closed:app._isQuizClosedInDoc(document),' +
+      'hasQuiz:app._documentHasQuiz(document),pending:app._isQuizLearningPending(document),' +
+      'controls:ins.length,checked:ins.filter(function(i){return i.checked;}).length,' +
+      'inProgress:!!app._quizInProgress};})()'
+    );
+    check('停手（谓词层）：卷面有题而 `_documentHasQuiz`/`_isQuizLearningPending` 都为 false（前提：链路没挡、冷却没挡）',
+      stop.apiDown === false && stop.forceSkip === false && stop.closed === true &&
+      stop.hasQuiz === false && stop.pending === false && stop.controls > 0 && stop.checked === 0,
+      JSON.stringify(stop));
+
+    // ④ 真跑一遍答题入口：出那句原话、一个选项都没勾、提交框一次都没弹（不靠断言者自觉）
+    //   ⚠️ 拆成「点火」+「回读」两发：一次 evaluate 里 `await` + 只等 300 毫秒，
+    //   接不到日志时分不开「闸门没说话」与「消息还在路上」（§2 #20「0 条日志有两种成因」）。
+    //   点火那一发先把**通道自证**做掉：自己 postMessage 一条同形状的消息，接不到就不许判闸门哑。
+    var fire = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'try{app._clearTickLoop();}catch(eL){}' +
+      'var w={all:0,logs:[],probe:0,finished:false,thrown:""};window.__b279=w;' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(!m||typeof m!=="object")return;w.all++;' +
+      '  if(m.source==="xxt_app"&&m.type==="runtime_log")w.logs.push(m);});' +
+      'window.postMessage({source:"xxt_app",type:"runtime_log",level:"info",' +
+      '  message:"__b279-probe__",meta:{hint:"通道自证"} },"*");' +
+      'app._quizClosedLoggedKey="";app._quizClosedCacheAt=0;window.__submitted=false;' +
+      'var out={loopOff:app._tickLoopInterval===null,checkOff:app._checkInterval===null,' +
+      '  apiDown:app._isQuizApiUnavailable(),closed:app._isQuizClosedInDoc(document)};' +
+      'Promise.resolve(app._handleQuiz(document)).then(function(){w.finished=true;},' +
+      '  function(err){w.thrown=String((err&&err.message)||err);});' +
+      'return out;})()'
+    );
+    await sleep(1500);
+    var run = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var w=window.__b279||{all:0,logs:[]};' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'var ins=Array.prototype.slice.call(document.querySelectorAll(ks));' +
+      'var hit=null;for(var i=0;i<w.logs.length;i++){if(String(w.logs[i].message||"")==="quiz closed, skip answering")hit=w.logs[i];}' +
+      'var probeHit=false;for(var j=0;j<w.logs.length;j++){if(String(w.logs[j].message||"")==="__b279-probe__")probeHit=true;}' +
+      'var leafIds=0;try{leafIds=Object.keys(app._closedQuizLeafIds||{}).length;}catch(eI){}' +
+      'var stored="";try{var ks2=Object.keys(sessionStorage);for(var k=0;k<ks2.length;k++){' +
+      '  if(ks2[k].indexOf("omitone:closed-quiz-leaves:")===0)stored+=ks2[k]+"="+String(sessionStorage.getItem(ks2[k]||""))+";"}}catch(eS){}' +
+      'return {probeSeen:probeHit,allMsgs:w.all,logCount:w.logs.length,finished:w.finished===true,' +
+      '  thrown:String(w.thrown||""),hasClosedLog:!!hit,' +
+      '  hint:hit?String((hit.meta&&hit.meta.hint)||""):"",messages:w.logs.map(function(m){return String(m.message||"");}).slice(0,8),' +
+      '  checked:ins.filter(function(i2){return i2.checked;}).length,' +
+      '  popups:document.querySelectorAll("#workpop").length,submitted:window.__submitted===true,' +
+      '  inProgress:!!app._quizInProgress,loggedKey:String(app._quizClosedLoggedKey||""),' +
+      '  hungKeys:Object.keys(app._quizSubmitHung||{}).length,leafIds:leafIds,stored:stored};})()'
+    );
+    check('取证通道自证：自己发的同形状消息接得到、页面主循环已按掉、`_handleQuiz` 交回且没抛（接不到就不许判闸门哑）',
+      fire.loopOff === true && fire.checkOff === true && fire.apiDown === false &&
+      fire.closed === true && run.probeSeen === true && run.thrown === "" &&
+      run.finished === true && run.allMsgs > 0,
+      JSON.stringify({ fire: fire, run: run }));
+    check('真跑 `_handleQuiz`：出「quiz closed, skip answering」并照抄原话，选项零勾选、提交框零弹出',
+      run.hasClosedLog === true && run.checked === 0 && run.popups === 0 &&
+      run.submitted === false && run.inProgress === false &&
+      run.hint.indexOf('不抠题') !== -1 && run.loggedKey.length > 0,
+      JSON.stringify(run));
+
+    // ⑤⑥ 摘掉原话：先证 2 秒缓存生效，再复位缓存证闸门读的是 DOM（阳性对照只改这一件事）
+    var flip = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;app._quizClosedCacheAt=0;' +
+      'var before=app._isQuizClosedInDoc(document);' +                      // 真话，顺带把缓存填上
+      // 原话挂在第 3 层帧里，`window.frames[2]` 那种按顶层序号找法天生找不到 —— 逐层递归找
+      'var tip=null;(function find(d){if(tip||!d)return;' +
+      '  var q=d.getElementById?d.getElementById("om-closed-tip"):null;' +
+      '  if(q){tip=q;return;}' +
+      '  var fs=d.querySelectorAll?d.querySelectorAll("iframe"):[];' +
+      '  for(var i=0;i<fs.length;i++){try{find(fs[i].contentDocument);}catch(eF){}}})(document);' +
+      'if(tip){tip.textContent="";}' +
+      'var topStill=/不能作答|已截止/.test(String(document.body.innerText||""));' +
+      'var cached=app._isQuizClosedInDoc(document);' +                       // 摘了原话仍读 true = 缓存
+      'app._quizClosedCacheAt=0;' +
+      'var fresh=app._isQuizClosedInDoc(document);' +
+      'var hasQuiz=app._documentHasQuiz(document);' +
+      'return {tipFound:!!tip,before:before,tipCleared:String(tip&&tip.textContent)==="", ' +
+      'topStill:topStill,cached:cached,fresh:fresh,hasQuiz:hasQuiz,' +
+      'pending:app._isQuizLearningPending(document),givenUp:app._isQuizGivenUpInDom(document),' +
+      'passed:app._isQuizPassedOrFinished(document)};})()'
+    );
+    check('2 秒缓存那一格：摘掉原话而不清缓存时读回来仍是 true（缓存是活的，不是摆设）',
+      flip.tipFound === true && flip.before === true && flip.tipCleared === true &&
+      flip.topStill === false && flip.cached === true,
+      JSON.stringify(flip));
+    check('阳性对照：只摘原话并复位缓存 → closed 翻假、`_documentHasQuiz` 翻真（红的只有闸门自己）',
+      flip.fresh === false && flip.hasQuiz === true,
+      JSON.stringify(flip));
+  }
+});
+
+/**
+ * ---- 批次 279-B：「exam 卷不乱猜」这道闸在真页面上按哪两格翻 ----
+ *
+ * 队列 #79 数回来的零覆盖：`_isNoGuessPaper` 集成 4 / e2e **0**、`不乱猜` 集成 2 / e2e **0**、
+ * `paperKind` 集成 4 / e2e **0**。集成层那几格是把 `_paperTierFromTitle` **整个打桩**成
+ * `'exam'` 再比布尔 —— 于是「真卷面的标题到底能不能撑起 exam 档」这一环从来没人证过：
+ * `_getCurrentTitle()`（`src/page/20-dom.js:42`）先读 `.prev_title`、再兜底 `<title>`，
+ * 兜底那一支晚于批次 121 立闸，把 `.prev_title` 那行删掉集成层照样全绿。
+ *
+ * 所以这一场只测**页面上真读得回来的东西**：卷面身份由真 `<title>`（无标题条）与真 `.prev_title`
+ * （有标题条）各证一次，思考档由 `app.configs` 真写进去再让生产自己的 `_examThinkingMin()` 读回来。
+ * 五档区间形状（自动档 / `low-high` / `high-high` / 单值 `high` / 认不出来）各占一格，
+ * 是因为 `:2724` 那一句有三条不同出口（区间取下限、单值等于上下限相等、认不出落最省），
+ * 压成"配了 high 就为真"会盖掉其中两条。
+ *
+ * ⚠️ 每档写配置前都先把那三枚键**删干净**（`thinkingRangeExam` / `thinkingPaperLevel` /
+ *   `thinkingLevel`）—— 不清就写，上一档的残留会把下一档读成"生效"，那是最典型的假绿。
+ */
+SCENARIOS.push({
+  name: '考试卷的思考档：只有下限到 high 才叫"不乱猜"，章节测验再高也不拦',
+  path: '/exam/test',
+  noAutoResume: true,
+  run: async function (ctx) {
+    // ① 夹具自证：这一页没有 `.prev_title`，exam 档是靠 `<title>` 兜底读回来的
+    var base = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'return {hasNoGuess:typeof app._isNoGuessPaper==="function",hasTier:typeof app._paperTierFromTitle==="function",' +
+      'prevTitle:!!document.querySelector(".prev_title"),docTitle:String(document.title||""),' +
+      'cur:String(app._getCurrentTitle()||""),tier:String(app._paperTierFromTitle()||""),' +
+      'controls:document.querySelectorAll(ks).length};})()'
+    );
+    check('夹具自证：独立考试页没有 `.prev_title` 而 tier 仍是 exam（`<title>` 兜底那一支真走到）',
+      base.hasNoGuess === true && base.hasTier === true && base.prevTitle === false &&
+      base.docTitle.indexOf('考试') !== -1 && base.tier === 'exam' && base.controls > 0,
+      JSON.stringify(base));
+
+    // ②–⑥ 五档思考区间各占一格：下限才承重，认不出来落最省
+    var table = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'function setCfg(o){var c=Object.assign({},app.configs);' +
+      'delete c.thinkingRangeExam;delete c.thinkingPaperLevel;delete c.thinkingLevel;' +
+      'Object.keys(o).forEach(function(k){c[k]=o[k];});app.configs=c;return c;}' +
+      'var cases=[{tag:"自动档（三枚键都没写过）",o:{}},' +
+      '{tag:"low-high",o:{thinkingRangeExam:"low-high"}},' +
+      '{tag:"high-high",o:{thinkingRangeExam:"high-high"}},' +
+      '{tag:"单值 high",o:{thinkingRangeExam:"high"}},' +
+      '{tag:"认不出来 ultra-max",o:{thinkingRangeExam:"ultra-max"}},' +
+      '{tag:"老键 thinkingPaperLevel=high",o:{thinkingPaperLevel:"high"}}];' +
+      'return {rows:cases.map(function(cs){setCfg(cs.o);' +
+      'return {tag:cs.tag,min:String(app._examThinkingMin()),tier:String(app._paperTierFromTitle()),' +
+      'noGuess:app._isNoGuessPaper()===true};})};})()'
+    );
+    var rows = table.rows || [];
+    function row(tag) { for (var i = 0; i < rows.length; i++) { if (rows[i].tag === tag) return rows[i]; } return null; }
+    var auto = row('自动档（三枚键都没写过）'), lh = row('low-high'), hh = row('high-high'),
+      single = row('单值 high'), junk = row('认不出来 ultra-max'), legacy = row('老键 thinkingPaperLevel=high');
+
+    // ⚠️ 断言名里**不许出现 ` → `**（AGENTS §5）：反向验证脚本按 split(' → ')[0] 取"名字那一截"，
+    //    名字自己带箭头就被从中间截断，写在箭头后面的 needle 永远不命中 —— 报出来是"注入没抓到"。
+    check('自动档（新键没写、老键也没写）：下限 low，不乱猜闸**不**生效（普通用户不该被冻住）',
+      !!auto && auto.min === 'low' && auto.noGuess === false, JSON.stringify(auto));
+    check('`low-high`：取下限 low，不生效（上限 high 不算许可，只有下限才承重）',
+      !!lh && lh.min === 'low' && lh.noGuess === false, JSON.stringify(lh));
+    check('`high-high`：下限 high，生效（用户明说这一卷值得慢慢想）',
+      !!hh && hh.min === 'high' && hh.noGuess === true, JSON.stringify(hh));
+    check('单值 `high`：与上下限相等同一读法，生效',
+      !!single && single.min === 'high' && single.noGuess === true, JSON.stringify(single));
+    check('认不出来 `ultra-max`：落最省 off，不生效（不许拿另一格猜）',
+      !!junk && junk.min === 'off' && junk.noGuess === false, JSON.stringify(junk));
+    check('老键 `thinkingPaperLevel=high`（新键没写）：由 legacy 推导出 high，生效',
+      !!legacy && legacy.min === 'high' && legacy.noGuess === true, JSON.stringify(legacy));
+
+    // ⑦⑧ 卷面身份对照：同一份配置（high-high）只改标题条 → 归因给 tier，不归因给配置
+    var titled = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var c=Object.assign({},app.configs);delete c.thinkingPaperLevel;delete c.thinkingLevel;' +
+      'c.thinkingRangeExam="high-high";app.configs=c;' +
+      'var t=document.createElement("div");t.className="prev_title";t.textContent="第三章 章节测验";' +
+      'document.body.appendChild(t);' +
+      'var withBar={tier:String(app._paperTierFromTitle()),min:String(app._examThinkingMin()),' +
+      'noGuess:app._isNoGuessPaper()===true,cur:String(app._getCurrentTitle()||"")};' +
+      'document.body.removeChild(t);' +
+      'var afterBar={removed:!document.querySelector(".prev_title"),tier:String(app._paperTierFromTitle()),' +
+      'min:String(app._examThinkingMin()),noGuess:app._isNoGuessPaper()===true};' +
+      'return {withBar:withBar,afterBar:afterBar};})()'
+    );
+    check('卷面身份对照：配置照旧 high-high，挂上「章节测验」标题条就不生效（tier 翻回 quiz）',
+      titled.withBar.tier === 'quiz' && titled.withBar.min === 'high' &&
+      titled.withBar.noGuess === false && titled.withBar.cur.indexOf('章节测验') !== -1,
+      JSON.stringify(titled.withBar));
+    check('摘掉标题条后又翻回 exam 档且闸重新生效（证上一格的"假"来自卷面身份，不是配置泄漏）',
+      titled.afterBar.removed === true && titled.afterBar.tier === 'exam' &&
+      titled.afterBar.noGuess === true,
+      JSON.stringify(titled.afterBar));
+  }
+});
+
+/**
  * ---- 1c-ter. 「课程考试」这类章节名：标题命中而网址不匹配佐证正则时**不许**判成卷子 ----
  *
  * 1c-bis 只从正面证了那条 URL 谓词（网址对得上就判真），而 `src/page/70-quiz-flow.js:212`
