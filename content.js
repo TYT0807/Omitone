@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'e1c2543d49';
+var OMITONE_CODE_REV_BRIDGE = '382860fb7a';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1265,6 +1265,16 @@ var OMITONE_CODE_REV_BRIDGE = 'e1c2543d49';
           appendRuntimeLog('warn', 'llm flat answers resegmented' + (label ? ' (' + label + ')' : ''), {
             expected: entries.length,
             received: result.data.length,
+            // 队列 #82：现场那份卷子只留下 `expected:1 / received:3` 两个数，
+            // 于是"这一批被认成什么题型、每题最后分到几项"全程读不回来，只能推。
+            // 这三格都是**救法自己读过的量**（`resegmentFlatAnswers` 按 `entry.type`
+            // 和 `options.length` 决定贪几项），不是新造的判断 —— 取证不改变行为。
+            types: entries.map((entry) => String((entry && entry.type) || '?')).join(','),
+            optionCaps: entries.map((entry) => {
+              const opts = (entry && entry.question && entry.question.options) || [];
+              return String(Number(opts.length) || 0);
+            }).join(','),
+            groups: resegmented.map((group) => String(Array.isArray(group) ? group.length : 1)).join(','),
             excerpt: JSON.stringify(result.data).slice(0, 180)
           });
           items = resegmented;

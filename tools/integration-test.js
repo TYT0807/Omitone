@@ -12565,9 +12565,25 @@ async function testAuditPartialBlanks() {
     return;
   }
   var logs = [];
-  var fn = Reflect.construct(Function, ['emitRuntimeLog',
+  // ⚠️ `visible()` 是 page.js 模块作用域的助手（真源 `src/page/00-shell-constants.js`），不是 `this.` 上的方法。
+  // 审计里那一圈「只数可见框」直接裸调它 —— 不注入这一参，每只假节点都读成没显示，
+  // 多空那一支结构上永远走不到，46-A 会假红（§5「红 0 条的第一嫌疑人是根本没跑到」的同族）。
+  // 判据照 [63] 的口径：**从盘上取真件，不在测试里重写判据**（假节点带 `offsetParent` 当可见证据）。
+  var shellSrc = fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8').replace(/\r\n/g, '\n');
+  var visAt = shellSrc.indexOf('\n  function visible(');
+  var visStart = visAt >= 0 ? shellSrc.indexOf('function', visAt) : -1;
+  var visEnd = visStart >= 0 ? shellSrc.indexOf('\n  }', visStart) : -1;
+  var visibleReal = null;
+  try { visibleReal = new Function('return (' + shellSrc.slice(visStart, visEnd + 4) + ')')(); } catch (eVis0) { visibleReal = null; }
+  check('46-0b 从 `00-shell-constants.js` 取出真 `visible()`（取不到就是尺断了，不是审计坏了）',
+    typeof visibleReal === 'function' && visibleReal({ offsetParent: {} }) === true &&
+    visibleReal({ offsetParent: null }) === false && visibleReal(null) === false,
+    JSON.stringify({ type: typeof visibleReal, at: visAt }));
+
+  var fn = Reflect.construct(Function, ['emitRuntimeLog', 'visible',
     'return (' + dom.slice(start, end) + '\n    })'])(
-    function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); }
+    function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); },
+    visibleReal
   );
   check('46-0 取出提交前审计', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
 
@@ -12576,7 +12592,7 @@ async function testAuditPartialBlanks() {
     _getQuizQuestionFilledValue: function () { return true; },
     _detectQuestionType: function () { return 'fill'; },
     _collectAnswerEditableNodes: function () {
-      return [{ tagName: 'DIV', innerText: '14' }, { tagName: 'DIV', innerText: '' }];
+      return [{ tagName: 'DIV', innerText: '14', offsetParent: {} }, { tagName: 'DIV', innerText: '', offsetParent: {} }];
     },
     _readVisibleAnswerText: function () { return '14'; },
     _hasVisibleChoiceSelection: function () { return false; },
@@ -12592,7 +12608,7 @@ async function testAuditPartialBlanks() {
     _getQuizQuestionFilledValue: function () { return true; },
     _detectQuestionType: function () { return 'fill'; },
     _collectAnswerEditableNodes: function () {
-      return [{ tagName: 'DIV', innerText: '14' }, { tagName: 'DIV', innerText: '-14' }];
+      return [{ tagName: 'DIV', innerText: '14', offsetParent: {} }, { tagName: 'DIV', innerText: '-14', offsetParent: {} }];
     },
     _readVisibleAnswerText: function () { return '14|||-14'; },
     _hasVisibleChoiceSelection: function () { return false; },
@@ -12603,6 +12619,54 @@ async function testAuditPartialBlanks() {
     full && full.level === 'info' && full.meta && Array.isArray(full.meta.partial) &&
     full.meta.partial.length === 0 && full.meta.textVisible === 1,
     JSON.stringify(full));
+
+  // ---- 46-C 燃眉之急 #92 的直接回归：UEditor 那只**影子 textarea** ----
+  // 站点填空/简答题的正文写在 UEditor 的 contenteditable DIV 里，底下那只 textarea 只在
+  // 提交那一刻被 UE 序列化，平时**恒为空且不可见**。旧审计数的是"全部节点"，于是
+  // 「一道填空」被认成「多空没填满」→ 交卷永久按住 → 用户看到「正常答题却无法交卷」。
+  var shadowApp = {
+    _getQuizQuestionFilledValue: function () { return true; },
+    _detectQuestionType: function () { return 'fill'; },
+    _collectAnswerEditableNodes: function () {
+      return [
+        { tagName: 'DIV', innerText: '14', offsetParent: {} },
+        { tagName: 'TEXTAREA', value: '', offsetParent: null }
+      ];
+    },
+    _readVisibleAnswerText: function () { return '14'; },
+    _hasVisibleChoiceSelection: function () { return false; },
+    _logMissingChoiceSelection: function () {}
+  };
+  var shadow = fn.call(shadowApp, [q], null);
+  check('46-C 影子 textarea（不可见、恒空）不再被算成第二只空框：审计 ok、partial 为空、textVisible=1 —— ' +
+    '这一格就是「正常答题却无法交卷」那条回归，把可见过滤摘掉它必须红',
+    shadow && shadow.level === 'info' && shadow.meta && Array.isArray(shadow.meta.partial) &&
+    shadow.meta.partial.length === 0 && shadow.meta.textVisible === 1 &&
+    shadow.label === 'quiz fill audit ok',
+    JSON.stringify({ level: shadow && shadow.level, label: shadow && shadow.label, meta: shadow && shadow.meta }));
+
+  // 阴性对照：摘掉"可见"这一维之后真空多空还得点名 —— 否则「只数可见」会被偷懒实现成「只数第一只」。
+  var twoBlankApp = {
+    _getQuizQuestionFilledValue: function () { return true; },
+    _detectQuestionType: function () { return 'fill'; },
+    _collectAnswerEditableNodes: function () {
+      return [
+        { tagName: 'TEXTAREA', value: '甲', offsetParent: {} },
+        { tagName: 'TEXTAREA', value: '', offsetParent: {} },
+        { tagName: 'TEXTAREA', value: '', offsetParent: null }
+      ];
+    },
+    _readVisibleAnswerText: function () { return '甲'; },
+    _hasVisibleChoiceSelection: function () { return false; },
+    _logMissingChoiceSelection: function () {}
+  };
+  var twoBlank = fn.call(twoBlankApp, [q], null);
+  check('46-D 两只**可见**空框 + 一只影子：partial 仍点名 [3]、textVisible=0 —— ' +
+    '证明新过滤只排影子，不把真没填满的多空卷子一并放过',
+    twoBlank && twoBlank.level === 'warn' && String(twoBlank.meta.partial) === '3' &&
+    twoBlank.meta.textVisible === 0 &&
+    twoBlank.label === 'quiz fill audit: text answer leaves blank boxes',
+    JSON.stringify({ level: twoBlank && twoBlank.level, partial: twoBlank && twoBlank.meta.partial, tv: twoBlank && twoBlank.meta.textVisible }));
 }
 
 async function testUEditorAnswerWrite() {
@@ -13529,6 +13593,515 @@ async function testCourseHomeDiscussionCell() {
     JSON.stringify({ study: isStudy(''), home: isHome(null), cell: JSON.stringify(cell.call(ctx, undefined)) }));
 }
 
+// ---------------------------------------------------------------------------
+// [63] 批次 277 / 队列 #82：题型以**平台自己写的号**为准，外加「单选勾了几枚」这把新尺
+//
+// 现场（2026-12-02，13.3 章节测验，卷面写着「一. 单选题（共1题）」，交完 0 分）：
+// 日志只留下一句 `llm flat answers resegmented {"expected":1,"received":3}`。
+// 而 `resegmentFlatAnswers`（`content.js:549`）逐行读过之后只剩一种可能：
+// **多选那一支才按 `options.length` 贪多项，非多选那一支恒只吃 1 项** ——
+// 1 道题的批要收到 3 项，那道题当时必被认成 `multiple`。
+// 根因是形状判据：站点把单选题画成方框时 `checkboxes.length >= 2` 直接判多选，
+// 而平台真正提交给判分器的字段是 `#answertype{qid}` 里那个号（`_logSubmitPayload` 抄的就是它）。
+//
+// 所以这一节测三件事，缺一件都回到"同一道多选反复花钱"那一族：
+//   ① 声明赢过形状，但**只在平台真写了数字时**（空值/非数字一律走原判据，§2 #12）；
+//   ② 判据顺序没被顺手改（typename 仍排在声明之前，§2 #5）；
+//   ③ 勾选数读得回来，且「数不出」与「只勾一枚」分开（#82 要的那格取证）。
+// 另加一条纪律：**新格只报不拦** —— 把它接进任何出口都会回到「整卷永远不交」那个老 bug。
+// ---------------------------------------------------------------------------
+async function testDeclaredQuizTypeAndTickAudit() {
+  console.log('\n[63] 题型以平台声明为准、单选勾了几枚有尺（批次 277 / 队列 #82）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var shell = read('src/page/00-shell-constants.js');
+  var ans = read('src/page/72-quiz-answers.js');
+  var dom = read('src/page/75-quiz-dom.js');
+  var cTxt = read('content.js');
+
+  var boundsOf = function (src, name) {
+    var at = src.indexOf(name + ': function');
+    if (at < 0) return { start: -1, end: -1 };
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n    },', start);
+    return { start: start, end: end };
+  };
+  var buildFrom = function (src, name, inj) {
+    var r = boundsOf(src, name);
+    if (r.start < 0 || r.end <= r.start) return null;
+    var names = Object.keys(inj || {});
+    var args = names.map(function (k) { return inj[k]; });
+    var made = Reflect.construct(Function, names.concat(['return (' + src.slice(r.start, r.end) + '\n    })']));
+    return made.apply(null, args);
+  };
+  var topFnText = function (src, name) {
+    var at = src.indexOf('\n  function ' + name + '(');
+    if (at < 0) return null;
+    var start = src.indexOf('function', at);
+    var end = src.indexOf('\n  }', start);
+    if (end < 0) return null;
+    var text = src.slice(start, end + 4);
+    return text.indexOf('\n  function ') >= 0 ? null : text;
+  };
+
+  // ---- 从盘上取真件，不在测试里重写判据 ----
+  var visibleText = topFnText(shell, 'visible');
+  var visibleFn = null;
+  try { visibleFn = new Function('return (' + visibleText + ')')(); } catch (eVis) { visibleFn = null; }
+  var mapType = buildFrom(ans, '_mapQuizTypeValue', {});
+  var readDecl = buildFrom(ans, '_readDeclaredQuizTypeValue', {});
+  var getDecl = buildFrom(ans, '_getDeclaredQuizType', {});
+  var getFromEl = buildFrom(ans, '_getQuestionTypeFromElement', {});
+  var detect = buildFrom(dom, '_detectQuestionType', {
+    textOf: function (el) { return (el && el.__text) || ''; }
+  });
+  var ruler = buildFrom(dom, '_countVisibleChoiceSelections', { visible: visibleFn });
+  var audit = buildFrom(dom, '_auditQuizFillBeforeSubmit', {});
+
+  check('〇 五件真件都从盘上取回来了（取不到就是空测 —— 红 0 条的第一嫌疑人是根本没跑到）',
+    typeof visibleFn === 'function' && !!mapType && !!readDecl && !!getDecl && !!getFromEl &&
+    !!detect && !!ruler && !!audit,
+    JSON.stringify({ visible: typeof visibleFn, map: !!mapType, read: !!readDecl, decl: !!getDecl, fromEl: !!getFromEl, detect: !!detect, ruler: !!ruler, audit: !!audit }));
+  if (!detect || !ruler || !audit || !getDecl || !mapType) return;
+
+  // ---- 假 DOM：只造判据真读的那几枚选择器 ----
+  var mkOpt = function (visible) { return { offsetParent: visible ? {} : null }; };
+  var mkInput = function (checked, visible) {
+    return { checked: !!checked, offsetParent: visible ? {} : null };
+  };
+  var mkEl = function (spec) {
+    var s = spec || {};
+    var el = {
+      __text: s.text || '',
+      tagName: 'LI',
+      getAttribute: function (k) {
+        var key = String(k).toLowerCase();
+        return key === 'typename' ? (s.typename || '') : null;
+      },
+      querySelector: function (sel) { return (s.one && s.one[sel]) || null; },
+      querySelectorAll: function (sel) {
+        if (s.throwAll) throw new Error('cross-frame');
+        return (s.all && s.all[sel]) || [];
+      }
+    };
+    if (s.doc) el.ownerDocument = s.doc;
+    return el;
+  };
+  var SEL_R = 'input[type="radio"], [role="radio"]';
+  var SEL_C = 'input[type="checkbox"], [role="checkbox"]';
+  var SEL_T = 'input[type="text"], input:not([type])';
+  var SEL_A = 'textarea';
+  var SEL_F = 'iframe';
+  var SEL_MARKS = '[class*="check_answer"]';
+  var SEL_BOXES = 'input[type="radio"], input[type="checkbox"]';
+  var mkChoices = function (radios, checks) {
+    var m = {};
+    m[SEL_R] = radios || [];
+    m[SEL_C] = checks || [];
+    // 勾选数那把尺读的是**合并选择器**（与 `_detectQuestionType` 分开两族，字面不同）：
+    // 只按 SEL_R / SEL_C 喂的话，尺永远数到 0，⑪⑫⑭ 三格会测的是"没喂到数据"。
+    m[SEL_BOXES] = (radios || []).concat(checks || []);
+    m[SEL_T] = [];
+    m[SEL_A] = [];
+    m[SEL_F] = [];
+    return m;
+  };
+
+  // 真 `_readDeclaredQuizTypeValue` 的取材路径（`#answertype{qid}`）也要走一遍，
+  // 不能全用 stub —— 否则选择器写错了这一节照样绿。
+  var appOf = function (declRaw, qid) {
+    return {
+      _mapQuizTypeValue: mapType,
+      _readDeclaredQuizTypeValue: readDecl,
+      _getDeclaredQuizType: getDecl,
+      _getQuestionIdFromElement: function () { return qid == null ? '' : qid; },
+      _getOptionItems: function (el) { return (el && el.__opts) || []; },
+      __declRaw: declRaw
+    };
+  };
+  // 让 `_readDeclaredQuizTypeValue` 从假文档里读回那个号
+  var withDeclared = function (a, value, qid) {
+    a._readDeclaredQuizTypeValue = function () { return value == null ? '' : String(value); };
+    a.__qid = qid;
+    return a;
+  };
+
+  // ---- ① 平台写 0（单选），页面画了 3 个方框：声明赢 ----
+  var boxEl = mkEl({ text: '下列哪个正确', all: mkChoices([], [mkOpt(1), mkOpt(1), mkOpt(1)]) });
+  var d1 = detect.call(withDeclared(appOf(), '0', '7'), boxEl);
+  check('① 平台声明 `answertype=0` 而页面画了 3 枚方框时交 `single` —— 这正是现场那份卷子：' +
+    '站点把单选题画成方框，形状判据 `checkboxes.length >= 2` 会把它判成多选，' +
+    '于是模型回 3 个字母就被「摊平重切」全勾上（0 分那一次的成因）',
+    d1 === 'single', JSON.stringify({ got: d1 }));
+
+  // ---- ② 声明对两族形状都赢（不只单选） ----
+  var radioEl = mkEl({ text: '下列说法正确的是', all: mkChoices([mkOpt(1), mkOpt(1)], []) });
+  var d2 = detect.call(withDeclared(appOf(), '1', '8'), radioEl);
+  check('② 平台声明 `1`（多选）而页面画的是 radio 时交 `multiple` —— 声明**双向**优先，' +
+    '只在"往单选偏"那一侧让位就是半把尺',
+    d2 === 'multiple', JSON.stringify({ got: d2 }));
+
+  // ---- ③ 平台没写字：形状判据照旧 ----
+  var d3 = detect.call(withDeclared(appOf(), '', '9'), boxEl);
+  var d3b = detect.call(withDeclared(appOf(), null, '9'), boxEl);
+  check('③ 声明框**空值**（平台没写字）时照旧走形状：方框仍是 `multiple`、radio 仍是 `single`，' +
+    '两格都不许被"没声明"顶成 `single`（§2 #12：读不出不是"平台说是单选"）',
+    d3 === 'multiple' && d3b === 'multiple', JSON.stringify({ empty: d3, missing: d3b }));
+
+  // ---- ④ 非数字声明不算平台的话 ----
+  var d4 = detect.call(withDeclared(appOf(), 'single', '10'), radioEl);
+  var d4none = detect.call(withDeclared(appOf(), '', '10'), radioEl);
+  var g4 = getDecl.call(withDeclared(appOf(), 'single', '10'), radioEl, '10');
+  check('④ 声明框里是**非数字**（例如页面自己塞的英文单词）时 `_getDeclaredQuizType` 交空串，' +
+    '题型与"平台压根没写字"**逐格相同**（这份形状交 `judge`：radio 两枚 + 题干含「正确」命中既有那条判据）—— ' +
+    '不许把认不出的号喂给 `_mapQuizTypeValue` 的兜底（那一个对空值恒交 `single`，' +
+    '拿它当读数就是替平台伪造题型，且会把形状结论一起盖掉）',
+    g4 === '' && d4 === d4none && d4 === 'judge',
+    JSON.stringify({ declared: g4, nonNumeric: d4, empty: d4none }));
+
+  // ---- ⑤ 判据顺序：typename 仍排在声明之前 ----
+  var d5 = detect.call(withDeclared(appOf(), '0', '11'),
+    mkEl({ text: '下列哪些正确', typename: '多选题', all: mkChoices([], [mkOpt(1), mkOpt(1)]) }));
+  check('⑤ 卷面写着「多选题」而声明框是 0 时仍交 `multiple` —— `_runTick` 那一族的仲裁顺序同理（§2 #5）：' +
+    '文字标签排在声明之前是**有意的**，把声明提到最前会改掉既有判据的顺序',
+    d5 === 'multiple', JSON.stringify({ got: d5 }));
+
+  // ---- ⑥ 两把尺对"没写字"的分工 ----
+  // 带一份"框存在但是空的"文档：不走 `document` 未定义那条 ReferenceError 兜底，
+  // 否则 ⑥ 交回的 `single` 是异常给的，不是"平台没写字"给的（§5「红 0 条的第一嫌疑人是根本没跑到」同族）。
+  var emptyDoc = { getElementById: function () { return { value: '' }; } };
+  var el6 = mkEl({ text: '下列说法正确的是', all: mkChoices([mkOpt(1), mkOpt(1)], []), doc: emptyDoc });
+  var a6 = withDeclared(appOf(), '', '12');
+  a6._getQuestionTypeFromElement = getFromEl;
+  var legacy6 = getFromEl.call(a6, el6, '12');
+  var new6 = getDecl.call(a6, el6, '12');
+
+  check('⑥ 同一份"没写字"：`_getQuestionTypeFromElement` 交 `single`（老调用方要一个能填的值），' +
+    '`_getDeclaredQuizType` 交**空串**（= 平台没声明）。两把尺必须分工不同 —— ' +
+    '合并成一把就再也分不出"平台说是单选"与"平台没说"',
+    legacy6 === 'single' && new6 === '', JSON.stringify({ legacy: legacy6, declared: new6 }));
+
+  // ---- ⑦ 真件走真选择器：`#answertype{qid}` 读得回来 ----
+  var declaredNode = { value: '3' };
+  var fakeDoc = {
+    getElementById: function (id) { return id === 'answertype77' ? declaredNode : null; }
+  };
+  var el7 = mkEl({ text: '下列哪个正确', all: mkChoices([mkOpt(1), mkOpt(1)], []), doc: fakeDoc });
+  var raw7 = readDecl.call({ document: fakeDoc }, el7, '77');
+  var type7 = getDecl.call({ _readDeclaredQuizTypeValue: readDecl, _mapQuizTypeValue: mapType }, el7, '77');
+  var d7 = detect.call(withDeclared({
+    _mapQuizTypeValue: mapType,
+    _readDeclaredQuizTypeValue: readDecl,
+    _getDeclaredQuizType: getDecl,
+    _getQuestionIdFromElement: function () { return '77'; },
+    _getOptionItems: function () { return []; }
+  }, null, '77'), el7);
+  check('⑦ 不靠 stub 的一格：`_readDeclaredQuizTypeValue` 经 `doc.getElementById(\'answertype\'+qid)` ' +
+    '真读回 `3`，`_getDeclaredQuizType` 换成 `judge`。选择器写错（少前缀、拼成 `answer`）这一格当场红，' +
+    '而 ①②③④ 用 stub 全照样绿',
+    raw7 === '3' && type7 === 'judge', JSON.stringify({ raw: raw7, type: type7, detected: d7 }));
+
+  // ---- ⑧ 旧假 app 没有新方法也不许抛（e2e 那批 mkApp 的真形状） ----
+  var d8 = null;
+  var threw8 = '';
+  try {
+    d8 = detect.call({ _getOptionItems: function () { return []; } }, boxEl);
+  } catch (e8) { threw8 = String(e8 && e8.message || e8); }
+  check('⑧ 调用方那枚 app **没有** `_getDeclaredQuizType`（旧 e2e 假 app 就是这个形状）时不抛，' +
+    '照旧交形状判据 `multiple` —— 缺 try 的那一版会让整段抠题静默失灵（§6 #9 那一族）',
+    threw8 === '' && d8 === 'multiple', JSON.stringify({ threw: threw8, got: d8 }));
+
+  // ---- ⑨ 无控件无选项仍交 unknown（批次 222 那一格没被顶掉） ----
+  var d9 = detect.call(withDeclared(appOf(), '', '13'), mkEl({ text: '请点击作答', all: mkChoices([], []) }));
+  check('⑨ 容器里既没控件也认不出选项、声明又空着时仍交 `unknown` —— 新加那一格插在它之前，' +
+    '若顺手把"没声明"当"单选"，批次 222 的「按单选去点只会瞎猜」就回来了',
+    d9 === 'unknown', JSON.stringify({ got: d9 }));
+
+  // ---- ⑩⑪⑫⑬⑭⑮ 勾选数那把尺 ----
+  var t10 = ruler.call(null, mkEl({ all: (function () { var m = mkChoices([], []); m[SEL_MARKS] = [mkOpt(1), mkOpt(1), mkOpt(1)]; return m; })() }));
+  check('⑩ 3 枚可见选中徽标数回 3 —— 这是 #82 要的读数（旧审计只能说"这道题答了"，说不清单选勾了几枚）',
+    t10 === 3, JSON.stringify({ got: t10 }));
+
+  var t11El = mkEl({ all: (function () {
+    var m = mkChoices([mkInput(true, 1), mkInput(true, 1)], []);
+    m[SEL_MARKS] = [];
+    return m;
+  })() });
+  var t11 = ruler.call(null, t11El);
+  var t12 = ruler.call(null, mkEl({ all: (function () {
+    var m = mkChoices([mkInput(true, 1)], []);
+    m[SEL_MARKS] = [mkOpt(1), mkOpt(1)];
+    return m;
+  })() }));
+  check('⑪ 两档各数各的、**取较大者**：只有 2 枚可见 checked radio 交 2；徽标 2 枚 + checked 1 枚交 2 —— ' +
+    '取交集会把"我们打的 class 还没刷出来"那一族读成 1（那是漏报，不是保守）',
+    t11 === 2 && t12 === 2, JSON.stringify({ nativeOnly: t11, mixed: t12 }));
+
+  var t13 = ruler.call(null, mkEl({ all: (function () {
+    var m = mkChoices([mkInput(true, 0), mkInput(true, 0)], []);
+    m[SEL_MARKS] = [mkOpt(0), mkOpt(0)];
+    return m;
+  })() }));
+  check('⑭ 全不可见交 **0**（"看得见一个都没勾上"是真话）—— 与下一格的 -1 是两件事，压成一格就分不清' +
+    '"没答"与"没法说"',
+    t13 === 0, JSON.stringify({ got: t13 }));
+
+  var throwEl = mkEl({ throwAll: true });
+  var t14 = ruler.call(null, throwEl);
+  var t15a = ruler.call(null, null);
+  var t15b = ruler.call(null, { tagName: 'LI' });
+  check('⑮ 查询本身抛（跨帧）交 **-1**、元素缺 `querySelectorAll` 也交 -1（两格同属"读不出"）—— ' +
+    '§2 #12：这一格不许塌进 0，否则"数不出"被读成"一道都没勾"',
+    t14 === -1 && t15a === -1 && t15b === -1, JSON.stringify({ threw: t14, nil: t15a, bare: t15b }));
+
+  // `.cur/.selected/.active` 那一档**故意不进计数** —— 页面自带的当前章节高亮走那一档。
+  var activeOnly = mkEl({ all: (function () {
+    var m = mkChoices([], []);
+    m['.cur, .selected, .active'] = [mkOpt(1), mkOpt(1), mkOpt(1)];
+    m[SEL_MARKS] = [mkOpt(1)];
+    return m;
+  })() });
+  var t16 = ruler.call(null, activeOnly);
+  var rulerBody = dom.slice(boundsOf(dom, '_countVisibleChoiceSelections').start, boundsOf(dom, '_countVisibleChoiceSelections').end);
+  check('⑯ 只有一枚真徽标 + 三枚 `.cur/.selected/.active` 时交 **1** 而不是 4，且尺的源码里不出现那一族选择器 —— ' +
+    '`_hasVisibleChoiceSelection` 的第三档只证"这里画了东西"，认不出它是不是一枚选项，拿它数数会把 1 数成 3',
+    t16 === 1 && rulerBody.indexOf('.cur') < 0 && rulerBody.indexOf('.selected') < 0 && rulerBody.indexOf('.active') < 0,
+    JSON.stringify({ got: t16, mentionsCur: rulerBody.indexOf('.cur') >= 0 }));
+
+  // ---- ⑰–㉒ 提交前审计那一格（只报不拦） ----
+  var mkAuditApp = function (filled) {
+    return {
+      _getQuizQuestionFilledValue: function () { return filled === false ? '' : 'A'; },
+      _detectQuestionType: function () { return ''; },
+      _collectAnswerEditableNodes: function () { return []; },
+      _readVisibleAnswerText: function () { return '答案'; },
+      _hasVisibleChoiceSelection: function () { return true; },
+      _logMissingChoiceSelection: function () {},
+      _countVisibleChoiceSelections: ruler
+    };
+  };
+  var logs63 = [];
+  var emit63 = function (level, message, meta) { logs63.push({ level: level, message: message, meta: meta }); };
+  var runAudit = function (questions, filled) {
+    logs63 = [];
+    var made = buildFrom(dom, '_auditQuizFillBeforeSubmit', { emitRuntimeLog: emit63 });
+    if (!made) return null;
+    return made.call(mkAuditApp(filled), questions, null);
+  };
+  var tickEl = function (n) {
+    var m = mkChoices([], []);
+    var marks = [];
+    for (var i = 0; i < n; i++) marks.push(mkOpt(1));
+    m[SEL_MARKS] = marks;
+    return mkEl({ all: m });
+  };
+
+  var a17 = runAudit([{ index: 0, type: 'single', _element: tickEl(3) }]);
+  check('⑰ 单选题看得见 3 枚勾选时出新 warn `quiz fill audit: single choice holds multiple options`，' +
+    'level=warn，`meta.overTick` 点名题号、`meta.ticked` 带 `0:3` —— ' +
+    '现场那份卷子靠这一格才说得出"单选被摊平成 3 个字母"落在 DOM 上',
+    !!a17 && a17.label === 'quiz fill audit: single choice holds multiple options' &&
+    a17.level === 'warn' && String(a17.meta.overTick) === '0' && String(a17.meta.ticked) === '0:3',
+    JSON.stringify(a17 && { label: a17.label, level: a17.level, overTick: a17.meta.overTick, ticked: a17.meta.ticked }));
+
+  var a18 = runAudit([{ index: 2, type: 'multiple', _element: tickEl(3) }]);
+  check('⑱ 多选题勾 3 枚**不算**异常：label 仍是 `quiz fill audit ok`、level=info、overTick 为空 —— ' +
+    '判据只圈 single/judge，放宽到多选就是每条正常卷子都报红（会误报的守卫和没有守卫一样害人）',
+    !!a18 && a18.label === 'quiz fill audit ok' && a18.level === 'info' && a18.meta.overTick.length === 0,
+    JSON.stringify(a18 && { label: a18.label, level: a18.level, overTick: a18.meta.overTick }));
+
+  var a19 = runAudit([{ index: 1, type: 'judge', _element: tickEl(2) }]);
+  check('⑲ 判断题勾 2 枚也进 overTick（题号 1）—— 只钉 single 的话，' +
+    '「判断被摊成两个字母」那一族照样零读数',
+    !!a19 && String(a19.meta.overTick) === '1' && a19.meta.overTick.length === 1,
+    JSON.stringify(a19 && { label: a19.label, overTick: a19.meta.overTick }));
+
+  var a20 = runAudit([{ index: 0, type: 'single', _element: mkEl({ throwAll: true }) }]);
+  check('⑳ 勾数读不出时 `ticked` 记 `0:-1`、`tickUnknown=1`、`tickKnown=0`，且**不进 overTick** —— ' +
+    '「数不出」单独占一格，不许读成"只勾了一枚"（那是一次假清白），也不许读成"勾了很多"（那是一次假报警）',
+    !!a20 && String(a20.meta.ticked) === '0:-1' && a20.meta.tickUnknown === 1 &&
+    a20.meta.tickKnown === 0 && a20.meta.overTick.length === 0,
+    JSON.stringify(a20 && { ticked: a20.meta.ticked, known: a20.meta.tickKnown, unknown: a20.meta.tickUnknown, overTick: a20.meta.overTick }));
+
+  var a21 = runAudit([{ index: 0, type: 'single', _element: tickEl(1) }, { index: 1, type: 'multiple', _element: tickEl(2) }]);
+  check('㉑ 正常卷子（单选 1 枚 + 多选 2 枚）出 `quiz fill audit ok`、level=info、`tickKnown=2`、overTick 空 —— ' +
+    '这一格是 ⑰ 的对照：新尺不许在干净卷子上报红',
+    !!a21 && a21.label === 'quiz fill audit ok' && a21.level === 'info' &&
+    a21.meta.tickKnown === 2 && a21.meta.overTick.length === 0 && String(a21.meta.ticked) === '0:1,1:2',
+    JSON.stringify(a21 && { label: a21.label, level: a21.level, known: a21.meta.tickKnown, ticked: a21.meta.ticked, over: a21.meta.overTick }));
+
+  // 只报不拦：调用方读的是哪几格
+  var submitBody = dom.slice(boundsOf(dom, '_maybeSubmitQuiz').start, dom.length);
+  var auditAtInSubmit = submitBody.indexOf('this._auditQuizFillBeforeSubmit(');
+  var afterAudit = auditAtInSubmit >= 0 ? submitBody.slice(auditAtInSubmit, auditAtInSubmit + 1400) : '';
+  check('㉒ **overTick 不拦提交**：`_maybeSubmitQuiz` 里审计之后只吃 `meta.partial` 那一格，' +
+    'overTick / ticked 都不出现在任何 `return false` 的判据上 —— ' +
+    '把取证格接成闸门就回到「整卷永远不交」那个老 bug（审计的注释里写明了这条边界）',
+    auditAtInSubmit >= 0 && afterAudit.indexOf('meta.partial') >= 0 &&
+    afterAudit.indexOf('overTick') < 0 && afterAudit.indexOf('meta.ticked') < 0,
+    JSON.stringify({ hooked: auditAtInSubmit >= 0, readsPartial: afterAudit.indexOf('meta.partial') >= 0, readsOverTick: afterAudit.indexOf('overTick') >= 0 }));
+
+  // ---- ㉓㉔ content.js 那三格取证 ----
+  var rgAt = cTxt.indexOf("'llm flat answers resegmented'");
+  var rgBlock = rgAt >= 0 ? cTxt.slice(rgAt, cTxt.indexOf('items = resegmented;', rgAt) + 20) : '';
+  check('㉓ `llm flat answers resegmented` 那一发带 `types` / `optionCaps` / `groups` 三格，且旧的 ' +
+    '`expected` / `received` / `excerpt` 一个字没被换掉 —— 现场那次只剩两个数，' +
+    '「这一批被认成什么题型、每题最后分到几项」全程读不回来，只能推',
+    rgBlock.indexOf('expected: entries.length') >= 0 && rgBlock.indexOf('received: result.data.length') >= 0 &&
+    rgBlock.indexOf('types: entries.map') >= 0 && rgBlock.indexOf('optionCaps: entries.map') >= 0 &&
+    rgBlock.indexOf('groups: resegmented.map') >= 0 && rgBlock.indexOf('excerpt:') >= 0,
+    JSON.stringify({ blockLen: rgBlock.length, hasTypes: rgBlock.indexOf('types: entries.map') >= 0 }));
+
+  var rescueOrder = ['resegmentFlatAnswers(entries', 'trimTrailingOptionLetters(entries', 'absorbExtraOptionLetters(entries'];
+  var orderAt = rescueOrder.map(function (needle) { return cTxt.indexOf(needle); });
+  check('㉔ 三种救法的**先后顺序**钉住（resegment 对没有多选的批恒交 null，所以单选那一型实际由第二把尺接手）：' +
+    '顺序倒了会把"尾部多一个字母"读成"摊平多选"，而两者落盘的日志名字不同，现场就靠名字分辨',
+    orderAt.every(function (x) { return x >= 0; }) &&
+    orderAt[0] < orderAt[1] && orderAt[1] < orderAt[2] &&
+    cTxt.slice(cTxt.indexOf('function resegmentFlatAnswers'), cTxt.indexOf('function trimTrailingOptionLetters'))
+      .indexOf("=== 'multiple'") >= 0,
+    JSON.stringify({ at: orderAt }));
+
+  // ---- ㉕㉖ 行为级：同一个形状，两种题型走两条路 ----
+  var hMulti = createHarness({ modelResponder: function () { return JSON.stringify(['A', 'B', 'C']); } });
+  hMulti.sendFromPage({
+    source: 'xxt_app', id: 631, type: 'llm_request',
+    payload: { questions: [{ index: 0, type: 'multiple', title: '下列哪些正确', options: ['甲', '乙', '丙', '丁'], previousWrongAnswers: [] }] }
+  });
+  var rMulti = await hMulti.waitForResponse(631);
+  var mLogs = (hMulti.sandbox.__store && hMulti.sandbox.__store.runtimeLogs) || [];
+  var reseg = mLogs.filter(function (e) { return String(e.message || '').indexOf('resegmented') >= 0; })[0];
+  var mAns = (rMulti && Array.isArray(rMulti.data) && rMulti.data[0]) ? rMulti.data[0].answer : null;
+  check('㉕ 1 道多选收到 3 个字母：出 `llm flat answers resegmented`，meta 读回 ' +
+    '`types=multiple` / `optionCaps=4` / `groups=3` / `expected=1` / `received=3`，答案没被整批丢掉 —— ' +
+    '这一格就是现场那一次的形状（当时只少这三个读数）',
+    !!reseg && !!reseg.meta && reseg.meta.types === 'multiple' && reseg.meta.optionCaps === '4' &&
+    reseg.meta.groups === '3' && reseg.meta.expected === 1 && reseg.meta.received === 3 &&
+    !!rMulti && rMulti.success === true && mAns != null && String(mAns).indexOf('A') >= 0,
+    JSON.stringify({ log: reseg && reseg.meta, answer: mAns, answerType: typeof mAns }));
+
+  var hSingle = createHarness({ modelResponder: function () { return JSON.stringify(['A', 'B', 'C']); } });
+  hSingle.sendFromPage({
+    source: 'xxt_app', id: 632, type: 'llm_request',
+    payload: { questions: [{ index: 0, type: 'single', title: '下列哪个正确', options: ['甲', '乙', '丙', '丁'], previousWrongAnswers: [] }] }
+  });
+  await hSingle.waitForResponse(632);
+  var sLogs = (hSingle.sandbox.__store && hSingle.sandbox.__store.runtimeLogs) || [];
+  var sReseg = sLogs.filter(function (e) { return String(e.message || '').indexOf('resegmented') >= 0; });
+  var sTrim = sLogs.filter(function (e) { return String(e.message || '').indexOf('trailing option letters trimmed') >= 0; });
+  check('㉖ 同一个形状（1 题收 3 项）但题型是 `single` 时**不许**出现 resegmented，出的是 trailing trimmed —— ' +
+    '这条把 #82 的定性钉成读数：现场那句 resegmented 只能来自"被认成多选"，' +
+    '所以根因在题型判定而不是切分逻辑（notes §五 第 3 件的答案，按源码逐行读过才写进判据）',
+    sReseg.length === 0 && sTrim.length === 1 && sTrim[0].meta && sTrim[0].meta.expected === 1 && sTrim[0].meta.received === 3,
+    JSON.stringify({ reseg: sReseg.length, trim: sTrim.length, meta: sTrim[0] && sTrim[0].meta }));
+}
+
+async function testPartialSubmitHoldBounded() {
+  console.log('\n[64] 「多空没填满」的交卷闸改成**有界按住**，不是永久拦（批次 278 / 燃眉之急 #92）');
+
+  var dom = fs.readFileSync(path.join(ROOT, 'src/page/75-quiz-dom.js'), 'utf8').replace(/\r\n/g, '\n');
+  var bounds = function (name) {
+    var at = dom.indexOf(name + ': function');
+    var start = at >= 0 ? dom.indexOf('function', at) : -1;
+    var end = start >= 0 ? dom.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? dom.slice(start, end) : '' };
+  };
+  var cell = bounds('_quizPartialAllowsSubmit');
+  check('① 取出有界按住那一格（取不到就是整段没上盘，红的是尺不是行为）',
+    cell.start >= 0 && cell.end > cell.start, JSON.stringify({ start: cell.start, end: cell.end }));
+  if (cell.start < 0 || cell.end <= cell.start) return;
+
+  // ⚠️ 「按几回」这个数**从源码读回来**比，不许在测试里写死（口径同 `_COURSE_GUARD_NEED` 那一族）：
+  // 常数哪天改成 5 而断言还按 3 数，报出来的是一条根本不存在的 bug；读不出要单独说话，不许塌进默认值。
+  var maxAt = dom.indexOf('_QUIZ_PARTIAL_HOLD_MAX:');
+  var maxMatch = maxAt >= 0 ? dom.slice(maxAt, maxAt + 60).match(/_QUIZ_PARTIAL_HOLD_MAX:\s*(\d+)/) : null;
+  var maxNum = maxMatch ? Number(maxMatch[1]) : NaN;
+  check('② `_QUIZ_PARTIAL_HOLD_MAX` 挂在 app 原型上、读得出一个正整数，且方法体走 `this.` 取它（能按门配置、断言不写死）',
+    Number.isFinite(maxNum) && maxNum >= 1 && cell.body.indexOf('this._QUIZ_PARTIAL_HOLD_MAX') >= 0,
+    JSON.stringify({ at: maxAt, max: String(maxNum), viaThis: cell.body.indexOf('this._QUIZ_PARTIAL_HOLD_MAX') >= 0 }));
+  if (!Number.isFinite(maxNum) || maxNum < 1) return;
+
+  var mk = function () {
+    var logs = [];
+    var fn = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + cell.body + '\n    })'])(
+      function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); });
+    return { fn: fn, logs: logs, app: { _QUIZ_PARTIAL_HOLD_MAX: maxNum, _quizPartialBlockedKey: '', _quizPartialHoldCount: 0 } };
+  };
+  var held = function (e) { return String(e.message || '').indexOf('block quiz submit') >= 0; };
+  var fled = function (e) { return String(e.message || '').indexOf('quiz submitted with blank boxes left') >= 0; };
+
+  var h = mk();
+  var holds = [];
+  for (var i = 0; i < maxNum; i++) holds.push(h.fn.call(h.app, 'k1', [3]));
+  var holdLogs = h.logs.filter(held);
+  check('③ 同一把键连按 ' + maxNum + ' 回：每回都交 `false`（先按住），但**只有第 1 回与最后 ' + maxNum + ' 回说话** —— ' +
+    '中间那几回账照长（§2 #7 跳过要可数、可恢复），旧写法只在换键那一次留一句 warn，看起来像「扩展在跑就是不交卷」',
+    holds.length === maxNum && holds.every(function (x) { return x === false; }) &&
+    holdLogs.length === 2 && Number(holdLogs[0].meta.holds) === 1 && Number(holdLogs[1].meta.holds) === maxNum &&
+    Number(holdLogs[1].meta.max) === maxNum,
+    JSON.stringify({ holds: holds, says: h.logs.map(function (e) { return e.meta && e.meta.holds; }) }));
+
+  var released = h.fn.call(h.app, 'k1', [3]);
+  var fleeLogs = h.logs.filter(fled);
+  check('④ 第 ' + (maxNum + 1) + ' 回**放行交卷**并出一句响的（`quiz submitted with blank boxes left`）—— ' +
+    '这一格就是「正常答题却无法交卷」的出口：多空没填满最多丢那几空的分，整卷不交是 0 分（§2 #14 不许停在"决定不做"）',
+    released === true && fleeLogs.length === 1 && Number(fleeLogs[0].meta.holds) === maxNum + 1 &&
+    String(fleeLogs[0].meta.partial) === '3',
+    JSON.stringify({ released: released, says: h.logs.map(function (e) { return e.message; }) }));
+
+  var again = h.fn.call(h.app, 'k2', [3]);
+  check('⑤ 换键那一次计数从 1 重开并重新按住 —— 账按「哪一题 + 缺哪几空」走，' +
+    '既不是一把全局放行开关（换题又被永久锁死），也不是放行之后永远放行（下一卷失去保护）',
+    again === false && Number(h.app._quizPartialHoldCount) === 1 &&
+    h.app._quizPartialBlockedKey === 'k2|3',
+    JSON.stringify({ again: again, count: h.app._quizPartialHoldCount, key: h.app._quizPartialBlockedKey }));
+
+  // 现场要能一次读回这两格（§2 #13 (c)）：账不落内存里的黑箱，字段名与形状钉住。
+  var sameKey = mk();
+  sameKey.fn.call(sameKey.app, 'kk', [1, 2]);
+  sameKey.fn.call(sameKey.app, 'kk', [1, 2]);
+  check('⑥ 记账字段读得回来：`_quizPartialBlockedKey` 是 `键|空位清单` 形状、`_quizPartialHoldCount` 逐次 +1 —— ' +
+    '没有这两格，「按住几次了」在现场永远是推的',
+    sameKey.app._quizPartialBlockedKey === 'kk|1,2' && Number(sameKey.app._quizPartialHoldCount) === 2,
+    JSON.stringify({ key: sameKey.app._quizPartialBlockedKey, count: sameKey.app._quizPartialHoldCount }));
+
+  var caller = bounds('_maybeSubmitQuiz');
+  var callAt = caller.body.indexOf('this._quizPartialAllowsSubmit(');
+  var beforeCall = callAt >= 0 ? caller.body.slice(Math.max(0, callAt - 500), callAt) : '';
+  check('⑦ 调用点**只吃结论**：`_maybeSubmitQuiz` 里那一发包在 `meta.partial` + `.length` 判断之内，' +
+    '而两句日志名都不再留在调用方（记账只有一份，两处各写一遍就会互相打脸）',
+    callAt >= 0 && beforeCall.indexOf('meta.partial') >= 0 && beforeCall.indexOf('length') >= 0 &&
+    caller.body.indexOf('block quiz submit because multi-blank answer left blanks') < 0 &&
+    caller.body.indexOf('quiz submitted with blank boxes left') < 0,
+    JSON.stringify({ hooked: callAt >= 0, guarded: beforeCall.indexOf('meta.partial') >= 0, lenGuarded: beforeCall.indexOf('length') >= 0 }));
+
+  check('⑧ 方法体不许反过来拦"空清单"：`partial` 为空时调用方根本不会走到这里，' +
+    '而这一格自己没有任何"永远 false"的出口（数不出到点就放行）',
+    caller.start >= 0 && cell.body.indexOf('return true') >= 0 &&
+    cell.body.indexOf('return false') >= 0 &&
+    (cell.body.match(/return (true|false)/g) || []).length === 2,
+    JSON.stringify({ exits: (cell.body.match(/return (true|false)/g) || []) }));
+
+  // ---- ⑨ 这一格是本轮自己抓出来的那条 bug 的钉子 ----
+  // 第一版把键写成 `String(partial || []).join(',')`：`String([3])` 出来是 `"3"`，它没有 `.join`，
+  // 于是**每一次按住**都当场抛 TypeError。调用点坐在 `_maybeSubmitQuiz` 里，抛出去等于
+  // 「连交卷那段代码都不执行」—— 症状比修之前更坏，而且集成层不真跑这一段就永远看不见。
+  var odd = mk();
+  var oddOut = [];
+  var oddThrew = '';
+  ['array', 'null', 'string', 'number', 'empty'].forEach(function (shape) {
+    var val = shape === 'array' ? [3] : shape === 'string' ? '3' : shape === 'number' ? 3
+      : shape === 'empty' ? [] : null;
+    try { oddOut.push(odd.fn.call(odd.app, 'kx', val)); } catch (eShape) { oddThrew = shape + ': ' + eShape.message; }
+  });
+  check('⑨ `partial` 换成 `null` / `' + "'3'" + '` / `3` / `[]` 这几种形状都不许抛（键要能拼得出）—— ' +
+    '抛在交卷链里不是"少一句日志"，是那一发压根不执行（本轮第一版真栽在这条上）',
+    oddThrew === '' && oddOut.length === 5,
+    JSON.stringify({ threw: oddThrew, out: oddOut }));
+}
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -13607,6 +14180,8 @@ async function main() {
   await testClosedQuizNotPending();
   await testQuizSubmitRecoveryWiring();
   await testCourseHomeDiscussionCell();
+  await testDeclaredQuizTypeAndTickAudit();
+  await testPartialSubmitHoldBounded();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

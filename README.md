@@ -19,9 +19,9 @@
 
 <sub>👆 上面两条是 **1.3.2 正式版**的入口 —— 绝大多数人装这个就对了，本页往下所有说明也都按这一版写。</sub>
 
-预览版暂停更新：作者的课已经刷完，没有实地可测的新场景了；后续所有改动都直接在正式版上更新，不再另开预览。
+🧪 **实验版（预览通道）也在继续更新** —— [**omitone-preview.zip**](https://github.com/TYT0807/Omitone/releases/download/preview/omitone-preview.zip) &nbsp;·&nbsp; [**实验版说明书 PDF**](https://github.com/TYT0807/Omitone/releases/download/preview/Omitone-manual-preview.pdf)
 
-实验版已冻结：不更新、不提供下载渠道；本机实验版仅跟随正式版验证，代码与正式版一致。
+<sub>这一份是作者自己日常在用的，新的修复最先落到这里，所以**可能把你正在刷的课弄坏** —— 求稳就装上面那个正式版。装法与正式版一样（解压覆盖 → 重新加载 → F5），两份互不影响，设置和密钥都沿用。</sub>
 
 <details>
 <summary>🧪 <b>更新记录</b>：1.3.2 正式版新增（点开）</summary>
@@ -98,14 +98,15 @@
 <div align="center">
 
 <p align="center">
-  <a href="https://github.com/TYT0807/Omitone/blob/main/docs/images/popup.png"><img src="https://raw.githubusercontent.com/TYT0807/Omitone/main/docs/images/popup.png" alt="设置弹窗（真实截图）" width="340"></a>
-  <a href="https://github.com/TYT0807/Omitone/blob/main/docs/images/popup-fancy.png"><img src="https://raw.githubusercontent.com/TYT0807/Omitone/main/docs/images/popup-fancy.png" alt="精美模式：小角色与好感度养成（真实截图）" width="340"></a>
+  <a href="https://github.com/TYT0807/Omitone/blob/main/docs/images/popup.png"><img src="https://tyt0807.github.io/Omitone/docs/images/popup.png" alt="设置弹窗（真实截图）" width="340"></a>
+  <a href="https://github.com/TYT0807/Omitone/blob/main/docs/images/popup-fancy.png"><img src="https://tyt0807.github.io/Omitone/docs/images/popup-fancy.png" alt="精美档的设置弹窗：磨砂玻璃与另一套配色（真实截图）" width="340"></a>
 </p>
 
 <p align="center">
   <sub><strong>左：默认的「精简」档</strong> —— 顶部是版本号与运行状态，下面按「播放 / 任务点 / 答题 …」分组，用不到的直接折叠，它还会记住你折了哪些。<br>
   <strong>右：「精美」档</strong> —— 同一套设置换成磨砂玻璃与另一套配色；小角色常驻刷课页右下角，设置弹窗里不再画第二个她。<br>
-  两张都是当前 1.3.2 的真实截图，点图可看原图。</sub>
+  两张都是当前 1.3.2 的真实截图，点图可看原图。<br>
+  图没显示出来？—— 图片走的是 Pages 那一台（`tyt0807.github.io`），有些网络连不到它。改点这两张的原图页（走 `github.com`）：[精简档](https://github.com/TYT0807/Omitone/blob/main/docs/images/popup.png) · [精美档](https://github.com/TYT0807/Omitone/blob/main/docs/images/popup-fancy.png)。</sub>
 </p>
 
 </div>
@@ -695,4 +696,4 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 
 开发命令、运行机制、代码易纠缠点与配置清单见 [docs/DEVELOPER.md](docs/DEVELOPER.md)。
 
-> 自动化验证：真实 Edge 全量 **168 场景 / 1829 项**、集成 **976 项**；怎么跑见上面那份开发文档。
+> 自动化验证：真实 Edge 全量 **168 场景 / 1829 项**、集成 **1013 项**；怎么跑见上面那份开发文档。
