@@ -833,6 +833,8 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - 两本计数：集成 **1070 项**（`AGENTS.md` / `README.md` / `HANDOVER.md` 三处已从 1033 回填）、全量 e2e **169 场景 / 1836 项**（本轮未新增场景，不改数）。
 - 片段头部地图与 `src/page/README.md` 那行手抄数同步：`72-quiz-answers.js` 1248 行 / 44 方法，`75-quiz-dom.js` 2965 行 / 64 方法，合计 601 个 app 方法 + 10 枚手动入口 = 611。
 - 并发门：起手 EXIT=1 报 `writing`，腿 1 的条子是本会话自己写的、腿 2 的脏文件逐个对上本轮账（9 份全在账上），按 §1.05 自行排除后继续。
+- **预览包已发（21:01）**：`npm run release -- preview` 把 tag `preview` 指向 `3cad71e`，`omitone-preview.zip` sha256 `81d2dea5b6da…`、`Omitone-manual-preview.pdf` `ad6af209e3b6…`；`verify preview` EXIT=0，线上说明与 `release-notes-preview.md` 逐字一致（5640 字）。
+- **门面那两条预览直链从 404 变 200**：四个入口各 GET 下来比过摘要 —— 预览 zip 与本地 `dist/omitone-1.3.3.zip` 逐字节相同、预览 pdf 与支线 `使用说明.pdf` 相同；`releases/latest/download/omitone.zip` 仍是 `0171061173f0…`（正式版 1.3.2 那份字节没动），`Omitone-manual.pdf` 仍是线上稳定版说明书 `ddcf442b52e4…`。
 
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
