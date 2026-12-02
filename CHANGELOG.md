@@ -815,6 +815,7 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - **回归**：集成层新增 `[63]` 一节 **25 格**（`testDeclaredQuizTypeAndTickAudit`），全套 **1070 / 1070**；未新增 e2e 场景（这条链在集成层能完整复现，下沉）。
 - **反向验证九刀**（`.workbuddy/reverse277.js`；首轮台账 `.workbuddy/rev277-run2.log`）：`[63] 名单抓到 25 格`，K1 预期红 2/实红 2、K2 1/1、K4 6/6、K5 2/2、K6 1/1、K7 1/1、K8 2/2、K9 1/1 各 `[ok]`，首轮收口 `九刀跑完，不符 1 处；开局/收尾总账各 1070 / 1070；page.js 摘要未变；标记 0 处` —— 那**一处**就是 K3：它的 needle 是我拍脑袋写的（拿外层方法名 `232-L1` 当抛出名），日志里真抛的是内层那一发 `this._getQuestionIdFromElement is not a function`。**改的是预期怎么写，不是被验的那把尺**（§5）；同时把「崩在哪一格」从只印不钉的显示值补成真谓词（读回**最后走到的断言名**再比），复跑（`.workbuddy/rev277-K3-rerun.log`）交回 `1 刀跑完，不符 0 处` 与 `符合预期（中途抛死、没交总账、最后走到的是 232-I3、[63] 一格都没跑到）`。
 - **同轮踩到的测试台坑**（史实留着）：注入落点判定先按「有没有 `\r\n`」猜换行，而切片是**纯 CRLF**（`bareLf=0`），于是 `split(/\r?\n/)` 与锚点对不上；改成先按字节数 CRLF 与裸 LF、两者都非零才拒绝。K9 那一趟中途被打断，盘上留了一处标记，靠基线逐字节还原（`.workbuddy/bak277/n*.bin`）收回，`git grep` 标记 **0 处**。
+- **现场首证**（21:16 从日志环读回）：一门社会学课连交两卷，**题量 4 与题量 3 各 `score:100`**，均 `第1次作答 本次成绩100分`；同一窗口 `quiz fill audit ok` 交出 `partial:[] / missing:[] / text:0`，`quiz submit outcome` 两发 `state:"accepted"`。用户那句「你要根据它的正确率和格式进行插件调整」这一维度现场已达标。**没证到的那半要说清**：`llm flat answers resegmented` 在这一窗 **0 条** —— 按 §2 #20，这不是"重切没坏"，只是这两卷的批次形状没走到那一支（两卷都是 `choice` 全占、无填空）。
 
 ### 批次 278 · 2026-12-02 · 多空题能交卷了：填空题不再被「影子文本框」按住
 
@@ -826,6 +827,7 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - **回归**：集成层新增 `[64]` 一节 **9 格**（`testPartialSubmitHoldBounded`），未新增 e2e 场景。
 - **反向验证九刀**（`.workbuddy/reverse278.js`，台账 `.workbuddy/rev278-driver.log` / `rev278-runall.log`）：第一版 D 那一刀是**空操作** —— `from` 躺在 `to` 里面，脚本预检当场 FATAL「注入 D 没生效：from/to 互为子串」，并**先还原再退出**（`[restore] 4 份与基线逐字节一致` + `[marker] REV278-INJECT … 0 处`）。改成同行替换后全量跑交回 `收口：9 刀，OK 7，REVERSE-FAIL 2（E,I），残留标记 0`。两处 FAIL 都断在**我自己的预期表**上：E 把该红那一格写成 ㉒（`overTick 不拦提交`）而实红的是 ⑦（调用点只吃结论）；I 只列了 1 格，可「取件尺断」合法顶红 11 格。两刀各单独复跑（`rev278-cutE-driver.log` / `rev278-cutI-driver.log`）交回 `收口：1 刀，OK 1，REVERSE-FAIL 0，残留标记 0`。
 - **已并进正式版**：同一批修复打进 `main` 的 **1.3.2** 并换掉线上附件（见 main 侧 CHANGELOG 与 HANDOVER）—— `dist/omitone-1.3.2.zip` sha256 `0171061173f0…`，线上 `/releases/latest/download/omitone.zip` 下回来**逐字节相同**，包内 `page.js` 里 `_QUIZ_PARTIAL_HOLD_MAX: 3` 与本轮标记都数得到；`verify v1.3.2` EXIT=0，`prerelease false`。**版本号与 tag 一个没动**（§3.7：一批不到五条不升号，同版本号重发照样通知已装的人）。
+- **现场首证**（21:16 从日志环读回，两发相距 686 秒）：连交两卷都**交上去了** —— `quiz submit outcome` 各 `state:"accepted"`，随后 `quiz result graded` 各 `score:100`（9.1 题量 4 / 9.2 题量 3，均 `第1次作答 本次成绩100分`），`quiz fill audit ok` 的 `partial` 两发都是**空数组**。用户报的那句「正式版正常答题但是无法交卷」在现场不再出现。**没证到的三半必须一起说**：① 这两卷 `text:0`（压根没有填空编辑器），「影子 `<textarea>`」那一格本轮**没轮到出现**；② 出口日志 `quiz submitted with blank boxes left` 在环里 **0 条**，按 §2 #20 不能当证据；③ **现场跑的是哪一版 `page.js` 读不回来** —— `content bridge ready` 已掉出 200 条环，而 `tools/debug-probe.js` 的表达式跑在页面 **main world**，看不到 `src/page/90-console-api-startup.js` 挂的 `window.xxtAI`（主世界读不到 ≠ 没拼接，§2 #12 单独占一格）。要钉住身份只能等下一次 F5 之后重读那一发里的 `bridgeCode:`。
 
 ### 实验线这一轮（2026-12-02）的收口账
 
@@ -835,6 +837,7 @@ BUG 消失了，再开始实验版。」本轮把这句话量成读得回来的�
 - 并发门：起手 EXIT=1 报 `writing`，腿 1 的条子是本会话自己写的、腿 2 的脏文件逐个对上本轮账（9 份全在账上），按 §1.05 自行排除后继续。
 - **预览包已发（21:01）**：`npm run release -- preview` 把 tag `preview` 指向 `3cad71e`，`omitone-preview.zip` sha256 `81d2dea5b6da…`、`Omitone-manual-preview.pdf` `ad6af209e3b6…`；`verify preview` EXIT=0，线上说明与 `release-notes-preview.md` 逐字一致（5640 字）。
 - **门面那两条预览直链从 404 变 200**：四个入口各 GET 下来比过摘要 —— 预览 zip 与本地 `dist/omitone-1.3.3.zip` 逐字节相同、预览 pdf 与支线 `使用说明.pdf` 相同；`releases/latest/download/omitone.zip` 仍是 `0171061173f0…`（正式版 1.3.2 那份字节没动），`Omitone-manual.pdf` 仍是线上稳定版说明书 `ddcf442b52e4…`。
+- **旧前提按实测作废**：「课刷完了，没有实地可测的新场景，后续所有改动直接进正式版」这句口径已经不成立了 —— 现场正在刷一门新课（真实 courseId / clazzid 只落 `notes/`，不进跟踪文档），视频与章节测验都在跑（21:16 量到 `media pending, delay completion` 的 `currentTime:441.07 / duration:662.762`）。所以实地验证重新可用，#70（课程首页讨论日志）与 #179（被顶回用户中心后自己送回去）仍欠一次 F5，而**新课的窗口不该被导航打断**（§2 #15：同账号一次只许一枚学习页）。
 
 ## 1.3.3 — 实验版（2026-11-29，同步正式版修复）
 
