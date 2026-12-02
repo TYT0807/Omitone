@@ -122,6 +122,16 @@ npm run e2e       # 真实 Edge 功能交叉检验（171 个场景 / 1854 项）
   ⚠️ 反过来它也**分不清"我这轮刚改的"与"别人正在改的"**：条子新鲜且**是自己写的**时若还命中腿 2，
   要自己动手排除 —— `git status --porcelain` 的脏文件名单**是不是全在自己这一轮的账上**，
   逐个 `git diff --numstat <文件>` 对上，才许继续；名单里出现没改过的文件就当有人在写。
+  ⚠️ **同族第四张脸（批次 280 实测）：`git status` 报 ` M <文件>`，而 `git diff --quiet -- <文件>` 退 **0**** ——
+  那是**索引里的 stat 信息过期**，盘上根本没有改动，而它会让**腿 2 与发版闸同时假红**
+  （本轮就是被 `content.js` 这一格挡住：并发门读成 `verdict=writing via=dirty-fresh-build`，
+  `npm run release -- preview` 直接拒绝「进包的那批文件里有未提交的改动」）。
+  成因是 `core.autocrlf=true` 下把字节按 HEAD 那份（LF）写回去，工作树换行与 git 检出结果不一致，
+  git 便一直挂着那句 `LF will be replaced by CRLF the next time Git touches it`。
+  判据两句：**先证字节**（`sha256(盘上那份)` 与 `sha256(git show HEAD:<文件>)` 逐字相同）再动手，
+  然后 `git add <文件>` **只刷 stat**（不产生任何提交内容 —— 加完必须看 `git diff --cached --numstat` **为空**，
+  非空就是真改动，那条提交要走正常流程）。⚠️ **不许为了过闸去放宽腿 2 或发版闸** ——
+  那是把成因藏起来（§5 批次 146 那族同规矩：改的是解释，不是尺）。
 
 读回来的判定分**六格，不许压成"有没有人"两态**（§2 #12 同一族）：`quiet` 放行 / `writing` 别人在写 /
 `other-reading` 新鲜的外部条子写着 `mode=read` → **放行**，但那一格单独说话（"有人在做只读分析"），不许静音、也不许读成有人在写 /

@@ -70,6 +70,10 @@
 > 现按**短的那一侧比前缀**，摘要裁到 <8 位另进 `weak` 单独说话（不与"没差异"塌成一格）；自证六格→**七格**。
 > 反向验证（`.workbuddy/reverse280.js`，已删）：基线 7/7 → 注入后 `EFFECT changed=1 weak=0`、`[FAIL] ⑦` 出在
 > 模块自证与 `check.js` 第 9 项两处、还原后逐字节一致且 marker=0。两本账现读回 `changed=0 added=0 removed=0 weak=0`。
+> ⚠️ 同轮另一张假红：`git status` 报 ` M content.js` 而 `git diff --quiet` 退 **0** —— 索引 stat 过期、盘上零改动，
+> 却把并发门（`writing`）与发版闸（「进包文件有未提交改动」）同时判死。处置是 `git add` 刷 stat（加完 `--cached --numstat` 为空），
+> **不是放宽两道闸**；判据进 AGENTS §1.05 腿 2。收口：`npm test` EXIT=0、`d7cb432` 推上 `exp/1.3.3`（远端逐字相同）、
+> 预览包重发（`omitone-preview.zip` sha256 `20ca01cd…`）且 `verify preview` EXIT=0，正式版直链未受影响。
 > 计数与上一轮相同（集成 1070 / e2e 171 场景·1854 项 / 自检 41 / worker 149），两本账的 `fp` 与现算逐字相同。
 
 > ⚠️ **现场复验仍欠**（需重载扩展 + F5），已排队列尾 #70 —— 沙盒绿不当现场对（§2 #14）。

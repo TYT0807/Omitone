@@ -37,6 +37,19 @@
   而 `git status` 事后读它是**干净**的 —— 于是按字节算的指纹账判「跑的是旧源码」，红的是测试台、盘上没有任何真改动。
   处置：`git ls-files --eol` 认出 `i/lf w/crlf`，把字节按 HEAD 那份写回（`content.js` 244367 字、与 HEAD blob 逐字相同），
   **没有放宽指纹尺**；判据与反面教训落在 AGENTS §5 那条族里（补了第四条）。
+- **又一张假红：`git status` 报 ` M content.js`，而 `git diff --quiet -- content.js` 退 0** —— 那是**索引 stat 过期**，
+  盘上零改动（`sha256(盘上) == sha256(git show HEAD:content.js)`，244367 字逐字相同）。它同时把两道闸判死：
+  并发门读成 `verdict=writing via=dirty-fresh-build`（EXIT=1），`npm run release -- preview` 直接拒绝
+  「进包的那批文件里有未提交的改动」。**处置是刷 stat（`git add content.js`，加完 `git diff --cached --numstat` 为空），
+  不是放宽腿 2、也不是放宽发版闸**；判据补进 AGENTS §1.05 腿 2 那一格（同族第四张脸）。
+- **本轮收口读数**：`npm test` **EXIT=0**（集成 **1070 / 1070**、工程自检 41 项 1 告警、worker 149、验收 46），
+  第 9 项打印「跑的是当前源码（42 份摘要对上）」—— 修尺之后那句话终于只说真点名；
+  提交 `d7cb432` 推 `exp/1.3.3`，`git ls-remote` 读回与本地 sha **逐字相同**；
+  `git diff --numstat 4c3e4ab..d7cb432` 只动 5 份文档 + 2 份 `tools/`，**运行时代码 0 份** ——
+  所以批次 279 那趟全量 e2e（171 场景 / 1854 项）仍描述当前这些字节，本轮不重跑它；
+  `npm run build` 出 `dist/omitone-1.3.3.zip` 2426.0 KB，`release -- preview` 把 tag `preview` 移到 `d7cb432`
+  （附件 sha256 `20ca01cd…`，说明书预览 pdf 未变即跳过），`verify preview` **EXIT=0** 且两条通道无交集 ——
+  正式版直链照旧给 v1.3.2 的 `omitone.zip`。一次性反向验证脚本按规矩删掉（`.workbuddy/reverse280.js`）。
 - **计数账**：本轮没加断言，集成 **1070 项** / e2e **171 场景 / 1854 项** / 自检 **41 项** / worker **149 项** 照旧；
   `tools/` 与文档都不在指纹名单里，两本账修尺后各自读回 `fp` 相同、`changed=0`，`node tools/check.js` **EXIT=0**。
 - **下一步（#96 ②）**：exp→main 时 `README.md` / `docs/` / `release-notes-1.3.2.md` / 说明书取 **main 的门面侧**，
