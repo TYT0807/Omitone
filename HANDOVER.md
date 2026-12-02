@@ -51,6 +51,10 @@
 > 集成 +17（**976/976**）、worker 149、验收 46；新增 1 场 41-C（该场 7 条断言，且场景自己摘掉
 > `omitone_return_url*` 把共享状态钉住）。全量 e2e **168 场景 / 1829 项**全绿 <!-- 历史计数:start --><!-- 历史计数:end -->
 > （`.workbuddy/e2e64-full7.log`，EXIT=0）；反向五刀 J1–J5 各红各的那一格，复跑覆盖最终树、还原后 marker=0。
+> **批次 277 / 278（2026-12-02，答题链）**：现场那门 13.3 章节测验「答完、交卷、0 分」拆成两处修 —— **277** 让平台自己声明的题型（`#answertype{qid}`，纯数字才认）压过 DOM 形状、qid 优先从 `#answer{data}` 读回来、空格按「只数看得见的」两档取大且 `-1` 不等于 `0`；**278** 修的是「答完但点提交毫无反应」—— 填空题编辑器那枚**看不见的影子 `<textarea>`** 被算成没填的空，判据走到一句裸的永久 `return false`，于是改成「只数看得见的空 + 读不出最多按住三拍」，出口留一句 `quiz submitted with blank boxes left`。判据：**「不知道填没填满」最多让交卷晚三拍，永远不许让它不发生。**
+> 回归：集成层新增 `[63]` 25 格 + `[64]` 9 格，全套 **1070 / 1070**；`npm run check` EXIT=0。反向验证各九刀（`.workbuddy/reverse277.js` / `reverse278.js`），两轮都出现**我自己预期表写错**的 REVERSE-FAIL，改的都是预期怎么写、不是被验的那把尺。
+> 同一批已打进 **正式版 1.3.2 并换掉线上附件**（用户点单：「正式版那边是报废状态啊，必须修好答题上传为 1.3.2 正式版」）—— 线上 `/releases/latest/download/omitone.zip` 与本地构建**逐字节相同**，`verify v1.3.2` 通过，版本号与 tag 未动。
+
 > ⚠️ **现场复验仍欠**（需重载扩展 + F5），已排队列尾 #70 —— 沙盒绿不当现场对（§2 #14）。
 > 已同步正式版：`main` = `aff2fed`（远端读回逐字相同）；`omitone.zip` = sha256 `8f9dfcc5…`、
 > `Omitone-manual.pdf` = sha256 `ddcf442b…`（未变），Release 说明已同步（2412 → 2531 字），
@@ -1312,7 +1316,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1033 项 + worker 149 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 40 项 + 提示词基准 + 集成 1070 项 + worker 149 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |

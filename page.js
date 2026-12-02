@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '277299a1d3';
+var OMITONE_CODE_REV = '8e30b79966';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -17680,6 +17680,40 @@ var OMITONE_CODE_REV = '277299a1d3';
       }
     },
 
+    /**
+     * 读平台**自己声明**的题型码（`#answertype{qid}`），只在它真的写了字时才有结论。
+     *
+     * ⚠️ 与 `_getQuestionTypeFromElement` 的区别就在"没写字"那一格：那一个把空值
+     * 兜成 `'single'`（老调用方要的是一个能填的值），而这里交**空串** ——
+     * 空串是「平台没声明」，不是「平台说是单选」（§2 #12：读不出单独占一格）。
+     * 拿兜底值当读数去覆盖形状推断，就是替平台伪造题型。
+     */
+    _readDeclaredQuizTypeValue: function (el, qid) {
+      try {
+        var doc = (el && el.ownerDocument) || document;
+        var typeEl = qid && doc.getElementById ? doc.getElementById('answertype' + qid) : null;
+        if (!typeEl && el && el.querySelector) {
+          typeEl = el.querySelector('input[id^="answertype"], input[name^="answertype"]');
+        }
+        if (!typeEl) return '';
+        var raw = typeEl.value != null ? String(typeEl.value) : String((typeEl.getAttribute && typeEl.getAttribute('value')) || '');
+        return raw.trim();
+      } catch (e) {
+        return '';
+      }
+    },
+
+
+    _getDeclaredQuizType: function (el, qid) {
+      var raw = this._readDeclaredQuizTypeValue(el, qid);
+      if (!raw) return '';
+      // 只有数字码才是平台的话。`_mapQuizTypeValue` 对认不出的号兜 'single'，
+      // 那是给"必须交一个能填的型"的调用方用的；这里非数字一律交空串 = 读不出。
+      if (!/^\d+$/.test(raw)) return '';
+      return this._mapQuizTypeValue(raw);
+    },
+
+
     _normalizeQuizTitleKey: function (text) {
       return String(text || '')
         .replace(/【[^】]*题】/g, '')
@@ -19146,6 +19180,19 @@ var OMITONE_CODE_REV = '277299a1d3';
       if (typeName.indexOf('判断') !== -1) return 'judge';
       if (typeName.indexOf('填空') !== -1) return 'fill';
       if (/简答|问答|论述|名词解释|计算|分析|作文|证明/.test(typeName)) return 'short';
+
+      // 平台自己写在 `#answertype{qid}` 里的那个号，比**任何**形状推断都硬 ——
+      // 它是站点真正提交给判分器的字段（`_logSubmitPayload` 抄的就是这一枚），而
+      // `checkboxes.length >= 2` 只看页面上有没有方框：站点把单选题画成方框时，
+      // 形状那一族会把它判成多选，于是模型回 3 个字母就被「摊平重切」全勾上（批次 277 / 队列 #82，
+      // 现场 `llm flat answers resegmented {"expected":1,"received":3}`，卷面却写着「一. 单选题（共1题）」）。
+      // ⚠️ 只在平台真写了数字时才用它说话；空值/非数字一律往下走形状判据 ——
+      //    把「没声明」读成「声明是单选」就是替平台伪造题型（§2 #12）。
+      var declaredType = '';
+      try {
+        declaredType = this._getDeclaredQuizType(el, this._getQuestionIdFromElement(el)) || '';
+      } catch (eDeclared) { declaredType = ''; }
+      if (declaredType) return declaredType;
 
       if (checkboxes.length >= 2) return 'multiple';
       if (textInputs.length >= 1 && !radios.length && !checkboxes.length) return 'fill';
@@ -20940,6 +20987,51 @@ var OMITONE_CODE_REV = '277299a1d3';
 
 
     /**
+     * 这道选择题**页面上看得见勾了几枚选项** —— 队列 #82 要的那把尺。
+     *
+     * 存在的理由：现场那份 15.3 章节测验的审计写的是
+     * `quiz fill audit ok {"checkedInDom":4,"choice":4,"withValue":4}` ——
+     * 它只能说"四道题都看得出答了"，**说不清单选那道勾了几枚**。
+     * 于是「单选题被摊平成 3 个字母」这件事在盘上没有任何读数，只能靠猜。
+     *
+     * 只数两档**能认出是哪一枚选项**的证据，取较大者：
+     *   ① 我们或站点打的选中 class（`[class*="check_answer"]`）且可见
+     *   ② 原生 radio / checkbox 真的 checked **且自身可见**
+     * ⚠️ `_hasVisibleChoiceSelection` 的第三档（`.cur` / `.selected` / `.active`）
+     *    **故意不进计数**：那一档只能证"这里画了东西"，认不出它是不是一枚选项
+     *    （页面自己的当前章节高亮就走这一档）—— 拿它数数会把 1 数成 3。
+     *
+     * 返回 `-1` = 两档都读不出（查询本身抛了）。**`-1` 与 `0` 是两件事**：
+     * 0 是"看得见一个都没勾上"，-1 是"这一格我们没法说"（§2 #12）。
+     */
+    _countVisibleChoiceSelections: function (el) {
+      if (!el || !el.querySelectorAll) return -1;
+      var tiers = [];
+      try {
+        var marks = Array.from(el.querySelectorAll('[class*="check_answer"]'));
+        var c1 = 0;
+        for (var i = 0; i < marks.length; i++) {
+          if (marks[i] === el) continue;
+          if (visible(marks[i])) c1++;
+        }
+        tiers.push(c1);
+      } catch (e1) {}
+      try {
+        var inputs = Array.from(el.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+        var c2 = 0;
+        for (var k = 0; k < inputs.length; k++) {
+          if (inputs[k].checked && visible(inputs[k])) c2++;
+        }
+        tiers.push(c2);
+      } catch (e2) {}
+      if (!tiers.length) return -1;
+      var max = tiers[0];
+      for (var t = 1; t < tiers.length; t++) if (tiers[t] > max) max = tiers[t];
+      return max;
+    },
+
+
+    /**
      * 选择题「有值却看不见选中」的现场快照（同一个元素只记一次）。
      *
      * 与 `_logMissingAnswerBox` 同族，只是这次要抓的是**选项那一侧**的形状：
@@ -21143,6 +21235,43 @@ var OMITONE_CODE_REV = '277299a1d3';
       return !!submitDoc.querySelector('.btnSubmit, .bluebtn, .workBtnIndex, #form1');
     },
 
+    // 「多空没填满」最多按第几回，过了这一回交卷照走。⚠️ 断言从源码把这个数读回来比，不许在测试里写死。
+    _QUIZ_PARTIAL_HOLD_MAX: 3,
+
+    /**
+     * 「一题多空没填满」这一族的交卷闸：**有界按住，不是永久拦**。
+     * 交回 true = 放行交卷，false = 这一回先按住。
+     *
+     * 旧写法是永久 `return false`，且只在换键那一次说话 —— 于是「正常答题却无法交卷」可以一直成立，
+     * 日志里只有一条 warn，看起来像「扩展在跑就是不交卷」（燃眉之急 #92）。
+     * 多空没填满最多丢那几空的分数，整卷不交是 0 分（AGENTS §2 #14「不许停在'决定不做'」）。
+     * 单独成一个方法：`_maybeSubmitQuiz` 前面那一串闸任一不过就轮不到这一格，集成层要能直接驱动它。
+     */
+    _quizPartialAllowsSubmit: function (currentKey, partial) {
+      // ⚠️ 数组要先判再 `join`：`String([3])` 出来是字符串 `"3"`，它没有 `.join` ——
+      // 写成 `String(partial || []).join(',')` 会在**每一次按住**当场抛 TypeError，
+      // 而调用点在 `_maybeSubmitQuiz` 里，抛出去就是「连交卷那段代码都不执行」，比原来更坏。
+      var partialKey = String(currentKey || '') + '|' +
+        (Array.isArray(partial) ? partial.join(',') : String(partial == null ? '' : partial));
+      var partialSame = this._quizPartialBlockedKey === partialKey;
+      var partialHolds = partialSame ? (Number(this._quizPartialHoldCount) || 0) + 1 : 1;
+      this._quizPartialBlockedKey = partialKey;
+      this._quizPartialHoldCount = partialHolds;
+      var partialMax = Number(this._QUIZ_PARTIAL_HOLD_MAX) || 3;
+      if (partialHolds <= partialMax) {
+        // 第一回与「最后一次拦」各说一句 —— 中间那几回不说话，但账一直在长（§2 #7 跳过要可数、可恢复）。
+        if (partialHolds === 1 || partialHolds === partialMax) {
+          emitRuntimeLog('warn', 'block quiz submit because multi-blank answer left blanks', {
+            partial: partial, holds: partialHolds, max: partialMax, key: currentKey
+          });
+        }
+        return false;
+      }
+      emitRuntimeLog('warn', 'quiz submitted with blank boxes left', {
+        partial: partial, holds: partialHolds, key: currentKey
+      });
+      return true;
+    },
 
     /**
      * 提交前审计：**「读得到值」不等于「页面上真的答了」**。
@@ -21163,7 +21292,9 @@ var OMITONE_CODE_REV = '277299a1d3';
      * 那一串闸（自动提交开关、提交次数上限、ready 状态）任一不过就轮不到审计，
      * 而这两个数会不会分开，恰恰是只能在闸里看到的。
      *
-     * ⚠️ 它**只报不拦**：把"框里没字"升级成拦住提交，就会回到「整卷永远不交」那个老 bug。
+     * ⚠️ 本方法**自己不拦**：把"框里没字"升级成拦住提交，就会回到「整卷永远不交」那个老 bug。
+     * 唯一的例外在调用方那一侧（`_quizPartialAllowsSubmit`），且只对 `partial` 这一格、
+     * 只按 `_QUIZ_PARTIAL_HOLD_MAX` 回（`text` / `checkedInDom` 那两族永远只报不拦）。
      */
     _auditQuizFillBeforeSubmit: function (submitQuestions, preferredDoc) {
       if (!submitQuestions || !submitQuestions.length) return null;
@@ -21175,6 +21306,11 @@ var OMITONE_CODE_REV = '277299a1d3';
       var auditMissing = [];
       var auditTextHidden = [];
       var auditPartial = [];
+      // 队列 #82：这道题看得见勾了几枚（`题号:枚数`，-1 = 读不出）。
+      var auditTicked = [];
+      var auditOverTick = [];
+      var auditTickKnown = 0;
+      var auditTickUnknown = 0;
       for (var ai = 0; ai < submitQuestions.length; ai++) {
         var aq = submitQuestions[ai];
         var aEl = aq && aq._element;
@@ -21196,17 +21332,28 @@ var OMITONE_CODE_REV = '277299a1d3';
           var aTextVisible = false;
           var aNodes = [];
           try { aNodes = this._collectAnswerEditableNodes(aEl) || []; } catch (eNodes) { aNodes = []; }
-          if (aNodes.length > 1) {
+          // ⚠️ 下面那一闸的原意是「每一只**可见**框」，旧代码数的却是**全部**节点。
+          // 填空题的 UEditor 底下还挂一只**影子 textarea**（设计如此：UE 只在提交时把正文
+          // 序列化进去，平时它恒为空），`_isAnswerTextControl` 对 `textarea` 无条件放行 ——
+          // 于是「一道」填空/简答被认成「多空没填满」，交卷被永久按住，
+          // 用户看到的就是「正常答题却无法交卷」（燃眉之急 #92）。
+          var aVisNodes = [];
+          for (var av = 0; av < aNodes.length; av++) {
+            var aNodeShown = false;
+            try { aNodeShown = !!visible(aNodes[av]); } catch (eVis) { aNodeShown = false; }
+            if (aNodeShown) aVisNodes.push(aNodes[av]);
+          }
+          if (aVisNodes.length > 1) {
             // 一题多空：整题"有字"不够，必须**每一只可见框**都有字。
             // 旧审计只看整题的非空拼接，四个空里只写了一个也会报 ok（现场用户看到的就是空格）。
             var emptyBoxes = 0;
-            for (var an = 0; an < aNodes.length; an++) {
+            for (var an = 0; an < aVisNodes.length; an++) {
               var oneText = '';
               try {
-                var nodeTag = String(aNodes[an].tagName || '').toLowerCase();
+                var nodeTag = String(aVisNodes[an].tagName || '').toLowerCase();
                 oneText = (nodeTag === 'input' || nodeTag === 'textarea')
-                  ? String(aNodes[an].value || '')
-                  : String(aNodes[an].innerText || aNodes[an].textContent || '');
+                  ? String(aVisNodes[an].value || '')
+                  : String(aVisNodes[an].innerText || aVisNodes[an].textContent || '');
               } catch (eOne) { oneText = ''; }
               if (!oneText.trim()) emptyBoxes++;
             }
@@ -21228,6 +21375,18 @@ var OMITONE_CODE_REV = '277299a1d3';
         // （`aria-checked` 是我们自己写上去的，页面不会因此画出任何东西，故不算）。
         var aChecked = false;
         try { aChecked = this._hasVisibleChoiceSelection(aEl); } catch (eC) {}
+        // 队列 #82 要的那把新尺：**这道题看得见勾了几枚**。
+        // 旧审计只说"4 题都看得出答了"，于是「单选被摊平成 3 个字母」在盘上零读数 ——
+        // 现场那份卷子只有 `remember submitted quiz answers {count:4}`，对不上任何"几枚"。
+        // ⚠️ 只记账不拦提交：这一格是取证，把它接进 `auditBad` 之外的任何出口都是新增行为。
+        var aTicked = -1;
+        try { aTicked = this._countVisibleChoiceSelections(aEl); } catch (eTK) { aTicked = -1; }
+        auditTicked.push((aq.index != null ? aq.index : ai) + ':' + aTicked);
+        if (aTicked >= 0) auditTickKnown++;
+        else auditTickUnknown++;
+        if ((aType === 'single' || aType === 'judge') && aTicked >= 2) {
+          auditOverTick.push(aq.index != null ? aq.index : ai);
+        }
         if (aChecked) auditChecked++;
         else {
           auditMissing.push(aq.index != null ? aq.index : ai);
@@ -21235,12 +21394,14 @@ var OMITONE_CODE_REV = '277299a1d3';
           this._logMissingChoiceSelection(aEl, aHasValue);
         }
       }
-      var auditBad = auditChecked < auditChoice || auditTextVisible < auditText;
+      var auditBad = auditChecked < auditChoice || auditTextVisible < auditText || auditOverTick.length > 0;
       var auditLabel = auditPartial.length
         ? 'quiz fill audit: text answer leaves blank boxes'
         : (auditTextVisible < auditText
           ? 'quiz fill audit: text answer not in a visible box'
-          : (auditChecked < auditChoice ? 'quiz fill audit: value without visible selection' : 'quiz fill audit ok'));
+          : (auditChecked < auditChoice
+            ? 'quiz fill audit: value without visible selection'
+            : (auditOverTick.length ? 'quiz fill audit: single choice holds multiple options' : 'quiz fill audit ok')));
       var meta = {
         total: submitQuestions.length,
         withValue: auditValue,
@@ -21251,7 +21412,13 @@ var OMITONE_CODE_REV = '277299a1d3';
         // 只报"4/5"没法定位是哪一题，下一次照样要人肉数 —— 把题号带上
         missing: auditMissing.slice(0, 8),
         textHidden: auditTextHidden.slice(0, 8),
-        partial: auditPartial.slice(0, 8)
+        partial: auditPartial.slice(0, 8),
+        // 队列 #82 那把新尺的三格。**overTick 单独占一格，`tickUnknown` 也单独占一格**：
+        // 「数不出勾了几枚」不许读成「只勾了一枚」（§2 #12）—— 前者是取证失效，后者才是卷子没问题。
+        ticked: auditTicked.slice(0, 8),
+        overTick: auditOverTick.slice(0, 8),
+        tickKnown: auditTickKnown,
+        tickUnknown: auditTickUnknown
       };
       emitRuntimeLog(auditBad ? 'warn' : 'info', auditLabel, meta);
       return { label: auditLabel, level: auditBad ? 'warn' : 'info', meta: meta };
@@ -21288,15 +21455,9 @@ var OMITONE_CODE_REV = '277299a1d3';
 
       var fillAudit = this._auditQuizFillBeforeSubmit(submitQuestions, effectiveDoc || submitDoc);
       if (fillAudit && fillAudit.meta && fillAudit.meta.partial && fillAudit.meta.partial.length) {
-        var partialKey = String(currentKey || '') + '|' + fillAudit.meta.partial.join(',');
-        if (this._quizPartialBlockedKey !== partialKey) {
-          this._quizPartialBlockedKey = partialKey;
-          emitRuntimeLog('warn', 'block quiz submit because multi-blank answer left blanks', {
-            partial: fillAudit.meta.partial,
-            key: currentKey
-          });
-        }
-        return false;
+        // 有界按住（`_QUIZ_PARTIAL_HOLD_MAX`）：账与说话都在 `_quizPartialAllowsSubmit` 那一格里，
+        // 这里只吃它的结论 —— 现场表现过「正常答题却无法交卷」，永久拦是错的（燃眉之急 #92）。
+        if (!this._quizPartialAllowsSubmit(currentKey, fillAudit.meta.partial)) return false;
       }
 
       if (!this._quizReadyToSubmit || (this._quizReadyWorkKey && this._quizReadyWorkKey !== currentKey)) {

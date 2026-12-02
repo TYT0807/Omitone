@@ -10,10 +10,10 @@
  * 答案的规范化与比对（按题型把答案规整成可比形态）
  * 候选答案与组合排序、避开已知错答、尽力而为的填充
  *
- * 本段的方法（42 个）：
+ * 本段的方法（44 个）：
  *   _loadQuizCorrectAnswerCache、_saveQuizCorrectAnswerCache、
  *   _findQuizAnswerInput、_getQuestionIdFromElement、_mapQuizTypeValue、
- *   _getQuestionTypeFromElement、_normalizeQuizTitleKey、
+ *   _getQuestionTypeFromElement、_readDeclaredQuizTypeValue、_getDeclaredQuizType、_normalizeQuizTitleKey、
  *   _getQuizTitleKeyFromElement、_getQuizAnswerValue、_canonicalQuizAnswer、
  *   _getOptionStoredAnswerValue、_canonicalQuizAnswerForQuestion、
  *   _addWrongQuizAnswer、_removeWrongQuizAnswer、_isQuizQuestionMarkedCorrect、
@@ -131,6 +131,40 @@
         return 'single';
       }
     },
+
+    /**
+     * 读平台**自己声明**的题型码（`#answertype{qid}`），只在它真的写了字时才有结论。
+     *
+     * ⚠️ 与 `_getQuestionTypeFromElement` 的区别就在"没写字"那一格：那一个把空值
+     * 兜成 `'single'`（老调用方要的是一个能填的值），而这里交**空串** ——
+     * 空串是「平台没声明」，不是「平台说是单选」（§2 #12：读不出单独占一格）。
+     * 拿兜底值当读数去覆盖形状推断，就是替平台伪造题型。
+     */
+    _readDeclaredQuizTypeValue: function (el, qid) {
+      try {
+        var doc = (el && el.ownerDocument) || document;
+        var typeEl = qid && doc.getElementById ? doc.getElementById('answertype' + qid) : null;
+        if (!typeEl && el && el.querySelector) {
+          typeEl = el.querySelector('input[id^="answertype"], input[name^="answertype"]');
+        }
+        if (!typeEl) return '';
+        var raw = typeEl.value != null ? String(typeEl.value) : String((typeEl.getAttribute && typeEl.getAttribute('value')) || '');
+        return raw.trim();
+      } catch (e) {
+        return '';
+      }
+    },
+
+
+    _getDeclaredQuizType: function (el, qid) {
+      var raw = this._readDeclaredQuizTypeValue(el, qid);
+      if (!raw) return '';
+      // 只有数字码才是平台的话。`_mapQuizTypeValue` 对认不出的号兜 'single'，
+      // 那是给"必须交一个能填的型"的调用方用的；这里非数字一律交空串 = 读不出。
+      if (!/^\d+$/.test(raw)) return '';
+      return this._mapQuizTypeValue(raw);
+    },
+
 
     _normalizeQuizTitleKey: function (text) {
       return String(text || '')
