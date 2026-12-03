@@ -14,14 +14,14 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（78 个）：
+ * 本段的方法（80 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
  *   _siteUnplayableHit、_siteSaysUnplayable、_releaseMediaNotFound、
  *   _courseGuardId、_courseGuardCell、_persistCourseGuard、_courseGuardHit、_noteCourseGuard、
  *   _clearCourseGuard、_sayCourseGuard、_noteCourseGuardRateSkipped、_seekNoDragSource、
- *   _trySeekToEnd、_deferSeekUntilSeekable、_seekableCovers、
+ *   _trySeekToEnd、_deferSeekUntilSeekable、_seekableCovers、_muteForAutoplayRetry、_noteAutoplayMuted、
  *   _playChaoxingMediaJob、_startSlideMedia、_waitSlideAudioDone、
  *   _ensurePlaybackRate、_noteRateApplied、_getTargetPlaybackRate、_clampAutoRate、
  *   _resetRateDetection、_scheduleMaxRateDetection、_detectMaxPlaybackRate、
@@ -1148,6 +1148,56 @@
     },
 
 
+    /**
+     * 自动播放被拦时的**唯一**兜底出口（队列 #80）：静音 → 再播一次 → 真播起来了才说一句出处。
+     *
+     * 全 `src/page/` 里写 `元素.muted` 的地方只有本文件这一处，由 `tools/integration-test.js` [65] 钉住 ——
+     * 少了那把尺，新增一条兜底路径就悄悄多一处静音，而「这一支是哪一路静音的」永远读不回来
+     * （现场只有「第一支没声音」这一句症状，问不出是谁按的）。
+     *
+     * 三条口径：
+     * - **播起来才说话**：`_startSlideMedia` / `_reloadMediaInPlace` / `_tryResumePlayback` /
+     *   `_handleVideoPause` 那四处都不 await 兜底，当场打「静音之后已经播起来了」是凭空造断言（§2 #2）。
+     *   所以返回 promise：成功 resolve（调用方照旧接自己的后续），失败把原始错误**原样** reject
+     *   —— 批次 95 的音源修复那一支要靠 `e2.name` 判格式不支持，吞掉它就把那条路也删了。
+     * - **只减少动手，不新增动作**：静音后那一发 `play()` 就是原来各路径自己都在打的那一发。
+     * - **不复位静音**（全仓没有一处 `muted = false`）：取消静音在部分站点/浏览器组合上会把播放按住，
+     *   反而停掉正在刷的任务点。那一格 #80 留给用户裁，本轮只把事实变成读得回来的日志。
+     */
+    _muteForAutoplayRetry: function (media, via, name) {
+      var self = this;
+      var started = null;
+      try {
+        media.muted = true;
+        started = media.play();
+      } catch (eSync) {
+        return Promise.reject(eSync);
+      }
+      var settled = (started && typeof started.then === 'function') ? started : Promise.resolve(started);
+      return settled.then(function (value) {
+        // 被隔离的那一支不算"我们救活了"：那句 warn 会让面板显示「视频播放中」。
+        if (self._isMediaQuarantined(media)) return value;
+        self._noteAutoplayMuted(media, via, name);
+        return value;
+      });
+    },
+
+
+    // 「这一支是静音兜底起来的」——**每支元素只说一次**。
+    // ⚠️ 必须去重：`_handleVideoPause` 在隐藏标签页里约每秒就来一拍，而 runtimeLogs 只有 200 格，
+    //    一句不节流就能把缓冲区占满，冲掉真正要看的现场证据（批次 20-H 同族）。
+    // ⚠️ 这本账**不进 `_resetRuntimeState`**：静音是元素身上的既成事实，复位会把同一句重新刷一遍。
+    _noteAutoplayMuted: function (media, via, name) {
+      if (!this._autoplayMutedEls) this._autoplayMutedEls = new WeakSet();
+      if (this._autoplayMutedEls.has(media)) return false;
+      this._autoplayMutedEls.add(media);
+      var detail = { via: via || '' };
+      if (name) detail.name = name;
+      emitRuntimeLog('warn', 'media autoplay blocked, muted retry ok', detail);
+      return true;
+    },
+
+
     _playChaoxingMediaJob: async function (job) {
       if (!job || !job.doc) return false;
       if (!this.configs.enableMedia) {
@@ -1233,8 +1283,7 @@
       } catch (e) {
         if (this._isMediaQuarantined(video)) return false;
         try {
-          video.muted = true;
-          await this._withTimeout(video.play(), 12000);
+          await this._withTimeout(this._muteForAutoplayRetry(video, 'job-media', job.name), 12000);
           if (this._isMediaQuarantined(video)) return false;
           this._isPlaying = true;
           this._startVideoMonitoring();
@@ -1242,7 +1291,6 @@
           // 不补这两下，日志里就是「seek 到 102/105 → 静音重试 → 从 0.8s 用 1x 重看一遍」。
           try { this._trySeekToEnd(video, 'after-muted-retry'); } catch (eSeek) {}
           try { this._ensurePlaybackRate(video, 'after-muted-retry'); } catch (eRate) {}
-          emitRuntimeLog('warn', 'media autoplay blocked, muted retry ok', { name: job.name });
         } catch (e2) {
           // 静音重试仍失败：多半是音源格式/MIME 不支持（m4a 常见），尝试重新封装音源后播放
           var errText = String((e2 && e2.name) || '') + ' ' + String((e2 && e2.message) || '');
@@ -1304,17 +1352,15 @@
         });
       }
       medias.forEach(function (media) {
-        // #47：静音开关退役 —— 插件不再改 media.muted，用户可在页面/标签页自己静音。
+        // #47 退役的是**弹窗里那枚静音开关**（插件不再照配置代劳静音）；自动播放被拦时那一发
+        // 静音兜底照旧要做，而全仓写 `media.muted` 的地方只剩 `_muteForAutoplayRetry` 那一处（#80）。
         if (media.paused) {
           try {
             var p = media.play();
             if (p && typeof p.catch === 'function') {
               p.catch(function () {
                 if (self._isMediaQuarantined(media)) return;
-                try {
-                  media.muted = true;
-                  media.play().catch(function () {});
-                } catch (e2) {}
+                self._muteForAutoplayRetry(media, 'slide-media').catch(function () {});
               });
             }
           } catch (e3) {}
@@ -2255,12 +2301,8 @@
         if (started && typeof started.catch === 'function') {
           started.catch(function () {
             if (self._isMediaQuarantined(media)) return;
-            // 自动播放策略挡住了就静音重试一次（与 _tryResumePlayback 同一个兜底）
-            try {
-              media.muted = true;
-              var retry = media.play();
-              if (retry && typeof retry.catch === 'function') retry.catch(function () {});
-            } catch (e1) {}
+            // 自动播放策略挡住了就静音重试一次（与 _tryResumePlayback 同一个兜底 —— #80 起两处共用一枚助手）
+            self._muteForAutoplayRetry(media, 'reload').catch(function () {});
           });
         }
         return true;
@@ -2417,8 +2459,7 @@
       if (this._isMediaQuarantined(video)) return;
       video.play().catch(function () {
         if (this._isMediaQuarantined(video)) return;
-        video.muted = true;
-        video.play().catch(function () {});
+        this._muteForAutoplayRetry(video, 'resume', reason || '').catch(function () {});
       }.bind(this));
     },
 
@@ -2707,10 +2748,7 @@
             self._ensurePlaybackRate(current, 'pause-resume');
           }).catch(function () {
             if (self._isMediaQuarantined(current)) return;
-            try {
-              current.muted = true;
-              current.play().catch(function () {});
-            } catch (e1) {}
+            self._muteForAutoplayRetry(current, 'pause-resume').catch(function () {});
           });
         }
         // 这一发恢复到底有没有让进度往前走 —— 6 秒后回测一次（只有 hidden 才记账，

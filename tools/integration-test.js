@@ -15287,6 +15287,210 @@ async function testPartialSubmitHoldBounded() {
     JSON.stringify({ threw: oddThrew, out: oddOut }));
 }
 
+async function testAutoplayMuteSingleDoor() {
+  console.log('\n[65] 自动播放被拦时的静音兜底收成唯一一道门（队列 #80）');
+
+  var mediaSrc = fs.readFileSync(path.join(ROOT, 'src/page/40-media.js'), 'utf8').replace(/\r\n/g, '\n');
+  var stateSrc = fs.readFileSync(path.join(ROOT, 'src/page/10-config-state.js'), 'utf8').replace(/\r\n/g, '\n');
+  var contentSrc = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 这一族的文档块里真有「全 src/page/ 里写 `元素.muted` 的地方只有本文件这一处」那句话，
+  // 不剥就把教学文字数成一次真静音。
+  var stripComments = function (src) {
+    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
+    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
+      return prefix + new Array(m.length - prefix.length + 2).join(' ');
+    });
+  };
+  // 定义按 `\n    名字: ` 找，再往后找 `function` —— 不能按 `: function` 找：
+  // `_playChaoxingMediaJob: async function` 那种写法会 0 命中，整段尺就成了恒绿的空尺。
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+  var PHRASE = 'media autoplay blocked, muted retry ok';
+  var WRITE_RE = /[A-Za-z_$][A-Za-z0-9_$]*\.muted\s*=\s*[^;\n]+/g;
+  // 与上面同一把尺的非全局版本：`.test()` 配 `/g` 会带上 lastIndex，循环里第二次问就不是同一条尺了。
+  var WRITE_ONE = /[A-Za-z_$][A-Za-z0-9_$]*\.muted\s*=\s*[^;\n]+/;
+
+  var mute = bounds(mediaSrc, '_muteForAutoplayRetry');
+  var note = bounds(mediaSrc, '_noteAutoplayMuted');
+  check('① 兜底助手与记账那两格都取得出来（取不到就是整段没上盘，红的是尺不是行为）',
+    mute.start >= 0 && note.start >= 0,
+    JSON.stringify({ mute: [mute.start, mute.end], note: [note.start, note.end] }));
+  if (mute.start < 0 || note.start < 0) return;
+
+  // ---- ②③ 「静音只有一道门」：把整个 src/page/ 的 `.muted` 写点数一遍 ----
+  var sliceFiles = fs.readdirSync(path.join(ROOT, 'src/page')).filter(function (f) { return /\.js$/.test(f); });
+  var writeSites = [];
+  sliceFiles.forEach(function (f) {
+    var code = stripComments(fs.readFileSync(path.join(ROOT, 'src/page', f), 'utf8').replace(/\r\n/g, '\n'));
+    (code.match(WRITE_RE) || []).forEach(function (hit) { writeSites.push({ file: f, text: hit.trim() }); });
+  });
+  var muteOn = writeSites.filter(function (w) { return /\.muted\s*=\s*true\b/.test(w.text); });
+  var helperOwnsIt = stripComments(mute.body).indexOf('media.muted = true') >= 0;
+  check('② 把静音**打开**的写点全仓只许一处，且它坐在助手体内 —— 少了这把尺，新增一条兜底路径就悄悄多一处静音，' +
+    '而「这一支是哪一路静音的」永远读不回来（现场只剩「第一支没声音」那一句症状）',
+    muteOn.length === 1 && muteOn[0].file === '40-media.js' && helperOwnsIt,
+    JSON.stringify({ on: muteOn, insideHelper: helperOwnsIt }));
+  check('③ 全 `src/page/` 的 `.muted` 写点只许两格：助手那一发 `true` 与退役开关那一行 `merged.muted = false`（配置字段，不是元素）—— ' +
+    '#47 把插件静音开关退役之后，任何第三处都算越界',
+    writeSites.length === 2 && writeSites.some(function (w) {
+      return w.file === '00-shell-constants.js' && /^merged\.muted\s*=\s*false$/.test(w.text);
+    }) && stripComments(contentSrc).match(WRITE_RE) === null,
+    JSON.stringify({ all: writeSites, content: (stripComments(contentSrc).match(WRITE_RE) || []).length }));
+
+  check('④ 那句日志名在 `src/page/` 只出现一次、且它在记账函数体内；弹窗面板那一支按同一句认（事实要看得见，出处要读得回）',
+    (stripComments(mediaSrc).match(new RegExp(PHRASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length === 1 &&
+    note.body.indexOf(PHRASE) >= 0 && mute.body.indexOf(PHRASE) < 0 &&
+    (stripComments(contentSrc).match(/autoplay blocked, muted retry ok/g) || []).length === 1,
+    JSON.stringify({ emit: (stripComments(mediaSrc).match(/autoplay blocked, muted retry ok/g) || []).length,
+      panel: (stripComments(contentSrc).match(/autoplay blocked, muted retry ok/g) || []).length }));
+
+  var callers = ['_playChaoxingMediaJob', '_startSlideMedia', '_reloadMediaInPlace', '_tryResumePlayback', '_handleVideoPause'];
+  var offGrid = [];
+  callers.forEach(function (name) {
+    var box = bounds(mediaSrc, name);
+    var code = stripComments(box.body);
+    var callAt = Math.max(code.indexOf('this._muteForAutoplayRetry('), code.indexOf('self._muteForAutoplayRetry('));
+    var playAt = code.indexOf('.play(');
+    if (box.start < 0 || callAt < 0 || callAt < playAt || WRITE_ONE.test(code)) {
+      offGrid.push({ name: name, hooked: callAt, firstPlay: playAt, ownMute: WRITE_ONE.test(code) });
+    }
+  });
+  check('⑤ 五个会撞自动播放的调用点**都从这道门走**，且各自都在自己那一发 `.play()` 失败之后才进门、体内不再自己写 `.muted`',
+    offGrid.length === 0, JSON.stringify({ checked: callers.length, offGrid: offGrid }));
+
+  var stateCode = stripComments(stateSrc);
+  var resetBox = bounds(stateCode, '_resetRuntimeState');
+  var noteCode = stripComments(note.body);
+  var declHits = (stateCode.match(/_autoplayMutedEls/g) || []).length;
+  check('⑥ 去重那本账（`_autoplayMutedEls`）只声明一次、只在记账函数里被摸，且**不进 `_resetRuntimeState`** —— ' +
+    '复位会把同一句重新刷一遍，而静音是元素身上的既成事实（§2 #13 反面对：跨轮记账不许被同轮动作清零）。' +
+    '计数先剥注释：片段头部的「本段的状态字段」清单也带这个名字，那是目录不是声明（§5「落进断言的只能是代码」）',
+    declHits === 1 &&
+    noteCode.indexOf('_autoplayMutedEls') >= 0 &&
+    stripComments(mediaSrc.slice(0, note.start)).indexOf('_autoplayMutedEls') < 0 &&
+    stripComments(mediaSrc.slice(note.end)).indexOf('_autoplayMutedEls') < 0 &&
+    resetBox.start >= 0 && resetBox.body.indexOf('_autoplayMutedEls') < 0,
+    JSON.stringify({ decl: declHits, declRaw: (stateSrc.match(/_autoplayMutedEls/g) || []).length,
+      mediaHits: (mediaSrc.match(/_autoplayMutedEls/g) || []).length, resetFound: resetBox.start >= 0 }));
+
+  // ---- 行为那一半：在 node 里真跑这两格（§7.7：集成层跑的是磁盘那份，不是推的） ----
+  var pairs = [];
+  var mkPair = function (opts) {
+    var logs = [];
+    var logger = function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); };
+    // 助手自己那一份 logger 用来证明「说话只有记账一处」：助手若绕过记账直接开口，这里就多一条。
+    var direct = { count: 0 };
+    var noteFn = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + note.body + '\n    })'])(logger);
+    var muteFn = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + mute.body + '\n    })'])(function () { direct.count += 1; });
+    var app = {
+      _autoplayMutedEls: null,
+      _isMediaQuarantined: function () { return !!(opts && opts.quarantined); },
+      _noteAutoplayMuted: noteFn,
+      _muteForAutoplayRetry: muteFn
+    };
+    var pair = { app: app, logs: logs, direct: direct };
+    pairs.push(pair);
+    return pair;
+  };
+  var mkMedia = function (mode, value) {
+    var el = { muted: false, playCalls: 0 };
+    el.play = function () {
+      el.playCalls += 1;
+      if (mode === 'throw') { throw new TypeError('The play() request was interrupted'); }
+      if (mode === 'reject') { return Promise.reject({ name: 'NotSupportedError', message: 'no source type' }); }
+      if (mode === 'sync') { return value; }
+      return Promise.resolve(value);
+    };
+    return el;
+  };
+
+  var p1 = mkPair();
+  var el1 = mkMedia('ok', 'RESOLVED-VALUE');
+  var pending = p1.app._muteForAutoplayRetry.call(p1.app, el1, 'slide-media', 'x.mp4');
+  check('⑦ 兜底当场已经把元素静音并重播一次，但在 `play()` 回话之前**一个字都不说** —— ' +
+    '`_startSlideMedia` / `_reloadMediaInPlace` / `_tryResumePlayback` / `_handleVideoPause` 这四处都不 await，' +
+    '提前打「静音之后已经播起来了」等于凭空造一条断言（§2 #2）',
+    p1.logs.length === 0 && el1.muted === true && el1.playCalls === 1 && pending && typeof pending.then === 'function',
+    JSON.stringify({ says: p1.logs.length, muted: el1.muted, playCalls: el1.playCalls }));
+
+  var pass = await pending;
+  check('⑧ 播成之后恰好说一句，带 `via` 与 `name`（谁按的静音要读得回来），并把 `play()` 的 resolve 值原样交回调用方',
+    p1.logs.length === 1 && p1.logs[0].level === 'warn' && p1.logs[0].message === PHRASE &&
+    p1.logs[0].meta.via === 'slide-media' && p1.logs[0].meta.name === 'x.mp4' && pass === 'RESOLVED-VALUE',
+    JSON.stringify({ says: p1.logs, passed: pass }));
+
+  var el1again = await p1.app._muteForAutoplayRetry.call(p1.app, el1, 'pause-resume');
+  check('⑨ 同一支第二次**不再占日志**（`_handleVideoPause` 在隐藏标签页里约每秒一拍，不节流就把 200 格环冲满），' +
+    '但静音与重播照做 —— 只减说话，不减动手',
+    p1.logs.length === 1 && el1.playCalls === 2 && el1.muted === true && el1again === 'RESOLVED-VALUE',
+    JSON.stringify({ says: p1.logs.length, playCalls: el1.playCalls, muted: el1.muted, passed: el1again }));
+
+  var el2 = mkMedia('ok');
+  await p1.app._muteForAutoplayRetry.call(p1.app, el2, 'job-media', 'y.mp4');
+  check('⑩ 换一支重新说话（记账按元素走，不按"这轮兜过没有"走）：两支各一句，`via` 各说各的',
+    p1.logs.length === 2 && p1.logs[1].meta.via === 'job-media' && p1.logs[1].meta.name === 'y.mp4' &&
+    el2.playCalls === 1,
+    JSON.stringify({ says: p1.logs.length, vias: p1.logs.map(function (e) { return e.meta && e.meta.via; }) }));
+
+  var p2 = mkPair({ quarantined: true });
+  var elQ = mkMedia('ok');
+  var qVal = await p2.app._muteForAutoplayRetry.call(p2.app, elQ, 'reload');
+  check('⑪ 被隔离的那一支**不认领**（那句 warn 会让面板显示「视频播放中」，而它压根没在刷），但静音与重播照做、值照交回',
+    p2.logs.length === 0 && elQ.muted === true && elQ.playCalls === 1 && qVal === undefined,
+    JSON.stringify({ says: p2.logs.length, muted: elQ.muted, playCalls: elQ.playCalls }));
+
+  var p3 = mkPair();
+  var elT = mkMedia('throw');
+  var threwMsg = '';
+  try {
+    await p3.app._muteForAutoplayRetry.call(p3.app, elT, 'resume', 'manual');
+  } catch (eSync) {
+    threwMsg = String(eSync && eSync.message || '');
+  }
+  check('⑫ `play()` 同步抛时把**原始错误**原样 reject（`e.name` / `e.message` 都不许吞），且一句话都不说 —— ' +
+    '批次 95 的音源修复那一支要靠错误身份判格式不支持，吞掉它就顺手删了那条路（§2 #2 挂起与吞错两头的另一头）',
+    threwMsg === 'The play() request was interrupted' && p3.logs.length === 0,
+    JSON.stringify({ msg: threwMsg, says: p3.logs.length }));
+
+  var p4 = mkPair();
+  var elR = mkMedia('reject');
+  var rejectedName = '';
+  try {
+    await p4.app._muteForAutoplayRetry.call(p4.app, elR, 'slide-media');
+  } catch (eRej) {
+    rejectedName = String(eRej && eRej.name || '');
+  }
+  check('⑬ 重播那一发被拒（NotSupportedError 那一族）时错误对象**逐字段传出去**、不说话 —— ' +
+    '"没播起来"不许被记成"我们静音救活了"，否则面板那句是假的',
+    rejectedName === 'NotSupportedError' && p4.logs.length === 0,
+    JSON.stringify({ name: rejectedName, says: p4.logs.length }));
+
+  var p5 = mkPair();
+  var elS = mkMedia('sync', 'NOT-A-PROMISE');
+  var syncVal = null;
+  var syncThrew = '';
+  try {
+    syncVal = await p5.app._muteForAutoplayRetry.call(p5.app, elS, 'job-media', 'z.mp4');
+  } catch (eShape) {
+    syncThrew = String(eShape && eShape.message || eShape);
+  }
+  var directTotal = pairs.reduce(function (n, x) { return n + x.direct.count; }, 0);
+  check('⑭ `play()` 返回**不是 promise**（有的浏览器/桩就这么交回来）时既不抛也照说一句，值原样交回 —— ' +
+    '把这一格实现成"当场下结论"或"什么都不说"都是同一族错（§2 #14）',
+    syncThrew === '' && syncVal === 'NOT-A-PROMISE' && p5.logs.length === 1,
+    JSON.stringify({ threw: syncThrew, val: syncVal, says: p5.logs.length }));
+  check('⑮ 说话只有一处：助手自己**从不**直接调 `emitRuntimeLog`（五趟真跑下来直接出口计数为 0）—— ' +
+    '两处各写一遍就会互相打脸，且去重那本账管不到助手自己那一发',
+    directTotal === 0, JSON.stringify({ direct: directTotal, pairs: pairs.length }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -15369,6 +15573,7 @@ async function main() {
   await testSameCourseExamMutex();
   await testDeclaredQuizTypeAndTickAudit();
   await testPartialSubmitHoldBounded();
+  await testAutoplayMuteSingleDoor();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——
