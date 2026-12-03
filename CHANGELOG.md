@@ -8,12 +8,20 @@
 
 ## 1.3.3 — 实验版（2026-12-03，自动播放被拦时的静音兜底收成一道门）
 
+### 批次 286 · 2026-12-03 · 队列 #87：播放头回拨被节流压掉的那几发成因落账，下一发说话时一并交出
+
+- **门面**：`视频播放头回拨的日志会把节流压掉的几次一并交出来，压掉的成因不再当场消失。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段）
+- **症状与根因**：`_playheadRewindAt` 的账只存 `{at}` 一枚时刻 —— 20 秒节流窗口内被压掉的那些回拨（成因可能各不相同：`remount` / `chapter` / `site` / `unknown`）**当场消失、任何地方都不留**。等窗口到点下一发真正说话时，载荷里只有当发自己的信息，被压掉的那几发「什么成因、几发」读不回来 —— 排查「回拨到底是站点重挂还是换章」时，窗口内的高发段（恰好是最想看的段）取证最薄。
+- **落点**：`src/page/40-media.js` 那个被节流压掉的分支把账从 `{at}` 扩成 `{at, n, drops}`：`n` 总数、`drops` **按成因各数各的**（§2 #12：不许塌成一个总数）；下一发说话时载荷多带 `throttled`（压掉总数）与 `throttledCauses`（按档排序的 `cause:count` 串，如 `remount:1 site:1`），**交出之后清零重新数**。节流窗口本身一毫米没动（两支都照旧刷新 `at`，滚动窗口语义保持）；清零只发生在「真的说话」那一发 —— §2 #13：不许被「再压掉一发」顺手抹掉。`_evictOldestKeys` 的封顶淘汰只看 `at`，富条目（带 `n`/`drops`）不会被误裁 —— 断言把这一点也钉住了。
+- **计数**：集成 **1113 项**（新增 ⑭⑮ 两格，1111 → 1113）：⑭ 节流压掉的两发读得回来（窗口内两发全被压住、到点那发交出 `throttled:2` + `throttledCauses:'remount:1 site:1'`，cause 仍是当发自己的）；⑮ 交出之后账从 0 重新数 + 富条目过 `_evictOldestKeys` 不破账。全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行。
+- **反向验证**：`.workbuddy/reverse286.js` 一刀（把「压掉的那发落成因账」摘成直接 `return`，#87 症状原样）→ **红恰好 ⑭⑮ 两格**（2 / 1113），红名里 `cause 仍是 site`、`throttledCauses==='remount:1 site:1'` 那两半各占一格；邻居 ⑬ 的复位函数守卫照旧绿。还原逐份 SHA 比过、`page.js` 与基线逐字节一致、注入标记 0 处；注入轮写脏的计数账按批次 97 那一族重新跑绿对齐（`assertions=1113 failed=0`）。
+
 ### 批次 285 · 2026-12-03 · 队列 #86：换任务点时旧视频没做完的倍速探测会真的作废，不再把旧结果写到新视频上
 
 - **门面**：`切到下一个任务点时，上一支视频没做完的倍速探测会真的作废，旧结果不再写到新视频上。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段）
 - **症状与根因**：`_rateEpoch` 在 `10-config-state.js` 里挂着声明，但**全仓 grep `this._rateEpoch =` 一个写入点都没有** —— 倍速探测三处回调里那道 `(self._rateEpoch || 0) !== epoch` 的 epoch 判据拿常量 0 对常量 0，**结构上永不成立**。于是换任务点或 `loadedmetadata` 调 `_resetRateDetection` 时，正在路上的一发倍速探测（菜单读取没回来 / `_tryRateOnce` 没回来 / 那支 12 秒间隔计时器）照旧执行：把旧视频问来的倍速结果、`_rateDetectVideo` 指针与 `_rateDetectBusy` 写到当下任何一支视频上 —— 症状是旧视频的倍速答案串到新视频、busy 卡住不释放。
 - **落点**：`src/page/40-media.js` `_resetRateDetection` 收尾处落**全仓唯一**写入点 `this._rateEpoch = (this._rateEpoch || 0) + 1`（**只增不清零**，§2 #13：清零会让 epoch 0 的迟到回调重新获准 —— 两个调用点 `:1257→1258` / `:2672→2673` 紧跟着都重跑 `_ensurePlaybackRate`，所以 bump 从不把媒体留在探测真空）；`_scheduleMaxRateDetection` 开场捕获 `epoch`，`.then` / `.catch` / 计时器三路回调各加一道「epoch 已走则放手」；间隔放弃路径改成**条件清指针**（只有指针还指着旧视频才清 `_rateDetectVideo`，新视频的登记不被顺手抹掉）；`src/page/10-config-state.js` 声明 `_rateEpoch: 0` 并进头部字段清单（188 → 189）。
-- **计数**：集成 **1111 项**（新增 `[67]` 一节 10 格：ⓐⓑⓒⓓⓔⓚ 六格静态形状 + ⓯⓰⓱⓲ 四格行为，1101 → 1111）；全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行；`CHANGELOG.md` 批次 284 那行计数按史实留标记。
+- **计数**：集成 **1111 项**（新增 `[67]` 一节 10 格：ⓐⓑⓒⓓⓔⓚ 六格静态形状 + ⓯⓰⓱⓲ 四格行为，1101 → 1111）；全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行；`CHANGELOG.md` 批次 284 那行计数按史实留标记。 <!-- 历史计数:start --><!-- 历史计数:end -->
 - **反向验证**：`.workbuddy/reverse285.js` 一刀（摘掉唯一那行 bump）→ **4 / 1111**，红的恰好是 {ⓐ bump 行、ⓑ 全仓唯一写入点、⓰ 迟到写、⓲ 计时器放弃}，绿格 ⓒⓓⓔⓚ⓯⓱ 一条不红；还原逐份 SHA 比过、`page.js` 与基线逐字节一致、注入标记 0 处。顺带记一条测试台教训：**切片是对象字面量片段，干净树也过不了 `node --check`** —— 语法闸必须打在拼接产物 `page.js` 上（concat 之后跑），别打在切片上。
 - **测试台**：集成层 `[67]` 用 `Reflect.construct` 真跑生产方法体（`_scheduleMaxRateDetection` / `_detectMaxPlaybackRate` / `_clampAutoRate` / `_resetRateDetection`），假时钟收计时器、deferred 探测控时序；日志计数全部用**前后差值**（段内共享 collector，绝对值会被同段前面的格子污染 —— ⓯ 先说话那一发就是现成反例）。
 

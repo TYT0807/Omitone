@@ -14377,6 +14377,49 @@ async function testPlayheadRewindAttribution() {
   check('⑬ `_resetRuntimeState` 本体里没有这四格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"）',
     resetBody.length > 200 && wiped.length === 0,
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped.join(',') }));
+
+  // ---- ⑭ 被节流压掉的那几发成因要读得回来（队列 #87 的本尊）----
+  // 场景照现场回拨风暴摆：第一发说话，窗口内再压掉一发 remount（节点被站点重建）与一发 site；
+  // 窗口到点下一发说话时，压掉的账必须随载荷一并交出，交完清零重新数。
+  logs.length = 0;
+  var a14 = mkApp(), m14 = mkMedia({ t: 1180 });
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 第一发：site，说话（此前账上没有压掉的）
+  var firstMeta14 = metaOf(rewindLogs()[0] || {});
+  beat(a14, m14, 1180);                       // 拉回高位（前进，不算回拨）
+  var mAlt14 = mkMedia({ t: 940 });           // 同一支、另一枚节点 → remount
+  beat(a14, mAlt14, 940);                     // 压掉一发 remount
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 压掉一发 site
+  var midCount14 = rewindLogs().length;
+  nowMs += logWin + 1000;
+  beat(a14, m14, 1180, 0);
+  var last14 = beat(a14, m14, 940);           // 窗口到点 → 说话，并交出压掉的那两发
+  var lastMeta14 = metaOf(last14 || {});
+  check('⑭ 节流压掉的两发读得回来：第一发说话时 throttled 是 0；窗口内两发全被压住（日志不涨）；到点那发把「压了 2 发、remount:1 site:1」随载荷交出，cause 仍是当发自己的 site（压掉的成因当场消失 = #87 原样）',
+    firstMeta14.throttled === 0 && midCount14 === 1 && lastMeta14.cause === 'site' &&
+    lastMeta14.throttled === 2 && lastMeta14.throttledCauses === 'remount:1 site:1',
+    JSON.stringify({ first: { throttled: firstMeta14.throttled }, mid: midCount14, last: { cause: lastMeta14.cause, throttled: lastMeta14.throttled, throttledCauses: lastMeta14.throttledCauses } }));
+
+  // ---- ⑮ 交出之后账清零重新数；账上读得出总账与各档；富条目过淘汰尺不坏 ----
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 又一发：刚交完账，窗口内 → 压掉，从 0 数起
+  var bucket14 = a14._getMediaSeekKey(m14);
+  var entry14 = a14._playheadRewindAt[bucket14 || '(no-key)'];
+  var richApp = mkApp(), richKey = richApp._getMediaSeekKey(m14) || '(no-key)';
+  richApp._playheadRewindAt = Object.create(null);
+  for (var i15 = 0; i15 < cap; i15++) {
+    nowMs += 10;
+    richApp._playheadRewindAt[richKey + '#' + i15] = { at: nowMs, n: i15, drops: { site: i15 } };
+  }
+  richApp._playheadRewindAt[richKey] = { at: nowMs + 10, n: 3, drops: { site: 2, remount: 1 } };
+  richApp._evictOldestKeys(richApp._playheadRewindAt, cap);
+  var richEntry = richApp._playheadRewindAt[richKey];
+  check('⑮ 交出之后账从 0 重新数（n=1、只记了刚压掉的 site）；带 n/drops 的富条目过 `_evictOldestKeys` 不被误裁也不破账（淘汰只看 at，#87 加字段不许把封顶那把尺弄坏）',
+    entry14 && entry14.n === 1 && entry14.drops && entry14.drops.site === 1 && !entry14.drops.remount &&
+    richEntry && richEntry.n === 3 && richEntry.drops.site === 2 && richEntry.drops.remount === 1 &&
+    Object.keys(richApp._playheadRewindAt).length <= cap,
+    JSON.stringify({ entry: entry14 ? { n: entry14.n, drops: entry14.drops } : null, rich: richEntry ? { n: richEntry.n, drops: richEntry.drops, kept: Object.keys(richApp._playheadRewindAt).length } : null }));
 }
 
 /**

@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '4a0ee85c9e';
+var OMITONE_CODE_REV = 'b6f42140b2';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -4192,7 +4192,7 @@ var OMITONE_CODE_REV = '4a0ee85c9e';
     _PLAYHEAD_BACK_SLACK: 0.5,        // 秒：小于这个回量算取整/抖动，不算回拨
     _PLAYHEAD_SAMPLE_MAX_MS: 120000,  // 样本超过这么久没更新就不比（隔几小时重播同一 src 不是回拨）
     _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
-    _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流
+    _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流；压掉那几发的成因落账，窗口到点随下一发读回
     _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
 
     // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
@@ -4240,6 +4240,9 @@ var OMITONE_CODE_REV = '4a0ee85c9e';
     //   site     —— 同一支、同一节点、同一节、我们没写过，而播放头退回去
     // ⚠️ 整段包 try：这一族每拍都跑，且要读跨帧元素的属性 —— 裸读抛出的 SecurityError
     //    会静默打断整个 tick 循环（AGENTS §2 #1），而归因尺把活儿干掉是绝对不能接受的方向。
+    // 节流窗口内被压掉的回拨不是丢了：成因按档落进 `_playheadRewindAt` 的账里
+    //（`n` 总数 + `drops` 按成因各数各的），窗口到点下一发说话时一并交出
+    //（`throttled` / `throttledCauses`），交完清零重新数 —— 队列 #87。
     _observePlayheadRewind: function (media, reason) {
       try {
         if (!media) return;
@@ -4285,10 +4288,21 @@ var OMITONE_CODE_REV = '4a0ee85c9e';
 
         var ledger = this._playheadRewindAt || (this._playheadRewindAt = Object.create(null));
         var bucketKey = key || '(no-key)';
-        var lastAt = Number(ledger[bucketKey] && ledger[bucketKey].at) || 0;
-        ledger[bucketKey] = { at: now };
+        var entry = ledger[bucketKey] || null;
+        var lastAt = entry ? Number(entry.at) || 0 : 0;
+        if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) {
+          // 被节流压掉的这一发：成因按档落账（总数 + 各成因各数各的，§2 #12 不许塌成一个数），
+          // 窗口到点下一发说话时一并读回 —— 压掉的成因当场消失就是 #87 的症状。
+          entry.at = now;
+          entry.n = (Number(entry.n) || 0) + 1;
+          var drops = (entry.drops && typeof entry.drops === 'object') ? entry.drops : (entry.drops = {});
+          drops[cause] = (Number(drops[cause]) || 0) + 1;
+          return;
+        }
+        var heldN = entry ? Number(entry.n) || 0 : 0;
+        var heldDrops = (entry && entry.drops && typeof entry.drops === 'object') ? entry.drops : null;
+        ledger[bucketKey] = { at: now, n: 0, drops: null };
         this._evictOldestKeys(ledger, Number(this._PLAYHEAD_LEDGER_CAP));
-        if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) return;
 
         emitRuntimeLog('warn', 'playhead moved backwards', {
           cause: cause,
@@ -4302,7 +4316,9 @@ var OMITONE_CODE_REV = '4a0ee85c9e';
           chapterSame: chapter === String(prev.chapter),
           duration: Math.round((Number(prev.dur) || 0) * 10) / 10,
           writeAgeMs: writeAge,
-          reason: reason || ''
+          reason: reason || '',
+          throttled: heldN,
+          throttledCauses: heldDrops ? Object.keys(heldDrops).sort().map(function (k) { return k + ':' + heldDrops[k]; }).join(' ') : ''
         });
       } catch (eObs) {}
     },
