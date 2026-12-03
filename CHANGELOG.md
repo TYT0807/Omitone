@@ -23,7 +23,10 @@
 - **三条审计各自跑过**：`audit-readme-size`（verdict ok）、`audit-md-tables`（0 行）、`audit-manual-ui-labels`（0 处未教的界面字样）。
 - **把一处文档互斥量成事实**：curl 实读 `releases/download/preview/omitone-preview.zip`、`Omitone-manual-preview.pdf`、`releases/latest/download/omitone.zip` 三发均 **200** —— 于是 HANDOVER 里「预览通道已恢复发」那一句有了出处，而 AGENTS §3.8 那句「预览通道暂停」与实况相反，登记成**队列 #97**（改在支线，由下一次合并带到 `main`；只改门面会让两份 AGENTS 分叉）。
 - **台账那两句改完**：`HANDOVER.md` 批次 266 那节末尾与 §8「门面那一格有个已知边界」那条各补一句更正（按**引句**指而不是按行号 —— 本轮正文插了 13 行，行号指针当场就烂了）。原句按史实**不回改**，那份文件现在**不在**正式版那一页了。
-- **下一步（#96 ③④⑤）**：`npm run release -- notes v1.3.2` → `replace-asset v1.3.2` → `verify v1.3.2`，再把线上 `/releases/latest/download/omitone.zip` 下回来与 `dist/omitone-1.3.2.zip` 比 sha256；推 `main`（顺带把未推的 `467d06d` 一起带上）并按 `git ls-remote origin main` 读回 sha 逐字比；最后把 `main` 并回 `exp/1.3.3`，版本仍保持 `1.3.3 experimental`（§1.06）。
+- **#96 ③④⑤ 已跑完（本条替掉上一版那句「下一步」）**：`npm run release -- notes v1.3.2` 把线上说明由 **2659 字**换成 **3583 字**（逐字取自 `release-notes-1.3.2.md`，`updated_at 2026-12-03T05:34:18Z`）；`replace-asset v1.3.2` 删旧重传两个附件 —— `omitone.zip` 线上 `0171061173f0…` → `6f9e420420df…`（2413.0 KB → 2426.7 KB），`Omitone-manual.pdf` `ddcf442b52e4…` → `c244a6e9cef1…`（2266.7 KB → 2281.2 KB）；`verify v1.3.2` **EXIT=0**，两枚都打印「已与本地构建逐字节一致」，并确认 `dist` 不早于任何进包源文件、Release 说明与源文件逐字一致。
+- **推送凭据**：提交 `b365f30`（两枚父提交 `467d06d` + `c0fb47b`）推 `main` → `467d06d..b365f30` EXIT=0，`git ls-remote origin main` 与本地 HEAD **逐字相同**（§3.8 最后一条：只看退出码不算推过）。
+- ⚠️ **上一版那句「顺带把未推的 `467d06d` 一起带上」按实测不准，此处更正**：动手前 `git fetch origin main` 读回 `aff2fed..467d06d main -> origin/main`，而 `HEAD == FETCH_HEAD == 467d06d`、unpushed **0 条** —— 那枚提交在本轮 push **之前**就已经在远端了（并发窗口推的，本会话没有推它的记录）。原句留着当史实，本条是更正（§2 #21 同一族：写错的结论不回改，旁边补一句）。
+- **正式版那一页的体量判断（量过，不动线上）**：可见正文 **1338 字** + 折叠清单 **2154 字** = 线上那页的 **3583 字**，比 §3.6 那一档 600~800 字厚。只读探针按可见段落数三格：反引号片段 **0 处**（无内部函数名）、调试叙事 needle **0 处**、测试数字 needle **0 处** —— 超出的是 1.3.2 攒了五批的**用户可见症状条目**，不是过程记录，所以本轮不重写；真要精简得走 `notes` 重推 + `verify` 复跑，另开一轮。
 
 ## 1.3.3 — 实验版（2026-12-02，考试的闸门上了真浏览器 + 发布线口径立尺）
 
