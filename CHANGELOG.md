@@ -8,12 +8,20 @@
 
 ## 1.3.3 — 实验版（2026-12-03，自动播放被拦时的静音兜底收成一道门）
 
+### 批次 287 · 2026-12-03 · 队列 #88：同课互斥那一发只读桥补进真实浏览器，四态与说话有了现场对账
+
+- **门面**：不用补（本轮只动测试台 `tools/browser-e2e.js`，扩展字节与门面文案零改动）。
+- **症状**：队列 #78 落的同课互斥判定（页面 `_syncSameCourseExam` → 桥 `same_course_exam` → 后台 `sameCourseExamVerdict`）只有集成层覆盖。真实浏览器里 `chrome.tabs.query` 的匹配式到底认不认、桥一来一回、四态怎么分格、说话各归因，全都没有对账；其中「no-exam 当不了正控」最要紧 —— 查询匹配 0 枚标签与「确实没有考试页」交回的形状一模一样，拿它当正控整场就是假绿。
+- **落点**：`tools/browser-e2e.js` 新增一场「88 同课互斥只读桥：真实浏览器里问后台、判四态、说话各归因」（11 格）：① 同课考试页开着（mock 域 `mooc1.chaoxing.com:8899` 的 `/exam/test?courseid=990001&clazzid=77001`）→ same-course 拦刷 + 说话（`examTabs` / `sameTabs` 各 1、`halfKnown` 0）；② 换课考试页 → other-course 放行；③ 无参数考试页 → unreadable 说话（`why` 空、`halfKnown` 1）；④ 全关 → no-exam；⑤ 节流地板 → 第二拍不重问（缓存对象同一枚、`carried:false`）。两件现场事实顺带钉住：标签 URL 要等导航提交才进得了 `chrome.tabs.query`（每发 openTab 后等 1500ms）；匹配式与端口无关 —— 正控落在带端口的 mock 域上仍命中（此前只是推论）。
+- **计数**：集成 1113 项未动；全量 e2e **172 场景 / 1865 项**（新增一场 11 格，171 → 172、1854 → 1865；`.workbuddy/e2e-88-full.log` EXIT=0，末行「功能交叉检验全部通过：1865 / 1865 项」，临时 profile 自收 2 枚）。回填处：`AGENTS.md` §1、`README.md` 两行、`tools/README.md` 两行、`HANDOVER.md` §9 表那一行；`HANDOVER.md` 批次 283/284/285/286 四段与 §281 两句、`CHANGELOG.md` 批次 286 那行计数按史实留着、行尾补成对「历史计数」标记。
+- **反向验证**：`.workbuddy/reverse88.log` 一刀（把 `background.js` `sameCourseExamVerdict` 里 `sameTabs > 0` 改成 `> 9`，行尾挂 `// REV88-INJECT` 注释）→ 红恰好 2 条、都是 same-course 那两格（四态读数 + 那句说话），other-course / unreadable / no-exam / 节流地板四组邻居照旧绿；还原 `git checkout -- background.js` 后 sha256 与基线 `f2c85b9a…` 逐字相同、注入标记 0 处。
+
 ### 批次 286 · 2026-12-03 · 队列 #87：播放头回拨被节流压掉的那几发成因落账，下一发说话时一并交出
 
 - **门面**：`视频播放头回拨的日志会把节流压掉的几次一并交出来，压掉的成因不再当场消失。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段）
 - **症状与根因**：`_playheadRewindAt` 的账只存 `{at}` 一枚时刻 —— 20 秒节流窗口内被压掉的那些回拨（成因可能各不相同：`remount` / `chapter` / `site` / `unknown`）**当场消失、任何地方都不留**。等窗口到点下一发真正说话时，载荷里只有当发自己的信息，被压掉的那几发「什么成因、几发」读不回来 —— 排查「回拨到底是站点重挂还是换章」时，窗口内的高发段（恰好是最想看的段）取证最薄。
 - **落点**：`src/page/40-media.js` 那个被节流压掉的分支把账从 `{at}` 扩成 `{at, n, drops}`：`n` 总数、`drops` **按成因各数各的**（§2 #12：不许塌成一个总数）；下一发说话时载荷多带 `throttled`（压掉总数）与 `throttledCauses`（按档排序的 `cause:count` 串，如 `remount:1 site:1`），**交出之后清零重新数**。节流窗口本身一毫米没动（两支都照旧刷新 `at`，滚动窗口语义保持）；清零只发生在「真的说话」那一发 —— §2 #13：不许被「再压掉一发」顺手抹掉。`_evictOldestKeys` 的封顶淘汰只看 `at`，富条目（带 `n`/`drops`）不会被误裁 —— 断言把这一点也钉住了。
-- **计数**：集成 **1113 项**（新增 ⑭⑮ 两格，1111 → 1113）：⑭ 节流压掉的两发读得回来（窗口内两发全被压住、到点那发交出 `throttled:2` + `throttledCauses:'remount:1 site:1'`，cause 仍是当发自己的）；⑮ 交出之后账从 0 重新数 + 富条目过 `_evictOldestKeys` 不破账。全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行。
+- **计数**：集成 **1113 项**（新增 ⑭⑮ 两格，1111 → 1113）：⑭ 节流压掉的两发读得回来（窗口内两发全被压住、到点那发交出 `throttled:2` + `throttledCauses:'remount:1 site:1'`，cause 仍是当发自己的）；⑮ 交出之后账从 0 重新数 + 富条目过 `_evictOldestKeys` 不破账。全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行。 <!-- 历史计数:start --><!-- 历史计数:end -->
 - **反向验证**：`.workbuddy/reverse286.js` 一刀（把「压掉的那发落成因账」摘成直接 `return`，#87 症状原样）→ **红恰好 ⑭⑮ 两格**（2 / 1113），红名里 `cause 仍是 site`、`throttledCauses==='remount:1 site:1'` 那两半各占一格；邻居 ⑬ 的复位函数守卫照旧绿。还原逐份 SHA 比过、`page.js` 与基线逐字节一致、注入标记 0 处；注入轮写脏的计数账按批次 97 那一族重新跑绿对齐（`assertions=1113 failed=0`）。
 
 ### 批次 285 · 2026-12-03 · 队列 #86：换任务点时旧视频没做完的倍速探测会真的作废，不再把旧结果写到新视频上

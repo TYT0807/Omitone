@@ -28639,6 +28639,148 @@ SCENARIOS.push({
   }
 });
 
+/** ---- 42. 同课互斥那一发只读桥在真实浏览器里问得到四态（队列 #88，接 #78 立的那族尺） ----
+ * #78 把尺只建到集成层：`tools/integration-test.js` 的 [62] 段拿**打桩的** `chrome.tabs.query`
+ * 真跑 `sameCourseExamVerdict`，页面那一头（`_askSameCourseExam` 的桥与三枚节流地板）全是「从源码读文本」。
+ * 于是三件只有真浏览器才管得住的事一条都没证过：
+ *  ① 后台那句 `chrome.tabs.query({url:'*://*.chaoxing.com/*'})` 在**带端口的 mock 域**上匹不匹得到；
+ *  ② 发送者作用域（`scope.scope === 'study'`）认不认这一页 —— 不认就回 `forbidden_sender`，页面落 `unreadable`；
+ *  ③ `page → content.js → 后台 → 回页面` 这一整条桥在 `SAME_EXAM_ASK_MS` 那一发上限里真走得通。
+ * ⚠️ 「基格 `no-exam`」**不能**当阳性证人：query 一枚标签都匹不到时后台数出的也是 `examTabs:0`，
+ *    与「账号里真没有考试页」逐字同形（§5「注入没生效时，反向验证会给出假绿」同一族）。
+ *    所以阳性那一格排最前：**开一枚同课卷子，四格必须翻成 `same-course`** —— 翻不过去就是那条桥没通，
+ *    后面三格读回什么都不算数。最后一格再关掉卷子回 `no-exam`，才证这本账是**现问现数**、不是粘在上一格上。
+ * ⚠️ 自动续跑按掉（`noAutoResume`）+ 页面里 `_clearTickLoop()`：批次 69 那一族 —— 前一场跑过 `run()`
+ *    会把 `xxtRunning` 写进整轮共用的存储，于是这一页一加载就自己续跑，每 1500 毫秒多一发
+ *    `_syncSameCourseExam`，「这一声是我这一发问出来的」就归不了因。前提按「句柄是空的」钉，不按「本来没有」钉。
+ */
+SCENARIOS.push({
+  name: '88 同课互斥只读桥：真实浏览器里问后台、判四态、说话各归因',
+  path: '/mycourse/studentstudy?courseid=990001&clazzid=77001',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var examTabIds = [];
+
+    async function openExam(urlPath) {
+      var t = await openTab('http://mooc1.chaoxing.com:' + PORT + urlPath);
+      if (t && t.id) examTabIds.push(t.id);
+      // 标签的 url 要等导航提交才进得了 `chrome.tabs.query` 的读数，地址没落上就问 = 数不到那一枚
+      await sleep(1500);
+      return t;
+    }
+    async function closeExams() {
+      for (var i = 0; i < examTabIds.length; i += 1) await closeTab(examTabIds[i]);
+      examTabIds = [];
+      await sleep(600);
+    }
+
+    // 前提自证：这一页挂着生产方法三件、网址带着成对课班号、巡检句柄真被清掉了
+    var premise = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;if(!app)return {app:false};' +
+      'try{app._clearTickLoop();}catch(e){}' +
+      'return {app:true,sync:typeof app._syncSameCourseExam==="function",' +
+      'cell:typeof app._sameCourseExamCell==="function",say:typeof app._saySameCourseExam==="function",' +
+      'tick:!!app._tickLoopInterval,check:!!app._checkInterval,href:String(location.href)};})()');
+    check('前提：`_syncSameCourseExam`／`_sameCourseExamCell`／`_saySameCourseExam` 三件在真实 page.js 里都挂着（读不到就是零覆盖，不是通过）',
+      !!premise && premise.app === true && premise.sync === true && premise.cell === true && premise.say === true,
+      JSON.stringify(premise));
+    if (!premise || premise.sync !== true) return;
+    check('前提：自己这一页的巡检句柄是空的（不是「本来没有」的推定，是清完读回来的读数）',
+      premise.tick === false && premise.check === false, JSON.stringify(premise));
+    check('前提：网址带着成对的课号与班号（self 读不出时后台只能交 `unreadable`，四格会全塌成一格）',
+      premise.href.indexOf('courseid=990001') !== -1 && premise.href.indexOf('clazzid=77001') !== -1,
+      premise.href);
+
+    // 日志钩子：`emitRuntimeLog` 走 postMessage，**异步送达**，读之前必须等一拍（§5 同族）
+    await ctx.client.evaluate('(function(){window.__c88=[];' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      'if(m&&m.source==="xxt_app"&&m.type==="runtime_log")window.__c88.push(' +
+      '{level:String(m.level||""),message:String(m.message||""),meta:m.meta||null});});return true;})()');
+
+    /** 问一发 → 等答案 → 再拍一拍让它说话 → 把四格读数与 `same-course` 那族日志一起交回来 */
+    async function askAndRead() {
+      await ctx.client.evaluate('(function(){var app=window._xxtApp;window.__c88.length=0;' +
+        'app._sameCourseExamCache=null;app._syncSameCourseExam();return true;})()');
+      var answered = await waitFor(ctx.client,
+        '(function(){var c=window._xxtApp._sameCourseExamCache;return !!(c&&c.answered);})()', 12000);
+      if (!answered) return { answered: false };
+      var out = await ctx.client.evaluate('(function(){var c=window._xxtApp._sameCourseExamCache;' +
+        'return {cell:String(c.cell),ok:c.ok===true,blocks:c.blocks===true,carried:c.carried===true,' +
+        'examTabs:c.examTabs,sameTabs:c.sameTabs,halfKnown:c.halfKnown,why:String(c.why||""),' +
+        'said:String(c.saidCell||"")};})()');
+      // 第二拍才可能说话：第一拍 `_saySameCourseExam` 进来时缓存还是 pending（cell='asking'），
+      // 这正是生产节奏（每拍都调），不许在测试里把「问」和「说」并成一发去绕开它。
+      await ctx.client.evaluate('(function(){window._xxtApp._syncSameCourseExam();return true;})()');
+      await sleep(800);
+      var logs = await ctx.client.evaluate('(function(){return window.__c88.slice(0);})()') || [];
+      out.mutex = logs.filter(function (m) {
+        return m.message.indexOf('same-course exam ') === 0;
+      });
+      out.other = logs.length - out.mutex.length;
+      out.answered = true;
+      return out;
+    }
+
+    try {
+      // ── ① 阳性证人：同一门课的卷子开在另一枚标签页 → `same-course` 且说话 ──
+      await openExam('/exam/test?courseid=990001&clazzid=77001');
+      var same = await askAndRead();
+      check('same-course：真浏览器里后台真把「同一门课正被考」答回来（桥走通 + 带端口的 mock 域匹得到标签页）',
+        same.answered === true && same.ok === true && same.cell === 'same-course' &&
+        same.blocks === true && Number(same.examTabs) === 1 && Number(same.sameTabs) === 1 &&
+        Number(same.halfKnown) === 0, JSON.stringify(same));
+      check('same-course：说话那一格由生产自己喊出 `same-course exam open elsewhere`，取证带着三个数',
+        same.mutex.length === 1 && same.mutex[0].level === 'warn' &&
+        same.mutex[0].message === 'same-course exam open elsewhere' && !!same.mutex[0].meta &&
+        Number(same.mutex[0].meta.examTabs) === 1 && Number(same.mutex[0].meta.sameTabs) === 1 &&
+        Number(same.mutex[0].meta.halfKnown) === 0, JSON.stringify(same.mutex));
+
+      // ── ② 别的课在考：用户口径「不算冲突」，且这一格一个字都不说 ──
+      await closeExams();
+      await openExam('/exam/test?courseid=990002&clazzid=77002');
+      var other = await askAndRead();
+      check('other-course：课号+班号成对不同就不算冲突（blocks 为假、sameTabs 为 0、且不出日志）',
+        other.answered === true && other.ok === true && other.cell === 'other-course' &&
+        other.blocks === false && Number(other.examTabs) === 1 && Number(other.sameTabs) === 0 &&
+        Number(other.halfKnown) === 0 && other.mutex.length === 0, JSON.stringify(other));
+
+      // ── ③ 只给出一半身份（卷子网址没有课班号）→ 读不出单独占一格，且必须说话 ──
+      await closeExams();
+      await openExam('/exam/test');
+      var blind = await askAndRead();
+      check('unreadable：卷子没有成对课班号时不许塌进 other-course，也不许当「没冲突」（halfKnown 现形）',
+        blind.answered === true && blind.cell === 'unreadable' && blind.blocks === false &&
+        Number(blind.examTabs) === 1 && Number(blind.halfKnown) === 1, JSON.stringify(blind));
+      check('unreadable：「问到了但答案残缺」单独说一句 `same-course exam state unreadable`（why 空 = 不是桥坏了）',
+        blind.mutex.length === 1 && blind.mutex[0].level === 'warn' &&
+        blind.mutex[0].message === 'same-course exam state unreadable' && !!blind.mutex[0].meta &&
+        String(blind.mutex[0].meta.why) === '' && Number(blind.mutex[0].meta.halfKnown) === 1,
+        JSON.stringify(blind.mutex));
+
+      // ── ④ 关掉卷子回基格：证明这本账现问现数，也证明上面三格不是粘住不动 ──
+      await closeExams();
+      var none = await askAndRead();
+      check('no-exam：卷子在盘上收掉之后计数跟着归零（不是上一格的残账），且这一格不说话',
+        none.answered === true && none.ok === true && none.cell === 'no-exam' &&
+        none.blocks === false && Number(none.examTabs) === 0 && Number(none.sameTabs) === 0 &&
+        Number(none.halfKnown) === 0 && none.mutex.length === 0, JSON.stringify(none));
+
+      // 节流地板现场读数（不是从源码抄的常数，是盘上这一发问出来的）：连着第二拍不许重问
+      var throttle = await ctx.client.evaluate('(function(){var app=window._xxtApp;' +
+        'var before=app._sameCourseExamCache;app._syncSameCourseExam();' +
+        'var after=app._sameCourseExamCache;' +
+        'return {same:before===after,answered:!!(after&&after.answered),carried:!!(after&&after.carried)};})()');
+      check('地板：答案还新鲜时再拍一拍**不重问**（缓存对象同一个、没被 carried 顶掉）',
+        throttle.same === true && throttle.answered === true && throttle.carried === false,
+        JSON.stringify(throttle));
+    } finally {
+      await closeExams();
+      await ctx.client.evaluate('(function(){var app=window._xxtApp;' +
+        'app._sameCourseExamCache=null;app._clearTickLoop();delete window.__c88;return true;})()').catch(function () {});
+    }
+  }
+});
+
 // ===========================================================================
 async function main() {
   // 筛选词支持多个（逗号 / 分号 / 竖线分隔）—— 调试同一批新场景时，
