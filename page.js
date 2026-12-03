@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '5a76943880';
+var OMITONE_CODE_REV = '8e30b79966';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -99,6 +99,24 @@ var OMITONE_CODE_REV = '5a76943880';
   var COURSE_PROBE_DEFER_MS = 24000;            // 换课最多为探针等这么久
   var COURSE_PROBE_SPOKE_MS = 8000;             // 「还在问」这句话最少隔多久说一次
   var DISPLACED_SILENCE_MS = 5 * 60 * 1000;
+  /**
+   * 队列 #78：同课「刷课 + 考试」互斥 —— 三个地板 + 一发桥上限（判据在 `64-tasks-loop.js`）。
+   *
+   * ⚠️ 这四个数是**从外到内包着**的，改任何一条都要对着另外几条重看一遍（集成测试按名字拦顺序）：
+   *   content 那一头转给后台的超时 `SAME_EXAM_BRIDGE_MS` 6 秒 → 页面等这一发桥的上限必须比它长
+   *   （`SAME_EXAM_ASK_MS` 8 秒）；否则桥还没放弃、页面先记一格"读不出"，
+   *   而那一格会说出「说不清有没有」这种其实没依据的话（AGENTS §2 #2「新增 await 必须可超时」）。
+   *
+   * `PENDING_MS` 管「还在问」—— 这一族**只说话不接管**，所以不接管时也不许每拍敲后台；
+   * `FRESH_MS` 管「答过了」—— 2 秒一拍，不封顶等于自己造轮询；标签页开合考试页这件事
+   *   分钟级才变，60 秒已经够快；
+   * `SAY_MS` 管「同一格说过之后」—— `same-course` 与 `unreadable` 两格都受它管，
+   *   但**不许被它永久静音**（AGENTS §2 #7：静默跳过不可接受，同 §2 #12：读不出要单独说话）。
+   */
+  var SAME_EXAM_PENDING_MS = 20000;
+  var SAME_EXAM_FRESH_MS = 60000;
+  var SAME_EXAM_ASK_MS = 8000;
+  var SAME_EXAM_SAY_MS = 5 * 60 * 1000;
 
   var DEFAULT_CONFIG = {
     autoMaxPlaybackRate: true,
@@ -2573,6 +2591,8 @@ var OMITONE_CODE_REV = '5a76943880';
         return false;
       }
 
+      // 归因尺（队列 #69）：只读播放头，不碰播放器，见下面「播放头回拨归因」那一节
+      this._observePlayheadRewind(media, reason || 'pending');
       this._activeMediaJobPending = true;
       this._ensurePlaybackRate(media, reason || 'pending');
       if (media.paused) {
@@ -3204,6 +3224,10 @@ var OMITONE_CODE_REV = '5a76943880';
           course: id,
           evidence: Number(rec.n) || 0,
           from: String(src || ''),
+          // 与上面三发同名的一格：**只有倍速那一支**才带（`seek` 那一发讲的是拖拽，把速度格
+          // 抄上去等于给下一轮的人留一句假话）。三档 `'' / menu / course` 在导出里要能对上
+          // 同一个键名，否则"谁挡的"只有部分句子说得出口（队列 #76；AGENTS §2 #12）。
+          lockedBy: speed ? (this._rateLockedBy || '') : '',
           sources: (rec.srcs || []).join(','),
           hint: speed ? '这一门课里已经量到过倍速被锁在 1x，后面每一枚不再往播放器上写倍速'
             : '这一门课里已经认出来不可拖拽，后面每一枚不再试拖进度条'
@@ -3285,6 +3309,7 @@ var OMITONE_CODE_REV = '5a76943880';
       this._seekTriedKeys[key] = true; // 检查完成：此后无论成败都不再动这个视频
       try {
         video.currentTime = target;
+        this._markTimeWrite(video, target);
       } catch (e) {
         return false;
       }
@@ -3316,7 +3341,7 @@ var OMITONE_CODE_REV = '5a76943880';
             return;
           }
           if (attempt < 2) {
-            try { video.currentTime = target; } catch (eRetry) { return; }
+            try { video.currentTime = target; self._markTimeWrite(video, target); } catch (eRetry) { return; }
             emitRuntimeLog('info', 'seek reverted by site, retry', {
               attempt: attempt + 1,
               from: Number(now.toFixed(1)),
@@ -3659,8 +3684,38 @@ var OMITONE_CODE_REV = '5a76943880';
         if (Math.abs(Number(video.playbackRate || 1) - target) > 0.01) {
           video.playbackRate = target;
           console.log('%c[Omitone] rate guard ' + reason + ': ' + target + 'x', 'color:#607D8B');
+          this._noteRateApplied(video, target, reason);
         }
       } catch (e2) {}
+    },
+
+
+    // 队列 #76：`reason` 此前只进 console，日志环（弹窗里看得见、能导出的那一本）读不到
+    // 「是谁那一发把倍速写下去的」—— 现场实测环里 200 行 `rate` 0 条，只能靠探针现问。
+    // 去重按（媒体钥匙, 目标档）：每支每档只说一句。站点反复把倍速拽回来时不许变成
+    // 每 1.5 秒一发（§2 #16 降噪那一族），而 console 那句照旧每次都打。
+    // ⚠️ 这一发**只说话、不动任何判据**：不拨 `_rateUnknownTries`、不写课程账（§2 #17「只许减少动手」）。
+    _noteRateApplied: function (video, target, reason) {
+      try {
+        var key = this._getMediaSeekKey(video);
+        if (!key) return; // 连钥匙都拿不到 ⇒ 这一格不记账也不报错（§2 #12：读不出不许实现成"做了点什么"）
+        if (!this._rateAppliedKeys) this._rateAppliedKeys = Object.create(null);
+        var cell = String(target);
+        var book = this._rateAppliedKeys[key];
+        if (book && book.has && book.has[cell]) return;
+        if (!book) {
+          book = { at: Date.now(), has: Object.create(null) };
+          this._rateAppliedKeys[key] = book;
+          // 写完再裁（口径同本文件 `_seekSkipLedger` 那一族）：先裁后写会让账停在封顶 +1 枚
+          this._evictOldestKeys(this._rateAppliedKeys, 300);
+        }
+        book.has[cell] = true;
+        emitRuntimeLog('info', 'rate applied', {
+          rate: target,
+          reason: reason || '',
+          lockedBy: this._rateLockedBy || ''
+        });
+      } catch (e3) {}
     },
 
 
@@ -3706,7 +3761,7 @@ var OMITONE_CODE_REV = '5a76943880';
       }
       this._rateUnknownTries = Number(this._rateUnknownTries || 0) + 1;
       if (this._rateUnknownTries < 3) { this._rateDetectVideo = null; return; }
-      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries });
+      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries, lockedBy: this._rateLockedBy || '' });
     },
 
 
@@ -3733,7 +3788,7 @@ var OMITONE_CODE_REV = '5a76943880';
           }
           if (Number(rate) > 0) {
             self._detectedMaxRate = rate;
-            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate });
+            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate, lockedBy: self._rateLockedBy || '' });
             // 真读回了一档 ⇒ 量到 1x 就是「这一门课倍速按住」的正面证据，量到更高就是反面证据（批次 173 §3 第 2 条）。
             // `measured-1x` 与 `menu-1x` 两条来源在 `srcs` 里要分得开（§2 #12）—— 前者真写过播放器，后者只是菜单自己列出来的。
             if (rate <= 1.001) self._noteCourseGuard('speed', self._rateLockedBy === 'menu' ? 'menu-1x' : 'measured-1x');
@@ -3793,7 +3848,7 @@ var OMITONE_CODE_REV = '5a76943880';
         // 读菜单是纯 DOM、不写播放器，所以这一路**永远照走**，不受课程格影响。
         this._rateLockedBy = menuMax > 1 ? '' : 'menu';
         if (menuMax > 1) this._clearCourseGuard('speed', 'menu');
-        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax });
+        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax, lockedBy: this._rateLockedBy || '' });
         return this._clampAutoRate(menuMax);
       }
       // 同一门课里已经认出来过一次「按不住」⇒ 这一枚连问都不必（批次 173 / issue #2「试过一回就整门课别再试」）。
@@ -4047,6 +4102,140 @@ var OMITONE_CODE_REV = '5a76943880';
           this._finishCurrentMedia('guard', video);
         }
       } catch (e) {}
+    },
+
+
+    // ==================== 播放头回拨归因尺（队列 #69，批次 269）====================
+    // 现场症状（2026-12-01 上午，同一支视频）：播放头先按实时往前走了约 4 分钟，随后**回拨约 240 秒**，
+    // 而插件全程一句「位置变了」都没说。根因不在行为，在尺的形状 —— 上面 `_checkVideoStatus` 里那句
+    // `Math.abs(current - this._guardLastTime) < 0.01` 取的是**绝对差**：向前一格与倒退 240 秒
+    // 在这一把尺上都叫「没前进」，于是回拨**结构上没有证人**（AGENTS §2 #12 那一族：读不出被压成了结论）。
+    // 出事那一窗已经拿不回来了：现场当前这支（时长 1725.696 秒）严格 1x 单调推进，盘上也没有别的尺
+    // 能追认那一刻（批次 188 只修了探针形状，没修这条判据）。所以这一轮**只做尺**，不改任何动作。
+    //
+    // ⚠️ 三条边界一条都不许松：
+    //   1) **只诊断不动手**：这一族永远不碰播放器、不改判定、不新增动作（AGENTS §2 #17 同族）。
+    //   2) **样本不许被复位抹掉**：`_resetRuntimeState`（10-config-state.js）不清这几格 ——
+    //      换章节那一拍正是回拨最像异常的时刻，抹掉样本等于替站点把话说圆（AGENTS §2 #13）。
+    //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
+    //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉 200 条环形日志一格，
+    //      真证据反而被挤没（批次 51 那一族的成因）。
+    _PLAYHEAD_BACK_SLACK: 0.5,        // 秒：小于这个回量算取整/抖动，不算回拨
+    _PLAYHEAD_SAMPLE_MAX_MS: 120000,  // 样本超过这么久没更新就不比（隔几小时重播同一 src 不是回拨）
+    _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
+    _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流
+    _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
+
+    // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
+    // WeakMap 按元素发一个自增号，节点被回收即随之释放；拿不到号交 `-1`（「读不出」那一格，
+    // 不许塌进「同一枚」或「换了一枚」任何一边）。
+    _mediaNodeToken: function (el) {
+      try {
+        if (!el || (typeof el !== 'object' && typeof el !== 'function')) return -1;
+        if (typeof WeakMap !== 'function') return -1;
+        var wm = this._mediaNodeIds;
+        if (!wm || typeof wm.get !== 'function') {
+          wm = new WeakMap();
+          this._mediaNodeIds = wm;
+        }
+        var hit = wm.get(el);
+        if (hit !== undefined) return Number(hit);
+        var seq = (Number(this._mediaNodeSeq) || 0) + 1;
+        this._mediaNodeSeq = seq;
+        wm.set(el, seq);
+        return seq;
+      } catch (eToken) {
+        return -1;
+      }
+    },
+
+    // 我们动过播放头的**唯一**登记处：本文件四处 `currentTime =` 写点各调一次
+    // （`_trySeekToEnd` 首发与重试、重载后补位置、坏源修复后补位置）。只记账，不改行为。
+    _markTimeWrite: function (el, value) {
+      try {
+        this._lastTimeWrite = {
+          at: Date.now(),
+          node: this._mediaNodeToken(el),
+          to: Number(value) || 0
+        };
+      } catch (eMark) {}
+    },
+
+    // 每拍一次的播放头样本 → 判「有没有往回走」，并把归因写成读得回来的一格。
+    // 归因顺序本身就是判据（前面成立就不往后走）：
+    //   ours     —— 窗口内我们真对**这一枚**元素写过 currentTime
+    //   unknown  —— 认不出这一支是谁（钥匙为空）⇒ **不猜**
+    //   other-clip —— 钥匙变了：正常换支，静默重采样，不出日志
+    //   chapter  —— 章节键变了：那是换节，新节从头播不算回拨
+    //   remount  —— 同一支、节点换了：站点重建了播放器
+    //   site     —— 同一支、同一节点、同一节、我们没写过，而播放头退回去
+    // ⚠️ 整段包 try：这一族每拍都跑，且要读跨帧元素的属性 —— 裸读抛出的 SecurityError
+    //    会静默打断整个 tick 循环（AGENTS §2 #1），而归因尺把活儿干掉是绝对不能接受的方向。
+    _observePlayheadRewind: function (media, reason) {
+      try {
+        if (!media) return;
+        var now = Date.now();
+        var t = Number(media.currentTime);
+        if (!isFinite(t)) return;               // 播放头读不出 = 这一拍没样本，不产结论
+        var key = this._getMediaSeekKey(media) || '';
+        var node = this._mediaNodeToken(media);
+        var chapter = String(this._lastChapterKey || '');
+        var prev = this._playheadSample;
+        // 每拍**先重采样**再判断：样本必须是「最近一次看到的位置」，
+        // 否则回拨之后下一拍还拿旧的高位置比，同一件事会被数成很多次回拨。
+        this._playheadSample = {
+          at: now, t: t, key: key, node: node,
+          dur: Number(media.duration) || 0, chapter: chapter
+        };
+        if (!prev || typeof prev.t !== 'number' || !isFinite(prev.t)) return;
+        var back = Number(prev.t) - t;
+        if (!(back > Number(this._PLAYHEAD_BACK_SLACK))) return;
+        var gap = now - (Number(prev.at) || 0);
+        if (!(gap > 0 && gap <= Number(this._PLAYHEAD_SAMPLE_MAX_MS))) return;
+
+        var w = this._lastTimeWrite;
+        var writeAge = w ? now - (Number(w.at) || 0) : -1;
+        var writeNode = w ? Number(w.node) : -1;
+        var prevNode = Number(prev.node);
+        var cause = '';
+        if (writeAge >= 0 && writeAge <= Number(this._PLAYHEAD_WRITE_WINDOW_MS)
+          && writeNode >= 0 && prevNode >= 0 && writeNode === prevNode) {
+          cause = 'ours';
+        } else if (!key || !prev.key) {
+          cause = 'unknown';
+        } else if (key !== String(prev.key)) {
+          cause = 'other-clip';
+        } else if (chapter !== String(prev.chapter)) {
+          cause = 'chapter';
+        } else if (node >= 0 && prevNode >= 0 && node !== prevNode) {
+          cause = 'remount';
+        } else {
+          cause = 'site';
+        }
+        if (cause === 'other-clip') return;
+
+        var ledger = this._playheadRewindAt || (this._playheadRewindAt = Object.create(null));
+        var bucketKey = key || '(no-key)';
+        var lastAt = Number(ledger[bucketKey] && ledger[bucketKey].at) || 0;
+        ledger[bucketKey] = { at: now };
+        this._evictOldestKeys(ledger, Number(this._PLAYHEAD_LEDGER_CAP));
+        if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) return;
+
+        emitRuntimeLog('warn', 'playhead moved backwards', {
+          cause: cause,
+          from: Math.round(Number(prev.t) * 10) / 10,
+          to: Math.round(t * 10) / 10,
+          back: Math.round(back * 10) / 10,
+          gapMs: gap,
+          clip: bucketKey.slice(0, 120),
+          sameClip: !!key && key === String(prev.key),
+          sameNode: (node >= 0 && prevNode >= 0) ? (node === prevNode) : false,
+          chapterSame: chapter === String(prev.chapter),
+          duration: Math.round((Number(prev.dur) || 0) * 10) / 10,
+          writeAgeMs: writeAge,
+          reason: reason || ''
+        });
+      } catch (eObs) {}
     },
 
 
@@ -4340,7 +4529,7 @@ var OMITONE_CODE_REV = '5a76943880';
             if (self._isMediaQuarantined(media)) return;
             // `load()` 会把 currentTime 归零，位置必须等元数据回来再补 ——
             // 现在就设会被 readyState 0 的状态吞掉，症状是「重载过了，却从第一秒重新播」。
-            try { media.currentTime = resumeAt; } catch (e0) {}
+            try { media.currentTime = resumeAt; self._markTimeWrite(media, resumeAt); } catch (e0) {}
             self._ensurePlaybackRate(media, 'reload');
           }, { once: true });
         }
@@ -4679,7 +4868,7 @@ var OMITONE_CODE_REV = '5a76943880';
         if (this._isMediaQuarantined(media)) return false;
 
         if (resumeAt > 0) {
-          try { media.currentTime = resumeAt; } catch (e0) {}
+          try { media.currentTime = resumeAt; this._markTimeWrite(media, resumeAt); } catch (e0) {}
         }
         this._ensurePlaybackRate(media, 'repair');
         if (this._isMediaQuarantined(media)) return false;
@@ -10349,6 +10538,10 @@ var OMITONE_CODE_REV = '5a76943880';
       // 每拍量一次保活音轨：这一族页面里可能再也没有任何播放事件来触发它 ——
       // 尤其文档 / PPT 这类从没起过 _startVideoMonitoring 的页。
       this._syncAudioKeepalive();
+      // 队列 #78：只读地问一遍「这一门课有没有被另一页考着」，该说话时说话。
+      // 放在 `_tickRunning` 之前是故意的：这一族不接管这一拍，刷课被长任务占着时照样要能看到读数
+      //（否则考试页开了半小时，日志环里一个字都没有 —— §2 #20 那种「0 条有两种成因」）。
+      this._syncSameCourseExam();
       if (this._tickRunning) return;
       this._tickRunning = true;
       var myEpoch = this._tickEpoch = (this._tickEpoch || 0) + 1;
@@ -11448,6 +11641,131 @@ var OMITONE_CODE_REV = '5a76943880';
           studyHref: '', studyAgeMs: -1, awayMs: 0, otherStudyTabs: -1, rescues: -1, mayRescue: false
         };
       });
+    },
+
+    /**
+     * 队列 #78：把「这一门课是不是正被另一页考着」变成**读得回来**的状态（用户口径原话：
+     * 「刷课是不能双开，刷课和考试是不冲突的，但是不能出现刷这门课的同时考这门课的考试」）。
+     *
+     * 三格各管各的，不许压成一格：
+     *  - `_askSameCourseExam` 只管**问**（节流 + 只读桥，问不到落 `unreadable`，绝不落回 `no-exam`）；
+     *  - `_sameCourseExamCell` 只管**判**（四态，AGENTS §2 #12）；
+     *  - `_saySameCourseExam` 只管**说**（`same-course` 与 `unreadable` 两格说话，且带节流地板）。
+     *
+     * ⚠️ 本轮**只立尺不做仲裁**：这一族不碰 `_runTick` 的判定顺序（AGENTS §2 #8 高风险），
+     *    也不由它停掉刷课。先把状态和一句日志落上盘，"要不要因此按住刷课"要拿现场读数裁。
+     */
+    _syncSameCourseExam: function () {
+      var now = Date.now();
+      this._askSameCourseExam(now);
+      this._saySameCourseExam(now);
+    },
+
+    /**
+     * 队列 #78：只读地问后台一次。判据与 `_askStudyTabState` 同一族（两个地板分家、
+     * 借一份可用答案过一个刷新窗口、迟到答案不许盖新答案），差别只在**问的是别针标签页的网址**。
+     *
+     * ⚠️ 三个数只在「答案可用」时读：桥超时交回的是 `undefined`，而 `Number(undefined)` 是 NaN、
+     *    `Number(undefined && x)` 是 0 —— 把「问不到」记成「确认没有考试页」就是凭空多出一条断言
+     *    （AGENTS §2 #2 那族在取证里的形状）。拿不到一律写 `-1`，`-1` 不是合法读数。
+     */
+    _askSameCourseExam: function (now) {
+      var cache = this._sameCourseExamCache;
+      if (cache && cache.pendingAt && now - cache.pendingAt < SAME_EXAM_PENDING_MS) return;
+      if (cache && cache.answered && now - cache.at < SAME_EXAM_FRESH_MS) return;
+      // 「说过没有」那本账要跟着答案走，但**不能跟着答案被抹掉** ——
+      // 抹掉等于每一轮刷新都把同一句 `same-course` 重新说一遍（§2 #13：跨轮记账不许被同轮动作清零）。
+      var saidAt = cache ? cache.saidAt : 0;
+      var saidCell = cache ? cache.saidCell : '';
+      var carryMax = SAME_EXAM_FRESH_MS + SAME_EXAM_PENDING_MS;
+      var carry = (cache && cache.answered && cache.ok === true && now - cache.at < carryMax) ? cache : null;
+      var slot = carry
+        ? Object.assign({}, carry, { pendingAt: now, carried: true, saidAt: saidAt, saidCell: saidCell })
+        : {
+            pendingAt: now, at: 0, answered: false, carried: false, ok: false, cell: '', blocks: false,
+            examTabs: -1, sameTabs: -1, halfKnown: -1, why: '', saidAt: saidAt, saidCell: saidCell
+          };
+      this._sameCourseExamCache = slot;
+      var self = this;
+      // ⚠️ `_withTimeout` 超时是 `resolve(undefined)`（AGENTS §2 #2），所以下面必须先认 `!data`
+      Promise.resolve(this._withTimeout(bridgeSend('same_course_exam'), SAME_EXAM_ASK_MS)).then(function (data) {
+        if (self._sameCourseExamCache !== slot) return;   // 迟到的答案不许盖掉更新的那一份
+        var ok = !!(data && data.success === true && typeof data.cell === 'string' && data.cell);
+        var count = function (v) {
+          var n = ok ? Number(v) : NaN;
+          return Number.isFinite(n) && n >= 0 ? n : -1;
+        };
+        self._sameCourseExamCache = {
+          pendingAt: 0,
+          at: Date.now(),
+          answered: true,
+          carried: false,
+          ok: ok,
+          // ⚠️ 认不出的格名一律退成 `unreadable`，不许退成 `no-exam`（§2 #12 不许塌进任何一格）
+          cell: ok && (data.cell === 'same-course' || data.cell === 'other-course' || data.cell === 'no-exam' || data.cell === 'unreadable') ? String(data.cell) : 'unreadable',
+          blocks: ok && data.blocks === true,
+          examTabs: count(data && data.examTabs),
+          sameTabs: count(data && data.sameTabs),
+          halfKnown: count(data && data.halfKnown),
+          why: ok ? '' : String((data && data.error) || '后台没给答案').slice(0, 80),
+          saidAt: saidAt,
+          saidCell: saidCell
+        };
+      }).catch(function () {
+        if (self._sameCourseExamCache !== slot) return;
+        self._sameCourseExamCache = {
+          pendingAt: 0, at: Date.now(), answered: true, carried: false, ok: false,
+          cell: 'unreadable', blocks: false, examTabs: -1, sameTabs: -1, halfKnown: -1,
+          why: '问后台这条路本身抛了', saidAt: saidAt, saidCell: saidCell
+        };
+      });
+    },
+
+    /**
+     * 队列 #78：四态判定（`tools/integration-test.js` 把它取出来真跑）。
+     *
+     * @returns {string} 'asking' 还没问到答案（不说话）· 'no-exam' 账号里没有考试/作业页
+     *                   'other-course' 有，但是别的课（**用户明确说这不算冲突**）
+     *                   'same-course' 同一门课正在被考（要说话，也是未来仲裁的唯一依据）
+     *                   'unreadable' 问了没答案 / 答案残缺（要说话，但**不许**当冲突处理）
+     */
+    _sameCourseExamCell: function (cache, now) {
+      if (!cache) return 'asking';
+      if (!cache.ok) {
+        // ⚠️ 只有「还没问到答案」才允许不说话；「问到过、但答案没用」必须单独占一格并说话
+        //    （AGENTS §2 #7：静默永久跳过不可接受）。
+        if (!cache.answered && cache.pendingAt && now - cache.pendingAt < SAME_EXAM_PENDING_MS) return 'asking';
+        return 'unreadable';
+      }
+      var cell = cache.cell;
+      return cell === 'same-course' || cell === 'other-course' || cell === 'no-exam' || cell === 'unreadable'
+        ? cell : 'unreadable';
+    },
+
+    /**
+     * 队列 #78：只有 `same-course` 与 `unreadable` 两格说话，各带自己的节流地板。
+     *
+     * ⚠️ `unreadable` 那句不许省：现场一旦把「问不到」读成「没冲突」，用户看到的就是
+     *    「一边刷这门课一边考这门课」而我们一个字没说 —— 这正是用户那条规矩被踩掉的形状。
+     * @returns {boolean} 这一拍是否真说了一句（供断言按名字归因，不按"有没有日志"归因）
+     */
+    _saySameCourseExam: function (now) {
+      var cache = this._sameCourseExamCache;
+      var cell = this._sameCourseExamCell(cache, now);
+      if (cell !== 'same-course' && cell !== 'unreadable') return false;
+      if (cache.saidCell === cell && cache.saidAt && now - cache.saidAt < SAME_EXAM_SAY_MS) return false;
+      cache.saidCell = cell;
+      cache.saidAt = now;
+      if (cell === 'same-course') {
+        emitRuntimeLog('warn', 'same-course exam open elsewhere', {
+          examTabs: cache.examTabs, sameTabs: cache.sameTabs, halfKnown: cache.halfKnown
+        });
+      } else {
+        emitRuntimeLog('warn', 'same-course exam state unreadable', {
+          examTabs: cache.examTabs, sameTabs: cache.sameTabs, halfKnown: cache.halfKnown, why: cache.why
+        });
+      }
+      return true;
     },
 
     /**
@@ -17429,7 +17747,16 @@ var OMITONE_CODE_REV = '5a76943880';
       if (!raw) return '';
 
       var judgeAny = this._normalizeJudgeAnswerValue(raw);
-      if ((judgeAny === 'true' || judgeAny === 'false') && /^(true|false|yes|no|y|n|1|0|正确|對|对|是|错误|錯|错|否|不正确)/i.test(raw.replace(/\s+/g, ''))) {
+      // ⚠️ 捷径只认**整串**就是判定词，不许按前缀收（批次 271-K）。
+      //    旧写法只锚 `^`，于是任何以 对/是/否/错/1/0/y/n 开头的**文字答案**都被压成
+      //    'true'/'false' —— 现场 12-01 作业页 19 题实录里，7 道简答题有 2 道是这么塌的
+      //    （「对矩阵A=[[1,1,1],[2,3,0…」「对矩阵B=[[0,0,-1],[1,4,…」，那个「对」是介词）。
+      //    塌掉的不是提交文本（`item.answer || item.canonical` 交的是原文），塌掉的是
+      //    **错题账的身份键**：`_addWrongQuizAnswer` 按 `entry.canonical === canonical` 去重，
+      //    两道不同的简答题共用一个键 = 第二道的错误从来没记进去，而且一条日志都不留。
+      //    type==='judge' 那一支在下面仍按前缀读，判断题「正确，因为…」照旧收。
+      if ((judgeAny === 'true' || judgeAny === 'false') &&
+        /^(?:true|false|yes|no|y|n|1|0|正确|對|对|是|错误|錯|错|否|不正确)[。.．，,、！!？?；;]*$/i.test(raw.replace(/\s+/g, ''))) {
         return judgeAny;
       }
 

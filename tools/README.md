@@ -8,7 +8,7 @@
 | `prompt-bench.js` | `npm run bench` | 提示词 token 基准 + 兼容性自检 |
 | `integration-test.js` | `npm run itest` | 集成测试：真实 `content.js` 的答题往返链路 |
 | `background-test.js` | `npm run bgtest` | worker 单测：作用域判定 / 配置投影 / 授权 / 抓图护栏，含 4 组负控 |
-| `browser-e2e.js` | `npm run e2e` | 真实 Edge 端到端：加载扩展 + mock 测验页 + mock 模型（含 mooc2 / PDF.js / 字体残留等真实结构场景与**前端混沌猴**，共 168 个场景）。加 `OMITONE_EXT_DIR=dist/omitone-1.3.0` 可改成验**打包产物**（见下方专节）。`--validate-fixtures` 是**离线**入口：不起浏览器，把 112 页夹具逐段试解析 + 自证沙盒切片契约（见下方专节） |
+| `browser-e2e.js` | `npm run e2e` | 真实 Edge 端到端：加载扩展 + mock 测验页 + mock 模型（含 mooc2 / PDF.js / 字体残留等真实结构场景与**前端混沌猴**，共 171 个场景）。加 `OMITONE_EXT_DIR=dist/omitone-1.3.0` 可改成验**打包产物**（见下方专节）。`--validate-fixtures` 是**离线**入口：不起浏览器，把 112 页夹具逐段试解析 + 自证沙盒切片契约（见下方专节） |
 | `fixture-parse-guard.js` | 被 `check.js` 与 `browser-e2e.js` 调用 | 夹具可解析守卫：把夹具 HTML 里每一段程序（内联 `<script>` 体、`javascript:` 协议的 `src` / `href`）用 `vm.Script` 试解析，解析不了就点名到"第几段"。**零依赖、不起浏览器** —— 因为这一族**实测没有任何断言抓得住**（批次 47/48） |
 | `e2e-expr-guard.js` | `node tools/e2e-expr-guard.js [文件]`；被 `check.js` 第 28 条调用 | 页面脚本串守卫：把测试台里那些**拼成字符串、再交给页面执行**的纯字面串折出来，逐条 `vm.Script` 试解析。**零依赖、不起浏览器** —— 这一族的错在字符串**内容**，`node --check` 与夹具守卫都量不到（见下方第 28 条）。覆盖面自己报数：认到几处入口、折叠解析几条、几条因含变量而跳过 |
 | `audit-browser-only.js` | `node tools/audit-browser-only.js`（`--report` 逐处打印每一族字样在不在、`--selftest` 跑九格自证）；被 `check.js` 第 29 条调用 | 装机口径审计：按**位置**逐个点名（说明书封面红框 / §7 那一行 / §9.2 那一行 / README 封面警示），每处都要求传达齐「电脑浏览器」「客户端」「手机」「装不了」「地址栏」「chaoxing.com」这几件事。**只认可见正文**（注释与 `script` 里的出现不算）、**别处出现不能替这一处交差**、**锚点认不出算一条问题**（位置数恒钉 4，不许缩成 3 还打印「0 条问题」）。要拦的是第 27 条管不到的**方向性断言**：删掉封面那句，集成、真实浏览器、界面字样三项全绿，只有拿去装客户端的新用户会发现装不了 |
@@ -23,12 +23,16 @@
 | `audit-recount-window-claims.js` | `node tools/audit-recount-window-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第五半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或格数掉到 22 以下都报红）（**不占新的自检项**，口径同上四把尺） | 换课「起账窗口」对账：真值从代码读两半 —— ① `src/page/64-tasks-loop.js` 里 `Number(ledger.at …)` 与 `N * 3600 * 1000` 比的那一行（命中 0 处、多处、或那一行换成**裸毫秒**一律**抛错**并点名行号，不塌成"没东西要核"）；② **紧挨它的那句运行时原话**（「等 N 小时换课名单重新起账」），原话与常数**不同档就单独红** —— 因为对用户说的那句话本身也是一处承诺，只钉常数会放过它。文档侧要求 README / AGENTS / HANDOVER / Release 说明 / 说明书里「N 小时 · 重新起账／起账／只进一次／换课名单」那一族逐个等于真值。**中文数字进词表**（`〇零一二两三四五六七八九十廿卅`）—— 界面与说明书大量写「六小时」而不是「6 小时」，只认阿拉伯数字等于这把尺对着一大半承诺恒绿。**认不出就跳过不猜**（AGENTS §2 #18：词表少一枚会让正则从词中间起匹配、凭空造出一处承诺）。**掩码 `require` 第一把尺的 `maskInvisible`**，第 30 项比的是**五把尺同一个函数引用**。要拦的是队列 #26 量到的那一格：`6 * 3600 * 1000` 这一起账窗口在仓库里**零尺覆盖**，而它写在 5 份文档里 10 处对用户说话的句子中 —— 行为改了文档没改，一条测试都不会红 |
 | `audit-readme-size.js` | `node tools/audit-readme-size.js`（`--report` 把实测与文档逐格并排打印、`--selftest` 跑十八格对照）；被 `check.js` 的**用户入口守卫**（第 5 项第 8 格）调用 | README §12.1「体积账本」对账：真值是 `npm run build` 那份 `dist/omitone-<版本>.zip` 的**中央目录逐条目解压字节**合计（不是磁盘目录、不是 `du`），要求每一行「约 N KB/MB（P%）」等于按同一份包算出来的数、占比按各自那一档精度重算并收在 100.0；另核「解压后约 3.50 MB」「`dist/*.zip` 约 2.25 MB」「去掉 `popup/` 整目录只剩 ~1.69 MB」这三句合计，以及「48 套服装 / 25 表情 / 28 姿势」那一格素材池读数（池数从 `popup/pet-game.js` 的 SKINS / FACES / POSES 读回来，**不按文件名猜**，口径同 `check.js` 的「立绘池守卫」那一格）。四格各自单独占位、谁都不许塌进通过：没有 zip / 量不出 / 按通道取回的门面那一份读不到 / 表格里一行都没认出来。要拦的是批次 143 实测那一族漂移：代码与素材一路在长，那一页手抄的五个数从「2.87 MB」漂到实际 3.50 MB，而集成、真实浏览器、界面字样三条闸**一条都不会红** |
 | `audit-dark-theme.js` | `node tools/audit-dark-theme.js`（`--dump` 把两处真源的读数原样打印、`--selftest` 跑十二格对照）；被 `check.js` 第 39 项调用 | 白天／黑夜主题成对审计：真源两份 —— `popup/popup.html` 的 `:root` 与 `@media (prefers-color-scheme:dark)` 里那组 `--token`、`popup/pet.css` 的四季底色（`body.im` 那五条浅色 + 暗色那一族）。七格各自承重：**底色成对**（浅孪生与暗孪生缺任何一边都点名）、**中性色阶成对且值必须变**（暗色只删一句声明会红"值没变"那一格，摘掉整块会红"读不出"）、**逐对 WCAG 实算**（`--fg`/`--fg-2`/`--muted` × 页面底与卡片，卡片按 alpha 合成到页面底；四季底色按**最后一个色标**算，那才是舞台文字真正压着的那一层）、**未声明 token**、**兜底名单双向对账**、**读不出单独占一格**。要拦的是 #191 现场量到那一族：四季底色**只有白天那一版**，暗色下 `--fg` 翻成近白却仍铺在浅天光上 —— 弹窗本体 391 格全绿，舞台那两格 **1.05 / 2.84**（AA 地板 4.5）。**刻意不判强调色**（`--accent` 一族），理由与量出来的矩阵见 `docs/theme-191-dark-audit.md` §3 |
+| `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
 | `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验 |
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
+| `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当"不知道"（AGENTS §7.9b） |
+| `list-port-candidates.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-port-candidates.ps1` | 上面那把尺的探针：出 node / msedge / chrome 的 `{pid, ppid, name, created, cmd}` JSON 行。**读不到进程列表退出 2** —— 端口自收把"不知道"当"读不出"那一格单独说话，不当"没人在跑"（AGENTS §7.8 第 1 道闸同规矩） |
+| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（4 份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把两本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
 | `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删） |
 | `fix-bom.js` | `node tools/fix-bom.js --write` | 清除被编辑器写回的 UTF-8 BOM |
 | `ext-id.js` | `node tools/ext-id.js <目录> [已知ID]` | 反推未打包扩展的确定性 ID 编码 |
@@ -53,6 +57,7 @@
 | `omitone-pet-game-test.cjs` | `npm run pet-game:test` | 小游戏纯规则：活跃计秒 / 好感度 / 等级与水位 |
 | `omitone-fuzz-test.cjs` | `npm run fuzz:test` | 暴力测试：错误分类状态码 0~999 全扫 + 垃圾响应体 + 随机时钟/存档（固定种子可复现） |
 | `omitone-log-store-test.cjs` / `omitone-popup-log-test.cjs` / `omitone-acceptance-test.cjs` / `omitone-sandbox.cjs` | 见 `package.json` | 日志模块 / 日志视图 / 产物验收（唯一编号 JSONL 证据）/ 沙盒 |
+| `audit-release-line-claims.js` | `node tools/audit-release-line-claims.js`（`--json` 机器可读，`--selftest` 跑逐格对照）；被 `check.js` 第 41 项调用 | 核**发布线**的那几个版本号：文档写的与 git 里真有的是不是同一个数。真源**四份全部从 git／盘上读回**（`main:manifest.json` 的 version 与 version_name、工作树 `manifest.json`、`git branch --show-current`、门面那两枚徽章），**取哪一份随「这一轮站在哪条线上」变** —— 支线上门面读 `main:README.md`，稳定线上读工作树那份（红句点名的是真被读过的那一页）。文档只认**四条引导词钉死的句式**（稳定版在／实验支线／每轮把 main 合进／支线推），围栏代码块／HTML 注释／`CHANGELOG.md` 里的旧数不算承诺，「旧名 `exp/1.3.1` 保留为归档」那一类史实句天生不在口径里。要拦的是批次 279 现场量到的那一族：`AGENTS.md:902` 那一句的分支号当时还停在 1.3.2，而盘上与 git 都是 1.3.3，而**改 main 的发布状态时没有任何一处会因此变红**（第 34 项只比门面句与台账引句，版本号一致性只读工作树） |
 
 ---
 
@@ -133,6 +138,24 @@
     > ⚠️ **它不区分"声明"和"举例"**：正文里引用一条报错示例（"…写的是 99 项…"）
     > 也会被当成文档声明扫到 —— 写 CHANGELOG 时被自己的守卫拦过一次。
     > 所以**一行里只放一个数字**。
+
+    **账本还得能证明"跑的是当前源码"**（批次 274 / 队列 #75）：两个 runner 写账时把
+    `source-fingerprint.js` 算出的那批摘要一起落进去，本项读回来比一次。判据五格各占一格 ——
+    `match` / `stale` / `no-fp` / `fp-error` / `unreadable`：**只有 `stale` 红**，
+    账本带不出身份与字段畸形各走**告警**，账本压根不存在沿用上面那句"没跑过就跳过"。
+    ok 线因此多印一句「且跑的是当前源码（N 份摘要对上）」，N 由 `collect()` 当场数回来、
+    **不在测试里写死**。
+    ⚠️ `stale` 那句要点名到文件，而**账本存的是裁过的 16 位、现算的是整串 64 位** ——
+    `diffParts` 必须按**短的那一侧比前缀**（批次 280 实测：逐字比让一次只翻 `content.js` 换行的
+    `git checkout` 报成「动的文件共 42 份」，一句点错名的取证会把人送去重跑 20 分钟套件）。
+    摘要裁到 <8 位时进 `weak` 单独说话（只当线索），不许与"没差异"塌成一格。
+
+    > 为什么加这一维：只有"时刻"时，「文档真过期」与「改完源码没重跑套件」**报出来是同一句话**，
+    > 而人的第一反应是去改文档 —— 那是把尺对准错的成因。判据必须能把"跑的是哪一份源码"
+    > 变成读得回来的值，而不是靠人记得刚才跑没跑。
+    > ⚠️ 反过来这条尺**只管测试台的账本**："用户装到手里的那份 == 磁盘"仍由 §7.7 那两样读数闭合
+    > （`OMITONE_CODE_REV` + SHA-256），拿它替代那一族会读出一句假话。
+
 14. **`page.js` 与 `src/page/` 一致** —— 见上文「拼接机制」。拦的是"直接改根目录产物、
     下次拼接全丢"这种**跑起来是对的**的静默失效
 15. **片段头部与实际一致** —— 每个片段的头部注释必须与文件里真实的 `app` 成员一一对上：
@@ -380,15 +403,26 @@
 32. **说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句** —— `audit-manual-log-names.js`
     真源 = 代码里作为 `emitRuntimeLog` / `appendRuntimeLog` **名字那一格**出现的字面量（+ `console.*` 那一族，
     各自记面别）；**比整句而不是比前缀**，表找不到就 FATAL（批次 117 立的，抓到三条教错的字样）。
-33. **临时测试浏览器的 profile 跑完就清** —— `clean-e2e-profiles.js`
+33. **临时测试浏览器的 profile 跑完就清 + e2e 开局的端口自己收** —— `clean-e2e-profiles.js` / `clear-e2e-ports.js`
     **为什么要单独守**：`%LOCALAPPDATA%\Temp` 里实测积了 **106 枚** Edge 临时 profile / **10.2 GB**，
     而 `browser-e2e.js` 每次只打印一句「可手动删除」—— 一句**没有任何东西执行**的承诺。
     现在三层缺一不可：runner 收尾自动清（`sweepE2eProfiles()`）+ 手工入口 `npm run clean:profiles` +
-    这一项闸。闸钉四格：工具自带的 **8 格逐闸对照**全绿且**格数不许掉**（掉一格 = 有一道闸坏了也没人响）、
+    这一项闸。profile 那一族钉四格：工具自带的逐闸自证全绿且**格数不许掉**（掉一格 = 有一道闸坏了也没人响）、
     runner 真的**调用**了它并带 `--apply`（**剥注释后比**，AGENTS §5「注释也照样进证据」）、
     npm 入口指向真源、`AGENTS.md` §7.9 那条规矩还在。
     反向验证五刀各红 1 条（I1 摘调用点 / I2 改成干跑 / I3 入口指向别处 / I4 摘掉 AGENTS 那句 /
     I5 删一格对照），记录在 CHANGELOG「批次 125」段。
+    批次 273 起**同一项**再并端口自收那一族（**不新开项号**，口径同批次 148 / 151 / 157 / 168 / 184）——
+    要拦的是现场「e2e 开局说端口被占，交回人」那一族：遗留进程本来就是我们自己造的。
+    钉的是这些：`clear-e2e-ports.js` 存在且它的逐格自证**全绿、格数不许掉**（格数由它自己打印那一行读回来，
+    **不在文档里手抄**，口径同批次 142 那一族）；**自证函数体里不许出现真杀**（`killTree(` / `spawnSync(` / `taskkill`）——
+    `npm run check` 每次提交都跑它，会杀进程的自证迟早把现场那台端掉；两枚端口常数与 runner 的
+    `OMITONE_CDP_PORT` / `OMITONE_E2E_PORT` 默认值**对得上**（读不出算红，不当"没东西要核"）；
+    runner 开局**真的**调 `clearPortsForRun([CDP_PORT, PORT])`、带 `apply: true`、指向真源，
+    且**排在 `waitForPortFree` 之前**（排在后面就等于每轮白等 12 秒再交回人）；
+    `startMockServer` 自己带 `server.on('error')` 且**调用点包在 try 里**（起了个错要变成一句能照着办的事）；
+    三条 npm 入口各占一格，**`e2e:unblock:dry` 不许带 `--apply`**（"先看名单"变成真杀是这一族最不该错的一格）；
+    `tools/README.md` 这张工具表里有那一行、`AGENTS.md` §7.9b 那节纪律还在（只在别处出现过文件名不算登记）。
 34. **实验支线发布闸 + 门面的归属** —— `channel-gate.js`
     **为什么要单独守**：`exp/1.3.2` 那条线的规矩原本是 AGENTS §3.8 里一句「别跑那条命令」，
     而这一族事故的形状不是报错，是**发版命令自己会把实验版推成同学下载到的那一份** ——
@@ -625,6 +659,50 @@ npm run theme -- --dump  # 把两处真源的读数原样打印，先确认量�
 `--bg-image` 只在 `has-bg` 为真时才有值（现场那两台都是 `false`）、
 聊天面板在全新 profile 里 `display:none`（没开「和她聊天」就量不到，那一格记**读不出**）。
 
+## audit-release-line-claims.js
+
+核**发布线**的那几个版本号 —— 文档里写「稳定版在 `main`（当前 N）」「支线推 `exp/N`」那一族句子，
+与 git 里真有的那个数是不是同一个（批次 279 / 队列 #89 + #90）。
+登记：`npm run check` **第 41 项**（真源就是本文件），手工复量 `node tools/audit-release-line-claims.js`。
+
+为什么需要它 —— 用户原话：「那条还写着稳定版 1.3.1 的旧口径就在 AGENTS §3.8，这轮收口时连尺
+一起改成 1.3.2；还是强调！**正式版必须可用**！那样才叫做正式版！」。现场量到的形状：
+
+| 哪一句 | 文档写的 | git／盘上 | 出事之前有尺吗 |
+| --- | --- | --- | --- |
+| `AGENTS.md:902` 支线推哪一条 | `exp/1.3.2` | 分支与 manifest 都是 **1.3.3** | **0 条**（第 34 项只比门面句，版本一致性只读工作树） |
+| `AGENTS.md:826` 稳定版当前几 | 1.3.2 | `main:manifest.json` = 1.3.2（**碰巧对**） | 0 条 —— 碰巧对不等于有尺 |
+| `main` 的门面两枚徽章 | 1.3.2 | 同上 | 只比门面句与台账引句，不比 `main:manifest.json` |
+
+失败形状与批次 85/86 那句「换课上限改了而 Release 页活了 8 个批次」逐字相同：
+**线上状态改了而文档没改，一条测试都不会红**，而读文档的人（含下一轮接手的 AI）会照着那句
+去推「正式版现在报废了吗」—— 这一族最贵的正是这一句。
+
+四格句式 + 门面 + 真源，`--selftest` 逐格对照（格数**只由它自己打印的那一行交出**，
+文档与本文件都不抄这个数；第 41 项拿它当**下限**比）：
+
+| 格 | 问的是 | 为什么要单独问 |
+| --- | --- | --- |
+| `stable-in-main` | 「稳定版在 `main`（当前 N）」等于 `main:manifest.json` 的 version | 稳定线是唯一给用户下载的那一条，写错版本号直接误导装机 |
+| `exp-branch-mention` | 「实验支线 `exp/N`」等于工作树 manifest 的 version | 分支名与版本号脱钩时，下一轮会把改动推去一条不存在的支线 |
+| `merge-main-into-exp` | 「每轮把 `main` 合进 `exp/N`」同上 | §3.8 那条「实验版不许被孤立」的口径，号写错就等于规矩指向别处 |
+| `push-exp` | 「支线推 `exp/N`」同上 | 现场量到的那一句，改 main 的发布状态时没有任何东西会因此变红 |
+| 门面徽章 | 用户点进来看到的那两个数 | 门面在 `main`，支线工作树那份只是指针 —— 取错文件会指着没读过的那一页说话 |
+| 线别判定 | 支线取 `main:manifest.json`，稳定线取工作树；认不出按最保守 | 同一把尺在两条线上必须读**对的那一份**，否则稳定线上恒红或恒绿 |
+| 卫生格 | 四条句式每条至少 1 处、真源读不出单独占一格、稳定线的"本轮没比"要说话 | §2 #21「静默 0 命中是最坏的一种绿」+ §2 #12「读不出不许塌进通过」 |
+
+```bash
+node tools/audit-release-line-claims.js            # 核真文档（红了点名到 文件:行号 与那句原话）
+node tools/audit-release-line-claims.js --selftest # 逐格对照，不过退出 2
+```
+
+> ⚠️ **`CHANGELOG.md` 故意不扫** —— 历史条目写的是**当时的**发布线，回改等于抹史实（口径同 §3.7
+> 那句「台账里的历史数按史实不回改」）。同理**史实句天生不在句式里**：`AGENTS.md` 那句
+> 「实验版支线（旧名 `exp/1.3.1` / `exp/1.3.2` 保留为归档）」是归档叙述，靠**引导词锚定**排除，
+> 不另设豁免机制（自证里专门留了一格钉它不许被扫进来）。
+> ⚠️ **这一族只保证「说的话与 git 里的事实是同一个数」**，不保证「正式版附件是最新那一份字节」——
+> 后者仍是 `npm run release -- verify v<版本>` 的活（§3.7），静态尺量不到线上。
+
 ## prompt-bench.js
 
 固定一份 10 题的模拟考卷（覆盖单选/多选/判断/单空填空/多空填空/简答），
@@ -709,7 +787,7 @@ message 监听器驱动完整答题往返。跑完会把实测条数落盘到 `.
 ## browser-e2e.js
 
 在**独立临时 profile** 里启动 Edge（绝不碰用户正在使用的实例），加载本仓库扩展，
-逐个访问本地 mock 页面，**逐功能交叉检验实际行为**。当前 168 个场景 / 1829 项断言。
+逐个访问本地 mock 页面，**逐功能交叉检验实际行为**。当前 171 个场景 / 1854 项断言。
 `OMITONE_E2E_FILTER=子串1,子串2` 可只跑其中几条（逗号 / 分号 / 竖线分隔，**定向跑不写全套计数**）。
 
 本轮补充角色动作相关覆盖：11 种 CSS 动作与立绘册入口、手动打断漫游/待机、

@@ -13,6 +13,10 @@ Desktop.ini
 # 本地 Agent 记忆（工作日志，不随仓库公开）
 .workbuddy/
 
+# Qoder 应用的内部状态（worktree 副本等）：里面是整仓旧拷贝，进了跟踪
+# 静态走查就会对着旧构建重复扫描（第 40 项与 tools/scratch-dirs.js 看住这一格）
+.qoder/
+
 # 本地临时文件
 tmp/
 *.log

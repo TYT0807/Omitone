@@ -14,7 +14,7 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（74 个）：
+ * 本段的方法（78 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
@@ -23,11 +23,12 @@
  *   _clearCourseGuard、_sayCourseGuard、_noteCourseGuardRateSkipped、_seekNoDragSource、
  *   _trySeekToEnd、_deferSeekUntilSeekable、_seekableCovers、
  *   _playChaoxingMediaJob、_startSlideMedia、_waitSlideAudioDone、
- *   _ensurePlaybackRate、_getTargetPlaybackRate、_clampAutoRate、
+ *   _ensurePlaybackRate、_noteRateApplied、_getTargetPlaybackRate、_clampAutoRate、
  *   _resetRateDetection、_scheduleMaxRateDetection、_detectMaxPlaybackRate、
  *   _readRateMenuMax、_tryRateOnce、_noteRateUnreadable、_waitRateSettle、
  *   _startVideoMonitoring、_clearCheckInterval、_rearmMediaGuardIfLost、_startAudioKeepalive、
  *   _stopAudioKeepalive、_syncAudioKeepalive、_checkVideoStatus、
+ *   _observePlayheadRewind、_mediaNodeToken、_markTimeWrite、
  *   _finishCurrentMedia、_isRateLockedAtOne、_isNinetyPercentVideo、
  *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_reloadMediaInPlace、
  *   _tryResumePlayback、_siteStartControlOf、_nudgeSiteStartControl、_getVideoEl、
@@ -306,6 +307,8 @@
         return false;
       }
 
+      // 归因尺（队列 #69）：只读播放头，不碰播放器，见下面「播放头回拨归因」那一节
+      this._observePlayheadRewind(media, reason || 'pending');
       this._activeMediaJobPending = true;
       this._ensurePlaybackRate(media, reason || 'pending');
       if (media.paused) {
@@ -937,6 +940,10 @@
           course: id,
           evidence: Number(rec.n) || 0,
           from: String(src || ''),
+          // 与上面三发同名的一格：**只有倍速那一支**才带（`seek` 那一发讲的是拖拽，把速度格
+          // 抄上去等于给下一轮的人留一句假话）。三档 `'' / menu / course` 在导出里要能对上
+          // 同一个键名，否则"谁挡的"只有部分句子说得出口（队列 #76；AGENTS §2 #12）。
+          lockedBy: speed ? (this._rateLockedBy || '') : '',
           sources: (rec.srcs || []).join(','),
           hint: speed ? '这一门课里已经量到过倍速被锁在 1x，后面每一枚不再往播放器上写倍速'
             : '这一门课里已经认出来不可拖拽，后面每一枚不再试拖进度条'
@@ -1018,6 +1025,7 @@
       this._seekTriedKeys[key] = true; // 检查完成：此后无论成败都不再动这个视频
       try {
         video.currentTime = target;
+        this._markTimeWrite(video, target);
       } catch (e) {
         return false;
       }
@@ -1049,7 +1057,7 @@
             return;
           }
           if (attempt < 2) {
-            try { video.currentTime = target; } catch (eRetry) { return; }
+            try { video.currentTime = target; self._markTimeWrite(video, target); } catch (eRetry) { return; }
             emitRuntimeLog('info', 'seek reverted by site, retry', {
               attempt: attempt + 1,
               from: Number(now.toFixed(1)),
@@ -1392,8 +1400,38 @@
         if (Math.abs(Number(video.playbackRate || 1) - target) > 0.01) {
           video.playbackRate = target;
           console.log('%c[Omitone] rate guard ' + reason + ': ' + target + 'x', 'color:#607D8B');
+          this._noteRateApplied(video, target, reason);
         }
       } catch (e2) {}
+    },
+
+
+    // 队列 #76：`reason` 此前只进 console，日志环（弹窗里看得见、能导出的那一本）读不到
+    // 「是谁那一发把倍速写下去的」—— 现场实测环里 200 行 `rate` 0 条，只能靠探针现问。
+    // 去重按（媒体钥匙, 目标档）：每支每档只说一句。站点反复把倍速拽回来时不许变成
+    // 每 1.5 秒一发（§2 #16 降噪那一族），而 console 那句照旧每次都打。
+    // ⚠️ 这一发**只说话、不动任何判据**：不拨 `_rateUnknownTries`、不写课程账（§2 #17「只许减少动手」）。
+    _noteRateApplied: function (video, target, reason) {
+      try {
+        var key = this._getMediaSeekKey(video);
+        if (!key) return; // 连钥匙都拿不到 ⇒ 这一格不记账也不报错（§2 #12：读不出不许实现成"做了点什么"）
+        if (!this._rateAppliedKeys) this._rateAppliedKeys = Object.create(null);
+        var cell = String(target);
+        var book = this._rateAppliedKeys[key];
+        if (book && book.has && book.has[cell]) return;
+        if (!book) {
+          book = { at: Date.now(), has: Object.create(null) };
+          this._rateAppliedKeys[key] = book;
+          // 写完再裁（口径同本文件 `_seekSkipLedger` 那一族）：先裁后写会让账停在封顶 +1 枚
+          this._evictOldestKeys(this._rateAppliedKeys, 300);
+        }
+        book.has[cell] = true;
+        emitRuntimeLog('info', 'rate applied', {
+          rate: target,
+          reason: reason || '',
+          lockedBy: this._rateLockedBy || ''
+        });
+      } catch (e3) {}
     },
 
 
@@ -1439,7 +1477,7 @@
       }
       this._rateUnknownTries = Number(this._rateUnknownTries || 0) + 1;
       if (this._rateUnknownTries < 3) { this._rateDetectVideo = null; return; }
-      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries });
+      emitRuntimeLog('warn', 'rate max unreadable, keep native speed', { tries: this._rateUnknownTries, lockedBy: this._rateLockedBy || '' });
     },
 
 
@@ -1466,7 +1504,7 @@
           }
           if (Number(rate) > 0) {
             self._detectedMaxRate = rate;
-            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate });
+            emitRuntimeLog('info', 'auto playback rate detected', { rate: rate, lockedBy: self._rateLockedBy || '' });
             // 真读回了一档 ⇒ 量到 1x 就是「这一门课倍速按住」的正面证据，量到更高就是反面证据（批次 173 §3 第 2 条）。
             // `measured-1x` 与 `menu-1x` 两条来源在 `srcs` 里要分得开（§2 #12）—— 前者真写过播放器，后者只是菜单自己列出来的。
             if (rate <= 1.001) self._noteCourseGuard('speed', self._rateLockedBy === 'menu' ? 'menu-1x' : 'measured-1x');
@@ -1526,7 +1564,7 @@
         // 读菜单是纯 DOM、不写播放器，所以这一路**永远照走**，不受课程格影响。
         this._rateLockedBy = menuMax > 1 ? '' : 'menu';
         if (menuMax > 1) this._clearCourseGuard('speed', 'menu');
-        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax });
+        emitRuntimeLog('info', 'rate menu max found', { rate: menuMax, lockedBy: this._rateLockedBy || '' });
         return this._clampAutoRate(menuMax);
       }
       // 同一门课里已经认出来过一次「按不住」⇒ 这一枚连问都不必（批次 173 / issue #2「试过一回就整门课别再试」）。
@@ -1780,6 +1818,140 @@
           this._finishCurrentMedia('guard', video);
         }
       } catch (e) {}
+    },
+
+
+    // ==================== 播放头回拨归因尺（队列 #69，批次 269）====================
+    // 现场症状（2026-12-01 上午，同一支视频）：播放头先按实时往前走了约 4 分钟，随后**回拨约 240 秒**，
+    // 而插件全程一句「位置变了」都没说。根因不在行为，在尺的形状 —— 上面 `_checkVideoStatus` 里那句
+    // `Math.abs(current - this._guardLastTime) < 0.01` 取的是**绝对差**：向前一格与倒退 240 秒
+    // 在这一把尺上都叫「没前进」，于是回拨**结构上没有证人**（AGENTS §2 #12 那一族：读不出被压成了结论）。
+    // 出事那一窗已经拿不回来了：现场当前这支（时长 1725.696 秒）严格 1x 单调推进，盘上也没有别的尺
+    // 能追认那一刻（批次 188 只修了探针形状，没修这条判据）。所以这一轮**只做尺**，不改任何动作。
+    //
+    // ⚠️ 三条边界一条都不许松：
+    //   1) **只诊断不动手**：这一族永远不碰播放器、不改判定、不新增动作（AGENTS §2 #17 同族）。
+    //   2) **样本不许被复位抹掉**：`_resetRuntimeState`（10-config-state.js）不清这几格 ——
+    //      换章节那一拍正是回拨最像异常的时刻，抹掉样本等于替站点把话说圆（AGENTS §2 #13）。
+    //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
+    //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉 200 条环形日志一格，
+    //      真证据反而被挤没（批次 51 那一族的成因）。
+    _PLAYHEAD_BACK_SLACK: 0.5,        // 秒：小于这个回量算取整/抖动，不算回拨
+    _PLAYHEAD_SAMPLE_MAX_MS: 120000,  // 样本超过这么久没更新就不比（隔几小时重播同一 src 不是回拨）
+    _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
+    _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流
+    _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
+
+    // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
+    // WeakMap 按元素发一个自增号，节点被回收即随之释放；拿不到号交 `-1`（「读不出」那一格，
+    // 不许塌进「同一枚」或「换了一枚」任何一边）。
+    _mediaNodeToken: function (el) {
+      try {
+        if (!el || (typeof el !== 'object' && typeof el !== 'function')) return -1;
+        if (typeof WeakMap !== 'function') return -1;
+        var wm = this._mediaNodeIds;
+        if (!wm || typeof wm.get !== 'function') {
+          wm = new WeakMap();
+          this._mediaNodeIds = wm;
+        }
+        var hit = wm.get(el);
+        if (hit !== undefined) return Number(hit);
+        var seq = (Number(this._mediaNodeSeq) || 0) + 1;
+        this._mediaNodeSeq = seq;
+        wm.set(el, seq);
+        return seq;
+      } catch (eToken) {
+        return -1;
+      }
+    },
+
+    // 我们动过播放头的**唯一**登记处：本文件四处 `currentTime =` 写点各调一次
+    // （`_trySeekToEnd` 首发与重试、重载后补位置、坏源修复后补位置）。只记账，不改行为。
+    _markTimeWrite: function (el, value) {
+      try {
+        this._lastTimeWrite = {
+          at: Date.now(),
+          node: this._mediaNodeToken(el),
+          to: Number(value) || 0
+        };
+      } catch (eMark) {}
+    },
+
+    // 每拍一次的播放头样本 → 判「有没有往回走」，并把归因写成读得回来的一格。
+    // 归因顺序本身就是判据（前面成立就不往后走）：
+    //   ours     —— 窗口内我们真对**这一枚**元素写过 currentTime
+    //   unknown  —— 认不出这一支是谁（钥匙为空）⇒ **不猜**
+    //   other-clip —— 钥匙变了：正常换支，静默重采样，不出日志
+    //   chapter  —— 章节键变了：那是换节，新节从头播不算回拨
+    //   remount  —— 同一支、节点换了：站点重建了播放器
+    //   site     —— 同一支、同一节点、同一节、我们没写过，而播放头退回去
+    // ⚠️ 整段包 try：这一族每拍都跑，且要读跨帧元素的属性 —— 裸读抛出的 SecurityError
+    //    会静默打断整个 tick 循环（AGENTS §2 #1），而归因尺把活儿干掉是绝对不能接受的方向。
+    _observePlayheadRewind: function (media, reason) {
+      try {
+        if (!media) return;
+        var now = Date.now();
+        var t = Number(media.currentTime);
+        if (!isFinite(t)) return;               // 播放头读不出 = 这一拍没样本，不产结论
+        var key = this._getMediaSeekKey(media) || '';
+        var node = this._mediaNodeToken(media);
+        var chapter = String(this._lastChapterKey || '');
+        var prev = this._playheadSample;
+        // 每拍**先重采样**再判断：样本必须是「最近一次看到的位置」，
+        // 否则回拨之后下一拍还拿旧的高位置比，同一件事会被数成很多次回拨。
+        this._playheadSample = {
+          at: now, t: t, key: key, node: node,
+          dur: Number(media.duration) || 0, chapter: chapter
+        };
+        if (!prev || typeof prev.t !== 'number' || !isFinite(prev.t)) return;
+        var back = Number(prev.t) - t;
+        if (!(back > Number(this._PLAYHEAD_BACK_SLACK))) return;
+        var gap = now - (Number(prev.at) || 0);
+        if (!(gap > 0 && gap <= Number(this._PLAYHEAD_SAMPLE_MAX_MS))) return;
+
+        var w = this._lastTimeWrite;
+        var writeAge = w ? now - (Number(w.at) || 0) : -1;
+        var writeNode = w ? Number(w.node) : -1;
+        var prevNode = Number(prev.node);
+        var cause = '';
+        if (writeAge >= 0 && writeAge <= Number(this._PLAYHEAD_WRITE_WINDOW_MS)
+          && writeNode >= 0 && prevNode >= 0 && writeNode === prevNode) {
+          cause = 'ours';
+        } else if (!key || !prev.key) {
+          cause = 'unknown';
+        } else if (key !== String(prev.key)) {
+          cause = 'other-clip';
+        } else if (chapter !== String(prev.chapter)) {
+          cause = 'chapter';
+        } else if (node >= 0 && prevNode >= 0 && node !== prevNode) {
+          cause = 'remount';
+        } else {
+          cause = 'site';
+        }
+        if (cause === 'other-clip') return;
+
+        var ledger = this._playheadRewindAt || (this._playheadRewindAt = Object.create(null));
+        var bucketKey = key || '(no-key)';
+        var lastAt = Number(ledger[bucketKey] && ledger[bucketKey].at) || 0;
+        ledger[bucketKey] = { at: now };
+        this._evictOldestKeys(ledger, Number(this._PLAYHEAD_LEDGER_CAP));
+        if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) return;
+
+        emitRuntimeLog('warn', 'playhead moved backwards', {
+          cause: cause,
+          from: Math.round(Number(prev.t) * 10) / 10,
+          to: Math.round(t * 10) / 10,
+          back: Math.round(back * 10) / 10,
+          gapMs: gap,
+          clip: bucketKey.slice(0, 120),
+          sameClip: !!key && key === String(prev.key),
+          sameNode: (node >= 0 && prevNode >= 0) ? (node === prevNode) : false,
+          chapterSame: chapter === String(prev.chapter),
+          duration: Math.round((Number(prev.dur) || 0) * 10) / 10,
+          writeAgeMs: writeAge,
+          reason: reason || ''
+        });
+      } catch (eObs) {}
     },
 
 
@@ -2073,7 +2245,7 @@
             if (self._isMediaQuarantined(media)) return;
             // `load()` 会把 currentTime 归零，位置必须等元数据回来再补 ——
             // 现在就设会被 readyState 0 的状态吞掉，症状是「重载过了，却从第一秒重新播」。
-            try { media.currentTime = resumeAt; } catch (e0) {}
+            try { media.currentTime = resumeAt; self._markTimeWrite(media, resumeAt); } catch (e0) {}
             self._ensurePlaybackRate(media, 'reload');
           }, { once: true });
         }
@@ -2412,7 +2584,7 @@
         if (this._isMediaQuarantined(media)) return false;
 
         if (resumeAt > 0) {
-          try { media.currentTime = resumeAt; } catch (e0) {}
+          try { media.currentTime = resumeAt; this._markTimeWrite(media, resumeAt); } catch (e0) {}
         }
         this._ensurePlaybackRate(media, 'repair');
         if (this._isMediaQuarantined(media)) return false;

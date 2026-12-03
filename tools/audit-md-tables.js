@@ -224,8 +224,9 @@ function markdownFiles() {
   var out = [];
   (function walk(dir) {
     fs.readdirSync(dir).forEach(function (name) {
-      if (name === 'node_modules' || name === '.git' || name === 'legacy' || name === 'dist' ||
-          name === '.workbuddy' || name === '.debug-profile') return;
+      // legacy/ 是这里的**额外**排除（死代码目录，md 不参与表格审计）；
+      // scratch 与生成物走共享清单（第 40 项看住它）。
+      if (name === 'legacy' || require('./scratch-dirs.js').isScratch(name)) return;
       var full = path.join(dir, name);
       if (fs.statSync(full).isDirectory()) walk(full);
       else if (/\.md$/i.test(name)) out.push(path.relative(ROOT, full).replace(/\\/g, '/'));

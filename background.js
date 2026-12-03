@@ -485,6 +485,12 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   //    按 2026-11-17 现场实测 `chrome.tabs.query({})` 2/2 枚都读得到 url。
   //    这一格是 AGENTS §2 #15（同一账号一次只许有一枚学习页）唯一能机器核对的地方。
   var STUDY_URL_RE = /\/mycourse\/studentstudy\b/i;
+  // ── 队列 #78：「同一门课不许一边刷课一边考」的网址判据 ──────────────────────
+  // ⚠️ 这一族网址必须与页面侧 `src/page/70-quiz-flow.js` 里 `_detectQuiz` 那句「真的在测验页面」
+  //    的佐证**同一套**（集成层拿逐支互相对上钉住它）。两份各写一份必然漂移 —— 漂移之后
+  //    「这一门正在被考」读回来的是假的"没在考"，而那正是用户那条规矩被踩掉的时候（AGENTS §2 #18 同族）。
+  var EXAM_URL_RE = /ananas\/modules\/work|api\/work|work\/do(Home)?Work|exam\/test|testpaper|reVersionTestStartNew|selectWorkQuestion/i;
+  var COURSE_ID_MAX = 40;   // 课号/班号封顶：脏值不许把地址尾巴塞进判定与日志
   var STUDY_AWAY_WINDOW_MS = 30 * 60 * 1000;   // 被顶走多久之内还算「这一枚本来是学习页」
   var STUDY_RESCUE_CAP = 2;                     // 一枚标签页最多自己回去几次（防「回去→又被顶→再回去」打转）
   var STUDY_MEMORY_MAX = 32;                    // 台账封个底，别让开过很多标签页的会话无限涨
@@ -707,6 +713,72 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   function studyMemoryOutcome(verdict, known) {
     var out = verdict || {};
     if (known !== true && out.wasStudy !== true) out.reason = 'memory-unreadable';
+    return out;
+  }
+
+  /**
+   * 从一枚网址里**成对**取课程身份（纯函数，队列 #78；集成层取出去真跑）。
+   *
+   * 两条不是洁癖的规矩：
+   * ⚠️ **必须成对来自同一枚网址**：拿别的课的 `clazzid` 配这一门的 `courseid`，两门课会被读成同一门
+   *    —— 现场那个 403「您没有权限访问这个页面」就是这么造的（AGENTS §2 #12）。
+   * ⚠️ **参数名两侧都认**：站点与我们自己种进 URL 的那几枚大小写会被改写（现场读回 `omitonepick`），
+   *    写死 `courseId` 就在 `courseid` 那一档恒读不出（AGENTS §2 #12 同一族）。
+   * 只拿到一半 → `ok:false`，那一格单独说话，**不许塌进「不是这门课」**（§2 #12）。
+   */
+  function urlCourseKey(url) {
+    var out = { ok: false, courseId: '', clazzId: '' };
+    var s = String(url || '');
+    var q = s.indexOf('?');
+    if (q < 0) return out;
+    var pairs = s.slice(q + 1).split(/[&#]/);
+    for (var i = 0; i < pairs.length; i += 1) {
+      var eq = pairs[i].indexOf('=');
+      if (eq <= 0) continue;
+      var name = pairs[i].slice(0, eq).toLowerCase();
+      var value = pairs[i].slice(eq + 1, eq + 1 + COURSE_ID_MAX);
+      if (!value) continue;
+      if (name === 'courseid') out.courseId = value;
+      else if (name === 'clazzid') out.clazzId = value;
+    }
+    out.ok = !!(out.courseId && out.clazzId);
+    return out;
+  }
+
+  /**
+   * 同课「刷课 + 考试」四态判定（纯函数，队列 #78；集成层取出去真跑）。
+   *   no-exam       账号里没有别的考试/作业页 → 不管，也不用说话
+   *   other-course  有考试页，但课号+班号成对**不同** → 允许并行（用户口径：刷课和考试不冲突）
+   *   same-course   有考试页与这一门**成对上同一堂课** → 只有这一格算数，才该拦
+   *   unreadable    这一门自己的身份读不出，或某枚考试页只给出一半 → 不拦，但要说（§2 #12）
+   * ⚠️ 顺序：`same-course` 排在 `unreadable` **之前** —— 硬证据不能被"另一枚读不出"盖掉；
+   *    反过来「读不出」永远不许塌进 `other-course`（那等于替用户宣布"不同课，放心并行"）。
+   * ⚠️ 自己那一枚必须排掉：学习页里嵌的 work iframe 不改顶层地址，但哪天考试在同一枚标签页里
+   *    以顶层网址打开时，不排掉就会把「我在考试」读成「别处有人在考这门课」，然后自己拦自己。
+   */
+  function sameCourseExamVerdict(selfUrl, tabs, selfTabId) {
+    var self = urlCourseKey(selfUrl);
+    var list = Array.isArray(tabs) ? tabs : [];
+    var out = {
+      cell: 'no-exam', examTabs: 0, sameTabs: 0, halfKnown: 0,
+      blocks: false, says: false, selfKnown: self.ok === true,
+      selfCourseId: self.courseId, selfClazzId: self.clazzId
+    };
+    for (var i = 0; i < list.length; i += 1) {
+      var t = list[i] || {};
+      if (t.id === selfTabId) continue;
+      var u = String(t.url || '');
+      if (!EXAM_URL_RE.test(u)) continue;
+      out.examTabs += 1;
+      var key = urlCourseKey(u);
+      if (!key.ok) { out.halfKnown += 1; continue; }
+      if (!self.ok) continue;
+      if (key.courseId === self.courseId && key.clazzId === self.clazzId) out.sameTabs += 1;
+    }
+    if (out.sameTabs > 0) { out.cell = 'same-course'; out.blocks = true; out.says = true; return out; }
+    if (out.examTabs === 0) return out;
+    if (out.halfKnown > 0 || !self.ok) { out.cell = 'unreadable'; out.says = true; return out; }
+    out.cell = 'other-course';
     return out;
   }
 
@@ -1193,6 +1265,20 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
             state.success = true;
             return state;
           });
+        });
+      }
+      if (message.type === 'same_course_exam') {
+        // 队列 #78：只读地问「账号里有没有别的标签页正在考**这一门课**」。地址由后台自己从
+        // `scope.tab.url` 读，页面一个字都不交（payload 一律拒），也不回别人的网址 ——
+        // 只回一格判定与三个计数（口径同上面 `study_tab_state`，AGENTS §2 #15 那一族）。
+        // ⚠️ 这一轮**只立尺不做仲裁**：`blocks` 交给页面说话，往 `_runTick` 里塞 if 是另一轮的事（§2 #8）。
+        if (message.payload && Object.keys(message.payload).length) return failure('invalid_payload');
+        if (scope.scope !== 'study' || !scope.tab || !Number.isInteger(scope.tab.id)) return failure('forbidden_sender');
+        var examSelf = scope.tab;
+        return chromeCall(chrome.tabs, 'query', [{ url: '*://*.chaoxing.com/*' }]).then(function (tabs) {
+          var verdict = sameCourseExamVerdict(String(examSelf.url || ''), tabs || [], examSelf.id);
+          verdict.success = true;
+          return verdict;
         });
       }
       if (message.type === 'course_home_probe') {

@@ -22,7 +22,7 @@ var path = require('path');
 var http = require('http');
 var crypto = require('crypto');
 var { spawn } = require('child_process');
-var fixtureGuard = require('./fixture-parse-guard.js');
+var fixtureGuard = require('./fixture-parse-guard.js'), sourceFp = require('./source-fingerprint.js');   // 批次 274：账本指纹真源（并成一行是不想让盘上那些 `文件:行号` 指针整体错位）
 
 var ROOT = path.join(__dirname, '..');
 
@@ -3649,7 +3649,13 @@ function startMockServer() {
     res.end('not found');
   });
 
-  return new Promise(function (resolve) {
+  return new Promise(function (resolve, reject) {
+    // ⚠️ 没有这一发，端口被占时 listen 抛的是**裸 EADDRINUSE**：堆栈顶到进程外，
+    //    读起来像"runner 自己坏了"，而真原因是 8899 上躺着别人的服务（队列 #68 另一半）。
+    server.on('error', function (err) {
+      reject(new Error('mock 端口 ' + PORT + ' 起不来：' + (err && err.code ? err.code : (err && err.message) || '未知') +
+        '（端口来自 OMITONE_E2E_PORT，占用者不是我们这一族时不许乱杀，换一枚端口跑）'));
+    });
     server.listen(PORT, '127.0.0.1', function () {
       resolve({
         server: server,
@@ -3800,6 +3806,41 @@ async function waitForPortFree(timeoutMs) {
     if (Date.now() - started > timeoutMs) return false;
     await sleep(400);
   }
+}
+
+/**
+ * 开局端口自收（队列 #68）：上一轮被中途打断时，孤儿 `node tools/browser-e2e.js`
+ * 与它派生的 `omitone-e2e-*` 浏览器会一直占着 8899 / 9222，于是这一轮开局就死在
+ * 「端口仍被占用」那句上，把活儿交回人 —— 而那两台明确是我们的，凭什么让人去收。
+ *
+ * 判据在**命令行**上，不在端口上：端口只能证明"有人占着"，认不出那是谁。
+ * 现场那台（CDP 9334 / real-edge-profile，带学习通登录态）与用户自己的 Edge 一律放过，
+ * 归属读不出来时一枚都不杀（AGENTS §7.8 表 + §7.9 三层）。
+ *
+ * ⚠️ `require` 写在函数体里而不是文件顶上：`omitone-sandbox.cjs` 会把锚点
+ *    `main().catch(function (err) {` **之前的整段**切进 VM 执行，那里的 `process`
+ *    只有 env/platform/cwd（批次 48 的坑）。沙盒只定义不调用本函数，才敢这么引。
+ * ⚠️ 本函数**任何情况下都不抛**：收不掉只变成一句话，下面那道 waitForPortFree 照旧当兜底闸。
+ */
+function clearPortsForRun(ports) {
+  return new Promise(function (resolve) {
+    var mod = null;
+    try { mod = require('./clear-e2e-ports.js'); } catch (e) {
+      resolve({ ok: null, reason: '端口自收工具加载失败：' + e.message });
+      return;
+    }
+    var res = null;
+    try {
+      res = mod.clearE2ePorts({ ports: ports, apply: true, log: function (line) { console.log(line); } });
+    } catch (e) {
+      resolve({ ok: null, reason: '端口自收抛异常：' + (e && e.message) });
+      return;
+    }
+    if (!res || !res.plan) { resolve({ ok: null, reason: '端口自收没交出计划' }); return; }
+    var free = res.freeAfter || {};
+    if (free.ok === null || free.ok === undefined) resolve({ ok: null, reason: free.reason || res.blocked || '复核没跑成' });
+    else resolve({ ok: free.ok === true && !res.blocked, reason: free.reason || res.blocked || '' });
+  });
 }
 
 /**
@@ -5239,6 +5280,91 @@ SCENARIOS.push({
       check('前提：窗口原尺寸在动任何尺寸之前就读到了（读不到就没有"还原"这回事）',
         false, JSON.stringify(orig));
     }
+  }
+});
+
+// ── 前端专项：正常弹窗的根宽（批次 270，补 47eac87 撤回时一起删掉的那三格）───
+// `html{ width:356px; }`（popup.html:42）是扩展弹窗唯一的外形真源：弹窗按文档根
+// 自己的宽度定尺寸，所以这一行没了 / 被 `max-width:100vw` 之类的相对值盖掉，用户看到的
+// 就是"弹窗被拉宽"或"右侧裁一半"。而 47eac87 撤回根宽改动时把整块场景删了 40 行，
+// 于是**正常弹窗这一档从此没有任何尺** —— 沉浸式那一档的 `htmlW === inner.w`
+// （上面 :5185）量的是 `.im` 覆盖之后的形状，把 356 那一行改成 300 它照样绿。
+// ⚠️ 320 / 340 那两档**故意不钉**：撤回后 `body{min-width:340px}` 在极窄视口下本来就会溢出，
+// 那是用户 2026-11-30 选定「恢复原版滚动与布局」时接受的代价。把被否掉的方案写成验收，
+// 下一轮只会得到一条"必须再改布局"的假红线。
+// 数从 CSSOM 读回来比，不在断言里写死 356（口径同 AGENTS §5「断言里出现的每一个数，
+// 都要说得出它是从页面读回来的」）。
+SCENARIOS.push({
+  name: '正常弹窗根宽：跟着 popup.html 声明的那个数，宽视口下不许被拉宽',
+  url: 'chrome-extension://{EXT}/popup/popup.html?ui=fancy',
+  inject: false,
+  run: async function (ctx) {
+    var client = ctx.client;
+    // 一次问齐三样：声明宽（CSSOM）、渲染几何（根/body/滚动宽）、最右内容边。
+    var READ = '(function(){' +
+      'function pxOf(sel){var hits=[];' +
+      ' var sheets=document.styleSheets;' +
+      ' for(var s=0;s<sheets.length;s++){var rules=null;' +
+      '   try{rules=sheets[s].cssRules;}catch(e){continue;}' +
+      '   if(!rules) continue;' +
+      '   for(var r=0;r<rules.length;r++){var ru=rules[r];' +
+      '     if(!ru.selectorText) continue;' +
+      '     var parts=ru.selectorText.split(",");' +
+      '     for(var p=0;p<parts.length;p++){if(parts[p].trim()!==sel) continue;' +
+      '       var w=ru.style.width; if(!w) continue; hits.push(w);}}}' +
+      ' return hits;}' +
+      'function firstPx(hits){ if(hits.length!==1) return null;' +
+      ' var m=/^(-?\\d+(?:\\.\\d+)?)px$/.exec(hits[0]); return m?Math.round(Number(m[1])):null; }' +
+      'var hHtml=pxOf("html"), hBody=pxOf("body"), hIm=pxOf("html.im");' +
+      'var maxR=0; var els=document.querySelectorAll(".row, .toggle, .group, .container");' +
+      'for(var i=0;i<els.length;i++){var b=els[i].getBoundingClientRect();' +
+      ' if(b.width>0&&b.right>maxR)maxR=b.right;}' +
+      'var de=document.documentElement, bd=document.body;' +
+      'return JSON.stringify({htmlHits:hHtml,bodyHits:hBody,imHits:hIm,' +
+      ' declHtml:firstPx(hHtml),declBody:firstPx(hBody),declIm:hIm.length?String(hIm[0]):null,' +
+      ' inner:{w:window.innerWidth,h:window.innerHeight},' +
+      ' htmlW:Math.round(de.getBoundingClientRect().width),bodyW:Math.round(bd.getBoundingClientRect().width),' +
+      ' scrollW:de.scrollWidth,maxR:Math.round(maxR),imClass:bd.classList.contains("im")});})()';
+
+    async function measure(width) {
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: width, height: 800, deviceScaleFactor: 1, mobile: false
+      });
+      await sleep(250);
+      return JSON.parse(await client.evaluate(READ));
+    }
+
+    // ⓪ 「读不出」单独占一格：声明宽读不回来时后面每一格都是空的比较。
+    var base = await measure(800);
+    check('声明宽读得回来：popup.html 里 html 的 width 必须是一条、且是 px（不是 % / vw / 没有）',
+      base && Array.isArray(base.htmlHits) && base.htmlHits.length === 1 && typeof base.declHtml === 'number' && base.declHtml > 0,
+      JSON.stringify({ htmlHits: base && base.htmlHits, declHtml: base && base.declHtml, imClass: base && base.imClass }));
+    check('正常弹窗不带 .im 类（带了就是在测沉浸式那一档，这一格失去意义）',
+      base && base.imClass === false, JSON.stringify(base && { imClass: base.imClass }));
+    var D = base && typeof base.declHtml === 'number' ? base.declHtml : 0;
+
+    // ① html 与 body 声明同数：只改一边是这一族最典型的半修（根跟着缩、内容还按旧宽排）。
+    check('body 的声明宽与 html 同数（只改一边就是把右侧裁掉一半的那一族）',
+      D > 0 && Array.isArray(base.bodyHits) && base.bodyHits.length === 1 && base.declBody === D,
+      JSON.stringify({ bodyHits: base && base.bodyHits, declBody: base && base.declBody, declHtml: D }));
+
+    // ② 宽视口下根宽纹丝不动：这就是「弹窗按声明宽开起来」的全部机制。
+    check('视口比声明宽还宽时，文档根仍是声明那一档（不许被拉宽，加 max-width:100vw 之类当场红）',
+      D > 0 && base.inner.w >= D + 200 && base.htmlW === D, JSON.stringify(base && { inner: base.inner, htmlW: base.htmlW, declHtml: D }));
+
+    // ③ 视口正好等于声明宽：内容一个像素都不许溢出去（右侧裁切的用户症状）。
+    var fit = D > 0 ? await measure(D) : null;
+    check('视口等于声明宽时：根与 body 都占满这一档，最右内容与 scrollWidth 都不越界',
+      !!fit && fit.inner.w === D && fit.htmlW === D && fit.bodyW === D &&
+      fit.scrollW <= D + 1 && fit.maxR <= D + 1, JSON.stringify({ declHtml: D, got: fit }));
+
+    // ④ 覆盖那一档的规则在场：`html.im{width:auto}`（pet.css:358）是沉浸式能铺满窗口的唯一原因。
+    //    它与 :5185 的几何断言各承重不同的事 —— 这一格点名"是谁盖的"，那一格证明"盖住了"。
+    check('.im 那一档确有覆盖规则（html.im 的 width 必须是非 px 的相对值，否则沉浸式又留一条弹窗列）',
+      base && Array.isArray(base.imHits) && base.imHits.length >= 1 && !/px/.test(String(base.declIm)),
+      JSON.stringify({ imHits: base && base.imHits, declIm: base && base.declIm }));
+
+    await client.send('Emulation.clearDeviceMetricsOverride');
   }
 });
 
@@ -8134,6 +8260,280 @@ SCENARIOS.push({
       after.hidden === true && after.containers > 0 && after.boxes === 0 &&
       after.titleStillThere === true && after.detect === true,
       JSON.stringify(after));
+  }
+});
+
+/**
+ * ---- 批次 279-A：关门原话在第三层帧里 —— 这份卷子不抠题、不填、也不交（真浏览器） ----
+ *
+ * 队列 #79 量到的零覆盖（`grep -c` 数回来的磁盘读数，不是推的）：`已截止` 集成 14 / e2e **0**，
+ * `不能作答` 集成 4 / e2e **0**。集成层那 18 格全是把 `doc` 打桩成一段合成 HTML，而现场
+ * 2026-11-29 那门练习卷的关门原话躺在**第三层** `api/work` 帧里（外层卡片帧、二级 work 壳都读不到）——
+ * 「只有 `_walkDocuments` 走帧才认得回来」这一族在真浏览器里从来没有证人：把
+ * `src/page/70-quiz-flow.js:204` 那一次走帧整段删掉，一条 e2e 都不会红。
+ *
+ * 三层帧由场景自己 `document.createElement("iframe")` 现挂（`about:blank` 同源，`contentDocument`
+ * 读得回来），帧树是浏览器自己长的，`_walkDocuments` 递归 ≤4 层那一支走的是同一条真代码。
+ *
+ * ⚠️ 场景之间不共享状态：先真写一次配置（`enableQuiz` + key），否则 `_isQuizLearningPending`
+ *   第一支就被「链路答不上来」挡下（批次 13-B 那条教训），"停手"就成了蒙出来的而不是闸门给的。
+ * ⚠️ 2 秒缓存（`70-quiz-flow.js:182`）是活的：摘掉原话而**不清缓存**时读回来仍是 true。
+ *   所以⑤⑥分两格写 —— ⑤ 证缓存生效、⑥ 才证闸门读的是 DOM。合并成一格就看不出自己在防什么。
+ */
+SCENARIOS.push({
+  name: '作业页关门原话只写在第三层帧里：这份卷子不填也不交',
+  path: '/exam-work',
+  noAutoResume: true,
+  run: async function (ctx) {
+    await writeConfig(ctx.extensionId, {
+      apiType: 'openai', apiUrl: 'http://127.0.0.1:' + PORT, apiKey: 'e2e-key',
+      model: 'e2e-model', enableQuiz: true, enableCaptcha: false,
+      enableDiscussion: false, autoNext: false
+    });
+    await sleep(600);
+
+    // ① 夹具自证：三层帧真挂上且逐层读得回来，关门原话**只在**第 3 层
+    var built = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'function ownText(d){try{return String((d.body&&(d.body.innerText||d.body.textContent))||"");}catch(e){return "(读不出)";}}' +
+      'var l1=document.createElement("iframe");l1.setAttribute("data-om","L1");' +
+      'l1.style.width="460px";l1.style.height="150px";document.body.appendChild(l1);' +
+      'var d1=l1.contentDocument;' +
+      'var l2=d1.createElement("iframe");l2.setAttribute("data-om","L2");d1.body.appendChild(l2);' +
+      'var d2=l2.contentDocument;' +
+      'var l3=d2.createElement("iframe");l3.setAttribute("data-om","L3");d2.body.appendChild(l3);' +
+      'var d3=l3.contentDocument;' +
+      'var tip=d3.createElement("div");tip.id="om-closed-tip";' +
+      'tip.textContent="本次考试已结束，不能作答（已截止 2026-02-16）";d3.body.appendChild(tip);' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      // 帧数要**逐层数**：嵌套帧不在顶层 document 里，只在顶层查是量不到第 2、3 层的
+      // （这一族第一版就写成 document.querySelectorAll，读出 frames:1 —— 报的是"夹具没挂上"，
+      //  真相是尺只伸到第一层）。这里自己走一遍，不复用被测的 _walkDocuments。
+      'var frameCount=0;(function walk(d,dep){if(!d||dep>4)return;' +
+      '  frameCount+=d.querySelectorAll("iframe[data-om]").length;' +
+      '  var fs=d.querySelectorAll("iframe");' +
+      '  for(var i=0;i<fs.length;i++){try{walk(fs[i].contentDocument,dep+1);}catch(eW){}}})(document,0);' +
+      'return {appLoaded:!!app,frames:frameCount,' +
+      'readable:[!!d1,!!d2,!!d3].filter(function(x){return x===true;}).length,' +
+      'd1Has:/不能作答|已截止/.test(ownText(d1)),d2Has:/不能作答|已截止/.test(ownText(d2)),' +
+      'd3Has:/不能作答|已截止/.test(ownText(d3)),' +
+      'topHas:/不能作答|已截止/.test(ownText(document)),' +
+      'mainDocNull:app._getMainDocument()===null,' +
+      'realControls:document.querySelectorAll(ks).length};})()'
+    );
+    check('夹具自证：三层帧逐层读得回来，关门原话只在第 3 层（顶层、第 1、2 层都没有它）',
+      built.appLoaded === true && built.frames === 3 && built.readable === 3 &&
+      built.d3Has === true && built.d2Has === false && built.d1Has === false &&
+      built.topHas === false && built.realControls > 0,
+      JSON.stringify(built));
+
+    // ② 闸门本身：顶层文档与主帧都给不出这句话，只有走帧那一支认得回来
+    var gate = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app._quizClosedCacheAt=0;' +
+      'var closed=app._isQuizClosedInDoc(document);' +
+      'var cacheVal=!!app._quizClosedCacheVal,cacheAge=Date.now()-Number(app._quizClosedCacheAt||0);' +
+      'return {closed:closed,cacheVal:cacheVal,cacheAgeMs:cacheAge,' +
+      'mainDocNull:app._getMainDocument()===null,' +
+      'topHas:/不能作答|已截止/.test(String(document.body.innerText||""))};})()'
+    );
+    check('走帧才认得回来：顶层文档与主帧都没有这句话，`_isQuizClosedInDoc` 仍为 true',
+      gate.closed === true && gate.topHas === false && gate.mainDocNull === true &&
+      gate.cacheVal === true,
+      JSON.stringify(gate));
+
+    // ③ 停手（谓词层）：已截止的卷子不再算「有待答的题」，也不再算「这一节还有活」
+    var stop = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app._resetRuntimeState();app._quizClosedCacheAt=0;' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'var ins=Array.prototype.slice.call(document.querySelectorAll(ks));' +
+      'return {apiDown:app._isQuizApiUnavailable(),reason:String(app._getQuizApiUnavailableReason()||""),' +
+      'forceSkip:app._isQuizForceSkipping(document),closed:app._isQuizClosedInDoc(document),' +
+      'hasQuiz:app._documentHasQuiz(document),pending:app._isQuizLearningPending(document),' +
+      'controls:ins.length,checked:ins.filter(function(i){return i.checked;}).length,' +
+      'inProgress:!!app._quizInProgress};})()'
+    );
+    check('停手（谓词层）：卷面有题而 `_documentHasQuiz`/`_isQuizLearningPending` 都为 false（前提：链路没挡、冷却没挡）',
+      stop.apiDown === false && stop.forceSkip === false && stop.closed === true &&
+      stop.hasQuiz === false && stop.pending === false && stop.controls > 0 && stop.checked === 0,
+      JSON.stringify(stop));
+
+    // ④ 真跑一遍答题入口：出那句原话、一个选项都没勾、提交框一次都没弹（不靠断言者自觉）
+    //   ⚠️ 拆成「点火」+「回读」两发：一次 evaluate 里 `await` + 只等 300 毫秒，
+    //   接不到日志时分不开「闸门没说话」与「消息还在路上」（§2 #20「0 条日志有两种成因」）。
+    //   点火那一发先把**通道自证**做掉：自己 postMessage 一条同形状的消息，接不到就不许判闸门哑。
+    var fire = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'try{app._clearTickLoop();}catch(eL){}' +
+      'var w={all:0,logs:[],probe:0,finished:false,thrown:""};window.__b279=w;' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(!m||typeof m!=="object")return;w.all++;' +
+      '  if(m.source==="xxt_app"&&m.type==="runtime_log")w.logs.push(m);});' +
+      'window.postMessage({source:"xxt_app",type:"runtime_log",level:"info",' +
+      '  message:"__b279-probe__",meta:{hint:"通道自证"} },"*");' +
+      'app._quizClosedLoggedKey="";app._quizClosedCacheAt=0;window.__submitted=false;' +
+      'var out={loopOff:app._tickLoopInterval===null,checkOff:app._checkInterval===null,' +
+      '  apiDown:app._isQuizApiUnavailable(),closed:app._isQuizClosedInDoc(document)};' +
+      'Promise.resolve(app._handleQuiz(document)).then(function(){w.finished=true;},' +
+      '  function(err){w.thrown=String((err&&err.message)||err);});' +
+      'return out;})()'
+    );
+    await sleep(1500);
+    var run = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var w=window.__b279||{all:0,logs:[]};' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'var ins=Array.prototype.slice.call(document.querySelectorAll(ks));' +
+      'var hit=null;for(var i=0;i<w.logs.length;i++){if(String(w.logs[i].message||"")==="quiz closed, skip answering")hit=w.logs[i];}' +
+      'var probeHit=false;for(var j=0;j<w.logs.length;j++){if(String(w.logs[j].message||"")==="__b279-probe__")probeHit=true;}' +
+      'var leafIds=0;try{leafIds=Object.keys(app._closedQuizLeafIds||{}).length;}catch(eI){}' +
+      'var stored="";try{var ks2=Object.keys(sessionStorage);for(var k=0;k<ks2.length;k++){' +
+      '  if(ks2[k].indexOf("omitone:closed-quiz-leaves:")===0)stored+=ks2[k]+"="+String(sessionStorage.getItem(ks2[k]||""))+";"}}catch(eS){}' +
+      'return {probeSeen:probeHit,allMsgs:w.all,logCount:w.logs.length,finished:w.finished===true,' +
+      '  thrown:String(w.thrown||""),hasClosedLog:!!hit,' +
+      '  hint:hit?String((hit.meta&&hit.meta.hint)||""):"",messages:w.logs.map(function(m){return String(m.message||"");}).slice(0,8),' +
+      '  checked:ins.filter(function(i2){return i2.checked;}).length,' +
+      '  popups:document.querySelectorAll("#workpop").length,submitted:window.__submitted===true,' +
+      '  inProgress:!!app._quizInProgress,loggedKey:String(app._quizClosedLoggedKey||""),' +
+      '  hungKeys:Object.keys(app._quizSubmitHung||{}).length,leafIds:leafIds,stored:stored};})()'
+    );
+    check('取证通道自证：自己发的同形状消息接得到、页面主循环已按掉、`_handleQuiz` 交回且没抛（接不到就不许判闸门哑）',
+      fire.loopOff === true && fire.checkOff === true && fire.apiDown === false &&
+      fire.closed === true && run.probeSeen === true && run.thrown === "" &&
+      run.finished === true && run.allMsgs > 0,
+      JSON.stringify({ fire: fire, run: run }));
+    check('真跑 `_handleQuiz`：出「quiz closed, skip answering」并照抄原话，选项零勾选、提交框零弹出',
+      run.hasClosedLog === true && run.checked === 0 && run.popups === 0 &&
+      run.submitted === false && run.inProgress === false &&
+      run.hint.indexOf('不抠题') !== -1 && run.loggedKey.length > 0,
+      JSON.stringify(run));
+
+    // ⑤⑥ 摘掉原话：先证 2 秒缓存生效，再复位缓存证闸门读的是 DOM（阳性对照只改这一件事）
+    var flip = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;app._quizClosedCacheAt=0;' +
+      'var before=app._isQuizClosedInDoc(document);' +                      // 真话，顺带把缓存填上
+      // 原话挂在第 3 层帧里，`window.frames[2]` 那种按顶层序号找法天生找不到 —— 逐层递归找
+      'var tip=null;(function find(d){if(tip||!d)return;' +
+      '  var q=d.getElementById?d.getElementById("om-closed-tip"):null;' +
+      '  if(q){tip=q;return;}' +
+      '  var fs=d.querySelectorAll?d.querySelectorAll("iframe"):[];' +
+      '  for(var i=0;i<fs.length;i++){try{find(fs[i].contentDocument);}catch(eF){}}})(document);' +
+      'if(tip){tip.textContent="";}' +
+      'var topStill=/不能作答|已截止/.test(String(document.body.innerText||""));' +
+      'var cached=app._isQuizClosedInDoc(document);' +                       // 摘了原话仍读 true = 缓存
+      'app._quizClosedCacheAt=0;' +
+      'var fresh=app._isQuizClosedInDoc(document);' +
+      'var hasQuiz=app._documentHasQuiz(document);' +
+      'return {tipFound:!!tip,before:before,tipCleared:String(tip&&tip.textContent)==="", ' +
+      'topStill:topStill,cached:cached,fresh:fresh,hasQuiz:hasQuiz,' +
+      'pending:app._isQuizLearningPending(document),givenUp:app._isQuizGivenUpInDom(document),' +
+      'passed:app._isQuizPassedOrFinished(document)};})()'
+    );
+    check('2 秒缓存那一格：摘掉原话而不清缓存时读回来仍是 true（缓存是活的，不是摆设）',
+      flip.tipFound === true && flip.before === true && flip.tipCleared === true &&
+      flip.topStill === false && flip.cached === true,
+      JSON.stringify(flip));
+    check('阳性对照：只摘原话并复位缓存 → closed 翻假、`_documentHasQuiz` 翻真（红的只有闸门自己）',
+      flip.fresh === false && flip.hasQuiz === true,
+      JSON.stringify(flip));
+  }
+});
+
+/**
+ * ---- 批次 279-B：「exam 卷不乱猜」这道闸在真页面上按哪两格翻 ----
+ *
+ * 队列 #79 数回来的零覆盖：`_isNoGuessPaper` 集成 4 / e2e **0**、`不乱猜` 集成 2 / e2e **0**、
+ * `paperKind` 集成 4 / e2e **0**。集成层那几格是把 `_paperTierFromTitle` **整个打桩**成
+ * `'exam'` 再比布尔 —— 于是「真卷面的标题到底能不能撑起 exam 档」这一环从来没人证过：
+ * `_getCurrentTitle()`（`src/page/20-dom.js:42`）先读 `.prev_title`、再兜底 `<title>`，
+ * 兜底那一支晚于批次 121 立闸，把 `.prev_title` 那行删掉集成层照样全绿。
+ *
+ * 所以这一场只测**页面上真读得回来的东西**：卷面身份由真 `<title>`（无标题条）与真 `.prev_title`
+ * （有标题条）各证一次，思考档由 `app.configs` 真写进去再让生产自己的 `_examThinkingMin()` 读回来。
+ * 五档区间形状（自动档 / `low-high` / `high-high` / 单值 `high` / 认不出来）各占一格，
+ * 是因为 `:2724` 那一句有三条不同出口（区间取下限、单值等于上下限相等、认不出落最省），
+ * 压成"配了 high 就为真"会盖掉其中两条。
+ *
+ * ⚠️ 每档写配置前都先把那三枚键**删干净**（`thinkingRangeExam` / `thinkingPaperLevel` /
+ *   `thinkingLevel`）—— 不清就写，上一档的残留会把下一档读成"生效"，那是最典型的假绿。
+ */
+SCENARIOS.push({
+  name: '考试卷的思考档：只有下限到 high 才叫"不乱猜"，章节测验再高也不拦',
+  path: '/exam/test',
+  noAutoResume: true,
+  run: async function (ctx) {
+    // ① 夹具自证：这一页没有 `.prev_title`，exam 档是靠 `<title>` 兜底读回来的
+    var base = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var ks=String(app._quizAnswerControlSelector||"input[type=radio],input[type=checkbox]");' +
+      'return {hasNoGuess:typeof app._isNoGuessPaper==="function",hasTier:typeof app._paperTierFromTitle==="function",' +
+      'prevTitle:!!document.querySelector(".prev_title"),docTitle:String(document.title||""),' +
+      'cur:String(app._getCurrentTitle()||""),tier:String(app._paperTierFromTitle()||""),' +
+      'controls:document.querySelectorAll(ks).length};})()'
+    );
+    check('夹具自证：独立考试页没有 `.prev_title` 而 tier 仍是 exam（`<title>` 兜底那一支真走到）',
+      base.hasNoGuess === true && base.hasTier === true && base.prevTitle === false &&
+      base.docTitle.indexOf('考试') !== -1 && base.tier === 'exam' && base.controls > 0,
+      JSON.stringify(base));
+
+    // ②–⑥ 五档思考区间各占一格：下限才承重，认不出来落最省
+    var table = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'function setCfg(o){var c=Object.assign({},app.configs);' +
+      'delete c.thinkingRangeExam;delete c.thinkingPaperLevel;delete c.thinkingLevel;' +
+      'Object.keys(o).forEach(function(k){c[k]=o[k];});app.configs=c;return c;}' +
+      'var cases=[{tag:"自动档（三枚键都没写过）",o:{}},' +
+      '{tag:"low-high",o:{thinkingRangeExam:"low-high"}},' +
+      '{tag:"high-high",o:{thinkingRangeExam:"high-high"}},' +
+      '{tag:"单值 high",o:{thinkingRangeExam:"high"}},' +
+      '{tag:"认不出来 ultra-max",o:{thinkingRangeExam:"ultra-max"}},' +
+      '{tag:"老键 thinkingPaperLevel=high",o:{thinkingPaperLevel:"high"}}];' +
+      'return {rows:cases.map(function(cs){setCfg(cs.o);' +
+      'return {tag:cs.tag,min:String(app._examThinkingMin()),tier:String(app._paperTierFromTitle()),' +
+      'noGuess:app._isNoGuessPaper()===true};})};})()'
+    );
+    var rows = table.rows || [];
+    function row(tag) { for (var i = 0; i < rows.length; i++) { if (rows[i].tag === tag) return rows[i]; } return null; }
+    var auto = row('自动档（三枚键都没写过）'), lh = row('low-high'), hh = row('high-high'),
+      single = row('单值 high'), junk = row('认不出来 ultra-max'), legacy = row('老键 thinkingPaperLevel=high');
+
+    // ⚠️ 断言名里**不许出现 ` → `**（AGENTS §5）：反向验证脚本按 split(' → ')[0] 取"名字那一截"，
+    //    名字自己带箭头就被从中间截断，写在箭头后面的 needle 永远不命中 —— 报出来是"注入没抓到"。
+    check('自动档（新键没写、老键也没写）：下限 low，不乱猜闸**不**生效（普通用户不该被冻住）',
+      !!auto && auto.min === 'low' && auto.noGuess === false, JSON.stringify(auto));
+    check('`low-high`：取下限 low，不生效（上限 high 不算许可，只有下限才承重）',
+      !!lh && lh.min === 'low' && lh.noGuess === false, JSON.stringify(lh));
+    check('`high-high`：下限 high，生效（用户明说这一卷值得慢慢想）',
+      !!hh && hh.min === 'high' && hh.noGuess === true, JSON.stringify(hh));
+    check('单值 `high`：与上下限相等同一读法，生效',
+      !!single && single.min === 'high' && single.noGuess === true, JSON.stringify(single));
+    check('认不出来 `ultra-max`：落最省 off，不生效（不许拿另一格猜）',
+      !!junk && junk.min === 'off' && junk.noGuess === false, JSON.stringify(junk));
+    check('老键 `thinkingPaperLevel=high`（新键没写）：由 legacy 推导出 high，生效',
+      !!legacy && legacy.min === 'high' && legacy.noGuess === true, JSON.stringify(legacy));
+
+    // ⑦⑧ 卷面身份对照：同一份配置（high-high）只改标题条 → 归因给 tier，不归因给配置
+    var titled = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'var c=Object.assign({},app.configs);delete c.thinkingPaperLevel;delete c.thinkingLevel;' +
+      'c.thinkingRangeExam="high-high";app.configs=c;' +
+      'var t=document.createElement("div");t.className="prev_title";t.textContent="第三章 章节测验";' +
+      'document.body.appendChild(t);' +
+      'var withBar={tier:String(app._paperTierFromTitle()),min:String(app._examThinkingMin()),' +
+      'noGuess:app._isNoGuessPaper()===true,cur:String(app._getCurrentTitle()||"")};' +
+      'document.body.removeChild(t);' +
+      'var afterBar={removed:!document.querySelector(".prev_title"),tier:String(app._paperTierFromTitle()),' +
+      'min:String(app._examThinkingMin()),noGuess:app._isNoGuessPaper()===true};' +
+      'return {withBar:withBar,afterBar:afterBar};})()'
+    );
+    check('卷面身份对照：配置照旧 high-high，挂上「章节测验」标题条就不生效（tier 翻回 quiz）',
+      titled.withBar.tier === 'quiz' && titled.withBar.min === 'high' &&
+      titled.withBar.noGuess === false && titled.withBar.cur.indexOf('章节测验') !== -1,
+      JSON.stringify(titled.withBar));
+    check('摘掉标题条后又翻回 exam 档且闸重新生效（证上一格的"假"来自卷面身份，不是配置泄漏）',
+      titled.afterBar.removed === true && titled.afterBar.tier === 'exam' &&
+      titled.afterBar.noGuess === true,
+      JSON.stringify(titled.afterBar));
   }
 });
 
@@ -28270,16 +28670,38 @@ async function main() {
   // 于是"所有扩展 ID 都注入失败" —— 这个症状极具误导性，所以先明确拦下来。
   // 但**要等一等**：连续跑两次时，上一次的 Edge 被杀掉后端口未必立刻回收，
   // 立刻报错会让"连跑三轮"这种正常场景出现假失败。
+  // ⚠️ 等之前先**自收**：占着 8899 / 9222 的若是上一轮遗留的我们那一族（孤儿 runner +
+  //    omitone-e2e-* 浏览器），那台该由我们收，不该把人挡在门口（队列 #68）。
+  //    探活从此**两枚端口都覆盖**：老代码只看 CDP，mock 端口被占时抛的是裸 EADDRINUSE。
+  console.log('\n  开局端口自收（只认命令行，不按端口乱杀）：' + CDP_PORT + ' / ' + PORT);
+  var reclaimed = await clearPortsForRun([
+    CDP_PORT, PORT
+  ]);
+  if (reclaimed.ok === false) {
+    console.log('  端口自收没能腾干净：' + (reclaimed.reason || '原因见上面点名') + ' —— 继续走下面那道等待。');
+  } else if (reclaimed.ok === null) {
+    console.log('  端口自收读不出：' + (reclaimed.reason || '未知') + ' —— 不猜"没人占"，交给下面那道等待。');
+  }
   if (!(await waitForPortFree(12000))) {
     var stale = null;
     try { stale = await httpGetJson('http://127.0.0.1:' + CDP_PORT + '/json/version'); } catch (e) {}
     console.log('\n  端口 ' + CDP_PORT + ' 在等待 12 秒后仍被占用（' + ((stale && stale.Browser) || '未知浏览器') + '）。');
-    console.log('  通常是上一次测试的 Edge 没退干净。请先结束它，或用 OMITONE_CDP_PORT 换端口。\n');
+    console.log('  上面「开局端口自收」那几行点名了占用者：不是我们这一族的**不许由 runner 杀**（AGENTS §7.8 表：' +
+      '现场那台带学习通登录态）。请先结束它，或用 OMITONE_CDP_PORT 换端口。\n');
     process.exitCode = 1;
     return;
   }
 
-  var mock = await startMockServer();
+  var mock = null;
+  try {
+    mock = await startMockServer();
+  } catch (e) {
+    console.log('\n  ' + ((e && e.message) || 'mock 服务起不来'));
+    console.log('  这枚端口的占用者**不是我们这一族**时，runner 不许杀它（上面已逐枚点名）。' +
+      '换端口并行跑是批次 105 定下的更便宜的办法：OMITONE_E2E_PORT=8901 npm run e2e\n');
+    process.exitCode = 1;
+    return;
+  }
   var edgeProc = null;
 
   try {
@@ -28379,21 +28801,35 @@ async function main() {
   // 断言总数是**运行期**才算出来的（含每场景动态断言），静态数不出来 ——
   // 所以只能由 e2e 自己交出来，否则文档里的数字永远靠人肉同步（已经漏过两次）。
   // 落在 .workbuddy/ 下（已在 .gitignore），不入版本库。
-  try {
-    if (!E2E_FILTER && scenariosRan === selected.length) {
+  if (!E2E_FILTER && scenariosRan === selected.length) {
+    // 写账失败必须单独占一格出声并当失败收口（批次 267）：以前整个块包在一个空 catch 里，
+    // writeFileSync 抛错被吞 —— 全绿的一趟账却没写成，check 第 9 项照旧拿上一份旧账核文档，
+    // 「文档写 1829、实测 1829」的绿可能来自一份与这趟无关的账。沉默的旧账比没有账更糟。
+    // 批次 274（队列 #75）：账本带上「这一趟跑的是哪一份源码」的内容指纹（不用 mtime）。
+    // 名单真源在 tools/source-fingerprint.js，与 check.js 第 9 项共用同一份（AGENTS §2 #23）。
+    var e2eLedger = sourceFp.collect(['tools/browser-e2e.js']);
+    try {
       fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json'), JSON.stringify({
         scenarios: SCENARIOS.length,
         assertions: checks,
         passed: failures.length === 0,
-        at: new Date().toISOString()
+        at: new Date().toISOString(),
+        fp: e2eLedger.fp,
+        fpFiles: e2eLedger.count,
+        fpOf: 'tools/browser-e2e.js',
+        parts: sourceFp.shortParts(e2eLedger.parts)
       }, null, 2));
-    } else if (!E2E_FILTER) {
-      // 这一句必须出声：批次 105 撞了四次「浏览器中途被带走」，而账照旧被半途的 checks 写脏，
-      // 于是 check.js 第 9 项报的是「文档写 1529、实测 1308」—— 红的是文档，文档一字没错。
-      console.log('  计数账未更新：这一趟只真跑到 ' + scenariosRan + ' / ' + selected.length +
-        ' 个场景，项数不是全套读数（文档核对继续用上一份完整账）。');
+    } catch (eLedger) {
+      console.log('  计数账写入失败：' + (eLedger && eLedger.message ? eLedger.message : eLedger) +
+        ' —— 本次实测 ' + checks + ' 项没有落账，文档核对将拿上一份旧账，这一趟不许当收口。');
+      process.exitCode = 1;
     }
-  } catch (e) {}
+  } else if (!E2E_FILTER) {
+    // 这一句必须出声：批次 105 撞了四次「浏览器中途被带走」，而账照旧被半途的 checks 写脏，
+    // 于是 check.js 第 9 项报的是「文档写 1529、实测 1308」—— 红的是文档，文档一字没错。
+    console.log('  计数账未更新：这一趟只真跑到 ' + scenariosRan + ' / ' + selected.length +
+      ' 个场景，项数不是全套读数（文档核对继续用上一份完整账）。');
+  }
 
   console.log('');
   if (FIXTURE_PROBLEMS.length) {

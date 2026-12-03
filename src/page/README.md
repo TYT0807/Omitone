@@ -85,8 +85,8 @@ wc -l src/page/*.js         # 行数
 node tools/audit-slice-stats.js   # 这一页的快照数字与实际对不对得上（十格自证：--selftest）
 ```
 
-（跑出来大概是：14 个域片段合计 **593 个 app 方法**，加上 `90-` 里
-**10 个挂在 `window.xxtAI` 上的手动入口** = 603 个方法；状态字段 185 个。
+（跑出来大概是：14 个域片段合计 **601 个 app 方法**，加上 `90-` 里
+**10 个挂在 `window.xxtAI` 上的手动入口** = 611 个方法；状态字段 185 个。
 ⚠️ 这三个数**就是各片段头部自己声明的个数之和** —— `npm run check` 第 15 项逐段核头部、
 第 26 项核这一页有没有把头部抄对，所以改完代码不必来改这一页：**跑一次 `npm run check`，
 它会把该填的数字直接报给你**。）
@@ -98,7 +98,7 @@ node tools/audit-slice-stats.js   # 这一页的快照数字与实际对不对�
 
 ### `00-shell-constants.js`
 
-*480 行*
+*498 行*
 
 IIFE 外壳、全部常量（`INSTANCE_ID` / `APP_NAME` / `DEFAULT_CONFIG` / 各种超时阈值）、
 **运行日志出口 `emitRuntimeLog` 与日志缓冲**、桥接消息（`bridgeSend` / `bridgeCallbacks` /
@@ -136,7 +136,7 @@ app 的入口与生命周期：`run` / `play` / `_assertActive` / `_resetRuntime
 
 ### `40-media.js`
 
-*2604 行 / 74 方法*
+*2776 行 / 78 方法*
 
 视频元素查找与事件处理（播放 / 暂停 / 结束 / 出错修复 `_maybeRepairMediaSource`）、
 倍速只试一发与钳制（`_ensurePlaybackRate` / `_detectMaxPlaybackRate` / `_tryRateOnce`）、seek 到结尾 `_trySeekToEnd`、
@@ -172,13 +172,21 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 
 ### `64-tasks-loop.js`
 
-*1892 行 / 51 方法*
+*2022 行 / 55 方法*
 
 **主 tick 循环 `_runTick` / `_tick`**（⚠️ 它的判定顺序就是仲裁顺序，改它是高风险操作）、
 任务点完成度快照与「做不完就放弃」名单（`_taskGiveUpMap` / `_markTaskGivenUp` / `_countTaskIncomplete`）、
-章节内学习卡片（小节）的定位与切换、下一步推进（`nextUnit` / `_advanceLearningStep`）。
+章节内学习卡片（小节）的定位与切换、下一步推进（`nextUnit` / `_advanceLearningStep`）、
+被顶下线的学习页怎么自己送回去（`_askStudyTabState` / `_displacedStudyPagePlan`）、
+同课「刷课 + 考试」互斥的**只读判据**（`_syncSameCourseExam` / `_sameCourseExamCell`）。
 
 ⚠️ `_isJobCompleted` 拿不准时必须返回 `true` —— 它喂给"放弃"计数，误判成"没完成"会把必做任务点跳过。
+
+⚠️ `_syncSameCourseExam()` 挂在 `_runTick` 里 `if (this._tickRunning) return;` **之前**，
+和 `_syncAudioKeepalive()` 同一格 —— 它是只读探针，长任务占着一拍时照样要出读数。
+**不要把它或它的判定挪进 `_runTick` 的判定链**：本轮只立尺，"要不要因此按住刷课"是另一轮拿现场读数裁的事。
+后台那句网址判据（`background.js` 的 `EXAM_URL_RE`）与 `70-quiz-flow.js` 里 `_detectQuiz` 的佐证
+**必须同一套**，集成层拿逐支互相对上钉住它。
 
 ### `65-discussion.js`
 
@@ -201,7 +209,7 @@ API 不可用时的退避与跳过、乱选模式（`_isRandomAnswerMode` / `_bu
 
 ### `72-quiz-answers.js`
 
-*1239 行 / 44 方法*
+*1248 行 / 44 方法*
 
 **答案本身**的处理（与"流程"分开）：答案缓存的读写（正确答案 / 已知错答 / 已提交答案
 `_loadQuizCorrectAnswerCache` / `_rememberCorrectQuizAnswers` / `_addWrongQuizAnswer`）、
