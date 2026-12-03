@@ -8,12 +8,21 @@
 
 ## 1.3.3 — 实验版（2026-12-03，自动播放被拦时的静音兜底收成一道门）
 
+### 批次 285 · 2026-12-03 · 队列 #86：换任务点时旧视频没做完的倍速探测会真的作废，不再把旧结果写到新视频上
+
+- **门面**：`切到下一个任务点时，上一支视频没做完的倍速探测会真的作废，旧结果不再写到新视频上。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段）
+- **症状与根因**：`_rateEpoch` 在 `10-config-state.js` 里挂着声明，但**全仓 grep `this._rateEpoch =` 一个写入点都没有** —— 倍速探测三处回调里那道 `(self._rateEpoch || 0) !== epoch` 的 epoch 判据拿常量 0 对常量 0，**结构上永不成立**。于是换任务点或 `loadedmetadata` 调 `_resetRateDetection` 时，正在路上的一发倍速探测（菜单读取没回来 / `_tryRateOnce` 没回来 / 那支 12 秒间隔计时器）照旧执行：把旧视频问来的倍速结果、`_rateDetectVideo` 指针与 `_rateDetectBusy` 写到当下任何一支视频上 —— 症状是旧视频的倍速答案串到新视频、busy 卡住不释放。
+- **落点**：`src/page/40-media.js` `_resetRateDetection` 收尾处落**全仓唯一**写入点 `this._rateEpoch = (this._rateEpoch || 0) + 1`（**只增不清零**，§2 #13：清零会让 epoch 0 的迟到回调重新获准 —— 两个调用点 `:1257→1258` / `:2672→2673` 紧跟着都重跑 `_ensurePlaybackRate`，所以 bump 从不把媒体留在探测真空）；`_scheduleMaxRateDetection` 开场捕获 `epoch`，`.then` / `.catch` / 计时器三路回调各加一道「epoch 已走则放手」；间隔放弃路径改成**条件清指针**（只有指针还指着旧视频才清 `_rateDetectVideo`，新视频的登记不被顺手抹掉）；`src/page/10-config-state.js` 声明 `_rateEpoch: 0` 并进头部字段清单（188 → 189）。
+- **计数**：集成 **1111 项**（新增 `[67]` 一节 10 格：ⓐⓑⓒⓓⓔⓚ 六格静态形状 + ⓯⓰⓱⓲ 四格行为，1101 → 1111）；全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1、`README.md` 的 `npm run itest`、`HANDOVER.md` §9 表那一行；`CHANGELOG.md` 批次 284 那行计数按史实留标记。
+- **反向验证**：`.workbuddy/reverse285.js` 一刀（摘掉唯一那行 bump）→ **4 / 1111**，红的恰好是 {ⓐ bump 行、ⓑ 全仓唯一写入点、⓰ 迟到写、⓲ 计时器放弃}，绿格 ⓒⓓⓔⓚ⓯⓱ 一条不红；还原逐份 SHA 比过、`page.js` 与基线逐字节一致、注入标记 0 处。顺带记一条测试台教训：**切片是对象字面量片段，干净树也过不了 `node --check`** —— 语法闸必须打在拼接产物 `page.js` 上（concat 之后跑），别打在切片上。
+- **测试台**：集成层 `[67]` 用 `Reflect.construct` 真跑生产方法体（`_scheduleMaxRateDetection` / `_detectMaxPlaybackRate` / `_clampAutoRate` / `_resetRateDetection`），假时钟收计时器、deferred 探测控时序；日志计数全部用**前后差值**（段内共享 collector，绝对值会被同段前面的格子污染 —— ⓯ 先说话那一发就是现成反例）。
+
 ### 批次 284 · 2026-12-03 · 队列 #85：跳过作业/考试附件的依据读回成一份取证，换卡被挡时日志说得出是谁挡、还要等多久
 
 - **门面**：`换节被宽限窗挡住时，日志现在会说是谁在挡、已经等了多久、还要等多久。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段）
 - **症状与根因**：换学习卡的流程被「附件已全部完成」的宽限窗挡住时**静默 `return true` 一条日志都不留**，现场只看得到「停在这张卡上不动」；成功那一支的日志也不带依据。而「为什么跳过」的依据（哪一档：全部任务点完成 / 目录标记已完 / 任务点计数）散在两条日志里各拼一遍，且成功支是在 `click()` **之后**才取 —— 那时 DOM 已是下一张卡，取到的读数给的是旧页发证。
 - **落点**：`src/page/64-tasks-loop.js` 挡住那一支在 `return true` 之前出 `'learning card switch held'`（带 `reason` / `heldMs` / `leftMs` + 同一份取证，去重键 = 上次切换时刻 + 发起者，3000 毫秒地板），成功支**先取证再点**，出 `'switch learning card before next unit'` 带同一份依据；两处复用**既有**的 `_skipCompletedEvidence()` 取证出口（**不是本批新增** —— 它在 d2466a4「扫出0题不再只写日志，跳节自带完成依据」就已落盘，本批一行没改它，只是喂它的日志从一句扩成三句；每样读数各自包 try、`by` 读不出落 `unknown`、每格都是标量，既不抛也不交对象）；`src/page/10-config-state.js` 加两枚状态字段 `_cardSwitchHoldKey` / `_cardSwitchHoldAt` 并复位进 `_resetRuntimeState`（这是**日志节流**账，不是 §2 #13 跨轮防空转那一族）。
-- **计数**：集成 **1101 项**（新增 `[66]` 一节 16 格，1085 → 1101）；全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1 那一行、`README.md` 的 `npm run itest` 那一行、`HANDOVER.md` §9 表里那一行；`CHANGELOG.md` 批次 283 那行计数**按史实不回改**，只在行尾补成对的「历史计数」标记。
+- **计数**：集成 **1101 项**（新增 `[66]` 一节 16 格，1085 → 1101）；全量 e2e **171 场景 / 1854 项**、工程自检 41 项、worker 149 项本轮未动。回填处：`AGENTS.md` §1 那一行、`README.md` 的 `npm run itest` 那一行、`HANDOVER.md` §9 表里那一行；`CHANGELOG.md` 批次 283 那行计数**按史实不回改**，只在行尾补成对的「历史计数」标记。 <!-- 历史计数:start --><!-- 历史计数:end -->
 - **反向验证**：`.workbuddy/reverse284.js` 七刀全部达到预期（收口行 `REVERSE-PASS: 七刀全部按预期红，还原已逐字节证明`），起跑与收尾两趟干净树均 1101/1101 且 0 条红；刀 A 红 ⓑⓖ、B 红 ⓒⓕⓗⓛ、C 红 ⓔ、D 红 ⓓⓙ、E 红 ⓨ、F 红 ⓞ、G 红 ⓒⓗ，每刀只红它声明的那几格、邻居照旧绿。
 
 ### 批次 283 · 2026-12-03 · 队列 #80：五处各写一遍的静音重试收成一道门，静音从此有出处日志

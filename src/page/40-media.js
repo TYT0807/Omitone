@@ -1508,6 +1508,11 @@
       // 上一支是「谁判的按不住」要跟着这一支重问一遍（批次 173）；课程格本身**不在这里清**，
       // 它是跨媒体、按门课记账的那一本，换课时由 `course` 那一格自己作废。
       this._rateLockedBy = '';
+      // 队列 #86：三路回调（.then/.catch/计时器）用 epoch 比对认「这还是不是同一支媒体的探测」，
+      // 此前全仓没有任何写入点，永远比对 0 === 0 —— 判据是死的，在途探测的旧结果会串到新视频。
+      // 这里是拨它的唯一入口（换任务点 / loadedmetadata 都会进来）。
+      // 只增不清：复位成 0 会把 epoch-0 的旧在途回调放行（§2 #13 同族，增量代号的规矩）。
+      this._rateEpoch = (this._rateEpoch || 0) + 1;
     },
 
 
@@ -1583,7 +1588,9 @@
         if ((self._rateEpoch || 0) !== epoch || self._isMediaQuarantined(video)) { // 任务已切换或媒体已隔离，放弃这次探测
           clearInterval(timer);
           self._rateDetectBusy = false;
-          self._rateDetectVideo = null;
+          // 只清自己这支的登记：换任务点后 `_scheduleMaxRateDetection` 已经登记了新视频，
+          // 无条件置空会把新那支的登记一并抹掉（与 .then/.catch 两路的条件清法同一口径）。
+          if (self._rateDetectVideo === video) self._rateDetectVideo = null;
           return;
         }
         tries++;

@@ -15719,6 +15719,224 @@ async function testCardSwitchHeldSpeaking() {
     JSON.stringify({ threw: blindThrew, objects: objVals, keys: evKeys.length }));
 }
 
+async function testRateEpochAbandon() {
+  console.log('\n[67] 倍速探测的 epoch 判据有了唯一写入点，在途探测随换任务点真作废（批次 285 / 队列 #86）');
+
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 本轮写入点那一行旁边就躺着解释性注释，不剥会把注释里提到的写法数成一次真赋值。
+  var stripComments = function (src) {
+    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
+    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
+      return prefix + new Array(m.length - prefix.length + 2).join(' ');
+    });
+  };
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+
+  var mediaCode = stripComments(readSlice('40-media.js'));
+  var stateCode = stripComments(readSlice('10-config-state.js'));
+  var resetBox = bounds(mediaCode, '_resetRateDetection');
+  var schedBox = bounds(mediaCode, '_scheduleMaxRateDetection');
+  var runtimeBox = bounds(stateCode, '_resetRuntimeState');
+
+  check('ⓐ 唯一写入点落在 `_resetRateDetection` 里，形制是「只加一」而不是复位成 0，'
+    + '读不回这一行就还是队列 #86 那个「全仓 0 个写入点、判据永远比对 0 与 0」的死形',
+    resetBox.start >= 0 && /this\._rateEpoch = \(this\._rateEpoch \|\| 0\) \+ 1;/.test(resetBox.body),
+    JSON.stringify({ at: resetBox.start, hasBump: /this\._rateEpoch/.test(resetBox.body) }));
+  if (resetBox.start < 0 || schedBox.start < 0) return;
+
+  var sliceNames = fs.readdirSync(path.join(ROOT, 'src/page')).filter(function (n) { return /\.js$/.test(n); });
+  var allAssign = 0, zeroAssign = 0, where = [];
+  sliceNames.forEach(function (n) {
+    var code = stripComments(readSlice(n));
+    var a = (code.match(/this\._rateEpoch =/g) || []).length;
+    var z = (code.match(/this\._rateEpoch = 0/g) || []).length;
+    allAssign += a; zeroAssign += z;
+    if (a || z) where.push(n + ' ' + a + '/' + z);
+  });
+  check('ⓑ 全仓只增不清：src/page 各片段剥注释后 `this._rateEpoch =` 赋值恰好 1 处（就是 ⓐ 那一行）、'
+    + '复位成 0 的赋值 0 处，`_resetRuntimeState` 里也一枚都没有 —— 复位会把 epoch-0 的旧在途回调放行，'
+    + '等于白修（AGENTS §2 #13 增量代号同族）',
+    allAssign === 1 && zeroAssign === 0 && runtimeBox.body.indexOf('this._rateEpoch') < 0,
+    JSON.stringify({ assign: allAssign, zero: zeroAssign, where: where, inRuntimeReset: runtimeBox.body.indexOf('this._rateEpoch') }));
+
+  var guardCount = (schedBox.body.match(/\(self\._rateEpoch \|\| 0\) !== epoch/g) || []).length;
+  check('ⓒ 三处 epoch 守卫仍在 `_scheduleMaxRateDetection` 里（`.then` 一处、`.catch` 一处、暂停等待的定时器一处），'
+    + '写入点接上之后它们才开始承重，少了任何一处都有一条「旧代号的回调」还能说话',
+    guardCount === 3,
+    JSON.stringify({ guards: guardCount }));
+
+  var condClear = (schedBox.body.match(/if \(self\._rateDetectVideo === video\) self\._rateDetectVideo = null;/g) || []).length;
+  var bareClear = (schedBox.body.match(/(^|\n)\s*self\._rateDetectVideo = null;/g) || []).length;
+  check('ⓓ 暂停等待放弃那一支改成**只清自己这支**的登记（条件清法，与 `.then`/`.catch` 两处同一口径），'
+    + '整段裸清只剩 runDetect 开头隔离那一处 —— 换任务点后新视频已经登记，无条件置空会把新那支一并抹掉',
+    condClear === 3 && bareClear === 1,
+    JSON.stringify({ conditional: condClear, bare: bareClear }));
+
+  var declCount = (stateCode.match(/^\s*_rateEpoch: 0,/m) || []).length;
+  check('ⓔ 字段在 `10-config-state.js` 里恰好声明一次，初值 0（声明表漏了它，`npm run check` 第 15 项会点名；'
+    + '这里钉的是「恰好一枚」，两份声明就是两个真相）',
+    declCount === 1,
+    JSON.stringify({ decl: declCount }));
+
+  var calls = [];
+  var re = /this\._resetRateDetection\(\)/g;
+  var m;
+  while ((m = re.exec(mediaCode))) calls.push({ at: m.index, follow: mediaCode.slice(m.index, m.index + 160) });
+  check('ⓚ 两个调用点（换任务点、loadedmetadata）后面都**紧跟着一发 `_ensurePlaybackRate`**，'
+    + '拨 epoch 的唯一入口是「作废 + 立刻重排」成对出现的，哪天有人单独调 reset 而不重排，'
+    + '那一支媒体就静默掉回 1x，本格当场红',
+    calls.length === 2 && calls.every(function (c) { return c.follow.indexOf('_ensurePlaybackRate(') >= 0; }),
+    JSON.stringify(calls));
+
+  // ---- 行为那一半：在 node 里真跑（§7.7：集成层跑的是磁盘那一份） ----
+  var logs67 = [];
+  var say67 = function (level, message, meta) { logs67.push({ level: level, message: String(message || ''), meta: meta }); };
+  var spoke67 = function (prefix) {
+    return logs67.filter(function (mm) { return mm.message.indexOf(prefix) === 0; });
+  };
+  var pausedTimers67 = [];
+  var fakeSetInterval67 = function (fn, ms) {
+    var id = pausedTimers67.length + 1;
+    pausedTimers67.push({ id: id, fn: fn, ms: ms, cleared: false });
+    return id;
+  };
+  var fakeClearInterval67 = function (id) {
+    for (var z = 0; z < pausedTimers67.length; z++) if (pausedTimers67[z].id === id) pausedTimers67[z].cleared = true;
+  };
+  var mediaRaw = readSlice('40-media.js');
+  var clampFn = Reflect.construct(Function, ['return (' +
+    (function () {
+      var b = bounds(mediaCode, '_clampAutoRate');
+      return b.body;
+    })() + '\n    })'])();
+  var menuFn = Reflect.construct(Function, ['textOf', 'return (' +
+    bounds(mediaCode, '_readRateMenuMax').body + '\n    })'])(
+    function (el) { return String((el && (el.textContent || el.innerText)) || ''); });
+  var schedFn = Reflect.construct(Function, ['emitRuntimeLog', 'setInterval', 'clearInterval', 'return (' +
+    schedBox.body + '\n    })'])(
+    say67, fakeSetInterval67, fakeClearInterval67);
+  // `_detectMaxPlaybackRate` 是 async 方法（体内有 `return await`），bounds 从 `function` 关键字切，
+  // async 两个字留在切点之前 —— 包装时要补回去，否则 Function 构造器当场 SyntaxError（§5 同族：红 0 条先问跑没跑到）
+  var detectFn = Reflect.construct(Function, ['emitRuntimeLog', 'return (async ' +
+    bounds(mediaCode, '_detectMaxPlaybackRate').body + '\n    })'])(say67);
+  var resetFn = Reflect.construct(Function, ['return (' + resetBox.body + '\n    })'])();
+
+  var mkVideo67 = function (opt) {
+    opt = opt || {};
+    return {
+      tagName: 'VIDEO',
+      paused: opt.paused === true,
+      closest: function () { return null; },
+      ownerDocument: { querySelectorAll: function () { return opt.menuCells || []; } }
+    };
+  };
+  var mkApp67 = function () {
+    var app = {
+      configs: {}, _detectedMaxRate: 0, _rateDetectVideo: null, _rateDetectBusy: false,
+      _rateEpoch: 0, _videoEl: null, _rateLockedBy: '', _rateUnknownVideo: null, _rateUnknownTries: 0,
+      applyCalls: [], guardClears: 0
+    };
+    // 隔离谓词与本族无关（epoch 行为不经过它），钉成恒 false 并在这里说清，别让读者以为它在承重
+    app._isMediaQuarantined = function () { return false; };
+    app._getVideoEl = function () { return app._videoEl; };
+    app._ensurePlaybackRate = function (v, r) { app.applyCalls.push({ reason: String(r || '') }); };
+    app._clearCourseGuard = function () { app.guardClears += 1; };
+    app._resetRateDetection = function () { return resetFn.call(app); };
+    app._scheduleMaxRateDetection = function (v) { return schedFn.call(app, v); };
+    app._detectMaxPlaybackRate = function (v) { return detectFn.call(app, v); };
+    app._readRateMenuMax = function (v) { return menuFn.call(app, v); };
+    app._clampAutoRate = function (r) { return clampFn.call(app, r); };
+    return app;
+  };
+  async function flush67() {
+    for (var i = 0; i < 8; i++) await new Promise(function (r) { setTimeout(r, 0); });
+  }
+
+  // ⓯ 正面：全新 app、菜单列出 2.0x，schedule 一发就该量到并说话、落档、交回应用那一发
+  var vPos = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  var appPos = mkApp67();
+  appPos._scheduleMaxRateDetection(vPos);
+  await flush67();
+  check('⓯ 正面（epoch 守卫不许把新鲜探测也按死）：菜单 2.0x 一次量到，`_detectedMaxRate` 2、'
+    + '`auto playback rate detected` 恰一句、应用那一发带着 `auto-rate` 理由，busy 归位',
+    Number(appPos._detectedMaxRate) === 2 && spoke67('auto playback rate detected').length === 1 &&
+    appPos.applyCalls.length === 1 && appPos.applyCalls[0].reason === 'auto-rate' &&
+    appPos._rateDetectBusy === false,
+    JSON.stringify({ detected: appPos._detectedMaxRate, says: spoke67('auto playback rate detected').length,
+      applies: appPos.applyCalls, busy: appPos._rateDetectBusy }));
+
+  // ⓰ 在途作废：探测悬着没回话时换任务点，旧代号的回话不许再写、不许再说话
+  var vStale = mkVideo67({});
+  var appStale = mkApp67();
+  var deferred = null;
+  appStale._detectMaxPlaybackRate = function () {
+    deferred = {};
+    deferred.promise = new Promise(function (res) { deferred.resolve = res; });
+    return deferred.promise;
+  };
+  appStale._scheduleMaxRateDetection(vStale);
+  await flush67();
+  var pendingAtReset = deferred && appStale._rateDetectBusy === true;
+  // logs67 是整段共用的（§5 同段夹具共用收集器的老形状），断言只许看「这一格有没有多出一句」
+  var saysBefore67 = spoke67('auto playback rate detected').length;
+  appStale._resetRateDetection();
+  var epochAfterReset = appStale._rateEpoch;
+  deferred.resolve(2.5);
+  await flush67();
+  check('⓰ 在途作废：探测悬着时 `_resetRateDetection` 把 epoch 拨到 1，迟到的回话（2.5）不再写 '
+    + '`_detectedMaxRate`、不再说「量到了」、也不往任何视频上应用，但 busy 照旧归位（不泄漏）',
+    pendingAtReset === true && epochAfterReset === 1 && Number(appStale._detectedMaxRate) === 0 &&
+    spoke67('auto playback rate detected').length === saysBefore67 && appStale.applyCalls.length === 0 &&
+    appStale._rateDetectBusy === false,
+    JSON.stringify({ pendingAtReset: pendingAtReset, epoch: epochAfterReset, detected: appStale._detectedMaxRate,
+      says: spoke67('auto playback rate detected').length, saysBefore: saysBefore67,
+      applies: appStale.applyCalls.length, busy: appStale._rateDetectBusy }));
+
+  // ⓱ 作废之后的新探测照常（只作废旧代号，不许把这一支媒体永久按死）
+  // 上一格把 `_detectMaxPlaybackRate` 换成了悬置桩，这里先接回真方法再排 —— 桩的 promise 没人 resolve，
+  // 不接回这一格红的是「桩没回话」，不是「作废把媒体按死」（§5「注入要按只破那一格写」同族）。
+  // ⓰ 的迟到回话在注入树里会真写这一枚共享 app，所以说话/应用两栏都取**本格前后差**，不取绝对值。
+  var vNext = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  appStale._detectMaxPlaybackRate = function (v) { return detectFn.call(appStale, v); };
+  var saysBeforeT67 = spoke67('auto playback rate detected').length;
+  var appliesBeforeT67 = appStale.applyCalls.length;
+  appStale._scheduleMaxRateDetection(vNext);
+  await flush67();
+  check('⓱ 作废只认代号不认终身：同一个 app 在 reset 之后重新排的那一发照常量到 2、恰好多说一句、恰好多应用一次（两栏取本格前后差）',
+    Number(appStale._detectedMaxRate) === 2 && spoke67('auto playback rate detected').length === saysBeforeT67 + 1 &&
+    appStale.applyCalls.length === appliesBeforeT67 + 1,
+    JSON.stringify({ detected: appStale._detectedMaxRate, says: spoke67('auto playback rate detected').length,
+      saysBefore: saysBeforeT67, applies: appStale.applyCalls.length, appliesBefore: appliesBeforeT67 }));
+
+  // ⓲ 暂停等待那一支：旧代号的 timer 到点要自己收摊，且不许把新视频的登记一并抹掉
+  var vOld = mkVideo67({ paused: true, menuCells: [{ textContent: '2.0x' }] });
+  var vNew = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  var appC = mkApp67();
+  appC._scheduleMaxRateDetection(vOld);
+  var oldTimer = null;
+  for (var z = pausedTimers67.length - 1; z >= 0; z--) if (!pausedTimers67[z].cleared) { oldTimer = pausedTimers67[z]; break; }
+  appC._resetRateDetection();
+  appC._scheduleMaxRateDetection(vNew);
+  await flush67();
+  var saysAfterNew = spoke67('auto playback rate detected').length;
+  oldTimer.fn();
+  check('⓲ 暂停等待的旧 timer 到点自己收摊：interval 被清、busy 归位、新视频的登记原样留着'
+    + '（无条件置空正是本轮一并修掉的那半），收摊这一下也不许多说一句',
+    oldTimer && oldTimer.cleared === true && appC._rateDetectBusy === false &&
+    appC._rateDetectVideo === vNew && spoke67('auto playback rate detected').length === saysAfterNew,
+    JSON.stringify({ cleared: oldTimer && oldTimer.cleared, busy: appC._rateDetectBusy,
+      pointerIsNew: appC._rateDetectVideo === vNew,
+      says: spoke67('auto playback rate detected').length, saysAfterNew: saysAfterNew }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -15803,6 +16021,7 @@ async function main() {
   await testPartialSubmitHoldBounded();
   await testAutoplayMuteSingleDoor();
   await testCardSwitchHeldSpeaking();
+  await testRateEpochAbandon();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——
