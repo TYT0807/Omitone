@@ -30,6 +30,17 @@
 
 ## 1.3.3 — 实验版（2026-12-02，考试的闸门上了真浏览器 + 发布线口径立尺）
 
+### 批次 282 · 2026-12-03 · #96 步骤⑤ 收口：`main` 并回支线，身份八份推回 `1.3.3 experimental`
+
+- **门面**：不用补（支线侧这一轮只动身份与台账 —— `git diff --name-only c0fb47b 40f00de` 读回 11 份，全是文档与版本字样，`src/` `libs/` `background.js` `page.js` 一个都不在名单里；预览说明那一页没有新句子要登记，用户下载到的行为没变）
+- **并回来之前必须先 fetch**：上一版按本地引用量，`git merge --no-ff --no-commit origin/main` 打印的是「Already up to date」—— 那句是**假话**，本地 `origin/main` 停在 `467d06d` 而远端已在 `40f00de`。`git fetch origin main` 之后读数才可信：`git rev-list --count HEAD..origin/main` = **2**，而 `HEAD` 是 `origin/main` 的祖先 → 快进成立，`git merge --ff-only origin/main` 一步把 `exp/1.3.3` 落到 `40f00de`（§1.06 那句「每轮把 `main` 合进 `exp/1.3.3`」从此带上「先 fetch」这半句）。
+- **身份八份**：`git checkout c0fb47b -- README.md content.js docs/manual.html manifest.json package.json popup/popup.html release-notes-1.3.3.md 使用说明.pdf`。落点按 `git diff --cached --numstat` 逐份点名：README `930/143`、content.js `2/2`（品牌位那一句 + 首行桥戳 `e4d9e2aac0`）、docs/manual.html `32/15`、manifest.json `4/4`（`name` / `version` / `version_name` / `default_title`）、package.json `1/1`、popup/popup.html `4/4`（`<title>` / `.ver` / 「实验版」那句 / `当前版本`）、release-notes-1.3.3.md `+43`（正式版那一页已删它并折进 1.3.2，支线这份必须活着 —— 第 34 项 i 格在支线上比的三份之一就是它）、`使用说明.pdf` 二进制。
+- ⚠️ **`git checkout` 把两份身份文件写成 CRLF，第 9 项当场红两格**（点名 `集成账本比源码旧` 与 `e2e账本比源码旧`，动的文件都是 `content.js` / `manifest.json`）—— 这是 §5 批次 280 那张脸的**反方向**：上次是「盘上被写成 CRLF、按 HEAD 那份写回就绿」，这次是「我自己一发 checkout 把 LF 翻成了 CRLF」。判据两句照旧：`git ls-files --eol` 读回 `i/lf w/crlf`（索引是 LF、盘上是 CRLF ⇒ 只是换行翻了，不是内容变了）→ 按 LF 写回，摘要 `304650085dbf769c` / `5f769d22565f29e0` 与两本账里存的那两格**逐字相同**。**没有为过闸重跑那两套套件，也没有放宽指纹尺**（§1.05 那句「不许为了过闸去放宽尺」在这里一字不改）。
+- **`MM` 的第二格是 stat 缓存，不是真改动**：写回 LF 之后 `git status` 仍报 `MM content.js`，而 `git diff --quiet -- content.js` 退出 **0**、`git diff --numstat` 空 —— 同一族：`git add` 只刷 stat，刷完 staged 名单剩的就是本轮那八份，一格多余内容都没进提交。
+- **验收（§1.06：支线跑定向套件 + 构建，全量留给收口轮）**：`node tools/check.js` **EXIT=0**，告警一格（`popup/visual-debug.js` 未通过任何途径加载 —— 本轮之前就在）；`node tools/integration-test.js` 交出 `1070 / 1070`，新账带源码身份且对账那一格打印「42 份摘要对上」；`npm run build` → `1.3.3 experimental b20261203-1348`，135 份 / 解压 3930.7 KB / zip `2426.0 KB`；构建之后那四枚散件摘要与账本仍逐字相同（拼接没把 `content.js` 的换行再翻一次）。
+- **手册这一对取支线那份，缺口进队列**：`git diff --numstat c0fb47b 40f00de -- docs/manual.html` = **15 增 / 32 删**，新行里带 `1.3.3`／`实验` 字样只 **1** 行、被删掉的行里有 **13** 行 —— 说明 `main` 那份改的是**内容**而不只版本字样，但它整份按 1.3.2 写。取 `main` 那份就得在支线上重刷十来处字样再 `npm run manual` 重出 pdf，那是半套身份（§1.0「半成品比没改更难查」），所以本轮先留这对**已验成对**的 html+pdf，把「折进 `main` 的手册正文并重出 pdf」登记成**队列 #98**。
+- **本轮不重发预览包**（判据是 §3.7 那句「改动影响用户下载到的东西才必须换附件」）：进包那四枚散件与 `src/` `libs/` 的摘要对批次 280 那份构建一个字没动，delta 名单里也没有预览说明那一份 —— 线上那枚 preview 包的行为仍是最新，重发只多一枚构建戳。
+
 ### 批次 280 · 2026-12-02 · 把 `main` 那条交卷修复合进支线，顺手修掉我自己那把点错名的尺（队列 #96 步骤①）
 
 - **门面**：不用补（这一轮动的是支线合并、测试台尺与台账；门面对比的三份 —— `main:README.md` / `release-notes-preview.md` / `release-notes-1.3.3.md` —— 一个字没改，用户下载到的字节也没变。取进来的那两句在 `release-notes-1.3.2.md`，属**正式版**那一页，要等 #96 步骤② 并回 `main` 后用 `npm run release -- notes v1.3.2` 同步）
