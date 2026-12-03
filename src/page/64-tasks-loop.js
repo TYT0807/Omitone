@@ -768,12 +768,37 @@
       if (activeIndex >= 0 && targetIndex === activeIndex) return false;
 
       var now = Date.now();
-      if (this._lastLearningTabSwitchAt && now - this._lastLearningTabSwitchAt < scaledMs(Number(this.configs.stepSwitchGraceMs || 7000))) {
+      var graceMs = scaledMs(Number(this.configs.stepSwitchGraceMs || 7000));
+      if (this._lastLearningTabSwitchAt && now - this._lastLearningTabSwitchAt < graceMs) {
+        // 批次 284（队列 #85 A）：这一支以前**一个字都不说**就交 `true` —— 日志里既没有
+        // `skip completed` 也没有 `switch learning card`，「页面不动」读起来像判据坏了，
+        // 真相只是刚切过、还在宽限窗里（§2 #14「这一拍什么都不说」那一族）。
+        // ⚠️ 限流两条各自承重：这一发**每一拍**都会被 `_skipIfCompleted` 撞进来，
+        //   同一扇窗（上次切换时刻 + 谁发起）只说一次，另加 3 秒地板 —— 不限流就是把日志环刷满。
+        var holdKey = String(this._lastLearningTabSwitchAt) + '|' + String(reason || '');
+        if (this._cardSwitchHoldKey !== holdKey &&
+            (!this._cardSwitchHoldAt || now - this._cardSwitchHoldAt >= 3000)) {
+          this._cardSwitchHoldKey = holdKey;
+          this._cardSwitchHoldAt = now;
+          var heldMs = now - this._lastLearningTabSwitchAt;
+          emitRuntimeLog('info', 'learning card switch held', Object.assign({
+            reason: reason || '',
+            heldMs: heldMs,
+            leftMs: Math.max(0, graceMs - heldMs)
+          }, this._skipCompletedEvidence()));
+        }
         return true;
       }
 
       var nextCard = cards[targetIndex];
       if (!nextCard) return false;
+
+      // 批次 284（队列 #85 B）：「凭什么说这一节做完了」以前只有单卡那一支答得上来
+      //（`skip completed` 带 `by:` + 整套依据），多卡这一支只出 `{reason,from,to,text}` ——
+      // 同一件事两种口径（§2 #18 同族）。复用同一个取证函数，**不许另写第二份**。
+      // ⚠️ 必须点在 `click()` **之前**：切完之后 DOM 已经是下一张卡，那时再问就是拿
+      //   新页的现场给旧页发证（`catalogMark` / `unfinished` 全是对岸的读数）。
+      var switchEvidence = this._skipCompletedEvidence();
 
       this._lastLearningTabSwitchAt = now;
       this._clearMediaPendingState('switch-learning-card');
@@ -781,12 +806,12 @@
       try {
         var clickTarget = nextCard.querySelector ? (nextCard.querySelector('.prev_white, a, [role="option"], [role="button"]') || nextCard) : nextCard;
         try { clickTarget.click(); } catch (clickErr) { nextCard.click(); }
-        emitRuntimeLog('info', 'switch learning card before next unit', {
+        emitRuntimeLog('info', 'switch learning card before next unit', Object.assign({
           reason: reason || '',
           from: activeIndex + 1,
           to: targetIndex + 1,
           text: this._getLearningCardText(nextCard)
-        });
+        }, switchEvidence));
       } catch (e) {
         return false;
       }

@@ -15491,6 +15491,234 @@ async function testAutoplayMuteSingleDoor() {
     directTotal === 0, JSON.stringify({ direct: directTotal, pairs: pairs.length }));
 }
 
+async function testCardSwitchHeldSpeaking() {
+  console.log('\n[66] 卡片切换的宽限窗不再沉默，且两句话共用同一份完成依据（批次 284 / 队列 #85）');
+
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var loopSrc = readSlice('64-tasks-loop.js');
+  var stateSrc = readSlice('10-config-state.js');
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 本轮两处改动的旁边就躺着解释性注释，不剥会把「以前一个字都不说」那句数成一次真沉默。
+  var stripComments = function (src) {
+    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
+    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
+      return prefix + new Array(m.length - prefix.length + 2).join(' ');
+    });
+  };
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+
+  var loopCode = stripComments(loopSrc);
+  var stateCode = stripComments(stateSrc);
+  var sw = bounds(loopCode, '_switchToNextLearningCard');
+  var resetBox = bounds(stateCode, '_resetRuntimeState');
+  var evBox = bounds(stripComments(readSlice('60-tasks-detect.js')), '_skipCompletedEvidence');
+  check('ⓐ 三个函数体都取得出来（取不到就是整段没上盘，红的是尺不是行为）',
+    sw.start >= 0 && resetBox.start >= 0 && evBox.start >= 0,
+    JSON.stringify({ sw: [sw.start, sw.end], reset: resetBox.start, ev: evBox.start }));
+  if (sw.start < 0 || resetBox.start < 0 || evBox.start < 0) return;
+
+  var swBody = sw.body;
+  var HELD = 'learning card switch held';
+  var SWITCHED = 'switch learning card before next unit';
+  var heldAt = swBody.indexOf("'" + HELD + "'");
+  var firstReturnTrue = swBody.indexOf('return true');
+  check('ⓑ 宽限窗那一支现在会说话，且说话排在那一发 `return true` **之前** —— ' +
+    '顺序倒了等于把「什么都不说」挪个位置（§2 #14「还不知道」不许实现成这一拍不说话）',
+    heldAt >= 0 && firstReturnTrue >= 0 && heldAt < firstReturnTrue,
+    JSON.stringify({ heldAt: heldAt, returnTrue: firstReturnTrue }));
+
+  // 「宽限窗说话」那一整块：从 `var holdKey =` 起到这一发 `return true` 止。
+  // （不能从 emit 那一行往前切 —— 限流的 if 与去重键都排在 emit **之前**，
+  //  从 emit 行往回切一格就把它们漏在块外，ⓓⓔⓚ 三格会一起读到空。）
+  var holdStart = swBody.indexOf('var holdKey =');
+  var holdBlock = holdStart >= 0 && firstReturnTrue > holdStart
+    ? swBody.slice(holdStart, firstReturnTrue)
+    : '';
+  var floorMatch = holdBlock.match(/>=\s*(\d{3,})/);
+  var HOLD_FLOOR = floorMatch ? Number(floorMatch[1]) : -1;
+  check('ⓒ 那一句话带 `reason`／`heldMs`／`leftMs` 三格，并通过 `Object.assign` 合入取证函数 —— ' +
+    '「谁挡的、已经过了多久、还要等多久」三样缺一样，下一轮就只能在日志里推',
+    /reason:\s*reason \|\| ''/.test(holdBlock) && /heldMs:\s*heldMs/.test(holdBlock) &&
+    /leftMs:\s*Math\.max\(0,\s*graceMs - heldMs\)/.test(holdBlock) &&
+    holdBlock.indexOf('Object.assign') >= 0 &&
+    holdBlock.indexOf('this._skipCompletedEvidence()') >= 0,
+    JSON.stringify({ block: holdBlock.replace(/\s+/g, ' ').slice(0, 220) }));
+
+  check('ⓓ 限流地板那个数**从源码读回来**、不许测试里写死（读回来是 ' + HOLD_FLOOR + ' 毫秒），且必须是个能用的正数',
+    HOLD_FLOOR > 0 && HOLD_FLOOR === Number((holdBlock.match(/>=\s*(\d{3,})/) || [])[1]),
+    JSON.stringify({ floor: HOLD_FLOOR, raw: (holdBlock.match(/>=\s*(\d{3,})/) || [])[0] }));
+
+  var keyLine = (holdBlock.match(/var holdKey = ([^\n]+)/) || [])[1] || '';
+  check('ⓔ 去重键由「上一次切换时刻 + 谁发起」两半拼成 —— 少任何一半都分不清是同一扇窗还是新窗' +
+    '（时刻变了不说 = 换了一节还闭嘴；发起者不带上 = 两个上游互相顶掉对方的那一句）',
+    keyLine.indexOf('_lastLearningTabSwitchAt') >= 0 && /reason/.test(keyLine) &&
+    swBody.indexOf('this._cardSwitchHoldKey !== holdKey') >= 0,
+    JSON.stringify({ keyLine: keyLine.trim() }));
+
+  var switchIdx = swBody.indexOf("'" + SWITCHED + "'");
+  var clickIdx = swBody.indexOf('.click()');
+  var evBeforeClick = swBody.indexOf('this._skipCompletedEvidence()');
+  check('ⓕ 成功那一支也合入同一份取证，且**取证据这一步排在 `click()` 之前** —— ' +
+    '切完之后 DOM 已是下一张卡，那时再问就是拿对岸的读数给旧页发证（§2 #18 同一件事必须先收敛成一个来源）',
+    switchIdx >= 0 && clickIdx >= 0 && evBeforeClick >= 0 && evBeforeClick < clickIdx &&
+    swBody.slice(switchIdx).indexOf('Object.assign') >= 0,
+    JSON.stringify({ ev: evBeforeClick, click: clickIdx, log: switchIdx }));
+
+  check('ⓖ 这一族只许有 `this._skipCompletedEvidence()` 一处取证据：64 片段里不再内联第二份 ' +
+    '`this._completionEvidence ||`，两句话的说话处也各只有一处',
+    (loopCode.match(/this\._completionEvidence/g) || []).length === 0 &&
+    (loopCode.match(new RegExp("'" + HELD + "'", 'g')) || []).length === 1 &&
+    (loopCode.match(new RegExp("'" + SWITCHED + "'", 'g')) || []).length === 1,
+    JSON.stringify({ inlineEvidence: (loopCode.match(/this\._completionEvidence/g) || []).length,
+      held: (loopCode.match(new RegExp("'" + HELD + "'", 'g')) || []).length,
+      switched: (loopCode.match(new RegExp("'" + SWITCHED + "'", 'g')) || []).length }));
+
+  var holdFields = ['_cardSwitchHoldKey', '_cardSwitchHoldAt'];
+  var fieldCensus = holdFields.map(function (n) {
+    return { name: n,
+      decl: (stateCode.match(new RegExp('^ {4}' + n + ':', 'gm')) || []).length,
+      reset: (resetBox.body.match(new RegExp('this\\.' + n + ' =', 'g')) || []).length };
+  });
+  check('ⓨ 两枚节流字段各只声明一次、且都在 `_resetRuntimeState` 里复位 —— ' +
+    '这是**日志节流**账（切完一节应当能重新说话），不是 §2 #13 那族跨轮防空转记账',
+    fieldCensus.every(function (f) { return f.decl === 1 && f.reset === 1; }) &&
+    stateCode.indexOf('_cardSwitchHoldKey: \'\',') >= 0 && stateCode.indexOf('_cardSwitchHoldAt: 0,') >= 0,
+    JSON.stringify(fieldCensus));
+
+  // ---- 行为那一半：在 node 里真跑（§7.7：集成层跑的是磁盘那一份，不是推的） ----
+  // 卡片桩把点击分成「点卡片」与「点可点子元素」两格，取证桩顺手记下
+  // 「收集依据那一刻已经点过几下」—— 「取证在点之前」由这两格相减给出，
+  // 不靠源码字符位置单独定案（ⓕ 是静态那层，ⓛ 是行为那层，各测各的）。
+  var mkApp = function (opts) {
+    var logs = [];
+    var app = {
+      configs: { stepSwitchGraceMs: 7000, stepSwitchInitDelayMs: 1 },
+      _lastLearningTabSwitchAt: opts.switchAt,
+      _cardSwitchHoldKey: opts.holdKey || '',
+      _cardSwitchHoldAt: opts.holdAt === undefined ? 0 : opts.holdAt,
+      _getActiveLearningCardIndex: function () { return 0; },
+      _findFallbackNextLearningCardIndex: function () { return -1; },
+      _getLearningCardText: function () { return '第二张卡'; },
+      _clearMediaPendingState: function () {},
+      _resetRuntimeState: function () { app.resetCalls += 1; },
+      _initCellData: function () {},
+      play: function () {},
+      resetCalls: 0, cardClicks: 0, childClicks: 0, evidenceAt: -2, evidenceCalls: 0
+    };
+    app.cards = [];
+    for (var i = 0; i < (opts.cardCount || 0); i++) {
+      var child = { click: function () { app.childClicks += 1; } };
+      var card = { index: i, click: function () { app.cardClicks += 1; } };
+      if (opts.subEl) card.querySelector = function () { return child; };
+      app.cards.push(card);
+    }
+    app._getLearningCards = function () { return app.cards; };
+    app._skipCompletedEvidence = function () {
+      app.evidenceCalls += 1;
+      app.evidenceAt = app.cardClicks + app.childClicks;
+      return { by: 'all-tasks-finished', tasks: 4, unfinished: 0, catalogMark: 'icon_Completed' };
+    };
+    app.__logs = logs;
+    var fn = Reflect.construct(Function, ['scaledMs', 'emitRuntimeLog',
+      'return (' + swBody + '\n    })'])(function (x) { return Number(x) || 0; },
+      function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); });
+    app.__run = function (reason) { return fn.call(app, reason); };
+    return app;
+  };
+
+  var now = Date.now();
+  var a = mkApp({ switchAt: now - 1200, cardCount: 3 });
+  var heldReturn = a.__run('skip-completed');
+  var firstLog = a.__logs[0];
+  check('ⓗ 真跑：宽限窗内交回 true 并出一句 ' + HELD + '，`reason`／`heldMs`／`leftMs`／`by` 四格都读得回来、' +
+    '`leftMs` 还是正数 —— 「还要等多久」说不出来就等于没修',
+    heldReturn === true && a.__logs.length === 1 && firstLog.level === 'info' &&
+    firstLog.meta.reason === 'skip-completed' && firstLog.meta.heldMs >= 1000 &&
+    firstLog.meta.leftMs > 0 && firstLog.meta.leftMs <= 7000 - 1000 && firstLog.meta.by === 'all-tasks-finished',
+    JSON.stringify({ ret: heldReturn, says: a.__logs.length, meta: firstLog && firstLog.meta }));
+
+  a._cardSwitchHoldAt = 0;
+  a.__run('skip-completed');
+  check('ⓘ 去重键独立承重：把地板那一半摘掉（`_cardSwitchHoldAt` 归零）后**同一扇窗同一个发起者**仍只 1 句 —— ' +
+    '这一格不是"靠地板兜住"，摘的是地板、红的应当是话变多',
+    a.__logs.length === 1, JSON.stringify({ says: a.__logs.length }));
+
+  var b = mkApp({ switchAt: now - 1200, cardCount: 3 });
+  b.__run('skip-completed');
+  b.__run('idle-section');
+  check('ⓙ 地板那一半也独立承重：换一个发起者（键不同了）但地板未到，仍只 1 句 —— ' +
+    '这一格摘的是键，红的应当同样是"话变多"（两半各摘一次，缺任何一半都测不出来）',
+    b.__logs.length === 1, JSON.stringify({ says: b.__logs.length }));
+
+  var c = mkApp({ switchAt: now - 1200, cardCount: 3, holdKey: 'x|other', holdAt: now - HOLD_FLOOR - 1 });
+  c.__run('idle-section');
+  check('ⓚ 地板到点 + 新发起者 → 再说一句：限流不许做成"这一族永远只说一句"，' +
+    '那等于把 §2 #14 那一族换成永久静音',
+    c.__logs.length === 1 && c.__logs[0].meta.reason === 'idle-section',
+    JSON.stringify({ says: c.__logs.length, key: c._cardSwitchHoldKey }));
+
+  var d = mkApp({ switchAt: 0, cardCount: 3 });
+  var dRet = d.__run('skip-completed');
+  check('ⓛ 真跑：过了宽限窗那一发**先收集依据再点**（取证时已发生的点击数为 0），点后出一句带同一份依据的话',
+    dRet === true && d.evidenceCalls === 1 && d.evidenceAt === 0 && d.cardClicks === 1 &&
+    d.__logs.length === 1 && d.__logs[0].message === SWITCHED && d.__logs[0].meta.by === 'all-tasks-finished' &&
+    d.__logs[0].meta.from === 1 && d.__logs[0].meta.to === 2 && d.__logs[0].meta.unfinished === 0,
+    JSON.stringify({ clicks: d.cardClicks, evidenceAt: d.evidenceAt, calls: d.evidenceCalls,
+      meta: d.__logs[0] && d.__logs[0].meta }));
+
+  var e = mkApp({ switchAt: 0, cardCount: 3, subEl: true });
+  var eRet = e.__run('next-unit');
+  check('ⓜ 卡片自带可点子元素时点的是子元素（卡片本身 0 下）—— 桩打在**动作**上，' +
+    '不把整句生产方法换成计数器（§5「桩要打在动作上」）',
+    eRet === true && e.childClicks === 1 && e.cardClicks === 0,
+    JSON.stringify({ child: e.childClicks, card: e.cardClicks }));
+
+  var single = mkApp({ switchAt: 0, cardCount: 1 });
+  var sRet = single.__run('skip-completed');
+  check('ⓝ 单卡页这一族**一个字都不说**也不取证（直接交 false）—— 它的出口是 `_skipIfCompleted` ' +
+    '那句 `skip completed`，新话不许接管那一格（§2 #16 c 同族：同页该留的声音要点名保住）',
+    sRet === false && single.__logs.length === 0 && single.evidenceCalls === 0,
+    JSON.stringify({ ret: sRet, says: single.__logs.length, evidence: single.evidenceCalls }));
+
+  // ---- 取证函数自己：什么都读不到时既不抛、也不交出对象（本轮两句话都靠它） ----
+  var mkBlind = function () {
+    var app = {
+      _collectVisibleTaskFrames: function () { throw new TypeError('no frames'); },
+      _diagnoseQuestionScan: function () { throw new TypeError('no diag'); },
+      _studyProgressKey: function () { return 'k1'; },
+      _getCurrentTitle: function () { return 't1'; },
+      _catalogItemForChapter: function () { throw new TypeError('no catalog'); },
+      _catalogUnfinishedCount: function () { throw new TypeError('no count'); }
+    };
+    return { app: app, fn: Reflect.construct(Function,
+      ['return (' + evBox.body + '\n    })'])() };
+  };
+  var blind = mkBlind();
+  var blindThrew = '';
+  var ev0 = null;
+  try {
+    ev0 = blind.fn.call(blind.app);
+  } catch (eBlind) {
+    blindThrew = String(eBlind && eBlind.message || eBlind);
+  }
+  var evKeys = ev0 ? Object.keys(ev0) : [];
+  var objVals = ev0 ? evKeys.filter(function (k) {
+    return ev0[k] && typeof ev0[k] === 'object';
+  }) : ['(取不出)'];
+  check('ⓞ 取证函数在每样读数都拿不到时**既不抛也不交对象**：交回的是全标量、`by` 落在 `unknown` —— ' +
+    '它现在喂两句日志，一旦自己抛出就把整拍顶掉（§2 #1 跨域裸读那一族最难查的正是这种静默打断）',
+    blindThrew === '' && objVals.length === 0 && ev0 && ev0.by === 'unknown' &&
+    ev0.tasks === 0 && ev0.unfinished === 0 && typeof ev0.retryLeftMs === 'number',
+    JSON.stringify({ threw: blindThrew, objects: objVals, keys: evKeys.length }));
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -15574,6 +15802,7 @@ async function main() {
   await testDeclaredQuizTypeAndTickAudit();
   await testPartialSubmitHoldBounded();
   await testAutoplayMuteSingleDoor();
+  await testCardSwitchHeldSpeaking();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

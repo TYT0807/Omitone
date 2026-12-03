@@ -16,6 +16,7 @@
 > ⚠️ 支线那对 `docs/manual.html` + `使用说明.pdf` 仍是批次 280 的（`main` 那份手册改的是内容不只版本字样：15 增 / 32 删），折进来并重出 pdf 登记成**队列 #98**；
 > 本轮进包字节与批次 280 那份同（四枚散件摘要逐字未变），按 §3.7 的判据没重发 preview 包。
 > **批次 283（2026-12-03，队列 #80 收口）**：自动播放被拦时的静音兜底从「五处各写一遍」收成 `src/page/40-media.js` 里的一道门（`_muteForAutoplayRetry` + `_noteAutoplayMuted`，出处带 `via` / `name`），`src/page/10-config-state.js` 新增 `_autoplayMutedEls` 且**不进 `_resetRuntimeState`**（静音是元素身上的既成事实）。**仍未复位 `muted`** —— 要不要「播稳后试解一次、失败退回静音」留给用户裁，本轮只把出处钉清楚。集成新增 `[65]` **15 格**（1070 → **1085**，回填 `AGENTS.md` §1 / `README.md` 的 `npm run itest` / 本页 §9 表那一行；批次 280 与 281 那两句历史读数按史实留着、只行尾补成对「历史计数」标记），全量 e2e **171 场景 / 1854 项**、worker 149 项未动。反向验证：`.workbuddy/reverse80.js` 十五刀 `REVERSE-PASS`（每刀只红声明的那几格、还原逐份与盘上基线比过）+ 补刀 `.workbuddy/reverse80b.js`。⚠️ ⑥ 那一格第一版**把自己顶红了**：它拿 `10-config-state.js` 原文数 `_autoplayMutedEls`，把第 15 项要求补的**头部状态字段清单**也算成第二次声明 —— 按 §5「落进断言的只能是代码」改成剥注释再数（取证同时印 `decl` / `declRaw`），**改的是断言读什么，不是把要求放宽**。
+> **批次 284（2026-12-03，队列 #85 收口）**：跳过作业/考试附件的依据收成一份取证 —— 复用**既有**的 `src/page/60-tasks-detect.js` `_skipCompletedEvidence()`（**不是本批新增**：它在 d2466a4「扫出0题不再只写日志，跳节自带完成依据」就已落盘，本批一行没改；每样读数各自包 try、`by` 读不出落 `unknown`、每格都是标量，**既不抛也不交对象**），喂三句日志：跳过那一句 + `src/page/64-tasks-loop.js` 换卡被宽限窗挡住那一支新出的 `'learning card switch held'`（带 `reason` / `heldMs` / `leftMs`，在 `return true` **之前**说，去重键 = 上次切换时刻 + 发起者，3000 毫秒地板）与成功支 `'switch learning card before next unit'`（**先取证再 `click()`** —— 点完 DOM 已是下一张卡，点后取等于拿对岸读数给旧页发证）；`src/page/10-config-state.js` 加 `_cardSwitchHoldKey` / `_cardSwitchHoldAt` 并复位进 `_resetRuntimeState`（这是日志节流账，不是 §2 #13 跨轮防空转族）。集成新增 `[66]` **16 格**（1085 → **1101**，回填 `AGENTS.md` §1 / `README.md` 的 `npm run itest` / 本页 §9 表那一行；`CHANGELOG.md` 批次 283 那行计数按史实留着、行尾补成对「历史计数」标记），全量 e2e **171 场景 / 1854 项**、worker 149 项未动。反向验证：`.workbuddy/reverse284.js` 七刀 `REVERSE-PASS`（A 红 ⓑⓖ / B 红 ⓒⓕⓗⓛ / C 红 ⓔ / D 红 ⓓⓙ / E 红 ⓨ / F 红 ⓞ / G 红 ⓒⓗ，每刀只红它声明的那几格、邻居照旧绿；起跑与收尾两趟干净树 1101/1101，还原逐份与盘上基线比过）。
 > 批次 257 的明细见 `CHANGELOG.md`；**批次 259（2026-11-30 弹窗健壮性）**见 CHANGELOG 顶部：
 > 集成 955 / 955、worker 149 / 149、全量 e2e 167 场景 / 1822 项全绿（`.e2e-p0full.log`）。 <!-- 历史计数:start --><!-- 历史计数:end -->
 > 同一批已并进正式版：`main` = `ab87395`（五份文件：两枚弹窗 + 两条测试判据 + README 体积两格），
@@ -1363,7 +1364,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 41 项 + 提示词基准 + 集成 1085 项 + worker 149 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 41 项 + 提示词基准 + 集成 1101 项 + worker 149 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
