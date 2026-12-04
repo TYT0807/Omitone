@@ -21,7 +21,7 @@
 
 🧪 **实验版（预览通道）也在继续更新** —— [**omitone-preview.zip**](https://github.com/TYT0807/Omitone/releases/download/preview/omitone-preview.zip) &nbsp;·&nbsp; [**实验版说明书 PDF**](https://github.com/TYT0807/Omitone/releases/download/preview/Omitone-manual-preview.pdf)
 
-🧪 **这一轮预览版（12-04）**：写作业时右下角面板不再被「等待任务识别」抢走，会接着说在问 AI 哪道题。
+🧪 **这一轮预览版（12-04）**：写作业时右下角面板不再被「等待任务识别」抢走，会接着说在问 AI 哪道题。视频一遍遍播到最后一秒还不记完成时，日志会说清这一支已经播到尾几遍了。
 
 <sub>这一份是作者自己日常在用的，新的修复最先落到这里，所以**可能把你正在刷的课弄坏** —— 求稳就装上面那个正式版。装法与正式版一样（解压覆盖 → 重新加载 → F5），两份互不影响，设置和密钥都沿用。</sub>
 
@@ -707,4 +707,4 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 
 开发命令、运行机制、代码易纠缠点与配置清单见 [docs/DEVELOPER.md](docs/DEVELOPER.md)。
 
-> 自动化验证：真实 Edge 全量 **172 场景 / 1865 项**、集成 **1121 项**；怎么跑见上面那份开发文档。
+> 自动化验证：这一条线（1.3.2 正式版）真实 Edge 全量 **171 场景 / 1854 项**、集成 **1070 项**；预览版那条线的最新读数见 [预览版说明](https://github.com/TYT0807/Omitone/releases/tag/preview)。怎么跑见上面那份开发文档。
