@@ -25,6 +25,15 @@
  *   replace-asset <tag>                       附件过期时按同名替换，不必重发整版
  *   check-msg <文件>                          只校验提交信息，不联网
  *   verify-expect                             只核对 verify 的**通道期望表**，不联网（#203）
+ *   retry-selftest                            只核对**传输层退避重试**那张表，不联网也不读令牌（#104）
+ *
+ * ⚠️ **`api()` 只对「没答上」这一族重试，永远不重发可能已落库的写。** 现场那一次连红三发
+ *   「远端没有分支 exp/1.3.3（fetch failed）」，而同一时刻 `git ls-remote` 读回的是提交号 ——
+ *   错的是网络，不是仓库；老实现把这种抖动直接交回调用方，等于让人重跑整条发版链
+ *   （而 `release` 那条链上有 `POST /git/refs` 与 `POST /releases`，重跑就是双写）。
+ *   判据在 `apiRetryClass()`：读写只重「TLS 之前就没连上」，其余写类一律不重发；
+ *   **404 / 403 / 401 一个字都不重试** —— 那道「远端必须有这一支」的闸靠的就是这个。
+ *   逐格对照跑 `retry-selftest`，接线由 `npm run check` 第 42 项守着。
  *
  * ⚠️ **`verify` 的期望按通道取**（`verifyExpectations()`）：预览那一发的附件名、下载直链、
  *   "tag 落后于哪一条分支"都不是正式通道那一套。以前写死按正式通道问，于是
@@ -161,15 +170,105 @@ function headers() {
   return _headers;
 }
 
+/**
+ * 传输层抖动的退避重试（队列 #104；起因是批次 293 那一次现场）。真源只有下面这一张表。
+ *
+ * 现场读数：发预览包连红三发「远端没有分支 exp/1.3.3（fetch failed）」，而同一时刻
+ * `git ls-remote` 读回 `9efe336`；六发只读探针 ok 4 / bad 2，错的是
+ * `Client network socket disconnected before secure TLS connection was established` ——
+ * **是 `api.github.com` 在抖，不是分支没推上去**。那一轮靠人隔二十来秒重跑蒙过去了，
+ * 而六件套第 ⑥ 件每一轮收口都要跑这几条命令（判据原话见 AGENTS.md §7.3 末尾）。
+ *
+ * 三条边界，一条都不许含糊：
+ *   1. **只补"没答上"那一族**：请求送到位而服务端回了 4xx 的，一律原样抛出 ——
+ *      那道「远端必须有这一支」的闸一个字不放宽（把 404 重试成"最终通了"就等于把闸拆了）；
+ *   2. **POST 不幂等**：只有「TLS 握手之前就没连上」那一族才重发 —— 那种请求没到达服务端；
+ *      而 `socket hang up` 可能发生在服务端已经落库之后，重发等于凭空多建一个 ref
+ *      或多一个提交对象（`already_exists` 那两处兜底救不了 `POST /git/refs`）；
+ *   3. **重试要说话**：每一发都打印等了多久、第几发，用尽后抛出的消息点名发数；
+ *      非幂等那一族用尽时还要说"可能已在服务端生效，先用只读命令查远端"。
+ *
+ * 逐格对照离线跑：`node tools/github-release.js retry-selftest`（不联网、不要令牌、不真睡）。
+ */
+var API_RETRY_DELAYS_MS = [20000, 45000];
+
+/** 幂等方法：同一发重问一次不会改变远端的状态。 */
+var API_IDEMPOTENT_METHODS = ['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH'];
+
+/** 握手之前就没连上 —— 请求没到达服务端，任何方法都可以重发。 */
+var API_PRE_CONNECT_RE = /before secure TLS|TLSConnectError|SecuringConnectError|ECONNREFUSED|getaddrinfo|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT|ConnectTimeoutError/i;
+
+/** 连上之后才断 —— 服务端可能已经收到这一发，只有幂等方法重发。 */
+var API_TRANSPORT_RE = /fetch failed|socket hang up|ECONNRESET|EPIPE|other side closed|socket closed|UND_ERR_HEADERS|UND_ERR_BODY|UND_ERR_SOCKET|WebSocketHandshake/i;
+
+/**
+ * 这一发该不该重试。交回 `''` = 不该（把服务端的答案原样交出去）。
+ * 纯函数：判据要能离线一格一格钉住，改期望表不必真发一次版才测得到（同 `verify-expect` 那一族）。
+ */
+function apiRetryClass(method, status, errMsg) {
+  var m = String(method || '').toUpperCase();
+  var idempotent = API_IDEMPOTENT_METHODS.indexOf(m) >= 0;
+  var msg = String(errMsg || '');
+  if (API_PRE_CONNECT_RE.test(msg)) return idempotent ? 'pre-connect' : 'pre-connect-write';
+  if (API_TRANSPORT_RE.test(msg)) return idempotent ? 'transport' : '';
+  var code = Number(status) || 0;
+  if (code >= 500 || code === 429) return idempotent ? 'http' : '';
+  return '';
+}
+
+/** 单独抽出来是为了逐格对照能把"等 20 秒"换成"记一笔"，自测一轮不到一秒。 */
+var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+
 async function api(method, urlPath, body) {
-  var opts = { method: method, headers: headers() };
-  if (body !== undefined) opts.body = JSON.stringify(body);
-  var res = await fetch(API + urlPath, opts);
-  var text = await res.text();
-  var json = null;
-  try { json = JSON.parse(text); } catch (e) {}
-  if (!res.ok) throw new Error(method + ' ' + urlPath + ' → ' + res.status + ' ' + text.slice(0, 400));
-  return json;
+  var attempts = API_RETRY_DELAYS_MS.length + 1;
+  var msg = '';
+  var sent = 0;
+  for (var i = 0; i < attempts; i++) {
+    var res = null;
+    var text = '';
+    var why = '';   // ⚠️ 每一发重算 —— 摊在循环外面时，一旦抖过一发，后面真通了也读不回来（自测第一跑就撞在这条上）
+    sent++;
+    try {
+      var opts = { method: method, headers: headers() };
+      if (body !== undefined) opts.body = JSON.stringify(body);
+      res = await fetch(API + urlPath, opts);
+      text = await res.text();
+    } catch (e) {
+      msg = String((e && e.message) || e);
+      why = apiRetryClass(method, 0, msg);
+    }
+    if (!why && res) {
+      if (res.ok) {
+        if (sent > 1) console.log('  ↻ 第 ' + sent + '/' + attempts + ' 发通了：' + method + ' ' + urlPath);
+        var json = null;
+        try { json = JSON.parse(text); } catch (eParse) {}
+        return json;
+      }
+      msg = method + ' ' + urlPath + ' → ' + res.status + ' ' + text.slice(0, 400);
+      why = apiRetryClass(method, res.status, '');
+    }
+    // 服务端答了、或答不上来但不是抖动那一族：原样交出去，任何闸都不许因此变松
+    if (!why) {
+      // ⚠️ 唯一的加话是"这一发可能已生效"：请求发出去了却没拿到回答，而写类重跑就是双写。
+      //    它不改状态码、不改判定 —— 那道「远端必须有这一支」的闸照旧拿到原样那句。
+      var hazard = !res && API_IDEMPOTENT_METHODS.indexOf(String(method).toUpperCase()) < 0;
+      throw new Error(msg + (hazard
+        ? ' —— 这一发**可能已在服务端生效**（请求已发出、没拿到回答），而 POST 不幂等：' +
+          '先用只读命令查远端（git ls-remote／verify）再决定重跑'
+        : ''));
+    }
+    if (i < attempts - 1) {
+      console.log('  ↻ ' + method + ' ' + urlPath + ' ' + why + '，等 ' +
+        Math.round(API_RETRY_DELAYS_MS[i] / 1000) + ' 秒后发第 ' + (i + 2) + '/' + attempts + ' 发');
+      await sleep(API_RETRY_DELAYS_MS[i]);
+    }
+  }
+  var tail = '（重试 ' + sent + '/' + attempts + ' 发仍是' +
+    (/pre-connect/.test(why) ? '连不上' : '没答上') + '）';
+  if (API_IDEMPOTENT_METHODS.indexOf(String(method).toUpperCase()) < 0) {
+    tail += ' —— POST 不幂等，这一发**可能已在服务端生效**：先用只读命令查远端（git ls-remote／verify）再决定重跑';
+  }
+  throw new Error(msg + tail);
 }
 
 var base = '/repos/' + OWNER + '/' + REPO;
@@ -985,6 +1084,204 @@ function cmdVerifyExpect() {
   console.log('自测通过（共 ' + cells.length + ' 格）—— 通道期望不联网即可核对');
 }
 
+/**
+ * 退避重试的逐格对照 —— 离线、不联网、**不读用户的令牌文件**、不真睡 20 秒
+ * （`fetch` / `sleep` / `headers` 三样都在这一轮里打桩，最后一律还原）。
+ *
+ * 每一格各挡一种假绿：把"该重试"塌成"都不重试"、把"不该重试"塌成"什么都重试"、
+ * 只测只读那一半、或者自测绿而 `api()` 压根没接这张表（后者由 `npm run check` 第 42 项接）。
+ */
+function cmdRetrySelftest() {
+  var savedFetch = globalThis.fetch;
+  var savedSleep = sleep;
+  var savedHeaders = _headers;
+  var savedToken = token;
+  var savedLog = console.log;
+  var tokenCalls = 0;
+  var sleepMs = [];
+  var printed = [];
+
+  sleep = function (ms) { sleepMs.push(ms); return Promise.resolve(); };
+  token = function () { tokenCalls++; return 'selftest-stub'; };
+  _headers = { 'Authorization': 'Bearer selftest-stub' };   // 顶掉延迟构造 → 令牌文件一次都不许被读
+  console.log = function () { printed.push(Array.prototype.slice.call(arguments).join(' ')); };
+
+  var cells = [];
+  function cell(name, ok, detail) { cells.push({ name: name, ok: !!ok, detail: String(detail) }); }
+
+  // 造一个"每一发会怎样"的 fetch 桩。plans 里每项：{throw} / {status,ok,json|raw,bodyThrow}
+  function stubFetch(plans) {
+    var n = 0;
+    globalThis.fetch = async function () {
+      var p = plans[Math.min(n, plans.length - 1)];
+      n++;
+      if (p.throw) throw new TypeError(p.throw);
+      var body = p.raw !== undefined ? p.raw : JSON.stringify(p.json || {});
+      return {
+        ok: p.ok !== false,
+        status: p.status,
+        text: p.bodyThrow
+          ? async function () { throw new TypeError(p.bodyThrow); }
+          : async function () { return body; }
+      };
+    };
+    return { calls: function () { return n; } };
+  }
+
+  return (async function run() {
+    try {
+      // ---- 判据那一半：纯函数逐档 ----
+      cell('GET 传输层断（fetch failed）算可重问', apiRetryClass('GET', 0, 'fetch failed') === 'transport',
+        'got=' + apiRetryClass('GET', 0, 'fetch failed'));
+      cell('POST 传输层断**不**重发（服务端可能已落库，双写就凭空多一个 ref）',
+        apiRetryClass('POST', 0, 'fetch failed') === '' && apiRetryClass('POST', 0, 'socket hang up') === '',
+        'got=' + JSON.stringify([apiRetryClass('POST', 0, 'fetch failed'), apiRetryClass('POST', 0, 'socket hang up')]));
+      cell('TLS 之前就没连上 → 写也可以重发（请求没到达服务端）',
+        apiRetryClass('GET', 0, 'Client network socket disconnected before secure TLS connection was established') === 'pre-connect' &&
+        apiRetryClass('POST', 0, 'Client network socket disconnected before secure TLS connection was established') === 'pre-connect-write',
+        'got=' + apiRetryClass('POST', 0, 'before secure TLS'));
+      cell('5xx 只帮只读：GET 重问 / POST 不重发',
+        apiRetryClass('GET', 503, '') === 'http' && apiRetryClass('POST', 503, '') === '',
+        'GET503=' + apiRetryClass('GET', 503, '') + ' POST503=' + apiRetryClass('POST', 503, ''));
+      cell('429 同理（限速是"过一会儿"，但写类仍不重发）',
+        apiRetryClass('GET', 429, '') === 'http' && apiRetryClass('POST', 429, '') === '',
+        'GET429=' + apiRetryClass('GET', 429, ''));
+      cell('404 一个字不重试 —— 那道「远端必须有这一支」的闸靠它',
+        apiRetryClass('GET', 404, '') === '' && apiRetryClass('POST', 404, '') === '',
+        'got=' + JSON.stringify([apiRetryClass('GET', 404, ''), apiRetryClass('POST', 404, '')]));
+      cell('403 / 401 不靠重试解决（权限与令牌是"人来修"那一族）',
+        apiRetryClass('GET', 403, '') === '' && apiRetryClass('PATCH', 401, '') === '',
+        'got=' + JSON.stringify([apiRetryClass('GET', 403, ''), apiRetryClass('PATCH', 401, '')]));
+      cell('2xx 不是重试理由', apiRetryClass('GET', 200, '') === '' && apiRetryClass('GET', 201, '') === '',
+        'got=' + apiRetryClass('GET', 200, ''));
+      cell('幂等表覆盖 PUT / DELETE / PATCH（漏一型 = 那一型一步走不到）',
+        apiRetryClass('PUT', 500, '') === 'http' && apiRetryClass('DELETE', 502, '') === 'http' &&
+        apiRetryClass('PATCH', 503, '') === 'http',
+        'got=' + JSON.stringify([apiRetryClass('PUT', 500, ''), apiRetryClass('DELETE', 502, ''), apiRetryClass('PATCH', 503, '')]));
+      cell('不是抖动的报错不许被当成抖动重试',
+        apiRetryClass('GET', 0, 'Configuration file is missing') === '' && apiRetryClass('GET', 0, 'token is invalid') === '',
+        'got=' + apiRetryClass('GET', 0, 'Configuration file is missing'));
+      cell('什么都没读回来（空 status + 空消息）→ 不猜，交回不重试',
+        apiRetryClass('GET', 0, '') === '' && apiRetryClass('', 0, '') === '',
+        'got=' + JSON.stringify([apiRetryClass('GET', 0, ''), apiRetryClass('', 0, '')]));
+      cell('方法名大小写不同也认（写错大小写不该把保护关掉）',
+        apiRetryClass('get', 0, 'fetch failed') === 'transport' && apiRetryClass('post', 0, 'fetch failed') === '',
+        'got=' + apiRetryClass('get', 0, 'fetch failed'));
+      cell('退避表只有一份真源：尝试发数 = 表长 + 1',
+        API_RETRY_DELAYS_MS.length === 2 && API_RETRY_DELAYS_MS[0] === 20000 && API_RETRY_DELAYS_MS[1] === 45000,
+        'delays=' + JSON.stringify(API_RETRY_DELAYS_MS));
+
+      // ---- 行为那一半：真跑 api() ----
+      var stub = stubFetch([
+        { throw: 'fetch failed' },
+        { throw: 'Client network socket disconnected before secure TLS connection was established' },
+        { status: 200, json: { object: { sha: 'abc123' } } }
+      ]);
+      sleepMs = [];
+      var got = await api('GET', '/repos/x/y/git/ref/heads/main');
+      cell('抖两发之后自己通了：交回第三发的body，且只等了两回',
+        got && got.object && got.object.sha === 'abc123' && stub.calls() === 3 && sleepMs.length === 2,
+        'calls=' + stub.calls() + ' sleeps=' + JSON.stringify(sleepMs));
+      cell('等待时长逐字取自那张表（不许自创毫秒）',
+        sleepMs.join(',') === API_RETRY_DELAYS_MS.join(','), 'sleeps=' + JSON.stringify(sleepMs));
+
+      stub = stubFetch([{ throw: 'fetch failed' }, { throw: 'fetch failed' }, { throw: 'fetch failed' }]);
+      var exhaustedMsg = '';
+      try { await api('GET', '/repos/x/y/git/ref/heads/nope'); } catch (e) { exhaustedMsg = e.message; }
+      cell('用尽仍要抛，且消息点名重试了几发',
+        stub.calls() === 3 && /重试 3\/3 发/.test(exhaustedMsg), 'msg=' + exhaustedMsg.slice(0, 90));
+      cell('只读那一族的失败消息不许混进"可能已生效"那句（那是写族的警告）',
+        /没答上/.test(exhaustedMsg) && !/可能已在服务端生效/.test(exhaustedMsg), 'msg=' + exhaustedMsg.slice(0, 90));
+
+      stub = stubFetch([{ status: 404, ok: false, json: { message: 'Not Found' } }]);
+      var notFoundMsg = '';
+      try { await api('GET', '/repos/x/y/git/ref/heads/exp/1.3.3'); } catch (e) { notFoundMsg = e.message; }
+      cell('404 只发一发：闸的答案原样交回调用方',
+        stub.calls() === 1 && /404/.test(notFoundMsg), 'calls=' + stub.calls() + ' msg=' + notFoundMsg.slice(0, 70));
+
+      stub = stubFetch([{ status: 503, ok: false, json: { message: 'forked from' } }]);
+      var s503 = '';
+      try { await api('POST', '/repos/x/y/git/refs', { ref: 'refs/tags/preview' }); } catch (e) { s503 = e.message; }
+      cell('写类拿到 5xx 也只发一发，且消息是接口原话（不许自造警告盖过状态码）',
+        stub.calls() === 1 && /503/.test(s503) && !/可能已在服务端生效/.test(s503),
+        'calls=' + stub.calls() + ' msg=' + s503.slice(0, 70));
+
+      stub = stubFetch([{ throw: 'Client network socket disconnected before secure TLS connection was established' }, { status: 201, json: { url: 'ok' } }]);
+      var wro = await api('POST', '/repos/x/y/git/tags', { tag: 'preview' });
+      cell('TLS 之前断的写 → 重发并成功（那种请求没到达服务端）',
+        stub.calls() === 2 && wro && wro.url === 'ok', 'calls=' + stub.calls());
+
+      stub = stubFetch([
+        { throw: 'Client network socket disconnected before secure TLS connection was established' },
+        { throw: 'Client network socket disconnected before secure TLS connection was established' },
+        { throw: 'Client network socket disconnected before secure TLS connection was established' }
+      ]);
+      var writeMsg = '';
+      try { await api('POST', '/repos/x/y/git/refs', { ref: 'refs/tags/preview' }); } catch (e) { writeMsg = e.message; }
+      cell('TLS 之前断的写用尽后要说"可能已生效，先查远端"（连不上≠没生效）',
+        stub.calls() === 3 && /可能已在服务端生效/.test(writeMsg) && /连不上/.test(writeMsg),
+        'calls=' + stub.calls() + ' msg=' + writeMsg.slice(-60));
+
+      stub = stubFetch([{ throw: 'fetch failed' }, { throw: 'fetch failed' }]);
+      var postDiedMsg = '';
+      try { await api('POST', '/repos/x/y/git/commits', { message: 'x' }); } catch (e) { postDiedMsg = e.message; }
+      cell('发出去之后才断的写 → 一发都不重发，但要立刻提醒"可能已生效"',
+        stub.calls() === 1 && /fetch failed/.test(postDiedMsg) && /可能已在服务端生效/.test(postDiedMsg) &&
+        !/重试 3\/3/.test(postDiedMsg),
+        'calls=' + stub.calls() + ' msg=' + postDiedMsg.slice(0, 60));
+
+      stub = stubFetch([{ status: 200, bodyThrow: 'fetch failed' }, { status: 200, json: { ok: 1 } }]);
+      var half = await api('GET', '/repos/x/y/releases/tags/preview');
+      cell('回答读到一半断了也算传输层（第二发就通）',
+        stub.calls() === 2 && half && half.ok === 1, 'calls=' + stub.calls());
+
+      stub = stubFetch([{ throw: 'fetch failed' }, { status: 200, json: { a: 1 } }]);
+      printed = [];
+      await api('GET', '/repos/x/y/rate_limit');
+      var waitLines = printed.filter(function (l) { return l.indexOf('后发第') >= 0; }).length;
+      var winLines = printed.filter(function (l) { return l.indexOf('发通了') >= 0; }).length;
+      cell('每一发重试都留下一行话，通了也要说第几发通的（静默重试=人以为工具坏了）',
+        waitLines === 1 && winLines === 1 && (printed[0] || '').indexOf('↻') >= 0 && /等 20 秒/.test(printed[0] || ''),
+        'wait=' + waitLines + ' win=' + winLines + ' line=' + JSON.stringify(printed[0] || ''));
+
+      stub = stubFetch([{ status: 200, json: { a: 1 } }]);
+      printed = [];
+      sleepMs = [];
+      var oneShot = await api('GET', '/repos/x/y/user');
+      cell('一次就通时不多发、不睡、也不打印（否则日志被"↻"淹掉）',
+        stub.calls() === 1 && oneShot.a === 1 && sleepMs.length === 0 && printed.length === 0,
+        'calls=' + stub.calls() + ' sleeps=' + sleepMs.length + ' printed=' + JSON.stringify(printed));
+
+      stub = stubFetch([{ status: 200, raw: '<html>502 Bad Gateway</html>' }]);
+      var bad = await api('GET', '/repos/x/y/nope');
+      cell('答非 JSON 仍交回 null（旧语义保留，不许改成交口错）', bad === null && stub.calls() === 1,
+        'got=' + JSON.stringify(bad) + ' calls=' + stub.calls());
+      stub = stubFetch([{ status: 200, json: { object: { sha: 'def' } } }]);
+      var patched = await api('PATCH', '/repos/x/y/git/refs/heads/main', { sha: 'x' });
+      cell('PATCH 一次就通（幂等表里的写类也走同一句成功话）',
+        stub.calls() === 1 && patched.object.sha === 'def', 'calls=' + stub.calls());
+
+      cell('整轮自测一次都没读用户的令牌文件（§7.5：令牌值不进任何输出）',
+        tokenCalls === 0, 'tokenCalls=' + tokenCalls);
+    } finally {
+      globalThis.fetch = savedFetch;
+      sleep = savedSleep;
+      _headers = savedHeaders;
+      token = savedToken;
+      console.log = savedLog;
+    }
+
+    var fails = cells.filter(function (c) { return !c.ok; });
+    fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+    if (fails.length) {
+      console.log('\n退避重试自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+      process.exitCode = 1;
+      return;
+    }
+    console.log('自测通过（共 ' + cells.length + ' 格）—— 传输层退避不联网即可核对');
+  })();
+}
+
 async function cmdVerify(tag) {
   if (!tag) throw new Error('verify 需要 tag');
 
@@ -1297,6 +1594,7 @@ async function cmdVerify(tag) {
   else if (cmd === 'replace-asset') await cmdReplaceAsset(rest.positional[0]);
   else if (cmd === 'check-msg') cmdCheckMsg(rest.positional[0]);
   else if (cmd === 'verify-expect') cmdVerifyExpect();
+  else if (cmd === 'retry-selftest') await cmdRetrySelftest();
   else {
     console.log('用法:');
     console.log('  node tools/github-release.js push --message-file <文件> [--delete a,b] <文件...>');
@@ -1307,6 +1605,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js replace-asset <tag>   # 附件过期时按同名替换，不必重发整版');
     console.log('  node tools/github-release.js check-msg <文件>   # 只校验提交信息，不联网');
     console.log('  node tools/github-release.js verify-expect      # 只核对 verify 的通道期望表（不联网、不要令牌，#203）');
+    console.log('  node tools/github-release.js retry-selftest      # 只核对退避重试那张表（不联网、不读令牌，#104）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }

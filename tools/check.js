@@ -6878,6 +6878,152 @@ function checkReleaseLineClaims() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 42 项 —— 发版脚本的传输层退避重试（批次 295，队列 #104）
+//
+// 现场起因（批次 293 记的读数）：连红三发「远端没有分支 exp/1.3.3（fetch failed）」，
+// 而同一时刻 `git ls-remote` 读回 `9efe336` —— 错的是网络，不是仓库。老 `api()` 一次都不重试，
+// 于是六件套第 ⑥ 件（`preview` → `verify preview`）动不动就得整条重跑；而那条链上有
+// `POST /git/refs` 与 `POST /releases`，**盲目重跑就是双写**。
+//
+// 这一项不复核那 28 格行为（那是 `retry-selftest` 自己的事），只钉三件"工具会静默坏掉"的事：
+// 自测真跑且格数没缩水、判据真的接在 `api()` 身上（而不是躺在文件里没人调）、
+// 以及**只读闸没被"顺手放宽"**（把 404 重试成最终通了，等于把「远端必须有这一支」那道闸拆了）。
+// ---------------------------------------------------------------------------
+function checkReleaseRetryBackoff() {
+  var bad = [];
+  var TOOL = 'tools/github-release.js';
+  var src = '';
+  try {
+    src = fs.readFileSync(path.join(__dirname, '..', TOOL), 'utf8');
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来：' + String((e && e.message) || e) + ' —— 尺读不到源码时不许当成通过');
+  }
+
+  // ---- a. 逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error(TOOL + ' 源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var rr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'retry-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      selfErr = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (rr.status !== 0) {
+          selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!mc) {
+            selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+              JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else selfCells = Number(mc[1]);
+        }
+        break;
+      }
+    }
+  }
+  if (selfErr) {
+    fail('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      '\n      读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过');
+    return;
+  }
+  if (selfCells < 28) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 28）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
+      '「POST 传输层断不重发」「TLS 之前断的写可重发」「404 不重试」「令牌一次都没被读」四族尤其承重');
+  }
+
+  if (src) {
+    // ---- b. 真接线：判据必须长在 api() 身上，不是躺在文件里没人调 ----
+    var at = src.indexOf('async function api(method, urlPath, body)');
+    var body = '';
+    if (at < 0) {
+      bad.push('切不出 `api()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var after = src.slice(at);
+      // ⚠️ 这份文件是 CRLF（批次 146 量过），拿 '\n}\n' 去切永远切不到 —— 先归一换行再找顶格的收口
+      var endAt = after.search(/\r?\n\}\r?\n/);
+      if (endAt < 0) bad.push('`api()` 的函数体收不了口（结尾不是顶格的 `}`）—— 切不出来就当读不出');
+      else body = after.slice(0, endAt);
+    }
+    if (body) {
+      var calls = (body.match(/apiRetryClass\(/g) || []).length;
+      if (calls < 2) bad.push('`api()` 里只问到判据 ' + calls + ' 处（要 ≥2：抛异常那一支与服务端答了状态码那一支各一处）—— ' +
+        '只剩一处时，"服务器答了 5xx"那一族永远不重试，而这不会有任何一条测试红');
+      if (body.indexOf('await sleep(API_RETRY_DELAYS_MS[') < 0) {
+        bad.push('`api()` 没真的按那张表去等 —— 等的是别的常数或裸毫秒时，改表等于没改');
+      }
+      if (!/API_RETRY_DELAYS_MS\.length\s*\+\s*1/.test(body)) {
+        bad.push('`api()` 的发数不是「表长 + 1」—— 写死 3 发时，加一档退避表不会多问一发（表就成了装饰）');
+      }
+      if (body.indexOf("→ ' + res.status") < 0) {
+        bad.push('`api()` 不再把 `res.status` 写进抛出的消息 —— 那道「远端必须有这一支」的闸读的就是这个数，' +
+          '咽掉状态码等于把闸拆了');
+      }
+    }
+
+    // ---- c. 两张表各只有一份真源，且幂等表不许把 POST 收进去 ----
+    var delayAssign = (src.match(/var\s+API_RETRY_DELAYS_MS\s*=/g) || []).length;
+    if (delayAssign !== 1) bad.push('退避表 `API_RETRY_DELAYS_MS` 全文件有 ' + delayAssign + ' 处赋值（要恰好 1）—— 两份真源必然各自漂移');
+    var idem = src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/);
+    if (!idem) bad.push('读不出幂等表 `API_IDEMPOTENT_METHODS` —— 读不出不许当"没这一族"');
+    else {
+      var verbs = idem[1].replace(/['"\s]/g, '').split(',').filter(Boolean);
+      if (verbs.indexOf('POST') >= 0) {
+        bad.push('幂等表里出现了 POST —— 那等于允许重发写请求，`POST /git/refs` 与 `POST /releases` 会凭空多一个 ref / 一次双写');
+      }
+      ['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH'].forEach(function (v) {
+        if (verbs.indexOf(v) < 0) bad.push('幂等表漏了 ' + v + ' —— 漏掉的那一型一步都不会重问（口径同 AGENTS §2 #18）');
+      });
+    }
+
+    // ---- d. 只读闸没被"顺手放宽" ----
+    // ⚠️ needle 要挑**只在代码那一行**出现的拼接形状 —— 光 needle「远端没有分支」时，
+    //   文件头那段散文（`:31` / `:176`）会替它兜着，把真消息改掉也照样绿（§5「注释也照样进证据」同一族）。
+    if (src.indexOf("'远端没有分支 ' + branch + '（'") < 0) {
+      bad.push('「远端没有分支」那句判定不在源码里了 —— 这一族是"网络抖动 vs 分支真没有"唯一的分界，删了它重试就会把缺分支读成发版成功');
+    }
+    ['404 一个字不重试', '403 / 401 不靠重试解决', 'POST 传输层断**不**重发'].forEach(function (needle) {
+      if (src.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"把 404 重试成最终通了"或"重发写请求"都不会再有人证');
+      }
+    });
+
+    // ---- e. 登记面：AGENTS §7.3 要指到这一族，tools/README 要登记第 42 项 ----
+    var agentsText = '';
+    try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+    if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+    else {
+      var regLines = agentsText.split(/\r?\n/).filter(function (l) {
+        return l.indexOf('fetch failed') >= 0 && /重试|退避/.test(l);
+      });
+      if (!regLines.length) bad.push('AGENTS.md 没有一处把「fetch failed」与「重试／退避」写在一起 —— 下一轮遇到抖动照样会重跑整条写链');
+      else if (!regLines.some(function (l) { return l.indexOf('retry-selftest') >= 0 || l.indexOf('第 42 项') >= 0; })) {
+        bad.push('AGENTS.md 那句重试规矩没指到出口（`retry-selftest` 或「第 42 项」）—— 只讲道理不指尺，等于没有尺');
+      }
+    }
+    var toolsReadme = '';
+    try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+    if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+    else if (toolsReadme.indexOf('retry-selftest') < 0) bad.push('tools/README.md 没登记 `retry-selftest` 这个子命令');
+    else if (toolsReadme.indexOf('第 42 项') < 0) bad.push('tools/README.md 没把「第 42 项」与退避重试写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+  }
+
+  if (bad.length) {
+    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、或只读闸被"顺手放宽"，而 preview 发版照样打印成功）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：修 `tools/github-release.js` 的判据与接线，别改这一项的期望；抖动只重"没答上"，写类永不重发已发出的那一发');
+    return;
+  }
+
+  pass('发版退避重试（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '判据接在 `api()` 两处、发数取自表长、幂等表 ' +
+    ((src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/) || ['', ''])[1].replace(/['"\s]/g, '')) +
+    '（POST 不在其中）；AGENTS 与 tools/README 两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -6923,6 +7069,7 @@ checkConcurrencyGate();
 checkDarkThemePairing();
 checkScratchDirHygiene();
 checkReleaseLineClaims();
+checkReleaseRetryBackoff();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });

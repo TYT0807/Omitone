@@ -26,7 +26,7 @@
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验 |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；两条离线自测（`check-msg`、`retry-selftest`）见下方专节 |
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
@@ -1193,6 +1193,7 @@ npm run release -- notes <tag>                    # 只改那一页的说明，�
 npm run release -- verify  <tag>
 npm run release -- replace-asset <tag>           # 附件过期时按同名替换，不必重发整版
 npm run release -- check-msg <提交信息文件>      # 只校验提交信息形状，不联网、不需要令牌
+npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
 ```
 
 **为什么会有 `replace-asset`**：tag 打完之后，main 上仍可能落**会影响安装包**的改动
@@ -1222,6 +1223,31 @@ npm run release -- check-msg <提交信息文件>      # 只校验提交信息�
 ⚠️ `verify` 曾经只按 `ASSETS[].src` 找对应附件，于是**打进 zip 的文件永远找不到附件**、
 一律被判成过期 —— 自己建议"直接替换该附件"，自己却认不出已经换过了。现已改为
 「直接附件源比它自己 / 打进包的文件比本地重新构建的 zip」，且优先比 sha256 而不是字节数。
+
+### `retry-selftest`（退避重试那张表，批次 295 / 队列 #104）
+
+现场连红三发「远端没有分支 `exp/1.3.3`（fetch failed）」，而同一时刻 `git ls-remote` 读回的是提交号 ——
+错的是网络，不是仓库。`api()` 现在对 `api.github.com` 的**传输层抖动**自己重问（隔 20 秒、再 45 秒，共三发），
+判据是纯函数 `apiRetryClass(method, status, errMsg)`，真源只有一份：退避表 `API_RETRY_DELAYS_MS`
+与幂等表 `API_IDEMPOTENT_METHODS`。**要修的永远是网络，不是尺**，所以三条边界一条都不许松：
+
+- **只有「没答上」那一族重问**：`404` / `403` / `401` 一个字都不重试 —— 把 404 重试成"最终通了"，
+  等于把 `verify` 里那道「远端必须有这一支」的闸拆了。
+- **写请求（POST）永不重发已经发出去的那一发**：`socket hang up` 可能发生在服务端已经落库之后，
+  重发等于凭空多建一个 ref 或多一个提交。只有「TLS 握手之前就没连上」（请求根本没到达）才重发；
+  用尽后抛的消息点名"可能已在服务端生效，先用只读命令查远端再决定重跑"。
+- **每一发都要说话**：静默重试等于让人以为工具坏了；一次就通时则一个字都不打印。
+
+```bash
+node tools/github-release.js retry-selftest     # 28 格逐格对照，不联网、不读令牌、纯内存打桩
+```
+
+接线由 `npm run check` **第 42 项**（真源 `tools/check.js` 的 `checkReleaseRetryBackoff()`）守着：
+它当场真跑上面那条命令，**格数从工具自己打印的那一行读回来**（不在文档里手抄，口径同批次 142 / 151），
+再静态问四格 —— 判据接在 `api()` 的**两支**（抛异常那一支与服务端答了状态码那一支各一处）、
+等待时长取自那张表、发数等于「表长 + 1」、幂等表里有 GET/HEAD/PUT/DELETE/PATCH 而**没有 POST**、
+自测里那三格关键对照（404 不重试 / 403 与 401 不靠重试 / POST 传输层断不重发）一格都没被删、
+以及 AGENTS §7.3 与本文件两处登记都在。摘掉任意一格都要红。
 ```
 
 **首选 `git push`，不是这里的 `push` 子命令**（2026-09-21 更正过）：原先写的是"这台机器
