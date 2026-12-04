@@ -5490,9 +5490,9 @@ async function testSeekDeferUntilSeekable() {
   // ㉔ 跨轮的记账不许被"换章节 / 换一门"的复位抹掉（批次 86 那一族）
   var stateSrc = read('src/page/10-config-state.js');
   var resetBody = bodyOf(stateSrc, '_resetRuntimeState');
-  var wiped24 = ['_seekTriedKeys', '_seekRevertedKeys', '_seekSiteKeys', '_seekSkipLedger', '_seekDeferKeys', '_courseGuard']
+  var wiped24 = ['_seekTriedKeys', '_seekRevertedKeys', '_seekSiteKeys', '_seekSkipLedger', '_seekDeferKeys', '_courseGuard', '_playedOutKeys']
     .filter(function (n) { return resetBody.indexOf(n) >= 0; });
-  check('㉔ 六本拖拽账（含批次 173 新加的课程格）都不在 `_resetRuntimeState` 里：它们是**跨拍累积**才生效的（复位一次就把"这一支已经试过了"忘掉，'
+  check('㉔ 七本拖拽账（含批次 173 新加的课程格、队列 #101 新加的播到尾格）都不在 `_resetRuntimeState` 里：它们是**跨拍累积**才生效的（复位一次就把"这一支已经试过了"忘掉，'
     + '下一拍又去拽一遍，正是批次 86 那一族"看起来在勤快地跑、其实永远数不到阈值"）',
     resetBody.length > 200 && wiped24.length === 0,
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped24 }));
@@ -14197,6 +14197,27 @@ async function testPlayheadRewindAttribution() {
   var shell = read('src/page/10-config-state.js');
 
   // 与 [22] 同一套取本体的尺（async 一起认，见那里的注释）
+  // ⚠️ 负向判据（"本体内不许出现某个名字"）一律在**剥掉注释**的本体上比 ——
+  //    方法体里的注释天然会提到隔壁那个方法（"这一格由 `_finishCurrentMedia` 写"），
+  //    拿原文比会把一句解释读成一次动手（AGENTS §5「静态 grep 方法体时，注释也照样进证据」）。
+  //    剥完必须还剩真代码，否则"0 命中"可能只是把整段剥没了（⑯ 里带这一格自证）。
+  var codeOf = function (body) {
+    return body.split('\n').filter(function (line) {
+      var t = line.trim();
+      return t.indexOf('*') !== 0 && t.indexOf('/*') !== 0;
+    }).map(function (line) {
+      var inS = false, inD = false, i = 0;
+      for (; i < line.length; i++) {
+        var c = line.charCodeAt(i);
+        if (inS) { if (c === 92) i++; else if (c === 39) inS = false; continue; }
+        if (inD) { if (c === 92) i++; else if (c === 34) inD = false; continue; }
+        if (c === 39) { inS = true; continue; }
+        if (c === 34) { inD = true; continue; }
+        if (c === 47 && line.charCodeAt(i + 1) === 47) return line.slice(0, i);
+      }
+      return line;
+    }).join('\n');
+  };
   var boundsOf = function (src, name) {
     var at = src.indexOf(name + ': function');
     if (at < 0) at = src.indexOf(name + ': async function');
@@ -14233,7 +14254,10 @@ async function testPlayheadRewindAttribution() {
   var evict = buildFrom(media, '_evictOldestKeys', {});
   var getKey = buildFrom(media, '_getMediaSeekKey', {});
   var stablePath = buildFrom(media, '_mediaStablePath', {});
-  var gate = buildFrom(media, '_seekGateReadout', {});
+  // 门禁读数现在要算「距上次记过了几秒」，所以它也得拿假时钟（否则那一格的秒数跟着墙钟漂，断言钉不住）
+  var gate = buildFrom(media, '_seekGateReadout', inj);
+  var noteOut = buildFrom(media, '_noteMediaPlayedOut', inj);
+  var finishMedia = buildFrom(media, '_finishCurrentMedia', inj);
   var resetState = buildFrom(shell, '_resetRuntimeState', inj);
   // 五档数全部从源码读回来，测试里一份都不许写死（生产改了数而断言照旧跑 = 假绿）
   var slack = firstNum(media, /_PLAYHEAD_BACK_SLACK:\s*([\d.]+)/);
@@ -14241,12 +14265,13 @@ async function testPlayheadRewindAttribution() {
   var writeWin = firstNum(media, /_PLAYHEAD_WRITE_WINDOW_MS:\s*(\d+)/);
   var logWin = firstNum(media, /_PLAYHEAD_REWIND_LOG_MS:\s*(\d+)/);
   var cap = firstNum(media, /_PLAYHEAD_LEDGER_CAP:\s*(\d+)/);
+  var outCap = firstNum(media, /_PLAYED_OUT_CAP:\s*(\d+)/);
 
-  check('① 本体八件都取得出来、五档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
-    [observe, token, mark, evict, getKey, stablePath, resetState, gate].every(function (f) { return typeof f === 'function'; }) &&
-    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0,
-    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap }));
-  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate) return;
+  check('① 本体十件都取得出来、六档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
+    [observe, token, mark, evict, getKey, stablePath, resetState, gate, noteOut, finishMedia].every(function (f) { return typeof f === 'function'; }) &&
+    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0 && outCap > 0,
+    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, noteOut: typeof noteOut, finish: typeof finishMedia, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap, outCap: outCap }));
+  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate || !noteOut || !finishMedia) return;
 
   var SRC_A = 'https://ananas.chaoxing.com/video/910000001/at_1700000000000.mp4';
   var SRC_B = 'https://ananas.chaoxing.com/video/910000002/at_1700000000000.mp4';
@@ -14272,7 +14297,10 @@ async function testPlayheadRewindAttribution() {
       // 于是尺每一拍都在「回量不够」那一格早退 —— 报出来的是「一条都不说」，真相是夹具缺字段。
       _PLAYHEAD_BACK_SLACK: slack, _PLAYHEAD_SAMPLE_MAX_MS: maxGap,
       _PLAYHEAD_WRITE_WINDOW_MS: writeWin, _PLAYHEAD_REWIND_LOG_MS: logWin,
-      _PLAYHEAD_LEDGER_CAP: cap
+      _PLAYHEAD_LEDGER_CAP: cap,
+      // ⑱ 的播到尾账：钥匙、淘汰、假时钟全部走真源。假 app 缺这两样时 `_noteMediaPlayedOut`
+      // 会在 `Number(undefined)` 那一格把封顶读成 NaN，账照旧长但淘汰永不发生 —— 红得莫名其妙。
+      _PLAYED_OUT_CAP: outCap, _noteMediaPlayedOut: noteOut
     };
   };
   // 读数帮手：夹具本身缺格时要交一个明显不是合法读数的值，而不是把整段断言抛死
@@ -14539,17 +14567,26 @@ async function testPlayheadRewindAttribution() {
   // 为什么单独一格：`_seekGateReadout` 读的就是 ⑫ 禁在归因尺里的那几本账 —— 邻居只是把代码搬了个家。
   // 所以判据要落在助手本体上：它一旦开始写账、爬文档、或替站点宣布，⑫ 那句话就成了假话。
   var gateBody = bodyOf(media, '_seekGateReadout');
-  var gateWrites = (gateBody.match(/this\.(_seek\w+|_courseGuard\w*|_playhead\w+|_lastTimeWrite|configs)\s*=[^=]/g) || []);
+  // ⚠️ 九枚针在**剥掉注释**的本体上比：`_seekGateReadout` 里的说明天然会点名
+  //    `_finishCurrentMedia` / `_noteMediaPlayedOut`（"这一格由它写"），拿原文比就是把一句解释读成一次动手。
+  var gateCode = codeOf(gateBody);
+  var gateWrites = (gateCode.match(/this\.(_seek\w+|_courseGuard\w*|_playhead\w+|_playedOut\w*|_lastTimeWrite|configs)\s*=[^=]/g) || []);
   var gateAct = ['_trySeekToEnd', '_siteSeekCondition', '_siteSaysNoDrag', '_courseGuardHit', '_noteCourseGuard',
     '_persistCourseGuard', '_writeSessionLedger', '_readSessionLedger', '_noteSeekSkip', '_evictOldestKeys',
+    '_noteMediaPlayedOut', '_finishCurrentMedia', '_isMediaQuarantined',
     '.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', 'setTimeout', 'emitRuntimeLog(']
-    .filter(function (needle) { return gateBody.indexOf(needle) >= 0; });
+    .filter(function (needle) { return gateCode.indexOf(needle) >= 0; });
+  // 「剥」这一手自己也要有证人：本体确有注释被剥掉（否则上面那格退化成原文比对，下次加注释又会假红），
+  // 而剥完仍留着真代码（把整段剥没了同样得到"0 命中"那种最坏的绿）。
+  var gateStripped = gateBody.length - gateCode.length;
+  var gateCodeKeeps = gateCode.indexOf('this._seekSkipLedger') >= 0 && gateCode.indexOf("'enable:' +") >= 0 &&
+    gateCode.indexOf('this._playedOutKeys') >= 0;
   // ⑫ 那九枚针在新那一发调用之后仍须一条都不命中（把尺搬去隔壁不算修好，搬来了也不算越界）
   var obsStill = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
-    .filter(function (needle) { return bodyOf(media, '_observePlayheadRewind').indexOf(needle) >= 0; });
-  check('⑯ 门禁读数助手一个字都不写、一句话都不说、一次都不动手（写账／爬文档／出日志任一出现即越界），且归因尺本体在挂了这一发之后仍不碰那九枚针',
-    gateBody.length > 200 && gateWrites.length === 0 && gateAct.length === 0 && obsStill.length === 0,
-    JSON.stringify({ len: gateBody.length, writes: gateWrites.join(','), acts: gateAct.join(','), observer: obsStill.join(',') }));
+    .filter(function (needle) { return codeOf(bodyOf(media, '_observePlayheadRewind')).indexOf(needle) >= 0; });
+  check('⑯ 门禁读数助手一个字都不写、一句话都不说、一次都不动手（写账／爬文档／出日志任一出现即越界，按剥掉注释的本体比），且归因尺本体在挂了这一发之后仍不碰那九枚针',
+    gateBody.length > 200 && gateStripped > 0 && gateCodeKeeps && gateWrites.length === 0 && gateAct.length === 0 && obsStill.length === 0,
+    JSON.stringify({ len: gateBody.length, stripped: gateStripped, kept: gateCodeKeeps, writes: gateWrites.join(','), acts: gateAct.join(','), observer: obsStill.join(',') }));
 
   // ---- ⑰ 现场那一发 remount 的门禁读数：五格各占各的，「没缓存」不许读成「没标语／没说过」----
   // 现场缺的正是这一格：`writeAgeMs:-1` 只说"我们没写过"，分不出「一次性预算还没花」与「被某道闸挡过」。
@@ -14558,7 +14595,7 @@ async function testPlayheadRewindAttribution() {
   beat(a17, m17, 1180);
   var bareGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
   // 只读的实证（不是看代码猜）：助手跑完之后，那四本账在假 app 上**仍然不存在**
-  var stillClean = [a17._seekTriedKeys, a17._seekRevertedKeys, a17._seekSkipLedger, a17._seekSiteKeys, a17._seekDeferKeys]
+  var stillClean = [a17._seekTriedKeys, a17._seekRevertedKeys, a17._seekSkipLedger, a17._seekSiteKeys, a17._seekDeferKeys, a17._playedOutKeys]
     .every(function (x) { return x === undefined; });
   // 填上账再问：每格都要在句子里说得出自己的档
   var key17 = a17._getMediaSeekKey(m17);
@@ -14570,6 +14607,9 @@ async function testPlayheadRewindAttribution() {
   a17._seekSiteKeys = Object.create(null);
   a17._seekSiteKeys[key17] = { state: 'forbidden', at: nowMs };
   a17._courseGuard = { course: 'C|Z', cell: { seek: { n: 1, at: nowMs, srcs: ['banner'] }, speed: null }, said: {}, warnAt: 0 };
+  // 第十格：这一支记过的「播到尾」两笔（`at` 只影响秒数，断言只钉形状与 `x2`，不钉会随节拍漂移的读数）
+  a17._playedOutKeys = Object.create(null);
+  a17._playedOutKeys[key17] = { at: nowMs, via: 'near-end', ratio: 0.93, n: 2 };
   // 越过 ⑭ 那格管着的节流窗口才让下一发说话（否则读回来的是 undefined，红的会是夹具自己）
   beat(a17, m17, 1180, logWin + 1000);
   var richGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
@@ -14578,14 +14618,90 @@ async function testPlayheadRewindAttribution() {
   var a17b = mkApp(), m17b = mkMedia({ t: 1180, noSrc: true });
   beat(a17b, m17b, 1180);
   var noKeyGate = metaOf(beat(a17b, m17b, 940) || {}).seekGate;
-  var need17 = ['enable:-1', 'spent:0', 'rev:0', 'defer:0', 'site:unasked', 'guard:unloaded', 'skip:none', 'end:0', 'last:-'];
-  var need17b = ['enable:1', 'spent:1', 'site:forbidden', 'guard:1:banner', 'skip:near-end:2', 'end:1', 'last:near-end'];
-  check('⑰ 回拨那一发把门禁现状带出去了：空账上九格各说各的（`unasked`／`unloaded`／`none` 都不许读成"没有"），且助手跑完那四本账依然不存在（只读是量出来的，不是注释里说的）；填上账后 spent:1／site:forbidden／guard:1:banner／end:1 逐格对上；认不出这一支时交 -1 与 no-key',
+  var need17 = ['enable:-1', 'spent:0', 'rev:0', 'defer:0', 'site:unasked', 'guard:unloaded', 'skip:none', 'end:0', 'last:-', 'out:none'];
+  var need17b = ['enable:1', 'spent:1', 'site:forbidden', 'guard:1:banner', 'skip:near-end:2', 'end:1', 'last:near-end', 'out:near-end@', 'x2'];
+  check('⑰ 回拨那一发把门禁现状带出去了：空账上十格各说各的（`unasked`／`unloaded`／`none` 都不许读成"没有"），且助手跑完那六本账依然不存在（只读是量出来的，不是注释里说的）；填上账后 spent:1／site:forbidden／guard:1:banner／end:1／out:near-end@…x2 逐格对上；认不出这一支时交 -1 与 no-key',
     typeof bareGate === 'string' && stillClean &&
     need17.every(function (x) { return bareGate.indexOf(x) >= 0; }) &&
     need17b.every(function (x) { return String(richGate).indexOf(x) >= 0; }) &&
     String(noKeyGate).indexOf('spent:-1') >= 0 && String(noKeyGate).indexOf('site:no-key') >= 0,
     JSON.stringify({ bare: bareGate, clean: stillClean, rich: richGate, noKey: noKeyGate }));
+
+  // ---- ⑱ 播到尾那本账（队列 #101）：首笔只落账不说话，第 2 笔起才点名，认不出的一律不记 ----
+  // 为什么要有这本账：现场量到 17 支视频全是 `site:forbidden` + `skip` 一格没有 —— 「照旧白播」是既成事实，
+  // 而「这一支到底到过尾没有」在盘上是零证据，只能靠"标语 + 白播"推。推论不许当读数（§2 #12）。
+  // ⛔ 这一族**只许多记一笔**，不许多一发动手（§2 #17）：所以格子读的是"有没有碰播放器 / 有没有多跳一次"。
+  var mkFinishApp = function () {
+    var a = mkApp();
+    var calls = { clear: 0, next: 0 };
+    a._isMediaQuarantined = function () { return false; };
+    a._clearCheckInterval = function () { calls.clear++; };
+    a.nextUnit = function () { calls.next++; };
+    a._videoCount = 1;
+    a._currentVideoIndex = 0;
+    return { app: a, calls: calls };
+  };
+  var outLogs = function () {
+    return logs.filter(function (l) { return l.message === 'media played out again'; });
+  };
+  // (a) 第一笔：只落账，一句话都不说，收尾照旧走 nextUnit
+  logs.length = 0;
+  var f1 = mkFinishApp();
+  var m18 = mkMedia({ t: 1790 });
+  var k18 = f1.app._getMediaSeekKey(m18);
+  finishMedia.call(f1.app, 'near-end', m18);
+  var firstRow = (f1.app._playedOutKeys || {})[k18];
+  var firstSilent = outLogs().length === 0;
+  // 收尾那一跳的账要在**第一笔之后**就抓：(b)(d) 还会在同一枚假 app 上再收尾两次，
+  // 拿最终的 `calls.next` 比"1 次"是把三轮的账读成一轮（第一版就红在这里：next:3）。
+  var next1 = f1.calls.next;
+  var clear1 = f1.calls.clear;
+  // (b) 第二笔（换了收尾路径）：点名一次，取证格全是读回来的
+  nowMs += 30000;
+  m18.currentTime = 1795;
+  finishMedia.call(f1.app, 'guard', m18);
+  var second = outLogs();
+  var secondMeta = second.length === 1 ? second[0].meta : null;
+  // 门禁那第十格读的是**当下这本账**（`_noteMediaPlayedOut` 先落笔、`_seekGateReadout` 后读），
+  // 所以它是这一笔的 `guard@0s`，不是上一笔的 `near-end@30s` —— 上一笔由 prevVia/prevAgeSec 那两格交。
+  var gateOutCell = secondMeta && typeof secondMeta.seekGate === 'string'
+    ? (secondMeta.seekGate.match(/out:[^\s]*/) || [''])[0] : '';
+  // (c) 认不出是哪一支（无 src、无 jobid）：**一个字都不写进账**（把"不知道"记一格，下一轮会被读成"那支播过尾"）
+  logs.length = 0;
+  var f2 = mkFinishApp();
+  var m18c = mkMedia({ t: 900, noSrc: true });
+  finishMedia.call(f2.app, 'ended', m18c);
+  var noKeyRow = f2.app._playedOutKeys === undefined ? 'absent' : Object.keys(f2.app._playedOutKeys).length;
+  // 立刻抓「这一趟说了几句」：(d) 还会往同一个 `logs` 里追加真话，晚读就把"没说话"读成"说了一句"
+  var noKeyLogs = outLogs().length;
+  // (d) 同一支的第三笔仍只出一句（账按钥匙走，`n` 往上加，话不重复刷屏）
+  logs.length = 0;
+  finishMedia.call(f1.app, 'near-end', m18);
+  var third = outLogs();
+  // (e) 封顶：塞过 `_PLAYED_OUT_CAP` 条要按最旧淘汰，且不许把别的账牵连进来
+  var f3 = mkApp();
+  for (var i18 = 0; i18 < outCap + 3; i18++) {
+    nowMs += 1;
+    var mm = mkMedia({ src: 'https://ananas.chaoxing.com/video/91000' + (10000 + i18) + '/at_1700000000000.mp4' });
+    f3._noteMediaPlayedOut(mm, 'near-end');
+  }
+  var outSize = f3._playedOutKeys ? Object.keys(f3._playedOutKeys).length : -1;
+  // (f) 助手自己不动手：`_noteMediaPlayedOut` 本体不许碰播放器、不许出日志、不许读标语
+  var outBody = bodyOf(media, '_noteMediaPlayedOut');
+  var outAct = ['.currentTime =', '.play(', '.pause(', '.load(', '.playbackRate', 'setTimeout', 'emitRuntimeLog(',
+    '_seekSiteCondition', '_courseGuardHit', '_trySeekToEnd', 'document.'].filter(function (x) { return outBody.indexOf(x) >= 0; });
+  check('⑱ 播到尾账：首笔只落账不说话（`n` 从 1 数起、收尾照旧跳一次巡检照旧清），第 2 笔起点名一句并交出 prevVia/prevAgeSec/ratio/seekGate，'
+    + '第 3 笔仍只一句且三轮收尾各跳一次（记账不许顶掉尾巴）；认不出这一支（无 src 无 jobid）时账里一个字都不写、那一趟也一个字都不说；'
+    + '过 `_PLAYED_OUT_CAP` 条按最旧淘汰；助手本体一次都不动手',
+    firstRow && firstRow.n === 1 && firstRow.via === 'near-end' && firstSilent && next1 === 1 && clear1 === 1 &&
+    secondMeta && secondMeta.n === 2 && secondMeta.prevVia === 'near-end' && secondMeta.prevAgeSec === 30 &&
+    secondMeta.ratio >= 0.99 && typeof secondMeta.seekGate === 'string' && gateOutCell === 'out:guard@0sx2' &&
+    noKeyRow === 'absent' && noKeyLogs === 0 &&
+    third.length === 1 && third[0].meta.n === 3 && f1.calls.next === 3 && f1.calls.clear === 3 &&
+    outSize === outCap && outAct.length === 0,
+    JSON.stringify({ first: firstRow, silent: firstSilent, next1: next1, clear1: clear1, second: secondMeta,
+      gateOut: gateOutCell, noKey: noKeyRow, noKeyLogs: noKeyLogs, third: third.length, nextAll: f1.calls.next,
+      clearAll: f1.calls.clear, size: outSize, cap: outCap, act: outAct.join(',') }));
 }
 
 /**

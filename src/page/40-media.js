@@ -14,7 +14,7 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（81 个）：
+ * 本段的方法（82 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
@@ -28,7 +28,7 @@
  *   _readRateMenuMax、_tryRateOnce、_noteRateUnreadable、_waitRateSettle、
  *   _startVideoMonitoring、_clearCheckInterval、_rearmMediaGuardIfLost、_startAudioKeepalive、
  *   _stopAudioKeepalive、_syncAudioKeepalive、_checkVideoStatus、
- *   _observePlayheadRewind、_mediaNodeToken、_markTimeWrite、_seekGateReadout、
+ *   _observePlayheadRewind、_mediaNodeToken、_markTimeWrite、_seekGateReadout、_noteMediaPlayedOut、
  *   _finishCurrentMedia、_isRateLockedAtOne、_isNinetyPercentVideo、
  *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_reloadMediaInPlace、
  *   _tryResumePlayback、_siteStartControlOf、_nudgeSiteStartControl、_getVideoEl、
@@ -1897,6 +1897,7 @@
     _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
     _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流；压掉那几发的成因落账，窗口到点随下一发读回
     _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
+    _PLAYED_OUT_CAP: 300,             // 播到尾账的条数上限，与 `_PLAYHEAD_LEDGER_CAP` 同族
 
     // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
     // WeakMap 按元素发一个自增号，节点被回收即随之释放；拿不到号交 `-1`（「读不出」那一格，
@@ -1942,7 +1943,8 @@
     //      第一次认出 forbidden 还会替站点宣布并出一句 info）、不调课程格问价（认不出课程号那一格它会出 warn）
     //      —— 更不写任何一本账。AGENTS §2 #17「标语格只许**减少**动手，不许由它多出一次动手」在这里一字不改。
     //   2) **只读已经缓存的那几格**：标语取 `_seekSiteKeys[key].state`（没缓存交 `unasked`，
-    //      这**不等于**「这一支没标语」），课程格取内存里那份（`unloaded` 不等于「这门课没说过」）——
+    //      这**不等于**「这一支没标语」），课程格取内存里那份（`unloaded` 不等于「这门课没说过」），
+    //      播到尾取 `_playedOutKeys[key]`（`none` 不等于「没播过尾」—— 它只证记到了）——
     //      「还不知道」单独占一格（§2 #12），不许塌进任何一挡。
     //   3) **不重排判据**：`skip:` 直方图与 `last:` 就是上一次真被哪道闸门挡下的原话。
     //      在这里再造一份「为什么没拖」的判定 = 同一件事两种口径（§2 #18 同族）。
@@ -1960,6 +1962,7 @@
         var mem = this._courseGuard;
         var guard = (mem && mem.cell && mem.cell.seek) ? mem.cell.seek : null;
         var st = (k && this._seekSkipLedger) ? this._seekSkipLedger[k] : null;
+        var out = (k && this._playedOutKeys) ? this._playedOutKeys[k] : null;
         var reasons = (st && st.reasons && typeof st.reasons === 'object') ? st.reasons : null;
         var hist = reasons ? Object.keys(reasons).sort().map(function (r) {
           return r + ':' + (Number(reasons[r]) || 0);
@@ -1978,10 +1981,59 @@
           // `_seekSkipLedger` 的成因直方图；`near-end` 在场 = 「这一支已经播到尾过一次」
           'skip:' + (!k ? 'no-key' : (hist || 'none')),
           'end:' + (reasons && Number(reasons['near-end']) > 0 ? 1 : 0),
-          'last:' + (st && st.last ? String(st.last).slice(0, 14) : '-')
+          'last:' + (st && st.last ? String(st.last).slice(0, 14) : '-'),
+          // 这一支由 `_finishCurrentMedia` 记过的「播到尾」；`none` = 这本账里没有它
+          // （满 `_PLAYED_OUT_CAP` 会按最旧淘汰，所以 `none` 只证「没记到」，不证「没播过」）
+          'out:' + (!k ? 'no-key' : (out
+            ? String(out.via || '?').slice(0, 14) + '@' +
+              Math.max(0, Math.round((Date.now() - (Number(out.at) || 0)) / 1000)) + 's' +
+              (Number(out.n) > 1 ? 'x' + Number(out.n) : '')
+            : 'none'))
         ].join(' ');
       } catch (eGate) {
         return 'unreadable';
+      }
+    },
+
+    // ==== 这一支「真播到尾过」的那笔账（队列 #101，批次 292）====================
+    // 现场定性（2026-12-04，只读量回，见 `.workbuddy/expr101/`）：那一门课 17 支视频**全部**
+    // `site:forbidden`、`spent:0`，而 `skip:near-end` 一格都没有 —— 站点在 90% 处就把这一支收走了
+    // （两条 `advance at 90% … dragSource:"banner"`），播放头结构上到不了「尾」那一格。
+    // 「重挂之后再试拖一次」因此没有证人（同一枚文档跑了 4 小时 40 分钟，`_playheadRewindAt`
+    // 压根没建、节点号没换、`_lastTimeWrite` 是 `none`），而要从 `site:`／`guard:` 那一格挤出一发动作，
+    // 正撞 AGENTS §2 #17「那一格只许**减少**动手」。所以走另一支：**照旧白播，但把"这支到过尾"记下来。**
+    //
+    // ⚠️ 三条边界：
+    //   1) **只在收尾那一发记**：调用点是 `_finishCurrentMedia`（`ended` / 90% 提前收 / guard 三条路共用）。
+    //      这里**不多任何一次动手**：不试拖、不重问标语、不碰播放器（AGENTS §2 #17）。
+    //   2) **认不出这一支就不记**：钥匙为空交 `no-key`、一个字都不写进账 —— 把"不知道是哪支"记一格，
+    //      下一轮会被读成"那一支播过尾"（§2 #12）。
+    //   3) **本函数一句话都不说**：出不出话由调用方按 `n` 判。首笔只记账，第 2 笔起才点名，
+    //      否则每节收尾都发一句会把 200 条环形日志里的真证据挤没（批次 51 那一族的成因）。
+    // 返回的全是读回来的格子（`n` / `prevVia` / `prevAgeSec` / `ratio`），拿不到交 `-1` / `''`。
+    _noteMediaPlayedOut: function (media, reason) {
+      try {
+        var key = String(this._getMediaSeekKey(media) || '');
+        if (!key) return { key: '', recorded: false, why: 'no-key', n: 0, via: '', prevVia: '', prevAgeSec: -1, ratio: -1 };
+        if (!this._playedOutKeys) this._playedOutKeys = Object.create(null);
+        var dur = Number(media && media.duration) || 0;
+        var ct = Number(media && media.currentTime) || 0;
+        var prev = this._playedOutKeys[key] || null;
+        var row = {
+          at: Date.now(),
+          via: String(reason || ''),
+          ratio: dur > 0 ? Math.round((ct / dur) * 1000) / 1000 : -1,
+          n: (Number(prev && prev.n) || 0) + 1
+        };
+        this._playedOutKeys[key] = row;
+        this._evictOldestKeys(this._playedOutKeys, this._PLAYED_OUT_CAP);
+        return {
+          key: key, recorded: true, why: '', n: row.n, via: row.via, ratio: row.ratio,
+          prevVia: prev ? String(prev.via || '') : '',
+          prevAgeSec: prev ? Math.max(0, Math.round((row.at - (Number(prev.at) || row.at)) / 1000)) : -1
+        };
+      } catch (eOut) {
+        return { key: '', recorded: false, why: 'unreadable', n: 0, via: '', prevVia: '', prevAgeSec: -1, ratio: -1 };
       }
     },
 
@@ -2091,6 +2143,16 @@
      */
     _finishCurrentMedia: function (reason, media) {
       if (media && this._isMediaQuarantined(media)) return;
+      // 三条收尾路（`ended` / 90% 提前收 / guard）共用这一格记账，所以「同一支到过尾两次」是量得回来的，
+      // 不用再靠"标语 + 白播"推。首笔只落账不说话，第 2 笔起点名一次（AGENTS §2 #17：只记不动手）。
+      var playedOut = this._noteMediaPlayedOut(media, reason);
+      if (playedOut && playedOut.recorded && Number(playedOut.n) > 1) {
+        emitRuntimeLog('warn', 'media played out again', {
+          n: Number(playedOut.n), via: playedOut.via, prevVia: playedOut.prevVia,
+          prevAgeSec: Number(playedOut.prevAgeSec), ratio: Number(playedOut.ratio),
+          seekGate: this._seekGateReadout(playedOut.key)
+        });
+      }
       this._clearCheckInterval();
       if (this._activeMediaJobManaged) {
         this._isPlaying = false;
