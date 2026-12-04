@@ -31,7 +31,7 @@
 > **批次 284（2026-12-03，队列 #85 收口）**：跳过作业/考试附件的依据收成一份取证 —— 复用**既有**的 `src/page/60-tasks-detect.js` `_skipCompletedEvidence()`（**不是本批新增**：它在 d2466a4「扫出0题不再只写日志，跳节自带完成依据」就已落盘，本批一行没改；每样读数各自包 try、`by` 读不出落 `unknown`、每格都是标量，**既不抛也不交对象**），喂三句日志：跳过那一句 + `src/page/64-tasks-loop.js` 换卡被宽限窗挡住那一支新出的 `'learning card switch held'`（带 `reason` / `heldMs` / `leftMs`，在 `return true` **之前**说，去重键 = 上次切换时刻 + 发起者，3000 毫秒地板）与成功支 `'switch learning card before next unit'`（**先取证再 `click()`** —— 点完 DOM 已是下一张卡，点后取等于拿对岸读数给旧页发证）；`src/page/10-config-state.js` 加 `_cardSwitchHoldKey` / `_cardSwitchHoldAt` 并复位进 `_resetRuntimeState`（这是日志节流账，不是 §2 #13 跨轮防空转族）。集成新增 `[66]` **16 格**（1085 → **1101**，回填 `AGENTS.md` §1 / `README.md` 的 `npm run itest` / 本页 §9 表那一行；`CHANGELOG.md` 批次 283 那行计数按史实留着、行尾补成对「历史计数」标记），全量 e2e **171 场景 / 1854 项**、worker 149 项未动。反向验证：`.workbuddy/reverse284.js` 七刀 `REVERSE-PASS`（A 红 ⓑⓖ / B 红 ⓒⓕⓗⓛ / C 红 ⓔ / D 红 ⓓⓙ / E 红 ⓨ / F 红 ⓞ / G 红 ⓒⓗ，每刀只红它声明的那几格、邻居照旧绿；起跑与收尾两趟干净树 1101/1101，还原逐份与盘上基线比过）。 <!-- 历史计数:start --><!-- 历史计数:end -->
 > 批次 257 的明细见 `CHANGELOG.md`；**批次 259（2026-11-30 弹窗健壮性）**见 CHANGELOG 顶部：
 > 集成 955 / 955、worker 149 / 149、全量 e2e 167 场景 / 1822 项全绿（`.e2e-p0full.log`）。 <!-- 历史计数:start --><!-- 历史计数:end -->
-> 同一批已并进正式版：`main` = `ab87395`（五份文件：两枚弹窗 + 两条测试判据 + README 体积两格），
+> 同一批当时已并进正式版（按史实留档，非现行口径：`v1.3.2` 从 2026-12-04 起冻结、不再追加改动）：`main` = `ab87395`（五份文件：两枚弹窗 + 两条测试判据 + README 体积两格），
 > `v1.3.2` 的 `omitone.zip` 换成 sha256 `23c4d7ab…`，`verify v1.3.2` 通过 —— 版本号与 tag 一个没动。
 > 批次 260（同日第二批）：弹窗关窗补写（pagehide）+ 精美模式顶栏实底（去「字叠字」）+
 > 出厂思考档按用户点单改成 **刷课关 / 测试关 / 考试 低→高**（「中」按档位表里最低的「低」算；

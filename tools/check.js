@@ -6702,6 +6702,14 @@ function checkScratchDirHygiene() {
 // 而 Release 页活了 8 个批次」逐字相同：**线上状态改了而文档没改，一条测试都不会红**。
 // 第 34 项门面闸比的是门面句与 CHANGELOG 引句，版本号一致性那一格拿的是**工作树**的 version，
 // 两者都量不到 `main:manifest.json` —— 所以这一族要新立一把尺，而真源必须从 git 读回来。
+//
+// 批次 294（队列 #103）在这一把尺里并进**第六族「冻结口径」**（不新开项号，口径同批次 148/151/157/168/184）：
+// 用户 2026-12-04 原话「之前不是说确定正式版完全可用就能搁置了嘛？最好不要又改正式版了」把发布线
+// 从「改动直接进正式版」改成「`v1.3.2` 已冻结，改动只进支线与预览包」，而 AGENTS §3.8 与 HANDOVER
+// 当时**同时并存两种相反的话**，一条测试都不红 —— 表现正是批次 288 队尾 #103 记的那件事：
+// `main` 上在 `bd70bd8` 之后又追了 69 发提交（12-04 量），含两发主题就叫「正式版补齐」。
+// 真源是 AGENTS.md 那一节的**形状**（不是行号），从盘上读回；只判与真源**反着说**的那一族，
+// 带「旧那句／的口径／叫停／按史实」的引述句只登记不判（盘上实测那两处都是这种形状）。
 // ---------------------------------------------------------------------------
 function checkReleaseLineClaims() {
   var bad = [];
@@ -6717,7 +6725,7 @@ function checkReleaseLineClaims() {
   }
   var cellKeys = [];
   if (rel) {
-    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible', 'IDENTITY_EXTRA', 'releaseNotesDoc'].forEach(function (k) {
+    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible', 'IDENTITY_EXTRA', 'releaseNotesDoc', 'readFreezeStance', 'FREEZE_CLAIM_LIVE', 'FREEZE_CLAIM_FROZEN'].forEach(function (k) {
       if (!rel[k]) bad.push(TOOL + ' 没交出 ' + k + ' —— 真源读不出当失败');
     });
     if (Array.isArray(rel.CELLS)) {
@@ -6783,9 +6791,16 @@ function checkReleaseLineClaims() {
   }
   if (verdict) {
     verdict.problems.forEach(function (p) { bad.push(p); });
-    // 五格读数对应五族判据；第五格被删时 problems 可能一条都没有，而那一面已经没人扫了（§2 #21）。
+    // 六格读数对应六族判据；第五格被删时 problems 可能一条都没有，而那一面已经没人扫了（§2 #21）。
     if (!verdict.stats || verdict.stats.length < 5 || !/^身份句：/.test(String(verdict.stats[4]))) {
       bad.push('身份句那一格的读数没打印（stats 只有 ' + ((verdict.stats && verdict.stats.length) || 0) + ' 行）—— 扫没扫、命中几处、红几处都读不回来，不许当成通过');
+    }
+    // 第六格（批次 294，队列 #103）：冻结口径。真源读到的是「已冻结」还是「并进正式版」，
+    // 以及反着说扫了几族几处、红几处，都要印出来 —— 那一格被删时文档可以全对而尺已经不扫这一族。
+    if (!verdict.stats || !/^冻结口径：/.test(String(verdict.stats[5] || ''))) {
+      bad.push('冻结口径那一格的读数没打印（stats 只有 ' + ((verdict.stats && verdict.stats.length) || 0) + ' 行，第 6 行=' +
+        JSON.stringify(String((verdict.stats && verdict.stats[5]) || '')) + '）—— 盘上写的是冻结还是并进正式版、' +
+        '反着说扫到几处，都读不回来，不许当成通过（§2 #12）');
     }
     // 卫生格自己再要求一次：摘掉工具里「每条句式至少 1 处」那一格时，这里要响
     var hits = {};
@@ -6832,9 +6847,10 @@ function checkReleaseLineClaims() {
       '\n      读不出当失败，不许因为"文档那几处都对上了"就打印通过');
     return;
   }
-  if (selfCells < 32) {
-    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 32）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」与「身份句」三族尤其承重');
+  if (selfCells < 41) {
+    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 41）—— ' +
+      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」「身份句」与「冻结口径」四族尤其承重' +
+      '（最后一族要两个方向各一刀：冻结口径下拦"改动直接进正式版"，反过来拦"正式版已冻结"）');
     return;
   }
 
@@ -6857,7 +6873,7 @@ function checkReleaseLineClaims() {
   pass('发布线版本号文档对账（' + verdict.stats[0].replace(/^真源：/, '') + '；文档 ' +
     verdict.claims.length + ' 处逐个与 git／盘上比过，分布在 ' +
     new Set(verdict.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    verdict.stats[3] + '；' + verdict.stats[4] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    verdict.stats[3] + '；' + verdict.stats[4] + '；' + verdict.stats[5] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
     'AGENTS 与 tools/README 两处登记都在）');
 }
 

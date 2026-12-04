@@ -42,6 +42,27 @@
  *   等于稳定版 9）、main 面命中 20 处（live 18、引述 2、等于稳定版 13），**两边红都是 0 条** ——
  *   也就是这把尺加上去不会把 `main` 的全量套件判红，而它拦得住修之前那三处假身份。
  *
+ * 第六族「冻结口径」（批次 294，队列 #103）：
+ *   用户 2026-12-04 把发布线改成「`v1.3.2` 已冻结，改动只进支线与预览包」，而**这一族没有任何尺对着它**：
+ *   第 34 项 k 格管的是「预览包发不发」，四条句式管的是分支号，身份句管的是「哪一版算正式版」——
+ *   三把尺都读不到「还能不能往正式版并修复、换正式附件」。于是下一轮（含别的会话）照一份过期台账
+ *   写「后续所有改动直接进正式版」并 `replace-asset v1.3.2`，**集成、真实浏览器、门面闸全部照旧绿**，
+ *   而用户明确叫停的那件事又被做了一遍（叫他改口的正是 `b365f30` / `40f00de` 那两发「正式版补齐」）。
+ *   判据三条：
+ *   ① **口径从盘上读回来，不写死布尔**：在 `AGENTS.md` 里找锚点「发布线：稳定版在」，取那一行加后面
+ *      8 行这个窗口，读「冻结形状」与「并进正式版形状」——**两样都有 = 真源自相矛盾**，**一样都没有 =
+ *      真源读不出**，两种各自单独红，不许塌进"文档没问题"（§2 #12）。
+ *   ② **只判与真源反着说的那一族**：真源是 frozen 才扫「改动直接进正式版／每轮换正式附件」，
+ *      真源是 live 才扫「正式版已冻结／不再追加改动」。把两族同时当红线就是把尺写成恒红
+ *      （批次 289 那一族同规矩：会误报的守卫和没有守卫一样害人）。
+ *   ③ **引述句只登记不判**：带「叫停／旧那句／的口径／原话／按史实／当时／已作废／不构成承诺」
+ *      的那一行是在**谈**这个口径，不是在**用**它 —— 盘上实测两处（`AGENTS.md:840`、`HANDOVER.md:9`）
+ *      都是这种形状，不掩码就一上来假红 2 条。⚠️ 这一手的代价要说清：把假口径写成
+ *      「用户 X 日的口径是改动直接进正式版」能绕过尺，所以这一格拦的是**没人认领的现在时承诺**。
+ *   扫面 = 四条句式那几页 + 身份面那几页 + 门面（`truth.facade`，来源名按线别标注）。
+ *   **0 命中是这一族的合法结果**（现状就该一处都不反着说），所以"这条针真的会红"由 `--selftest`
+ *   的两个方向各一刀当证人，而不是由文档里的命中数当证人（口径同第 30 项"逐格对照由闸门真跑"）。
+ *
  * 用法：
  *   node tools/audit-release-line-claims.js            # 核真文档，有问题退出 1
  *   node tools/audit-release-line-claims.js --json     # 同上，机器可读
@@ -88,6 +109,70 @@ var IDENTITY_SHAPE = new RegExp(V + '\\s*[-—–]*\\s*(?:正式版|稳定版)|(
 var IDENTITY_QUOTE = /按史实|史实保留|当时|已作废|已叫停|没有 v|不转正|旧口径|原话|不构成承诺/;
 /** 身份面比四条句式多出来的那两页；当前版本那页 Release 说明由 `releaseNotesDoc` 按线别推。 */
 var IDENTITY_EXTRA = ['docs/manual.html', 'release-notes-preview.md'];
+
+/**
+ * 第六族「冻结口径」的常数。锚点与窗口都照盘上 §3.8 的实测形状写（`AGENTS.md:836` 起，冻结那句在 `:838`）。
+ * 正则里的 `\*{0,2}` 是为了台账里那种加粗写法（`**已冻结**`）不会静默脱检。
+ */
+var FREEZE_KEY = 'stable-freeze-stance';
+var FREEZE_SRC_DOC = 'AGENTS.md';
+var FREEZE_ANCHOR = /发布线：稳定版在/;
+var FREEZE_WINDOW = 8;
+/** 真源里的两种口径形状（同一窗口里都有 = 自相矛盾）。 */
+var FREEZE_FROZEN_SRC = /不再追加(?:改动|修复)|不再往\s*`?v?[0-9]+\.[0-9]+\.[0-9]+`?\s*并修复|从此\*{0,2}冻结|\*{0,2}已冻结\*{0,2}|\*{0,2}冻结\*{0,2}，?不再/;
+var FREEZE_LIVE_SRC = /改动直接进正式版|(?:每轮|每次收口|后续|以后)[^。\n]{0,16}(?:换|替换|重传)[^。\n]{0,12}(?:正式|稳定)[^。\n]{0,12}附件/;
+/** 与真源反着说的两族（各自只在对方当令时判）。 */
+var FREEZE_CLAIM_LIVE = [
+  { lead: '改动直接进正式版', re: /改动直接进正式版/ },
+  { lead: '每轮（每次收口）换正式／稳定附件', re: /(?:每轮|每次收口|后续|以后)[^。\n]{0,16}(?:换|替换|重传)[^。\n]{0,12}(?:正式|稳定)[^。\n]{0,12}附件/ },
+  { lead: '把修复并进某一版正式版', re: /(?:并进|追加进)[^。\n]{0,12}(?:正式版|稳定版|`v[0-9])/ }
+];
+var FREEZE_CLAIM_FROZEN = [
+  { lead: '正式版已冻结／不再追加改动', re: /(?:正式版|稳定版)[^。\n]{0,12}冻结|不再追加(?:改动|修复)|不再往\s*`?v?[0-9]+\.[0-9]+\.[0-9]+/ }
+];
+/** 引述句不算承诺（口径同身份面那一族，针按本族扩）：带这些字样的一行是在谈口径，不是在用它。 */
+var FREEZE_QUOTE = /叫停|旧那句|旧口径|的口径|原话|按史实|史实|当时|已作废|作废|不构成承诺|已恢复|反着说/;
+
+/**
+ * 读「冻结口径」的真源：锚点行 + 其后 `FREEZE_WINDOW` 行里，冻结形状与并进正式版形状各有几处。
+ * 引述行两侧都不数（口径同判据 ③）。交回 `{stance, why, hits, at}`，
+ * `why` 说清"为什么读不出"——**读不出不许读成"没有冻结这回事"**（§2 #12）。
+ * @returns {{stance:string, why:string, short:string, hits:Object, at:string}}
+ */
+function readFreezeStance(text) {
+  var out = { stance: 'unreadable', why: '', short: '', hits: { frozen: 0, live: 0 }, at: '' };
+  if (!text) { out.why = out.short = '真源那一页（' + FREEZE_SRC_DOC + '）没读进来'; return out; }
+  var lines = maskInvisible(text, false).split(/\r?\n/);
+  var anchorAt = -1;
+  for (var i = 0; i < lines.length; i++) {
+    if (FREEZE_ANCHOR.test(lines[i])) { anchorAt = i; break; }
+  }
+  if (anchorAt < 0) {
+    out.short = '锚点没扫到';
+    out.why = '整套文档里没扫到锚点「发布线：稳定版在」——多半是那一节被整段改写或挪走了（静默 0 命中是最坏的一种绿，§2 #21）';
+    return out;
+  }
+  var stop = Math.min(lines.length - 1, anchorAt + FREEZE_WINDOW);
+  for (var j = anchorAt; j <= stop; j++) {
+    var ln = lines[j];
+    if (FREEZE_QUOTE.test(ln)) continue;
+    if (FREEZE_FROZEN_SRC.test(ln)) { out.hits.frozen++; if (!out.at) out.at = FREEZE_SRC_DOC + ':' + (j + 1); }
+    if (FREEZE_LIVE_SRC.test(ln)) { out.hits.live++; if (!out.at) out.at = FREEZE_SRC_DOC + ':' + (j + 1); }
+  }
+  if (out.hits.frozen && out.hits.live) {
+    out.stance = 'conflict';
+    out.short = '真源两样都有';
+    out.why = '同一个窗口里既写着「不再追加改动」又写着「改动直接进正式版」（冻结 ' + out.hits.frozen +
+      ' 处、并进正式版 ' + out.hits.live + ' 处）—— 真源自己就反着说，判据无从对照';
+    return out;
+  }
+  if (out.hits.frozen) { out.stance = 'frozen'; return out; }
+  if (out.hits.live) { out.stance = 'live'; return out; }
+  out.short = '窗口里两种形状都没有';
+  out.why = '锚点找到了（' + FREEZE_SRC_DOC + ':' + (anchorAt + 1) + '），但那 ' + FREEZE_WINDOW +
+    ' 行里既没有冻结形状也没有"并进正式版"形状 —— 冻结口径没写在盘上，本轮没能比（不许读成"文档没问题"）';
+  return out;
+}
 
 /** a 是否严格大于 b（三段号逐位比）。任一侧不是三段号就**不判大小**（读不出不等于零，§2 #12）。 */
 function semGt(a, b) {
@@ -352,6 +437,44 @@ function auditFiles(opts) {
       + '说明这一族只剩下史实引述，尺对自己该拦的那一格（大于稳定版）从没亮过；先确认这些页还在对用户说版本身份');
   }
 
+  // —— ⑥ 冻结口径：文档不许与盘上那份「正式版还能不能追加改动」反着说 ——
+  // 真源从 `AGENTS.md` 的锚点窗口读回来（判据 ①），两样都有 / 一样都没有各占一格，不许塌进"没问题"。
+  var fz = readFreezeStance(docs[FREEZE_SRC_DOC]);
+  var fHits = 0, fQuoted = 0, fReds = 0, fZeroOk = false;
+  // 只扫与真源反着说的那一族（判据 ②）：两族同时当红线 = 恒红的尺（批次 289 同规矩）。
+  var fClaims = fz.stance === 'frozen' ? FREEZE_CLAIM_LIVE : (fz.stance === 'live' ? FREEZE_CLAIM_FROZEN : []);
+  if (fz.stance === 'conflict') {
+    problems.push('「冻结口径」真源自相矛盾（' + fz.at + '）：' + fz.why);
+  } else if (fz.stance === 'unreadable') {
+    problems.push('「冻结口径」真源读不出（' + fz.why + '）—— 本轮没能比，不许读成"发布线口径没问题"（§2 #12）');
+  } else {
+    var fFace = {};
+    Object.keys(docs).forEach(function (f) { fFace[f] = docs[f]; });
+    if (truth.facade) fFace[truth.facadeLabel || '门面那一页'] = truth.facade;
+    Object.keys(fFace).sort().forEach(function (file) {
+      var flines = maskInvisible(fFace[file], /\.html$/i.test(file)).split(/\r?\n/);
+      for (var fi = 0; fi < flines.length; fi++) {
+        var fl = flines[fi];
+        fClaims.forEach(function (claim) {
+          claim.re.lastIndex = 0;
+          var fm = claim.re.exec(fl);
+          if (!fm) return;
+          fHits++;
+          var fq = FREEZE_QUOTE.test(fl);
+          if (fq) { fQuoted++; return; }   // 引述句只登记不判（判据 ③）
+          fReds++;
+          problems.push(file + ':' + (fi + 1) + ' 写着「' + fm[0] + '」，而盘上的口径是**'
+            + (fz.stance === 'frozen' ? '已冻结（改动只进支线与预览包，转正要用户点单并另起版本号）'
+                                        : '未冻结（改动直接进正式版）') + '**（' + fz.at + '）—— '
+            + '句式：' + claim.lead + '。这一族不报错、不留日志，表现是又把人明确叫停的那件事做一遍');
+        });
+      }
+    });
+    // 卫生格刻意**不**要求"反着说那一族至少扫到一处"：现状就该一处都没有（0 命中是合法结果），
+    // 尺会不会红由 --selftest 两个方向各一刀当证人，而不是由文档里的命中数当证人。
+    if (fClaims.length && fHits === 0) fZeroOk = true;
+  }
+
   var stats = [
     '真源：main=' + (stable || '读不出') + (truth.stable ? '/' + truth.stable.versionName : '') +
       (line === 'main' ? '（工作树那份）' : '') +
@@ -363,7 +486,13 @@ function auditFiles(opts) {
       : '四条句式全部与 git 比过（' + (line === 'exp' ? '支线工作树' : '线别认不出') + '）',
     '身份句：扫 ' + Object.keys(docs).length + ' 页（含 ' + wantFace.join(' / ') + '）命中 ' + idHits +
       ' 处（引述 ' + idQuoted + '、现行承诺等于稳定版 ' + idLiveAtStable + '），红 ' + idReds +
-      ' 处；判据只拦「大于 main 的 ' + (stable || '读不出') + '」那一形'
+      ' 处；判据只拦「大于 main 的 ' + (stable || '读不出') + '」那一形',
+    '冻结口径：真源=' + fz.stance + '（' + (fz.at || fz.short) + '）（冻结 ' + fz.hits.frozen +
+      ' / 并进正式版 ' + fz.hits.live + '）· 反着说扫 ' + fClaims.length + ' 族命中 ' + fHits +
+      ' 处（引述不判 ' + fQuoted + (fZeroOk ? ' · 一处都没有：现状合法' : '') + '），红 ' + fReds +
+      ' 处· 面=' + (fz.stance === 'frozen' || fz.stance === 'live'
+        ? Object.keys(docs).length + (truth.facade ? '+门面' : '') + ' 页'
+        : '本轮没能比')
   ];
   return { ok: problems.length === 0, problems: problems, stats: stats, claims: claims, skipped: skipped, line: line };
 }
@@ -374,7 +503,8 @@ function cleanFixture() {
     'AGENTS.md': [
       '# 守则',
       '',
-      '8. **发布线：稳定版在 `main`（当前 1.3.2）；实验支线 `exp/1.3.3` 继续维护，预览通道暂停** ——',
+      '8. **发布线：稳定版在 `main`（当前 1.3.2）已冻结；实验支线 `exp/1.3.3` 继续维护，预览通道在发** ——',
+      '   **已经转正的那一版不再追加改动** —— 不再往 `v1.3.2` 并修复，也不再换它的 `omitone.zip` 与说明书附件；',
       '   **但实验版不许被孤立**：每轮把 `main` 合进 `exp/1.3.3`，并把 `version` / `version_name` 保持在实验支线自己的版本',
       '   稳定版的 experimental（当前 **1.3.3 experimental**（不另升号））—— 本机实验版必须先吃到正式版的全部修复。',
       '   **（恢复预览时）实验版支线（旧名 `exp/1.3.1` / `exp/1.3.2` 保留为归档）是草稿本，门面在 `main`。**',
@@ -382,8 +512,10 @@ function cleanFixture() {
       '',
       '```',
       '围栏里这句用户看不见：支线推 `exp/9.9.9`',
+      '围栏里这句也不算承诺：后续所有改动直接进正式版',
       '```',
       '<!-- 注释里这句不算：稳定版在 `main`（当前 9.9.9） -->',
+      '<!-- 注释里这句不算：正式版已冻结，不再追加改动 -->',
       ''
     ].join('\n'),
     'README.md': '# 门面\n\n这里只说装哪一份：`releases/latest` 是 `v1.3.2`。\n',
@@ -397,6 +529,8 @@ function cleanFixture() {
       '```',
       '围栏里这句用户看不见：1.3.6 正式版',
       '```',
+      '',
+      '<!-- 注释里这句冻结口径不算承诺：正式版已冻结，不再追加改动 -->',
       ''
     ].join('\n'),
     'release-notes-preview.md': '# 预览版说明\n\n- 预览包每轮收口都在发，跟着实验支线走。\n',
@@ -622,6 +756,79 @@ function runSelfTest() {
       && semGt('1.4.0', '1.3.99') && !semGt('1.3.2', null) && !semGt(null, '1.3.2'),
     '1.3.10>1.3.9=' + semGt('1.3.10', '1.3.9'));
 
+  // —— 冻结口径那一族（批次 294，队列 #103）——
+  record('㉝真源读到的是「已冻结」：读回来的行号与两样形状的条数都印在 stats 里',
+    readFreezeStance(cleanFixture()['AGENTS.md']).stance === 'frozen'
+      && clean.stats.join(' § ').indexOf('冻结口径：真源=frozen（AGENTS.md:3）（冻结 2 / 并进正式版 0）') >= 0,
+    clean.stats.join(' § '));
+
+  var fzInject = (function () {
+    var f = cleanFixture();
+    f['HANDOVER.md'] += '\n后续所有改动直接进正式版。\n';
+    return run(f);
+  })();
+  record('㉞冻结口径下写「改动直接进正式版」→ 恰好红一条且点名文件行号',
+    !fzInject.ok && fzInject.problems.length === 1 && /HANDOVER\.md:3/.test(fzInject.problems[0])
+      && /已冻结/.test(fzInject.problems[0]) && /改动直接进正式版/.test(fzInject.problems[0]),
+    fzInject.problems.join(' | '));
+
+  var fzQuote = (function () {
+    var f = cleanFixture();
+    f['HANDOVER.md'] += '\n> 旧那句「后续所有改动直接进正式版」是 2026-11-29 的口径，已被叫停。\n';
+    return run(f);
+  })();
+  record('㉟同句子带「旧那句／的口径／叫停」→ 只登记不判定（盘上那两处都是这种形状）',
+    fzQuote.ok && fzQuote.stats.join(' ').indexOf('反着说扫 3 族命中 1 处（引述不判 1') >= 0,
+    fzQuote.problems.join(' | ') + ' § ' + fzQuote.stats.join(' § '));
+
+  var flipFix = mutate(mutate(cleanFixture(),
+    '（当前 1.3.2）已冻结；实验支线 `exp/1.3.3` 继续维护，预览通道在发',
+    '（当前 1.3.2）；实验支线 `exp/1.3.3` 继续维护'),
+    '**已经转正的那一版不再追加改动** —— 不再往 `v1.3.2` 并修复，也不再换它的 `omitone.zip` 与说明书附件；',
+    '**后续所有改动直接进正式版** —— 每轮都要换一次它的 `omitone.zip` 与说明书附件；');
+  var fzFlip = run(flipFix);
+  record('㊱方向反过来也管用：真源是「并进正式版」时，写「正式版已冻结」照样红',
+    readFreezeStance(flipFix['AGENTS.md']).stance === 'live'
+      && !fzFlip.ok && fzFlip.problems.length === 1 && /release-notes-1\.3\.3\.md:3/.test(fzFlip.problems[0])
+      && /未冻结/.test(fzFlip.problems[0]) && /已冻结/.test(fzFlip.problems[0]),
+    fzFlip.problems.join(' | ') + ' § 真源=' + readFreezeStance(flipFix['AGENTS.md']).stance);
+
+  var fzBoth = (function () {
+    var f = cleanFixture();
+    f['AGENTS.md'] = f['AGENTS.md'].replace('门面在 `main`。**', '门面在 `main`。**\n   后续所有改动直接进正式版。');
+    return run(f);
+  })();
+  record('㊲真源自己就反着说（同一窗口两种口径）→ 红的是「自相矛盾」那一格，不是文档',
+    !fzBoth.ok && fzBoth.problems.length === 1 && /自相矛盾/.test(fzBoth.problems[0])
+      && /冻结 2 处、并进正式版 1 处/.test(fzBoth.problems[0]),
+    fzBoth.problems.join(' | '));
+
+  var fzBlind = run(mutate(cleanFixture(), '发布线：稳定版在', '发布线（换了说法）稳定版在'));
+  record('㊳锚点被整段改写 → 「真源读不出」单独红，不许读成"口径没问题"，且 stats 也印出读不出的原因',
+    !fzBlind.ok && fzBlind.problems.length === 1 && /冻结口径」真源读不出/.test(fzBlind.problems[0])
+      && /没扫到锚点/.test(fzBlind.problems[0]) && /锚点没扫到/.test(fzBlind.stats[5] || ''),
+    fzBlind.problems.join(' | ') + ' § ' + (fzBlind.stats[5] || '(没有第 6 行)'));
+
+  var fzFace = (function () {
+    var t = cleanTruth();
+    t.facade += '\n每轮收口都要替换一次正式版那两个附件。\n';
+    return run(cleanFixture(), t);
+  })();
+  record('㊴门面那一页也在扫面上：反着说的那句要点名「main:README.md」（不是凭空指认工作树）',
+    !fzFace.ok && fzFace.problems.length === 1 && /main:README\.md:4/.test(fzFace.problems[0])
+      && /每轮收口都要替换/.test(fzFace.problems[0]),
+    fzFace.problems.join(' | '));
+
+  var fzMain = run(cleanFixture(), mainTruth());
+  record('㊵站在稳定线：冻结口径照旧比（门面取工作树那份），干净夹具仍 0 条红',
+    fzMain.ok && fzMain.stats[5].indexOf('冻结口径：真源=frozen') === 0
+      && fzMain.stats[5].indexOf('+门面') > 0,
+    fzMain.stats.join(' § '));
+
+  record('㊶stats 交出 6 行且第 6 行以「冻结口径：」开头（文档里那句手抄的格数由这一行读回来）',
+    clean.stats.length === 6 && /^冻结口径：/.test(clean.stats[5]),
+    '行数=' + clean.stats.length + ' / 第 6 行=' + clean.stats[5]);
+
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok] ' : '  [XX] ') + c.label + (c.pass || !c.detail ? '' : ' —— ' + c.detail));
   });
@@ -681,6 +888,13 @@ module.exports = {
   IDENTITY_KEY: IDENTITY_KEY,
   IDENTITY_EXTRA: IDENTITY_EXTRA,
   IDENTITY_QUOTE: IDENTITY_QUOTE,
+  FREEZE_KEY: FREEZE_KEY,
+  FREEZE_SRC_DOC: FREEZE_SRC_DOC,
+  FREEZE_WINDOW: FREEZE_WINDOW,
+  FREEZE_QUOTE: FREEZE_QUOTE,
+  FREEZE_CLAIM_LIVE: FREEZE_CLAIM_LIVE,
+  FREEZE_CLAIM_FROZEN: FREEZE_CLAIM_FROZEN,
+  readFreezeStance: readFreezeStance,
   releaseNotesDoc: releaseNotesDoc,
   semGt: semGt,
   maskInvisible: maskInvisible,
