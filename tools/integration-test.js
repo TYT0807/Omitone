@@ -13714,7 +13714,7 @@ async function testQuizSubmitRecoveryWiring() {
   check('271-J0 窗口那一族能随分类器一起取出来真跑，且窗口时长从源码读回来（断言里不许抄那个毫秒数）',
     typeof panel === 'function' && HOLD_MS > 0,
     JSON.stringify({ extract: pcJ.err || 'ok', at: pcJ.at, holdMs: HOLD_MS,
-      guards: (content.match(/!paperPanelHolds\(level\)/g) || []).length }));
+      guards: (content.match(/!paperPanelHolds\(level(?:, msg)?\)|!noJobHeldByPaper\(level, msg\)/g) || []).length }));
 
   var pJ1 = mkPanel();
   var openExam = pJ1 ? pJ1('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' }) : null;
@@ -13807,6 +13807,119 @@ async function testQuizSubmitRecoveryWiring() {
     !!jClock.finLine && jClock.finLine.named === true && jClock.finLine.task === '测验任务完成' &&
     !!jClock.afterFin && jClock.afterFin.named === true,
     JSON.stringify({ net: jClock.netLine, afterNet: jClock.afterNet, fin: jClock.finLine, afterFin: jClock.afterFin }));
+
+  /* ---- 批次 291（队列 #99）：作业整卷在路上时，「暂时没活」这一族连兜底那句也不许抢面板 ----
+   * 用户报的症状（2026-12-04 点单）：写作业时右下角仍显示「等待任务识别」。
+   * 机制按真序列回放钉死（`.workbuddy/probe299b.js`，一次性探针、跑完即删）：作业走的正是整卷那一发
+   * （`_paperTierFromTitle()` 认「作业」也归 exam 档，`src/page/70-quiz-flow.js:2710`），**窗开得到**；
+   * 但 `study no runnable job` 是 **warn**（`src/page/62-tasks-run.js:730`）且自带 20 秒节流
+   * （同一文件 :728 那段的原话），而批次 271-J 那道窗以前**只问等级**（warn 一律放行，§2 #16c），
+   * 于是每 20 秒把「正在问 AI 答案」盖回万金油「等待任务识别」，还把灯点亮成「注意」。
+   * ⚠️ 只静音「等待任务识别」那一格不够 —— 被跳过的 warn 会顺着 `else if` 落到兜底「有情况」，
+   *    等于换个说法继续抢面板（本轮第一版实测到的正是第二格），所以兜底那一格也过同一道窗。
+   * ⚠️ 静音只圈这一族：别的 warn 照旧说话、error 永远说话（§2 #16c）；批次 60 那句
+   *    `every candidate frame was rejected` 站在**说话**那一侧（它有自己的具体句子，不是万金油）。 */
+  var NOJOB_LINES = [
+    ['warn', 'study no runnable job', { attachments: 0, searchedCount: 0 }],
+    ['warn', 'search job: attachments exist but no runnable job', { attachments: 3, emptyForMs: 70000 }],
+    ['warn', 'search job: no main document', {}],
+    ['info', 'search job: no attachments and no synthetic job', {}]
+  ];
+  var p291a = mkPanel();
+  var open291 = sayTo(p291a, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var held291 = NOJOB_LINES.map(function (l) { return sayTo(p291a, l[0], l[1], l[2]); });
+  check('291-A 作业整卷开窗后，「暂时没活」这一族四格（含两条 warn）都不再点名面板，也不落到兜底「有情况」',
+    open291.named === true && held291.length === NOJOB_LINES.length &&
+    held291.every(function (r) { return !!r && r.named === false; }) &&
+    held291.every(function (r) { return r.task !== '等待任务识别' && r.task !== '有情况' && r.task !== '任务点挑不出做哪个'; }),
+    JSON.stringify({ open: open291, held: held291 }));
+
+  // 对照：静音是按**窗**不是按**消息**。没有窗时同一批消息必须各自说真话 ——
+  // 摘掉「先开窗」这一发，红的应当只有本条（§5 一处注入只破一格的判据）。
+  var p291b = mkPanel();
+  var bare291 = NOJOB_LINES.map(function (l) { return sayTo(p291b, l[0], l[1], l[2]); });
+  check('291-B 没有窗时同一批消息照旧各自点名面板：静音只属于窗口，不是把这一族从界面上删掉',
+    bare291.every(function (r) { return !!r && r.named === true; }) &&
+    bare291[0].task === '等待任务识别' && bare291[1].task === '任务点挑不出做哪个' &&
+    bare291[2].task === '等待任务识别' && bare291[3].task === '等待任务识别',
+    JSON.stringify(bare291));
+
+  // §2 #16c「静音不等于忘记，同页该留的声音要点名保住」—— 窗里只按住这一族。
+  var p291c = mkPanel();
+  sayTo(p291c, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var speakApi = sayTo(p291c, 'warn', 'api connection failed', { error: '超时' });
+  var speakFrame = sayTo(p291c, 'warn', 'every candidate frame was rejected', { frames: 4, attachments: 2 });
+  var speakBegin = sayTo(p291c, 'warn', 'study begin attachments:0', { attachments: 0 });
+  check('291-C 窗开着也挡不住该留的话：API 不可用、逐帧都被挡回、扫描这三句照旧点名面板（批次 60 那句不许并进来）',
+    speakApi.named === true && speakApi.task === 'API 不可用，跳过答题' &&
+    speakFrame.named === true && speakFrame.task === '这一节的帧挑不出活' &&
+    speakBegin.named === true && speakBegin.task === '扫描任务点',
+    JSON.stringify({ api: speakApi, frame: speakFrame, begin: speakBegin }));
+
+  // error 级的同一句永远要说话（§2 #16c）：这里断的是「它仍然点名面板」，不是它落在哪一格字样上。
+  // ⚠️ 顺带记一格史实：这一句落进的是「等待任务识别」那一格（批次 60 就排在那儿），
+  //    所以 `state` 读回来是 `wait` 而不是 `error` —— 那是**改动之前就在**的次序，不是本轮带进来的，
+  //    且生产里 `study no runnable job` 只有 warn 一级（`src/page/62-tasks-run.js:730`），本轮不动它。
+  var p291d = mkPanel();
+  sayTo(p291d, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var errIdle = sayTo(p291d, 'error', 'study no runnable job', { attachments: 0 });
+  check('291-D error 级的同一句不许被窗按住：它照旧点名面板（灯落哪一格按史实记进取证，不当判据）',
+    errIdle.named === true && errIdle.task === '等待任务识别',
+    JSON.stringify(errIdle));
+
+  // 时间用假钟：等到真墙过 60 秒既跑不动，也测不出「到点重新说话」这一格。
+  var realNow291 = Date.now;
+  var T291 = 1780000000000;
+  var clk291 = T291;
+  Date.now = function () { return clk291; };
+  var j291 = null;
+  try {
+    var p291e = mkPanel();
+    p291e('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    var insideWarn = sayTo(p291e, 'warn', 'study no runnable job', { attachments: 0 });
+    var insideFamilyNew = sayTo(p291e, 'warn', 'search job: some wording added later', {});
+    // 这一格是**兜底那道闸的阴性对照**：不在这一族里的 warn 必须照旧落到「有情况」——
+    // 哪天有人把窗写成「整段 warn 都按住」，红的就是这里（§2 #16c 与 §5「会误报的守卫」）。
+    var insideUnknown = sayTo(p291e, 'warn', 'a warning nobody has ever named', {});
+    clk291 = T291 + HOLD_MS + 1;
+    var lateWarn = sayTo(p291e, 'warn', 'study no runnable job', { attachments: 0 });
+    var lateFamilyNew = sayTo(p291e, 'warn', 'search job: some wording added later', {});
+    j291 = { insideWarn: insideWarn, insideFamilyNew: insideFamilyNew, insideUnknown: insideUnknown,
+      lateWarn: lateWarn, lateFamilyNew: lateFamilyNew };
+  } catch (e291) {
+    j291 = { threw: String(e291 && e291.message) };
+  } finally {
+    Date.now = realNow291;
+  }
+  check('291-E 窗里按住这一族、放行别的 warn，且到点整族重新说话（不是永久静音）',
+    !!j291 && !j291.threw && j291.insideWarn.named === false && j291.insideFamilyNew.named === false &&
+    j291.insideUnknown.named === true && j291.insideUnknown.task === '有情况' &&
+    j291.lateWarn.named === true && j291.lateWarn.task === '等待任务识别' &&
+    j291.lateFamilyNew.named === true && j291.lateFamilyNew.task === '等待任务识别',
+    JSON.stringify({ inside: j291.insideWarn, insideFamilyNew: j291.insideFamilyNew,
+      insideUnknown: j291.insideUnknown, late: j291.lateWarn,
+      lateFamilyNew: j291.lateFamilyNew, threw: j291.threw || '', holdMs: HOLD_MS }));
+
+  // 单源尺：这一族的名字只许写一份（面板分支与静音判据共用 `NO_RUNNABLE_JOB_RE`），
+  // 且兜底那一格必须真的带着闸 —— 两处各写一份字面量的话，漂移后症状与没改之前一模一样、没有一条测试会红（§2 #18）。
+  // ⚠️ 掩码只剥行注释：needle 不落在带 `//` 的字符串里（正则字面量本身没有斜杠斜杠），所以够用；
+  //    写反了会量到注释里那两处引述，读成「抄了两份」。
+  // ⚠️ 数的是**带字面量的代码行**，不是出现次数 —— 那一行里 `study no runnable job` 与
+  //    `no runnable job` 两个分支都含它，按次数比会得到一句听上去像结论的假话。
+  var code291 = content.split(/\r?\n/).map(function (l) {
+    var cut = l.indexOf('//');
+    return cut >= 0 ? l.slice(0, cut) : l;
+  });
+  var spellLines = code291.filter(function (l) { return l.indexOf('no runnable job') >= 0; }).length;
+  var reDecl = (code291.join('\n').match(/NO_RUNNABLE_JOB_RE\s*=/g) || []).length;
+  var reUse = (code291.join('\n').match(/NO_RUNNABLE_JOB_RE\.test/g) || []).length;
+  var fallbackGuarded = /else if \(level === 'warn' && !noJobHeldByPaper\(level, msg\)\)/.test(content);
+  var holdSites = (content.match(/!paperPanelHolds\(level, msg\)/g) || []).length;
+  var jobSites = (content.match(/!noJobHeldByPaper\(level, msg\)/g) || []).length;
+  check('291-F 这一族只有一份真源：字面量只落在尺那一行、兜底那一格带着闸、静音点全走同一对参数',
+    spellLines === 1 && reDecl === 1 && reUse >= 2 && fallbackGuarded && holdSites >= 6 && jobSites >= 1,
+    JSON.stringify({ spellLines: spellLines, decl: reDecl, use: reUse,
+      fallbackGuarded: fallbackGuarded, holdSites: holdSites, jobSites: jobSites }));
 
   /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
    * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，

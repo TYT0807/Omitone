@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
+var OMITONE_CODE_REV_BRIDGE = 'd45ecd9483';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1828,14 +1828,36 @@ var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
   // 真状态）把它留在屏幕上 —— 不是在这里伪造一句新话：**只减动手，不加动手**。
   // ⚠️ 窗口只对**作业/考试的卷子**（`paperKind:'exam'`）打开：章节测验就长在刷课页上，
   //    那一路的「视频播放中」是真话，按住等于替用户把进度藏起来。
-  // ⚠️ `warn` / `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）。
+  // ⚠️ `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）；`warn` 从批次 291 起**只按住下面那一族**。
   // 常数不写进断言 —— 集成层从这一行把毫秒数读回来再比（AGENTS §4）。
   const PAPER_PANEL_HOLD_MS = 60000;
   let paperPanelLiveUntil = 0;
-  function paperPanelHolds(level) {
+  // 批次 291（队列 #99）：「这一会儿挑不出可跑的任务点」那一族，**面板分支与静音判据共用同一把尺** ——
+  // 两处各写一份正则的话，一旦漂移症状与没改之前一模一样、且没有任何一条测试会红（§2 #18）。
+  // 生产那五句的出处：`src/page/62-tasks-run.js:730`（warn）、`src/page/60-tasks-detect.js:1916/2434/2570/2576`。
+  // ⚠️ `waiting task` 没有 `emitRuntimeLog` 生产者（只有页面世界的 `console.log`，见 30-log.js:35）——
+  //    留着是因为它在日志导出里可能出现，但它**不承重**：本轮按 `git log -S "waiting task" -- content.js`
+  //    只数到仓库重建那一发快照提交，没有任何一轮行为改动动过它。
+  const NO_RUNNABLE_JOB_RE = /no runnable job|waiting task|search job:/;
+  function paperPanelHolds(level, msg) {
     if (Number(paperPanelLiveUntil) <= Date.now()) return false;
     const lv = String(level || '');
-    return lv !== 'warn' && lv !== 'error';
+    if (lv === 'error') return false;
+    // ⚠️ 批次 291 之前这里只问等级、warn 一律放行（§2 #16c）。现场量到的那一格：
+    //    `study no runnable job` 是 **warn**、且自己带 20 秒节流（src/page/62-tasks-run.js:728），
+    //    于是作业/考试的整卷在路上时，面板每 20 秒从「正在问 AI 答案」被盖回万金油「等待任务识别」，
+    //    还把灯点亮成「注意」—— 那一句在窗口里不是新话（卷子正由 AI 那一头处理着）。
+    //    所以只按住**这一族**：别的 warn 照旧说话，error 永远说话（§2 #16c），
+    //    而窗最长 `PAPER_PANEL_HOLD_MS` —— 真卡住的卷子到点仍会把话说回来（不是永久静音）。
+    if (lv !== 'warn') return true;
+    return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+  }
+  // 批次 291（队列 #99）：窗口活着时，「暂时没活」这一族**连 warn 都不许点名面板**。
+  // 只把「等待任务识别」那一格静音是不够的 —— 它会顺着 `else if` 落到兜底那句「有情况」，
+  // 等于换个说法继续抢面板（本轮按真序列回放时实测到的第二格）。落到 `named:false`，
+  // 由调用方按批次 58 的规矩续上上一句真状态（「正在问 AI 答案」），这里不新造一句安慰话。
+  function noJobHeldByPaper(level, msg) {
+    return NO_RUNNABLE_JOB_RE.test(String(msg || '')) && paperPanelHolds(level, msg);
   }
 
   // 批次 272：视频那一格要播报「播到哪儿了」，不再只写一句「等待视频播放完成」。
@@ -1881,24 +1903,24 @@ var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
     if (msg === 'start') {
       task = '已启动';
       detail = '正在检测当前章节任务';
-    } else if (/chapter changed|learning card changed/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/chapter changed|learning card changed/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       task = '章节/任务卡片切换中';
       detail = '正在重新识别任务点';
-    } else if (/study begin/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/study begin/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       task = '扫描任务点';
       detail = '附件数：' + (data.attachments == null ? '-' : data.attachments);
     } else if (/study matched job/.test(msg)) {
       task = '执行任务：' + jobKindLabel(data.kind);
       detail = '任务处理中';
-    } else if (/waiting for element/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/waiting for element/.test(msg) && !paperPanelHolds(level, msg)) {
       // 「播放器还没挂上」和「正在等它播完」是两件事 —— 混成同一句，用户就只能看到
       // 一句「正在等待视频播放」而不知道到底有没有在播（批次 272 的动机）。
       state = 'wait';
       task = '视频还没挂上';
       detail = '这一会儿找不到播放器，插件正在等它出现';
-    } else if (/media pending/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/media pending/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       const mw = mediaPanelWords(data);
       task = mw.task;
@@ -2017,7 +2039,7 @@ var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
       state = 'warn';
       task = '答案解析失败，稍后重试';
       detail = (data.error || '');
-    } else if (/search job: attachments exist/.test(msg)) {
+    } else if (/search job: attachments exist/.test(msg) && !paperPanelHolds(level, msg)) {
       // 与「0 个附件」分开放：那一句现在只是 info（还在等清单挂上来），
       // 这一句是**清单挂好了、却挑不出能做的那一个** —— 值得单独说一句人话。
       state = 'warn';
@@ -2173,7 +2195,7 @@ var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
         task = '这一门刷完了';
         detail = '没往下换课，原因写在这一条日志里';
       }
-    } else if (/study no runnable job|no runnable job|waiting task|search job:/.test(msg) && !paperPanelHolds(level)) {
+    } else if (NO_RUNNABLE_JOB_RE.test(msg) && !paperPanelHolds(level, msg)) {
       state = state === 'warn' ? 'warn' : 'wait';
       task = '等待任务识别';
       detail = '正在等待可执行任务';
@@ -2205,8 +2227,11 @@ var OMITONE_CODE_REV_BRIDGE = 'e4d9e2aac0';
     } else if (level === 'error') {
       task = '异常运行';
       detail = data.message || '请在查看日志中确认详情';
-    } else if (level === 'warn') {
+    } else if (level === 'warn' && !noJobHeldByPaper(level, msg)) {
       // 没点名的 warn 以前退回「运行中 / 状态更新中」—— 那两句会把「注意」这个点自己抵消掉
+      // ⚠️ 批次 291（队列 #99）：这一格同样要过「暂时没活」那一族那道窗 ——
+      //    只静音上面「等待任务识别」那一格的话，被跳过的 warn 会顺到这里被点名成「有情况」，
+      //    等于换个说法继续抢面板（本轮按真序列回放实测到的第二格）。
       task = '有情况';
       detail = '可在「查看日志」里看这一条';
     }
