@@ -37,6 +37,7 @@
 - **边界（刻意没做的）**：① 「90% 提前收尾改成读标语」本轮**不做**，`≥90%` 那个数是站点给的，拿它当档口是另一件事（§2 #17 那一格口径照旧）；② `_playedOutKeys` **不进** ⑩ 那本 `evictLedgers` 的历史八本账迁移名单 —— 淘汰由 ⑱ 的行为格直接证（`outCap` 从源码读回，不在测试里写死）。
 - **回填处**：`src/page/README.md` 82 方法 / 合计 605 个 app 方法（= 615 个方法、状态字段 189）/ 该段 2957 行，`node tools/audit-slice-stats.js` 打印「快照与实际一致」；两本计数见下一格。
 - **计数**：集成 **1122 项**（基线 1121，本轮 +1 格 ⑱；`.workbuddy/itest-counts.json` 20:07 交回 `1122 / 0`）、全量 e2e **172 场景 / 1865 项** 本轮未动（`.workbuddy/e2e292b.log` 末行「功能交叉检验全部通过：1865 / 1865 项」＋ `EXIT=0`，是**注入还原之后复跑的那一趟** —— 两本账里 `page.js` 摘要逐字相同 `9c4f2fd897f1eb66`，证它覆盖的不是注入前那棵树）、worker **149 项** 与工程自检 **41 项** 未动。临时 profile 自收 1 枚。
+- **发版（§1.1 六件套第 ⑥ 件）**：`npm run build` → `dist/omitone-1.3.3.zip` **2433.0 KB**；提交 `bea0b04` 推 `exp/1.3.3`，`git ls-remote origin exp/1.3.3` 读回 `bea0b04c18b5a62993348f438a22f3e32fa3affc` **与本地逐字相同**。`npm run release -- preview` 把线上 `omitone-preview.zip` 换成这一份（sha256 `7e851a72f296…`，旧 2431.5 KB 附件已删），说明书 `Omitone-manual-preview.pdf` 按摘要判重**跳过**。`npm run release -- verify preview`（`.workbuddy/verify-292.log`，`EXIT=0`）交出：`tag preview` == 远端分支 == 本地 `bea0b04`、两枚附件 `state=uploaded`、下载直链可用、**本地 dist 不早于任何进包源文件**、线上说明与 `release-notes-preview.md` **逐字一致（5960 字）**。⚠️ 发预览包时那道「进包的那批文件里有未提交的改动」闸**真挡过一次**（先提交再发，不是放宽它）；重跑构建后体积账本三格当场点名过期（`3.85 → 3.86 MB` / `2.37 → 2.38 MB` / `33.2% → 33.3%`），按 `audit-readme-size.js` 读回的数改文档、没改判据。
 
 ### 批次 291 · 2026-12-04 · 队列 #99：整卷在路上时，「等待任务识别」不再把「正在问 AI 答案」盖掉
 
