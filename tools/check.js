@@ -5151,6 +5151,8 @@ function checkProfileSweep() {
 //       j verify 的期望表**按通道**取（#203）：期望自测要跑绿且格数不掉，且 cmdVerify 的函数体
 //         真的用那张表（名字那一族写死回 ASSETS 也单独红）—— 否则 `verify preview` 恒红三条
 //         结构上不可能成立的断言，而每轮收口第 ⑥ 件都要跑它
+//       k 预览通道的口径全场只能有一份（#97）：stance 从 AGENTS §1.1 那一格读回来，读不出单独红；
+//         与真源反着说的那一族句子在任何一页命中都点名到文件:行号（并存三个批次、一条尺没有）
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -5514,6 +5516,63 @@ function checkChannelGate() {
     }
   }
 
+  // ---- k. 预览通道的口径全场只能有一份（队列 #97）----
+  //     实测（2026-12-03/04）：AGENTS §3.8 那一行写着通道停了、下一行写「仍不发」，而同一个文件
+  //     §1.1 的收口六件套 ⑥ 与 §3.8 后段「发预览包 = 每轮收口的固定动作」、HANDOVER 页首、
+  //     门面 README 第 22 行都在说"每轮都在发"—— 两族话同时躺在跟踪文档里三个批次，一条尺没有。
+  //     表现不是报错，是下一轮照着 §3.8 那句**不发预览包**，于是 #200「预览包附件已过期」那一族回来。
+  //     判据：**口径由真源读回来，不在这格里再写一遍布尔**（§2 #18「不许把结论写死进尺」同一族）——
+  //       · §1.1 那一格读得出「把预览包发出去」→ 正在发 → 任何一页再写"通道停了"那一族句子都点名红；
+  //       · 那一格读得出的是"不发"那一族 → 已停 → 反过来「已恢复发／每轮收口发一发」红；
+  //       · 那一格两样都读不出 → **单独红**（§2 #12：真源断了不许塌进"没问题"）；
+  //       · 文件本身读不出 → 单独说一句，不许当成"没有命中"。
+  //     两族各 0 命中不算红：停了而没人提是合法状态，这一格拦的是**并存**与**真源被改走**。
+  //     ⚠️ 这句说明与被扫的每一页都**不许照抄那两族原句**（§5「一句说明自己就在被扫的文档里」）——
+  //       所以这里只描述形状，真句子在 AGENTS §1.1 与 §3.8 里各留一处。
+  var STANCE_ANCHOR = '收口六件套';
+  var agentsText = exists('AGENTS.md') ? read('AGENTS.md') : '';
+  var agentsLines = agentsText.split(/\r?\n/);
+  var stance = 'unreadable';
+  for (var ai = 0; ai < agentsLines.length; ai++) {
+    if (agentsLines[ai].indexOf(STANCE_ANCHOR) === -1) continue;
+    var stanceWin = agentsLines.slice(ai, ai + 5).join('\n');
+    if (stanceWin.indexOf('把预览包发出去') >= 0) { stance = 'publishing'; break; }
+    if (/预览包[^。\n]{0,8}不发|预览[^\n]{0,12}暂停/.test(stanceWin)) { stance = 'paused'; break; }
+  }
+  var STOP_SHAPE = /(预览[^\n]{0,12}暂停|预览包仍[^\n]{0,8}不发|恢复预览时再放出)/g;
+  var GO_SHAPE = /(预览通道已恢复发|每轮收口发一发)/g;
+  if (stance === 'unreadable') {
+    bad.push('读不出 AGENTS §1.1「' + STANCE_ANCHOR + '」里预览包那一格（正说反说两种形状都扫不到）—— ' +
+      'k 格没有基准可对，不许当成通过：要么把真源那一句写回来，要么把这条口径挪去别处并同步改这一格');
+  } else {
+    var stanceDocs = [['README.md', readme], ['AGENTS.md', agentsText],
+      ['HANDOVER.md', exists('HANDOVER.md') ? read('HANDOVER.md') : ''],
+      ['tools/README.md', exists('tools/README.md') ? read('tools/README.md') : ''],
+      ['docs/manual.html', manual]];
+    if (isExp && facade) stanceDocs.push(['main:README.md', facade]);
+    var stanceClash = [];
+    var stanceUnread = [];
+    stanceDocs.forEach(function (d) {
+      if (!d[1]) { stanceUnread.push(d[0]); return; }
+      var dl = d[1].split(/\r?\n/);
+      var shape = stance === 'publishing' ? STOP_SHAPE : GO_SHAPE;
+      for (var li = 0; li < dl.length; li++) {
+        shape.lastIndex = 0;
+        var hit = shape.exec(dl[li]);
+        if (hit) stanceClash.push(d[0] + ':' + (li + 1) + ' 「' + hit[0] + '」');
+      }
+    });
+    if (stanceClash.length) {
+      bad.push('预览通道口径与真源（AGENTS §1.1 = **' + stance + '**）相反的还有 ' + stanceClash.length +
+        ' 处：' + stanceClash.join('、') + ' —— 两族话并存时下一轮照着另一族做事，' +
+        '而这一族不报错、只表现为"预览包没人发"或"说明书教人别下"');
+    }
+    if (stanceUnread.length) {
+      bad.push('k 格有几页读不出（缺文件或空）：' + stanceUnread.join('、') +
+        ' —— 读不出单独说话，不许并进"0 处相反"（§2 #12）');
+    }
+  }
+
   if (bad.length) {
     fail('实验支线发布闸没接牢（这族事故的表现是「下载的人装到了实验版」，而每条命令都打印成功）：\n      ' +
       bad.join('\n      '));
@@ -5524,6 +5583,8 @@ function checkChannelGate() {
     (veGrid ? veGrid[1] : '?') + ' 格全绿，' +
     '文档手抄 ' + docHits.length + ' 处逐处同闸的 ' + cells + ' 格（' + docHits.join('、') + '），' +
     '预览附件名与 prerelease 与发布后回读三格齐，' +
+    '预览通道口径：真源读回 **' + stance + '**，扫 ' + stanceDocs.length + ' 页、与它反着说 0 处' +
+    (stanceUnread.length ? '（读不出 ' + stanceUnread.length + ' 页）' : '') + '，' +
     '门面逐轮登记：批次 ≥' + FACADE_FROM + ' 共 ' + ledger.total + ' 节，引门面 ' + ledger.cited +
     ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），' +
     '门面按通道分边：工作树=' + (isExp ? '工作笔记（指针已带，未抄门面）' : '门面') +
