@@ -23,6 +23,7 @@
 - ⚠️ **诚实记下没有独立证人的一格**：`eAg` / `eTr` / `b0b` 三格本轮**摘掉后没有任何一格会红** —— 前两格要把整份被扫文件弄成读不出（会连累别的项一起红，不算干净对照），`b0b` 那格因为 `search(/\r?\n\}\r?\n/)` 会找到下一个顶层花括号，切片变成**超集**而不是失败。这三格现在只是**读数**，不算承重证明（§5「不会失败的检查等于没有检查」）。
 - **计数（三本账一位没动）**：本轮**没加运行时断言** —— 集成 **1122 项**、全量 e2e **172 场景 / 1865 项**、worker **149 项**；`npm test` EXIT=0（`.workbuddy/test-295.log`），`node tools/check.js` 0 FAIL（唯一那条 `popup/visual-debug.js` 是既有告警），`node tools/audit-md-tables.js` EXIT=0（本轮动过 `tools/README.md` 表格行）。`npm run e2e` 未跑 —— 改动不进包，不碰真实浏览器行为。
 - **排队（本轮新量到，登记 #105）**：`tools/README.md` 有**一枚未配对的代码围栏** —— 工作树 1305 行里有 27 行以三个反引号开头（**奇数**），孤立在 **1251 行**且其后没有再出现围栏，于是 **1252–1305 约 54 行**在 GitHub 上渲染成一整块代码；`HEAD` 那份同族孤立在 1225 行，**本轮之前就存在**。`tools/audit-md-tables.js` 只认「以竖线开头 + 第二行是分隔行」那一族形状，**抓不到它**，一条测试都不会红 —— 只有人在 GitHub 那一页看得见（§2 #9 同一族）。
+- **补记（00:34，六件套第 ⑥ 件跑完）**：本地提交 `5e40a61`（6 文件 / 530 增行 / 10 删行）推上 `exp/1.3.3`，`git ls-remote origin exp/1.3.3` 读回与本地 sha 逐字相同；`npm run build` 交出的 `dist/omitone-1.3.3.zip` 是 135 个文件 / 原始 3949.9 KB / 包内 2433.0 KB；`npm run release -- preview` 把 tag `preview` 移到 `5e40a61`，新附件 `omitone-preview.zip` sha256 前缀 `ca8638ab9045…`，说明书附件 `Omitone-manual-preview.pdf` 与线上同摘要（`e0d8262c254d…`）→ 跳过重传；`npm run release -- verify preview` 通过 —— tag 与分支头完全一致、两附件 `state=uploaded`、本地 dist 不早于任何进包源文件、Release 说明与 `release-notes-preview.md` **逐字一致**（5960 字）。本轮进包字节零改动（改动全在 `tools/` 与台账），但预览包仍按 §1.1 第 ⑥ 件重发了一次构建戳。
 
 ---
 
