@@ -14120,6 +14120,7 @@ async function testPlayheadRewindAttribution() {
   var evict = buildFrom(media, '_evictOldestKeys', {});
   var getKey = buildFrom(media, '_getMediaSeekKey', {});
   var stablePath = buildFrom(media, '_mediaStablePath', {});
+  var gate = buildFrom(media, '_seekGateReadout', {});
   var resetState = buildFrom(shell, '_resetRuntimeState', inj);
   // 五档数全部从源码读回来，测试里一份都不许写死（生产改了数而断言照旧跑 = 假绿）
   var slack = firstNum(media, /_PLAYHEAD_BACK_SLACK:\s*([\d.]+)/);
@@ -14128,11 +14129,11 @@ async function testPlayheadRewindAttribution() {
   var logWin = firstNum(media, /_PLAYHEAD_REWIND_LOG_MS:\s*(\d+)/);
   var cap = firstNum(media, /_PLAYHEAD_LEDGER_CAP:\s*(\d+)/);
 
-  check('① 六件本体都取得出来、五档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
-    [observe, token, mark, evict, getKey, stablePath, resetState].every(function (f) { return typeof f === 'function'; }) &&
+  check('① 本体八件都取得出来、五档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
+    [observe, token, mark, evict, getKey, stablePath, resetState, gate].every(function (f) { return typeof f === 'function'; }) &&
     slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0,
-    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap }));
-  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState) return;
+    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap }));
+  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate) return;
 
   var SRC_A = 'https://ananas.chaoxing.com/video/910000001/at_1700000000000.mp4';
   var SRC_B = 'https://ananas.chaoxing.com/video/910000002/at_1700000000000.mp4';
@@ -14151,7 +14152,7 @@ async function testPlayheadRewindAttribution() {
     return {
       _getMediaSeekKey: getKey, _mediaStablePath: stablePath,
       _mediaNodeToken: token, _markTimeWrite: mark, _evictOldestKeys: evict,
-      _observePlayheadRewind: observe,
+      _observePlayheadRewind: observe, _seekGateReadout: gate,
       _lastChapterKey: chapter === undefined ? 'CH_1' : chapter,
       _activeJobId: '',
       // 五档数挂在 app 上（生产也是），假对象没有它们时 `Number(undefined)` = NaN，
@@ -14420,6 +14421,58 @@ async function testPlayheadRewindAttribution() {
     richEntry && richEntry.n === 3 && richEntry.drops.site === 2 && richEntry.drops.remount === 1 &&
     Object.keys(richApp._playheadRewindAt).length <= cap,
     JSON.stringify({ entry: entry14 ? { n: entry14.n, drops: entry14.drops } : null, rich: richEntry ? { n: richEntry.n, drops: richEntry.drops, kept: Object.keys(richApp._playheadRewindAt).length } : null }));
+
+  // ---- ⑯ 门禁读数那一格**只读**（静态：动作者的名字与写账的形状都不许出现在助手本体里）----
+  // 为什么单独一格：`_seekGateReadout` 读的就是 ⑫ 禁在归因尺里的那几本账 —— 邻居只是把代码搬了个家。
+  // 所以判据要落在助手本体上：它一旦开始写账、爬文档、或替站点宣布，⑫ 那句话就成了假话。
+  var gateBody = bodyOf(media, '_seekGateReadout');
+  var gateWrites = (gateBody.match(/this\.(_seek\w+|_courseGuard\w*|_playhead\w+|_lastTimeWrite|configs)\s*=[^=]/g) || []);
+  var gateAct = ['_trySeekToEnd', '_siteSeekCondition', '_siteSaysNoDrag', '_courseGuardHit', '_noteCourseGuard',
+    '_persistCourseGuard', '_writeSessionLedger', '_readSessionLedger', '_noteSeekSkip', '_evictOldestKeys',
+    '.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', 'setTimeout', 'emitRuntimeLog(']
+    .filter(function (needle) { return gateBody.indexOf(needle) >= 0; });
+  // ⑫ 那九枚针在新那一发调用之后仍须一条都不命中（把尺搬去隔壁不算修好，搬来了也不算越界）
+  var obsStill = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
+    .filter(function (needle) { return bodyOf(media, '_observePlayheadRewind').indexOf(needle) >= 0; });
+  check('⑯ 门禁读数助手一个字都不写、一句话都不说、一次都不动手（写账／爬文档／出日志任一出现即越界），且归因尺本体在挂了这一发之后仍不碰那九枚针',
+    gateBody.length > 200 && gateWrites.length === 0 && gateAct.length === 0 && obsStill.length === 0,
+    JSON.stringify({ len: gateBody.length, writes: gateWrites.join(','), acts: gateAct.join(','), observer: obsStill.join(',') }));
+
+  // ---- ⑰ 现场那一发 remount 的门禁读数：五格各占各的，「没缓存」不许读成「没标语／没说过」----
+  // 现场缺的正是这一格：`writeAgeMs:-1` 只说"我们没写过"，分不出「一次性预算还没花」与「被某道闸挡过」。
+  logs.length = 0;
+  var a17 = mkApp(), m17 = mkMedia({ t: 1180 });
+  beat(a17, m17, 1180);
+  var bareGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
+  // 只读的实证（不是看代码猜）：助手跑完之后，那四本账在假 app 上**仍然不存在**
+  var stillClean = [a17._seekTriedKeys, a17._seekRevertedKeys, a17._seekSkipLedger, a17._seekSiteKeys, a17._seekDeferKeys]
+    .every(function (x) { return x === undefined; });
+  // 填上账再问：每格都要在句子里说得出自己的档
+  var key17 = a17._getMediaSeekKey(m17);
+  a17.configs = { enableSeek: true };
+  a17._seekTriedKeys = Object.create(null);
+  a17._seekTriedKeys[key17] = 1;
+  a17._seekSkipLedger = Object.create(null);
+  a17._seekSkipLedger[key17] = { n: 3, reasons: { 'near-end': 2, probing: 1 }, last: 'near-end' };
+  a17._seekSiteKeys = Object.create(null);
+  a17._seekSiteKeys[key17] = { state: 'forbidden', at: nowMs };
+  a17._courseGuard = { course: 'C|Z', cell: { seek: { n: 1, at: nowMs, srcs: ['banner'] }, speed: null }, said: {}, warnAt: 0 };
+  // 越过 ⑭ 那格管着的节流窗口才让下一发说话（否则读回来的是 undefined，红的会是夹具自己）
+  beat(a17, m17, 1180, logWin + 1000);
+  var richGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
+  // 认不出是哪一支（钥匙为空）：相关格交 -1 / no-key，不许塌成「没花过预算」那种结论
+  logs.length = 0;
+  var a17b = mkApp(), m17b = mkMedia({ t: 1180, noSrc: true });
+  beat(a17b, m17b, 1180);
+  var noKeyGate = metaOf(beat(a17b, m17b, 940) || {}).seekGate;
+  var need17 = ['enable:-1', 'spent:0', 'rev:0', 'defer:0', 'site:unasked', 'guard:unloaded', 'skip:none', 'end:0', 'last:-'];
+  var need17b = ['enable:1', 'spent:1', 'site:forbidden', 'guard:1:banner', 'skip:near-end:2', 'end:1', 'last:near-end'];
+  check('⑰ 回拨那一发把门禁现状带出去了：空账上九格各说各的（`unasked`／`unloaded`／`none` 都不许读成"没有"），且助手跑完那四本账依然不存在（只读是量出来的，不是注释里说的）；填上账后 spent:1／site:forbidden／guard:1:banner／end:1 逐格对上；认不出这一支时交 -1 与 no-key',
+    typeof bareGate === 'string' && stillClean &&
+    need17.every(function (x) { return bareGate.indexOf(x) >= 0; }) &&
+    need17b.every(function (x) { return String(richGate).indexOf(x) >= 0; }) &&
+    String(noKeyGate).indexOf('spent:-1') >= 0 && String(noKeyGate).indexOf('site:no-key') >= 0,
+    JSON.stringify({ bare: bareGate, clean: stillClean, rich: richGate, noKey: noKeyGate }));
 }
 
 /**

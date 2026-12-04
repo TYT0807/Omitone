@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'b6f42140b2';
+var OMITONE_CODE_REV = 'dfd90be245';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -4189,6 +4189,9 @@ var OMITONE_CODE_REV = 'b6f42140b2';
     //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
     //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉 200 条环形日志一格，
     //      真证据反而被挤没（批次 51 那一族的成因）。
+    //   4) 回拨那一发带的 `seekGate`（`_seekGateReadout`）同样**只读现成的账**：
+    //      它读缓存、不爬文档、不动播放器、不写任何一本账 —— 「该不该重挂后再试拖」这一裁
+    //      要由现场读数选（AGENTS §2 #26），所以本轮只把读数交出去，动作一格都没加。
     _PLAYHEAD_BACK_SLACK: 0.5,        // 秒：小于这个回量算取整/抖动，不算回拨
     _PLAYHEAD_SAMPLE_MAX_MS: 120000,  // 样本超过这么久没更新就不比（隔几小时重播同一 src 不是回拨）
     _PLAYHEAD_WRITE_WINDOW_MS: 4000,  // 我们自己写过播放头，这么久以内的回拨归给我们
@@ -4228,6 +4231,58 @@ var OMITONE_CODE_REV = 'b6f42140b2';
           to: Number(value) || 0
         };
       } catch (eMark) {}
+    },
+
+    // ==== 这一支的门禁现状（队列 #91，**只读**）====================================
+    // 现场那一发 `cause:remount` 能证的只有「播放头归零 + 节点换了 + 我们没写过」，
+    // 而「重挂之后该不该再试拖一次」取决于那六本账的**当下状态** —— 盘上读不回来就只能靠推。
+    // 这个助手把已有的读数拼成一句话，挂在同一发 `playhead moved backwards` 上带出去。
+    // ⚠️ 三条纪律一条都不许松（被禁的名字一律不写进注释 —— 静态尺连注释一起当证据，批次 98 同族）：
+    //   1) **只读不动手**：不调试拖那一发（会真拖）、不调标语探针（冷缓存时它爬 ≤4 层文档，
+    //      第一次认出 forbidden 还会替站点宣布并出一句 info）、不调课程格问价（认不出课程号那一格它会出 warn）
+    //      —— 更不写任何一本账。AGENTS §2 #17「标语格只许**减少**动手，不许由它多出一次动手」在这里一字不改。
+    //   2) **只读已经缓存的那几格**：标语取 `_seekSiteKeys[key].state`（没缓存交 `unasked`，
+    //      这**不等于**「这一支没标语」），课程格取内存里那份（`unloaded` 不等于「这门课没说过」）——
+    //      「还不知道」单独占一格（§2 #12），不许塌进任何一挡。
+    //   3) **不重排判据**：`skip:` 直方图与 `last:` 就是上一次真被哪道闸门挡下的原话。
+    //      在这里再造一份「为什么没拖」的判定 = 同一件事两种口径（§2 #18 同族）。
+    // 返回**恒为字符串**：钥匙为空时相关格交 `-1` / `no-key`，整段读不出交 `unreadable`。
+    _seekGateReadout: function (key) {
+      try {
+        var k = String(key || '');
+        var cfg = this.configs;
+        // 用户那枚开关：只认布尔。读不出交 -1，不许塌成 0（0 = 「关了」是一句结论）
+        var enable = (cfg && typeof cfg.enableSeek === 'boolean') ? (cfg.enableSeek ? 1 : 0) : -1;
+        var tried = (k && this._seekTriedKeys) ? this._seekTriedKeys[k] : null;
+        var reverted = (k && this._seekRevertedKeys) ? this._seekRevertedKeys[k] : null;
+        var dfr = (k && this._seekDeferKeys) ? this._seekDeferKeys[k] : null;
+        var site = (k && this._seekSiteKeys) ? this._seekSiteKeys[k] : null;
+        var mem = this._courseGuard;
+        var guard = (mem && mem.cell && mem.cell.seek) ? mem.cell.seek : null;
+        var st = (k && this._seekSkipLedger) ? this._seekSkipLedger[k] : null;
+        var reasons = (st && st.reasons && typeof st.reasons === 'object') ? st.reasons : null;
+        var hist = reasons ? Object.keys(reasons).sort().map(function (r) {
+          return r + ':' + (Number(reasons[r]) || 0);
+        }).join(' ') : '';
+        return [
+          'enable:' + enable,
+          // 一次性试拖预算花没花（只在**真写过** currentTime 那一发登记，标语格不占它）
+          'spent:' + (k ? (tried ? 1 : 0) : -1),
+          // 站点把进度条拽回去过 = 行为证据，只有站点那一侧写得进来
+          'rev:' + (k ? (reverted ? 1 : 0) : -1),
+          'defer:' + (k ? Math.max(0, Math.floor(Number(dfr && dfr.tries) || 0)) : -1),
+          'site:' + (!k ? 'no-key' : (site && site.state ? String(site.state).slice(0, 12) : 'unasked')),
+          'guard:' + (!k ? 'no-key' : (guard
+            ? Math.max(0, Math.floor(Number(guard.n) || 0)) + ':' + String((guard.srcs || []).join('+') || 'none').slice(0, 20)
+            : 'unloaded')),
+          // `_seekSkipLedger` 的成因直方图；`near-end` 在场 = 「这一支已经播到尾过一次」
+          'skip:' + (!k ? 'no-key' : (hist || 'none')),
+          'end:' + (reasons && Number(reasons['near-end']) > 0 ? 1 : 0),
+          'last:' + (st && st.last ? String(st.last).slice(0, 14) : '-')
+        ].join(' ');
+      } catch (eGate) {
+        return 'unreadable';
+      }
     },
 
     // 每拍一次的播放头样本 → 判「有没有往回走」，并把归因写成读得回来的一格。
@@ -4316,6 +4371,9 @@ var OMITONE_CODE_REV = 'b6f42140b2';
           chapterSame: chapter === String(prev.chapter),
           duration: Math.round((Number(prev.dur) || 0) * 10) / 10,
           writeAgeMs: writeAge,
+          // 只读拼出来的门禁现状（上面那个助手）：下一轮现场照这一格才分得开
+          // 「预算还没花」与「被某道闸挡住了」，不必再靠推。
+          seekGate: this._seekGateReadout(key),
           reason: reason || '',
           throttled: heldN,
           throttledCauses: heldDrops ? Object.keys(heldDrops).sort().map(function (k) { return k + ':' + heldDrops[k]; }).join(' ') : ''
