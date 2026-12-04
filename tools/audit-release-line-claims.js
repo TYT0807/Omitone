@@ -27,6 +27,21 @@
  *   - 不核「正式版附件是不是最新那一份字节」—— 那是 `npm run release -- verify v<版本>` 的活，
  *     静态尺量不到线上；这一条只保证**说的话与 git 里的事实是同一个数**。
  *
+ * 第五族「身份句」（批次 290，队列 #98）：
+ *   上面四条句式量的是 AI 台账那四页；**对用户说话的那几页不在扫描面里**，于是支线手册里一节
+ *   标题「9.4 1.3.3 正式版改了什么」与 `release-notes-1.3.3.md` 第一行「Omitone 1.3.3 正式版」
+ *   **同时**宣称了一个 git 里根本不存在的正式版（`git tag -l 'v*'` 末尾是 `v1.3.2`，`main` 的
+ *   `version_name` 是 `1.3.2`，工作树是 `1.3.3 experimental`），而四条句式全绿、集成与真实浏览器全绿、
+ *   只有照那一页等"1.3.3 正式版"的用户被骗。这正是 §3.8 那次叫停（「最好不要又改正式版了」）留下的旧句子。
+ *   判据：`N 正式版` / `正式版 N`（含 `N — 正式版` 那种破折号写法）里的 **N 大于 main 那个数就红** ——
+ *   写成小于等于稳定版的都是史实（手册里那些旧章节），一刀切会全表误报（口径同第 30 项「承诺 vs 引述旧数」）；
+ *   带「按史实／当时／已作废／已叫停／不转正／旧口径／原话／没有 v」的那一行只登记不报红。
+ *   身份面 = 四条句式那四页 + `docs/manual.html` + `release-notes-preview.md` + 当前版本那页 Release 说明
+ *   （由 `releaseNotesDoc` 按线别推）；`CHANGELOG.md` 照旧不进面。**少一页单独红**，不许读成"扫过了"。
+ *   实测（修完文档之后，`.workbuddy/probe290b.js` 两视角各数一遍）：支线面命中 16 处（live 14、引述 2、
+ *   等于稳定版 9）、main 面命中 20 处（live 18、引述 2、等于稳定版 13），**两边红都是 0 条** ——
+ *   也就是这把尺加上去不会把 `main` 的全量套件判红，而它拦得住修之前那三处假身份。
+ *
  * 用法：
  *   node tools/audit-release-line-claims.js            # 核真文档，有问题退出 1
  *   node tools/audit-release-line-claims.js --json     # 同上，机器可读
@@ -43,8 +58,9 @@ var cp = require('child_process');
 var maskInvisible = require('./audit-switch-budget.js').maskInvisible;
 
 var ROOT = path.resolve(__dirname, '..');
-// CHANGELOG 故意不在这里（见头注）；docs/manual.html 也不在 —— 那是用户向说明书，
-// 教的是「怎么装哪一版」，不承诺 git 里的分支号（由第 27/30 项各自看住）。
+// CHANGELOG 故意不在这里（见头注）。`docs/manual.html` 也不在**四条句式**这一面 ——
+// 那四条承诺的是 git 里的分支号，说明书教的是「怎么装哪一版」；但它**在身份面**（批次 290）：
+// 那一页有整节标题长成「N 正式版改了什么」，正是对用户撒谎最省事的地方。
 var DOCS = ['README.md', 'AGENTS.md', 'HANDOVER.md', 'tools/README.md'];
 var V = '([0-9]+\\.[0-9]+\\.[0-9]+)';
 var BR = '(?:origin\\/)?exp\\/';
@@ -60,6 +76,43 @@ var CELLS = [
   { key: 'push-exp', lead: '支线推 `exp/N`', side: 'exp',
     re: new RegExp('支线推\\s*`' + BR + V, 'g') }
 ];
+
+/**
+ * 身份句那一族：把一枚**比 main 那个数还大**的版本号写成「正式版／稳定版」，就是宣称了一个没转正的身份。
+ * `V` 自带一个捕获组，两支都用裸 `V` —— 取值一律读 `m[1] || m[2]`（写成 `(V)` 会把第二支挤到第 3 组，
+ * 量出来是一片 `[undefined]`，批次 290 的探针第一版就栽在这里）。
+ */
+var IDENTITY_KEY = 'stable-identity-claim';
+var IDENTITY_SHAPE = new RegExp(V + '\\s*[-—–]*\\s*(?:正式版|稳定版)|(?:正式版|稳定版)\\s*' + V, 'g');
+/** 引述句不算承诺（口径同第 30 项「承诺 vs 引述旧数」）：带着这些字样的一行只登记、不报红。 */
+var IDENTITY_QUOTE = /按史实|史实保留|当时|已作废|已叫停|没有 v|不转正|旧口径|原话|不构成承诺/;
+/** 身份面比四条句式多出来的那两页；当前版本那页 Release 说明由 `releaseNotesDoc` 按线别推。 */
+var IDENTITY_EXTRA = ['docs/manual.html', 'release-notes-preview.md'];
+
+/** a 是否严格大于 b（三段号逐位比）。任一侧不是三段号就**不判大小**（读不出不等于零，§2 #12）。 */
+function semGt(a, b) {
+  var re = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+  if (!re.test(String(a == null ? '' : a)) || !re.test(String(b == null ? '' : b))) return false;
+  var x = String(a).split('.');
+  var y = String(b).split('.');
+  for (var i = 0; i < 3; i++) {
+    var d = (Number(x[i]) || 0) - (Number(y[i]) || 0);
+    if (d) return d > 0;
+  }
+  return false;
+}
+
+/**
+ * 该扫哪一份 Release 说明：**取线别**，不取文档里的数。
+ * 支线 → 工作树那一版（当前 `release-notes-1.3.3.md`）；稳定线 → `main` 那一版。
+ * 两个数都读不出时交回 `why`，由调用方**单独占一格**（§2 #12：不许塌进"没有这一页"）。
+ */
+function releaseNotesDoc(truth) {
+  var t = truth || {};
+  var v = (t.exp && t.exp.version) || (t.stable && t.stable.version);
+  if (!v) return { doc: '', why: '两条线的版本号都读不出（见真源那一格），当前该扫哪一份 Release 说明无从判定' };
+  return { doc: 'release-notes-' + v + '.md', why: '' };
+}
 
 function readText(abs) {
   return fs.readFileSync(abs, 'utf8');
@@ -253,6 +306,52 @@ function auditFiles(opts) {
     }
   });
 
+  // —— ⑤ 身份句：用户向那几页不许宣称一枚还没转正的版本是「正式版」——
+  // 先问「这一面齐不齐」再问「说了什么」：文件被改名时，扫描静默少一页而红名一条都不多。
+  var rnd = releaseNotesDoc(truth);
+  var wantFace = IDENTITY_EXTRA.slice();
+  if (rnd.doc) wantFace.push(rnd.doc);
+  var idMissing = wantFace.filter(function (f) { return !docs[f]; });
+  if (idMissing.length) {
+    problems.push('身份句那一面缺页（读不到或没传进来）：' + idMissing.join(' / ') +
+      (rnd.doc ? '' : '（且' + rnd.why + '）') + ' —— 少一页就少一处能撒谎的地方，不许读成"扫过了"（§2 #12）');
+  }
+  var idHits = 0, idQuoted = 0, idLiveAtStable = 0, idReds = 0;
+  Object.keys(docs).sort().forEach(function (file) {
+    var lines = maskInvisible(docs[file], /\.html$/i.test(file)).split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      IDENTITY_SHAPE.lastIndex = 0;
+      var mm;
+      while ((mm = IDENTITY_SHAPE.exec(lines[i])) !== null) {
+        var val = mm[1] || mm[2];
+        var quoted = IDENTITY_QUOTE.test(lines[i]);
+        idHits++;
+        if (quoted) idQuoted++;
+        else if (stable && val === stable) idLiveAtStable++;
+        claims.push({ file: file, line: i + 1, text: mm[0], value: val, side: 'stable',
+          key: IDENTITY_KEY, quoted: quoted });
+        if (quoted || !stable) continue;      // 引述句与"真源没读出来"都由别的格子说话
+        if (semGt(val, stable)) {
+          idReds++;
+          problems.push(file + ':' + (i + 1) + ' 把 ' + val + ' 写成「正式版／稳定版」，而 git 里的'
+            + (line === 'main' ? '稳定版（这一条线自己那份 manifest）是 ' : ' main 是 ') + stable
+            + (exp && val === exp ? '（' + val + ' 正是工作树那一版，还挂在 `' + (truth.branch || 'exp/*') + '` 上没转正）'
+              : (line === 'exp' ? '（工作树那版是 ' + exp + '，`version_name` 带着 experimental）' : ''))
+            + ' —— 症状：用户照这一页等一个不存在的正式版');
+        }
+      }
+    }
+  });
+  if (idHits && !stable) {
+    problems.push('身份句扫到 ' + idHits + ' 处但**本轮没能比**（稳定版真源读不出）—— 不许把这句登记读成"没有假身份句"');
+  } else if (stable && idHits === 0) {
+    problems.push('身份面（' + Object.keys(docs).length + ' 页）里「N 正式版」那一族形状命中 0 处 —— '
+      + '要么这些页不再对用户说版本身份，要么措辞被整体改写让尺静默脱检；两种都要人先看一眼再放行（§2 #21）');
+  } else if (stable && idLiveAtStable === 0) {
+    problems.push('身份句扫到 ' + idHits + ' 处，却没有一处**是现行承诺且等于稳定版 ' + stable + '** —— '
+      + '说明这一族只剩下史实引述，尺对自己该拦的那一格（大于稳定版）从没亮过；先确认这些页还在对用户说版本身份');
+  }
+
   var stats = [
     '真源：main=' + (stable || '读不出') + (truth.stable ? '/' + truth.stable.versionName : '') +
       (line === 'main' ? '（工作树那份）' : '') +
@@ -261,7 +360,10 @@ function auditFiles(opts) {
     '文档命中 ' + claims.length + ' 处（' + CELLS.map(function (c) { return c.key + '×' + perCell[c.key]; }).join(' / ') + '）',
     '门面[' + (truth.facadeLabel || (truth.facade ? '未标注来源' : '未取到')) + ']：' + (truth.facade ? (facadeBadges(truth.facade) ? facadeBadges(truth.facade).map(function (b) { return b.kind + '-' + b.value; }).join(' / ') : '一枚徽章都没扫到') : '读不出（' + (truth.facadeWhy || '没给') + '）'),
     skipExp ? '支线那一侧 ' + skipped.length + ' 处本轮**没比**（稳定线的工作树里没有实验支线那份）—— 不是"比过且一致"'
-      : '四条句式全部与 git 比过（' + (line === 'exp' ? '支线工作树' : '线别认不出') + '）'
+      : '四条句式全部与 git 比过（' + (line === 'exp' ? '支线工作树' : '线别认不出') + '）',
+    '身份句：扫 ' + Object.keys(docs).length + ' 页（含 ' + wantFace.join(' / ') + '）命中 ' + idHits +
+      ' 处（引述 ' + idQuoted + '、现行承诺等于稳定版 ' + idLiveAtStable + '），红 ' + idReds +
+      ' 处；判据只拦「大于 main 的 ' + (stable || '读不出') + '」那一形'
   ];
   return { ok: problems.length === 0, problems: problems, stats: stats, claims: claims, skipped: skipped, line: line };
 }
@@ -286,7 +388,26 @@ function cleanFixture() {
     ].join('\n'),
     'README.md': '# 门面\n\n这里只说装哪一份：`releases/latest` 是 `v1.3.2`。\n',
     'HANDOVER.md': '> 状态：`v1.3.2` 的 `omitone.zip` 换过、`verify v1.3.2` 通过；分支 `exp/1.3.1`（2026-11-19 从稳定版切出来，历史快照）。\n',
-    'tools/README.md': '# 工具\n\n`exp/1.3.2` 那条线的规矩原本是 AGENTS §3.8 里一句「别跑那条命令」（历史叙述）。\n'
+    'tools/README.md': '# 工具\n\n`exp/1.3.2` 那条线的规矩原本是 AGENTS §3.8 里一句「别跑那条命令」（历史叙述）。\n',
+    // —— 身份面三页（批次 290）：各埋一种"该红/不该红"的形状 ——
+    'docs/manual.html': [
+      '<h3>9.3 1.3.2 正式版改了什么</h3>',
+      '<p>这一本对着 <b>1.3.3 实验版</b> 写；<b>①②</b> 那两枚是正式版 1.3.2 的下载入口。</p>',
+      '<p>旧稿留下的注释不算承诺：<!-- 1.3.7 正式版 -->这行用户看不到。</p>',
+      '```',
+      '围栏里这句用户看不见：1.3.6 正式版',
+      '```',
+      ''
+    ].join('\n'),
+    'release-notes-preview.md': '# 预览版说明\n\n- 预览包每轮收口都在发，跟着实验支线走。\n',
+    'release-notes-1.3.2.md': '# Omitone 1.3.2 正式版\n\n- 这一版是稳定线，附件与说明书都已核验。\n',
+    'release-notes-1.3.3.md': [
+      '# Omitone 1.3.3 实验版（未转正）',
+      '',
+      '- 正式版 1.3.2 已冻结；这一版还在实验支线上，要转正由作者点单。',
+      '- CHANGELOG 里「1.3.3 — 正式版」那一节按史实保留，不构成承诺。',
+      ''
+    ].join('\n')
   };
 }
 
@@ -321,8 +442,9 @@ function runSelfTest() {
   }
 
   var clean = run(cleanFixture());
+  var cleanShape = clean.claims.filter(function (c) { return c.line && c.key !== IDENTITY_KEY; });
   record('①干净夹具 0 条问题，四条句式各扫到 1 处',
-    clean.ok && clean.claims.filter(function (c) { return c.line; }).length === 4,
+    clean.ok && cleanShape.length === 4,
     clean.problems.join(' | ') + ' / ' + clean.claims.map(function (c) { return c.key || c.text; }).join(' '));
   var hist = clean.claims.filter(function (c) { return /1\.3\.1|1\.3\.2.*归档|9\.9\.9/.test(c.text); });
   record('②历史快照句（分支 `exp/1.3.1`、旧名 `exp/1.3.2` 保留为归档）一条都不报',
@@ -389,7 +511,7 @@ function runSelfTest() {
       && compact.claims.filter(function (c) { return c.key === 'push-exp'; }).length === 1,
     compact.problems.join(' | ') + ' / ' + compact.claims.map(function (c) { return c.text; }).join(' | '));
 
-  record('⑮CHANGELOG 与说明书不在扫描面里（历史条目与用户向文档各归别的尺）',
+  record('⑮CHANGELOG 与说明书不在**四条句式**那一面里（历史条目按史实不回改，说明书只进身份面）',
     DOCS.indexOf('CHANGELOG.md') === -1 && DOCS.indexOf('docs/manual.html') === -1,
     DOCS.join(' / '));
 
@@ -438,6 +560,68 @@ function runSelfTest() {
       && run(cleanFixture(), cleanTruth()).stats.join(' ').indexOf('门面[main:README.md]') >= 0,
     srcLabel.stats.join(' § '));
 
+  // —— 身份句那一族（批次 290，队列 #98）——
+  var idClean = clean.claims.filter(function (c) { return c.key === IDENTITY_KEY; });
+  record('㉒干净夹具的身份面有命中且 0 条红（每处都登记，含引述句）',
+    clean.ok && idClean.length > 0 && idClean.every(function (c) { return !!c.file && !!c.line; }),
+    '命中 ' + idClean.length + ' 处：' + idClean.map(function (c) { return c.file + ':' + c.line + c.text; }).join(' | '));
+
+  var idHigh = run(mutate(cleanFixture(), '9.3 1.3.2 正式版', '9.3 1.3.4 正式版'));
+  record('㉓手册标题写成「1.3.4 正式版」而 main 是 1.3.2 → 恰好红那一条且点名文件行号',
+    !idHigh.ok && idHigh.problems.length === 1 && /docs\/manual\.html:1/.test(idHigh.problems[0])
+      && /1\.3\.4/.test(idHigh.problems[0]) && /不存在/.test(idHigh.problems[0]),
+    idHigh.problems.join(' | '));
+
+  var idOther = run(mutate(cleanFixture(), '9.3 1.3.2 正式版', '9.3 1.4.0 正式版'));
+  record('㉔换一个版本号照样红（尺读的是「大于稳定版」，不是写死 1.3.3）',
+    idOther.problems.some(function (p) { return /1\.4\.0/.test(p) && /main 是 1\.3\.2/.test(p); }),
+    idOther.problems.join(' | '));
+
+  var idHist = run(mutate(cleanFixture(), '1.3.3 — 正式版', '1.3.9 — 正式版'));
+  record('㉕带「按史实／不构成承诺」的引述句不报红（破折号写法也要认得到形状，只免判定）',
+    idHist.claims.some(function (c) { return c.text === '1.3.9 — 正式版' && c.quoted === true; }) && idHist.ok,
+    idHist.problems.join(' | ') + ' / ' + idHist.claims.filter(function (c) { return c.key === IDENTITY_KEY; })
+      .map(function (c) { return c.text + (c.quoted ? '(引)' : ''); }).join(' | '));
+
+  var idFence = run(mutate(cleanFixture(), '1.3.6 正式版', '1.3.9 正式版'));
+  record('㉖围栏代码块里的假身份不算承诺（摘掉掩码这一手它就会红）',
+    idFence.ok, idFence.problems.join(' | '));
+  var idComment = run(mutate(cleanFixture(), '1.3.7 正式版', '1.3.9 正式版'));
+  record('㉗HTML 注释里的假身份不算承诺',
+    idComment.ok, idComment.problems.join(' | '));
+
+  var idQuiet = run(mutate(cleanFixture(), '正式版', '稳定通道'));
+  record('㉘整套身份面被改写光（命中 0 处）→ 卫生格红，不许打印通过',
+    !idQuiet.ok && idQuiet.problems.some(function (p) { return /身份面/.test(p) && /命中 0 处/.test(p); }),
+    idQuiet.problems.join(' | '));
+
+  var noFace = cleanFixture();
+  delete noFace['docs/manual.html'];
+  var idMiss = run(noFace);
+  record('㉙身份面少一页 → 「缺页」单独红，不许读成"扫过了"',
+    !idMiss.ok && idMiss.problems.some(function (p) { return /身份句那一面缺页/.test(p) && /docs\/manual\.html/.test(p); }),
+    idMiss.problems.join(' | '));
+
+  var idBlind = run(cleanFixture(), (function () { var t = cleanTruth(); t.stable = null; t.stableWhy = 'git 超时'; return t; })());
+  record('㉚稳定版真源读不出时，身份句只登记不判定，且「没能比」单独说话',
+    !idBlind.ok && idBlind.problems.some(function (p) { return /本轮没能比/.test(p); })
+      && !idBlind.problems.some(function (p) { return /不存在/.test(p); }),
+    idBlind.problems.join(' | '));
+
+  record('㉛身份面与句式面是两份名单（说明书照旧不进四条句式）',
+    DOCS.indexOf('docs/manual.html') === -1 && IDENTITY_EXTRA.indexOf('docs/manual.html') >= 0
+      && IDENTITY_EXTRA.indexOf('release-notes-preview.md') >= 0
+      && releaseNotesDoc(cleanTruth()).doc === 'release-notes-1.3.3.md'
+      && releaseNotesDoc(mainTruth()).doc === 'release-notes-1.3.2.md'
+      && releaseNotesDoc({}).doc === '' && /无从判定/.test(releaseNotesDoc({}).why),
+    'DOCS=' + DOCS.join(' / ') + ' · 身份面多出 ' + IDENTITY_EXTRA.join(' / ') +
+      ' · 线别推的说明页=' + releaseNotesDoc(cleanTruth()).doc + '/' + releaseNotesDoc(mainTruth()).doc);
+
+  record('㉜semGt 三段号逐位比：1.3.10 大于 1.3.9，1.3.2 不大于 1.3.2，读不出当 0',
+    semGt('1.3.10', '1.3.9') && !semGt('1.3.9', '1.3.10') && !semGt('1.3.2', '1.3.2')
+      && semGt('1.4.0', '1.3.99') && !semGt('1.3.2', null) && !semGt(null, '1.3.2'),
+    '1.3.10>1.3.9=' + semGt('1.3.10', '1.3.9'));
+
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok] ' : '  [XX] ') + c.label + (c.pass || !c.detail ? '' : ' —— ' + c.detail));
   });
@@ -453,7 +637,10 @@ function main() {
   }
   var truth = readTruth();
   var docs = {};
-  DOCS.forEach(function (f) {
+  var face = DOCS.concat(IDENTITY_EXTRA);
+  var rn = releaseNotesDoc(truth);
+  if (rn.doc) face.push(rn.doc);
+  face.forEach(function (f) {
     var p = path.join(ROOT, f);
     if (fs.existsSync(p)) docs[f] = readText(p);
   });
@@ -491,6 +678,11 @@ module.exports = {
   NAME: '发布线版本号文档对账',
   DOCS: DOCS,
   CELLS: CELLS,
+  IDENTITY_KEY: IDENTITY_KEY,
+  IDENTITY_EXTRA: IDENTITY_EXTRA,
+  IDENTITY_QUOTE: IDENTITY_QUOTE,
+  releaseNotesDoc: releaseNotesDoc,
+  semGt: semGt,
   maskInvisible: maskInvisible,
   readTruth: readTruth,
   facadeBadges: facadeBadges,

@@ -5550,10 +5550,17 @@ function checkChannelGate() {
     bad.push('读不出 AGENTS §1.1「' + STANCE_ANCHOR + '」里预览包那一格（正说反说两种形状都扫不到）—— ' +
       'k 格没有基准可对，不许当成通过：要么把真源那一句写回来，要么把这条口径挪去别处并同步改这一格');
   } else {
+    // 批次 290 加宽：这两页也直接对用户说「预览版／实验版」，而口径相反的那句话当时正躺在
+    // release-notes-1.3.3.md 里（把实验版写成正式版）。版本号从 manifest 读回来，不抄文档（§2 #21）。
+    var rnVer = '';
+    try { rnVer = gate.readChannelNames().version || ''; } catch (e9) { rnVer = ''; }
+    var rnPage = 'release-notes-' + (rnVer || '版本号读不出') + '.md';
     var stanceDocs = [['README.md', readme], ['AGENTS.md', agentsText],
       ['HANDOVER.md', exists('HANDOVER.md') ? read('HANDOVER.md') : ''],
       ['tools/README.md', exists('tools/README.md') ? read('tools/README.md') : ''],
-      ['docs/manual.html', manual]];
+      ['docs/manual.html', manual],
+      ['release-notes-preview.md', exists('release-notes-preview.md') ? read('release-notes-preview.md') : ''],
+      [rnPage, exists(rnPage) ? read(rnPage) : '']];
     if (isExp && facade) stanceDocs.push(['main:README.md', facade]);
     var stanceClash = [];
     var stanceUnread = [];
@@ -6710,7 +6717,7 @@ function checkReleaseLineClaims() {
   }
   var cellKeys = [];
   if (rel) {
-    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible'].forEach(function (k) {
+    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible', 'IDENTITY_EXTRA', 'releaseNotesDoc'].forEach(function (k) {
       if (!rel[k]) bad.push(TOOL + ' 没交出 ' + k + ' —— 真源读不出当失败');
     });
     if (Array.isArray(rel.CELLS)) {
@@ -6751,6 +6758,22 @@ function checkReleaseLineClaims() {
     }
     if (truth) {
       if (!truth.line) bad.push('发布线判定是空串 —— 分支读不出时这一族必须说话，不许当通过');
+      // 身份句那一面（批次 290，队列 #98）扫的不是四条句式，而是「N 正式版／N 稳定版」这种身份句。
+      // 手册、预览说明、当前那一版的 Release 说明都不在 rel.DOCS 里：上一轮支线手册写着「9.4 1.3.3 正式版
+      // 改了什么」，与 §3.8「1.3.3 是 experimental」反着说，而四条句式一条都读不到它。
+      // ⚠️ 读不到的页**不许塞空串**：留缺，让真源那句「身份句那一面缺页」自己红（§2 #12）。
+      try {
+        var idFace = rel.IDENTITY_EXTRA.slice();
+        var rnDoc = rel.releaseNotesDoc(truth);
+        if (rnDoc.doc) idFace.push(rnDoc.doc);
+        idFace.forEach(function (f) {
+          if (docs[f]) return;
+          var pp = path.join(ROOT, f);
+          if (fs.existsSync(pp)) docs[f] = fs.readFileSync(pp, 'utf8');
+        });
+      } catch (e5) {
+        bad.push('身份面哪些页要扫读不出（releaseNotesDoc 抛了 ' + String((e5 && e5.message) || e5) + '）—— 不许塌进"没有假身份句"');
+      }
       try {
         verdict = rel.auditFiles({ docs: docs, truth: truth });
       } catch (e4) {
@@ -6760,6 +6783,10 @@ function checkReleaseLineClaims() {
   }
   if (verdict) {
     verdict.problems.forEach(function (p) { bad.push(p); });
+    // 五格读数对应五族判据；第五格被删时 problems 可能一条都没有，而那一面已经没人扫了（§2 #21）。
+    if (!verdict.stats || verdict.stats.length < 5 || !/^身份句：/.test(String(verdict.stats[4]))) {
+      bad.push('身份句那一格的读数没打印（stats 只有 ' + ((verdict.stats && verdict.stats.length) || 0) + ' 行）—— 扫没扫、命中几处、红几处都读不回来，不许当成通过');
+    }
     // 卫生格自己再要求一次：摘掉工具里「每条句式至少 1 处」那一格时，这里要响
     var hits = {};
     verdict.claims.forEach(function (c) { if (c.key) hits[c.key] = (hits[c.key] || 0) + 1; });
@@ -6805,9 +6832,9 @@ function checkReleaseLineClaims() {
       '\n      读不出当失败，不许因为"文档那几处都对上了"就打印通过');
     return;
   }
-  if (selfCells < 21) {
-    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 21）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」与「史实句不算承诺」两族尤其承重');
+  if (selfCells < 32) {
+    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 32）—— ' +
+      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」与「身份句」三族尤其承重');
     return;
   }
 
@@ -6830,7 +6857,7 @@ function checkReleaseLineClaims() {
   pass('发布线版本号文档对账（' + verdict.stats[0].replace(/^真源：/, '') + '；文档 ' +
     verdict.claims.length + ' 处逐个与 git／盘上比过，分布在 ' +
     new Set(verdict.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    verdict.stats[3] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    verdict.stats[3] + '；' + verdict.stats[4] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
     'AGENTS 与 tools/README 两处登记都在）');
 }
 
