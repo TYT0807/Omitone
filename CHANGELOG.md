@@ -8,6 +8,29 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 300 · 2026-12-05 · 现场 #70 / #179：同口径复账一轮，进度没被平台收回；「换支」那把尺从"会乱说"改到"说得准但会瞎"
+
+- **门面**：不用补（本轮改动只在 `AGENTS.md` §2 #22 与两份台账，都不在打包白名单里，探针落在技能目录 —— 进包字节零改动，界面、日志、下载口一句话没变）。
+- **队首原话**：`.workbuddy/partners/board.md` 那一句「实战浏览器（CDP 9334）重载扩展 + F5 之后同口径复账一轮，确认进度没被平台收回」。**重载/F5 那一格本轮不需要**：`expr/page-state.expr` 读回 `rev = b6e05d36fb`，逐字等于磁盘 `page.js` 第一行的构建戳（§3.3 的"量得到"那一格第一次就这么用的），所以"跑的是旧构建"这一族不成立。
+- **同口径复账两次，进度在往前走**：同一把尺（`leaves` / `unfinished` 两格，口径不变）
+  - 16:0x：`leaves 41 / unfinished 30 → 29`，`memo.key` 首段 `9000049575`（合成夹具号）；
+  - 19:0x：`leaves 41 / unfinished **21**`，`chapterId 9000049601`、`memo.key` 首段 `9000049594`，`activeLeft 2`。
+  ⇒ 三个半小时里往前走了 **9 个待完成**，`leaves` 恒 41 —— **没有被平台事后收回**（§2 #19 那句"跨口径不许比大小"在这里成立：两次都是同一表达式跑出来的两份读数）。
+- ⚠️ **上面那三个号本来是现场真号，被公开面卫生闸当场挡下**：`npm run check` 里「id 上下文里、非 9 开头的 ≥8 位数字」那一格（真源 `tools/check.js:2615`）点名 `CHANGELOG.md:17` 与 `HANDOVER.md:24` 两处才红。跟踪文档现在一律写 9 开头的合成夹具号，**真实号只落 `notes/field-300-realids.md`**（gitignore 区，口径同 §2 #19「真实 id 不进跟踪文档」与 `notes/field-218-history.md` 那一格）。这一格是**第一次落在自己写的台账上** —— 之前它只拦别人粘进来的号。
+- **#2 那一格（同一账号一枚学习页）也是读回来的**：`sw-eval.js --targets` 里 `studentstudy` **恒 1 枚**，另有 space 门户与 `edge://newtab`，共 6 个目标。
+- **给 #179 装了一把不靠页面的尺**：新增 `expr/sw-study-mem.expr`（**只读扩展 SW**），直接读 `chrome.storage.session` 里那本按 `tabId` 记的账。现场读回 `verdict=readable / tabCount=1 / studyAgeS=90 / awayAt=0 / rescues=0`，**其余键只交键名**（同一个库里躺着 API Key，§红线那条）。这一发独立于页面 sessionStorage —— §2 #15 说清了 sessionStorage 跨站导航带不过去，所以"回不回得去"这本账只能这么量。
+- **但 #179 仍然未观察，不是被证否**（§2 #22 新增那一格落的正是这一发）：巡更累计 `go-back 0 / held-back 0 / gave-up 0`，而 `not-ours` 有 **7** 条。第一版我把这 7 条当成了"被顶下线有证据了"，把那一发的 meta 整份读回来（`--width=400`）才看见 `reason:"never-study" / studyAgeMs:-1 / rescues:0`，地址 `i.mooc.chaoxing.com/space/index?ws=1` —— **日志名对上 ≠ 成因对上**，那是「这页压根不是插件带来的」那一支的常态说话。
+- **`__vp` 那把"换支"尺：6 发假阳性，全是我的尺造的**（不是 2 发 —— 台账第一版先按 `kind==='vp-swap'` 筛出 **0**，改大小写后又只数了最近 **2**，整份 `notes/field-70-vp.jsonl` 数下来是 **6**，全落在 15:55:19–16:00:19）。两张脸：
+  - 基线立早了：`bound cards / bindDur **0**`（绑定时机早于 `loadedmetadata`）；
+  - **拿字符串比数字**：读不出时探针交的是 `'(inf/nan)'`，于是 `durNow !== vp.dur` **恒成立**（`bound sd.mp4 / durNow 1356.44` 看起来完全像换了一支）。
+  修法按 §2 #2 / #12：三道闸（基线必须是有限正数 / 两侧都得是 `number` / `headChanged` 加"节点还在不在档"）+ 一次性补立基线，**任一不成立只交 `baseline-invalid`**，两边结论都不许下。补完之后 **146 拍 `换支 0`**。
+- ⚠️ **同一轮的 19:0x 读数把新洞量了出来**（这条要留给下一轮，别当成"已修好"）：`bound sd.mp4 / dur 0 / durNowRaw 1381.68 / durFix null / verdict baseline-invalid` —— 补立基线那一手读的是 **`__vp.el` 这同一个引用**，换节之后它指向**已离档的旧节点**（`duration` 恒 NaN），而活的节点在同一条输出里读回 `ct 711.16 / dur 1381.68`。于是尺从"会乱说"变成"**看不见**"：真发生原地换源它只会说读不出。**§2 #17 那第三种成因照旧未升格**（要的是**一次 live `swapped`**，不是把判据放宽）。
+- **判据去向**：`AGENTS.md` §2 #22 加两格（命中数"读错"的两种成因 ＋ 日志名对上 ≠ 成因对上，含自制脚本 `toISOString().slice(11,19)` 把 **UTC 当本地印** 那一族：看门狗那句「11:03:45 收工」实为本地 19:03）；现场两支探针固化进技能 `omitone-chaoxing-field-triage` —— `scripts/expr/vp-live-check.expr` + `scripts/expr/sw-study-mem.expr`，`references/rules.md` 新增 **R52**，`references/probes.md` 新增 **§8**，`SKILL.md` 红线补"第四种最小写"并在探针表加两行。**没有一处 §2 判据被放宽**。
+- **登记两条队列**：**#109** `tools/field-logs.js` 的命中数要机器可读（回显行自带 needle ⇒ `grep -c` 恒多 1；`--tail` 截断 ⇒ 印出的少于命中；出口建议加 `--json` 交 `{ringTotal, hits, echoed}`）；**#110** `__vp` 换支尺的基线要重挂到 identity 找到的**活节点**（或"绑定节点离档"那一格允许重立一次），否则长期 `baseline-invalid` 会被下一轮读成"没换过支"。
+- **本轮没做的事**：`unfinished` 从 30 掉到 21 是现场自己走的，**没有改一行生产代码**；`.workbuddy/` 那批一次性件（`launch70.js` / `watch70.*` / `who-fixed-baseline.expr`）留在 gitignore 区当史实，收口后再清。
+
+
+
 ### 批次 299 · 2026-12-05 · 队列 #107：起手工序的取证窗按节标题切 —— 页首再提那四个字，也不会把 §0.45 挤出窗
 
 - **门面**：不用补（本轮改动只在 `tools/check.js` 与台账，两份都不在打包白名单里 —— 进包字节零改动，用户看得见的界面、日志、下载口一句话没变）。
