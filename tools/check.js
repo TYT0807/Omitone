@@ -2948,10 +2948,18 @@ function checkSafedocGuard() {
 // 2026-11-14 抓到 4 行（README §6 #52、HANDOVER §9 三行），其中一行还是**两条被并成一条**
 // —— 竖线计数顺带能抓到这种损坏。
 //
+// 批次 296 / 队列 #105 起，这一项**还核围栏配对**：一发没关的 ``` 把后面到文末整篇变成代码
+// （`tools/README.md` 现场躺着那样一发，54 行不再渲染）。这一族**同一条尺**（`audit-md-tables.js`
+// 里那台跳表格用的围栏状态机），不新开自检项 —— 口径同批次 148 / 151 / 157 / 168 / 184 / 191。
+//
 // ⚠️ 期望数字在**这里**各写一份，不照抄 `audit.SELF_TEST[].want`（同第 24 项的规矩：
-// 照抄的话，把 want 改成实际值就能让自检永远绿）。三格"要报" + 三格"不报" ——
-// **会误报的守卫和没有守卫一样害人**，负向那三格（转义写法、围栏代码块、
-// 以竖线开头但没有分隔行的正文）少一格都不行，README 里大量 ASCII 图就靠它们不炸。
+// 照抄的话，把 want 改成实际值就能让自检永远绿）。而**要报与不报各几格**不在这里手抄 ——
+// 由审计自己的 `cellCensus()` 现场读回，并且「期望表的名单」与「审计的格子」**逐名对账**，
+// 多一格少一格都红：这样"往审计里加格子却忘了在这边登记期望"就没有出路（批次 142 那一族）。
+// **会误报的守卫和没有守卫一样害人**：负向那几格（转义写法、围栏代码块里的表样行、
+// 以竖线开头但没有分隔行的正文、合法省略行尾竖线、散文里提到的竖线、
+// 孤行格数对得上但表没接着写、围栏成对且末行就是闭合）少一格都不行，
+// README 里大量 ASCII 图就靠它们不炸。
 function checkMarkdownTables() {
   var audit;
   try {
@@ -2975,7 +2983,11 @@ function checkMarkdownTables() {
     '没写行尾竖线但格数正好 → 不报': 0,
     '缺行首竖线把表截断 → 要报': 1,
     '表后一句散文提到竖线 → 不报': 0,
-    '孤行格数对得上但表没接着写 → 不报': 0
+    '孤行格数对得上但表没接着写 → 不报': 0,
+    // 围栏配对那一族（批次 296 / 队列 #105）：两格各钉一半 —— 摘掉"文末还开着就报"红前一格，
+    // 摘掉"同种符才算闭合"（闭合那一支）红后一格。
+    '围栏开了到文末没关 → 要报': 1,
+    '围栏成对且末行就是闭合 → 不报': 0
   };
 
   var cells = audit.SELF_TEST || [];
@@ -2997,11 +3009,32 @@ function checkMarkdownTables() {
       bad.push(name + '：应报 ' + WANT[name] + ' 条，审计给出 ' + got + ' 条');
     }
   });
+  // ---- 格数对账：审计的格子与这份期望表**逐名相等**，且不许有重名 ----
+  // 「往审计里加一格、忘了在这边登记期望」与「把期望表里某格删掉」都会让这条闸静默缩范围
+  // （§2 #18「声明覆盖的范围与实际走的分支之间的差，不会自己喊出来」）。
+  var cen = typeof audit.cellCensus === 'function' ? audit.cellCensus() : null;
+  if (!cen) {
+    fail('文档表格审计读不出 cellCensus() —— 第 25 项的格数对账与文档手抄数核都失去真源，' +
+      '不许当成"没有格子要核"');
+    return;
+  }
+  var wantNames = Object.keys(WANT);
+  var cellNames = cells.map(function (c) { return c.name; });
+  var onlyInTool = cellNames.filter(function (n) { return wantNames.indexOf(n) < 0; });
+  var onlyInCheck = wantNames.filter(function (n) { return cellNames.indexOf(n) < 0; });
+  var dupCells = cellNames.filter(function (n, k) { return cellNames.indexOf(n) !== k; });
+  if (onlyInTool.length || onlyInCheck.length || dupCells.length) {
+    fail('文档表格审计的对照格与第 25 项的期望表对不上（' + cen.total + ' 格 / 期望 ' + wantNames.length + ' 格）：' +
+      (onlyInTool.length ? ' 审计里有、期望表没登记 [' + onlyInTool.join('、') + ']' : '') +
+      (onlyInCheck.length ? ' 期望表里有、审计交不出 [' + onlyInCheck.join('、') + ']' : '') +
+      (dupCells.length ? ' 重名格 [' + dupCells.join('、') + ']' : ''));
+    return;
+  }
   if (audit.selfCheck().length) {
-    bad.push('审计自带的十二格对照没过：' + audit.selfCheck().join('；'));
+    bad.push('审计自带的 ' + cen.total + ' 格对照没过：' + audit.selfCheck().join('；'));
   }
   if (bad.length) {
-    fail('文档表格审计的十二格阴性对照不成立（会误报的守卫比没有守卫更害人）：\n      ' +
+    fail('文档表格审计的 ' + cen.total + ' 格阴性对照不成立（会误报的守卫比没有守卫更害人）：\n      ' +
       bad.join('\n      '));
     return;
   }
@@ -3036,8 +3069,8 @@ function checkMarkdownTables() {
   // 报出来的是「反向验证没过」，人得自己反推到底哪儿坏了。
   if (res.problems.length) {
     fail('公开文档里有 ' + res.problems.length +
-      ' 行的列数和表头不一致（GitHub 会把整行渲染成溢出的多列；把那一格里的竖线写成 ' +
-      '`\\|`，若是两条被并成一条就补回换行）：\n      ' +
+      ' 处表格列数与表头不一致，或有围栏到文末没闭合（GitHub 把前者渲染成溢出的多列、把后者后面的整篇渲染成代码；' +
+      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、多余的围栏删掉）：\n      ' +
       audit.summarize(res).join('\n      '));
     return;
   }
@@ -3125,9 +3158,65 @@ function checkMarkdownTables() {
     return;
   }
 
-  pass('公开文档表格列数一致（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；十二格阴性对照按名字逐格复算' +
-    ' + 拿 README 正文真表三刀各恰好多报 1 条：第一/二刀（多加一格、行尾竖线外续句子）落在 README.md:' +
-    (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' + (twoRow + 3) + '）');
+  // 第四刀：**文末留下一发没关的围栏**（批次 296 / 队列 #105 —— `tools/README.md` 现场就有那样一发，
+  // 它把后面 54 行变成一坨代码）。要"恰好多报 1 条"且**点名 kind=fence 落在那一行**，
+  // 否则"扫到了别处"与"根本没扫"同形。
+  var fenceRows = rlines.concat(['```']);
+  var fenceRes = audit.scanText(fenceRows.join('\n'));
+  var fenceLine = fenceRows.length;
+  var fenceOnLine = fenceRes.filter(function (p) { return p.kind === 'fence' && p.line === fenceLine; }).length;
+  if (fenceRes.length !== before + 1 || fenceOnLine !== 1) {
+    fail('文档表格审计对「围栏到文末都没闭合」这一族没抓到：在 README 正文末尾追加一发 ``` ，' +
+      '应恰好在原本 ' + before + ' 条之上多报 1 条并点名那一行（第 ' + fenceLine + ' 行），' +
+      '实际共报 ' + fenceRes.length + ' 条、落在该行 ' + fenceOnLine + ' 条 —— ' +
+      '这一族以前一条尺都没有：断表那一闸要求孤行**后面还接着写表**，而孤围栏后面根本没有表');
+    return;
+  }
+
+  // ---- 文档里那句手抄的格数要对着 cellCensus() 比 ----
+  // 这一族的历史形状是「文档写 11 格、审计实际 12 格」活了很久（批次 142 同族：
+  // 数格子的尺只比代码里的下限，量不到散文里手抄的那个数）。真源由 `cellCensus()` 交出，
+  // 两处措辞（工具表那一行 + 第 25 项那一行）各占一格；**一处都扫不到也报红** ——
+  // 整句改写会让扫描静默变 0 命中，那是最坏的一种绿（§2 #21）。
+  var toolsDoc;
+  try {
+    toolsDoc = fs.readFileSync(path.join(audit.ROOT, 'tools', 'README.md'), 'utf8');
+  } catch (e5) {
+    fail('文档表格审计读不到 tools/README.md，无法核对那句手抄的格数：' + String((e5 && e5.message) || e5));
+    return;
+  }
+  var claimRe = /(\d+) 格对照（(\d+) 格要报、(\d+) 格不报/g;
+  var claims = [];
+  var m;
+  toolsDoc.split(/\r?\n/).forEach(function (ln, idx) {
+    if (ln.indexOf('audit-md-tables.js') < 0 || ln.indexOf('格对照') < 0) return;
+    claimRe.lastIndex = 0;
+    while ((m = claimRe.exec(ln))) {
+      claims.push({ line: idx + 1, total: Number(m[1]), red: Number(m[2]), green: Number(m[3]) });
+    }
+  });
+  if (!claims.length) {
+    fail('tools/README.md 里扫不到任何一句「audit-md-tables.js … N 格对照（M 格要报、K 格不报」 —— ' +
+      '那句手抄的格数被整句改写掉了，这把尺从此对 0 处说话（真源现在 ' + cen.total + ' 格 / ' +
+      cen.red + ' 要报 / ' + cen.green + ' 不报）');
+    return;
+  }
+  var stale = claims.filter(function (c) {
+    return c.total !== cen.total || c.red !== cen.red || c.green !== cen.green;
+  });
+  if (stale.length) {
+    fail('tools/README.md 里那句手抄的对照格数与审计真源不符（' + stale.map(function (c) {
+      return '第 ' + c.line + ' 行写 ' + c.total + '/' + c.red + '/' + c.green;
+    }).join('，') + '，真源是 ' + cen.total + ' 格 / ' + cen.red + ' 要报 / ' + cen.green + ' 不报）—— ' +
+      '改文档，别改 cellCensus()');
+    return;
+  }
+
+  pass('公开文档表格列数一致、围栏成对（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；' +
+    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文真表下四刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
+    '行尾竖线外续句子）落在 README.md:' + (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' +
+    (twoRow + 3) + '，第四刀（文末孤围栏）报在第 ' + fenceLine + ' 行；' +
+    'tools/README.md 那 ' + claims.length + ' 处手抄格数与 cellCensus 逐字对上）');
 }
 
 // ---------------------------------------------------------------------------
