@@ -7,6 +7,10 @@
  *   node tools/check-concurrency.js --stamp-mine        声明那条没有 session 字段的 stamp 就是我写的
  *   node tools/check-concurrency.js --window=600        换窗口（秒），默认 720（=12 分钟）
  *   node tools/check-concurrency.js --window-min=40     同一件事按**分**说；两个都给时按更宽的那一发，并说出谁赢了
+ *   node tools/check-concurrency.js --mine=CHANGELOG.md,tools/check.js
+ *                                                       把「窗口内新且脏」里**本会话刚改的那几份**声明出来（批次 301 / 队列 #108）：
+ *                                                       只有条子新鲜、归因到本会话、且**每一**份脏文件都在名单里、
+ *                                                       mtime 都晚于认领，才放行；漏一份或认领前就脏着，照旧按别人在写
  *   条子里那句 `window=<分>` 只把窗口**放宽**（不收窄、封顶 180 分钟），读不出与超上限各单独占一格
  *   node tools/check-concurrency.js --json              机器读的那份
  *   node tools/check-concurrency.js --selftest          逐格对照，不碰盘
@@ -134,6 +138,8 @@ function cliWindow(secText, minText) {
  *   gitErr,                  // 字符串 = `git status` 没跑出来
  *   statErr,                 // 字符串 = 有要问的文件连"在不在"都答不上来
  *   dirty: [{ path, isBuild, isDoc, ageMs|null }],   // git status 里的跟踪改动（未跟踪不算）
+ *   mine: ['CHANGELOG.md', …] | '逗号串',  // 调用方声明「本会话这一轮刚改的那几份」（批次 301 / 队列 #108）
+ *                                          // 只在腿 1 归因到本会话时才生效，且**一份都不许漏**
  *   freshCleanBuild,         // mtime 新但 git 干净的构建输入枚数（还原形状）
  *   commitAgeMs|null,        // 最近一次提交距今（只作参考，永不单独阻塞）
  *   concatAgeMs|null         // page.js 的 mtime 距今（只作参考，见文件头那条口径）
@@ -176,6 +182,13 @@ function classify(g) {
     }
   }
 
+  // ---- 腿 1 归因到**本会话**那一格（批次 301 / 队列 #108 的入口条件）----
+  // 只认两种：调用方声明 `--stamp-mine`，或条子里 `session=` 与本会话逐字相同。
+  // 不能拿 `!stampForeign` 顶替 —— 条子陈旧／缺席时 foreign 也是 false，而那一族
+  // 证明不了「这一轮真认领过」，把别人的脏文件报成自己的就没了门槛（AGENTS §1.05）。
+  var stampSelf = stamp === 'fresh' && (g.stampMine === true ||
+    (!!g.stampSession && !!g.selfSession && String(g.stampSession) === String(g.selfSession)));
+
   // ---- 两条盘上证据都读不出 → 单独占一格 ----
   if (g.gitErr || g.statErr) {
     return out('unreadable', g.gitErr ? 'git-status' : 'stat', EXIT.unreadable,
@@ -189,22 +202,42 @@ function classify(g) {
       '先问通不通：`git status --porcelain` 手跑一次。读不出就多问一轮，别改判据、也别把这一轮当成安静。');
   }
 
-  // ---- 腿 2 前半：脏 且 新 = 活跃写入者 ----
+  // ---- 腿 2 前半：脏 且 新 = 活跃写入者（除非**每一份**都在 `--mine` 名单里）----
   if (freshDirty.length) {
+    var mc = mineCensus(g, freshDirty);
+    var stampAgeTxt = typeof g.stampAgeMs === 'number' ? mins(g.stampAgeMs) : '(读不出)';
+    if (stampSelf && mc.covered.length && !mc.missed.length && !mc.before.length) {
+      return out('self-claimed', 'mine-declared', EXIT.open,
+        '窗口内新且脏的 ' + mc.covered.length + ' 份**全部**在 `--mine` 名单里，且 mtime 都晚于认领条子（条子距今 ' + stampAgeTxt +
+        '）—— 那是**本会话这一轮刚改的**，不是别人在写。可以动、可以跑套件；提交时仍只 `git add` 名单里那几份（AGENTS §3.4）。' +
+        (mc.unused.length ? ' 另：名单里有 ' + mc.unused.length + ' 份盘上并不脏（' + names2(mc.unused, 4) + '）—— 多半是名字打错或已经提交掉了，不影响放行，但要说出来（AGENTS §2 #12：对不上单独占一格）。' : ''),
+        false,
+        '提交只 `git add` 名单里那几份，别 `git add -A`／`git add .`（AGENTS §3.4）；下一轮换了别的文件，`--mine=` 名单要跟着换。名单是**手敲的**，尺只核「条子归本会话 + mtime 晚于认领 + 一份都不许漏」这三样，' +
+        '所以它挡得住"漏报"（照样阻塞）与"认领前就脏着"，**挡不住你把别人刚改的那一份抄进名单** —— 那仍然是 AGENTS §3.4 里「提交掉别人的改动」那一族。');
+    }
     var buildN = freshDirty.filter(function (d) { return d.isBuild; });
     var docN = freshDirty.filter(function (d) { return d.isDoc; });
     var fix = [];
     if (buildN.length) fix.push('不许 `npm run concat`（会把别人的半成品烘进 `page.js`，或把他们刚还原的字节顶掉）');
     if (docN.length) fix.push('两本台账与门面那一页别动（同一次提交会把别人的散文并进你这一个提交，AGENTS §3.4）');
     fix.push('要留证据就写进 `notes/` 草稿本（gitignore 区，不算交付）');
+    if (mc.declared) fix.push('这一轮自己刚改的那几份：带 `--mine=<路径,路径>` 重新问一次（漏一份都不放行）');
+    var mineRefuse = '';
+    if (mc.declared) {
+      var why = [];
+      if (!stampSelf) why.push('腿 1 那条不新鲜或归因不到本会话（条子距今 ' + stampAgeTxt + '）—— 自认领只在「已认领」成立时才管用，否则等于谁都能把别人的脏文件报成自己的');
+      if (mc.missed.length) why.push('窗口内新且脏的 ' + freshDirty.length + ' 份里有 ' + mc.missed.length + ' 份不在名单上（' + names(mc.missed, 4) + '）—— 漏一份就整格按别人在写');
+      if (mc.before.length) why.push('名单里的 ' + mc.before.length + ' 份 mtime 早于认领条子（' + names(mc.before, 4) + '）—— 那是认领之前就已经脏着，不是这一轮刚改的');
+      mineRefuse = ' 另：带了 `--mine` ' + mc.declared + ' 份自认领，**没有生效** —— ' + why.join('；') + '。';
+    }
     return out('writing', buildN.length ? 'dirty-fresh-build' : 'dirty-fresh', EXIT.blocked,
       '腿 2 命中：' + freshDirty.length + ' 份文件**既带未提交改动、mtime 又落在 ' +
       Math.round(windowMs / 60000) + ' 分钟内**（构建输入 ' + buildN.length + ' 份、文档 ' + docN.length + ' 份）—— ' +
       '有人正在写。最近动的：' + names(freshDirty, 4) + '。' +
-      (stamp === 'fresh' ? ' 另：腿 1 也新鲜，但 ' +
+      (stampSelf ? ' 另：腿 1 也新鲜，且 ' +
         (g.stampMine ? '调用方声明那一行是本会话自己写的（`--stamp-mine`）'
                     : 'stamp 里 `session=' + g.stampSession + '` 与本会话（' + (g.selfSession || '(未带)') + '）逐字相同') +
-        '，所以那一格不算"别人在写"。' : ''),
+        '，所以那一格不算"别人在写"。' : '') + mineRefuse,
       true, fix.join('；'));
   }
 
@@ -267,7 +300,7 @@ function out(verdict, via, exit, note, blocked, fix) {
 // ---------------------------------------------------------------------------
 // 收尾交回层（`--done`，批次 175）
 //
-// 这一发回答的**不是**「现在能不能改文件」（那是 classify() 那六格），而是
+// 这一发回答的**不是**「现在能不能改文件」（那是 classify() 那七格），而是
 // 「我能不能把手上那一发认领交回」。两件事不许共用一张判定表：同一个盘上状态，
 // 起手要"保守当有人在写"，交回却只认"是不是我自己的条子"。
 // 唯一允许动盘的那一格是 `release`，而且它删完必须读回来证明**没了**（releaseRun）。
@@ -357,6 +390,44 @@ function names(list, n) {
 function oldest(list) {
   var ages = list.map(function (d) { return d.ageMs; }).filter(function (a) { return typeof a === 'number'; });
   return ages.length ? Math.max.apply(null, ages) : null;
+}
+function names2(list, n) {
+  return list.slice(0, n).join(' / ') + (list.length > n ? ' 等 ' + list.length + ' 份' : '');
+}
+
+/** 路径归一：`--mine` 是人在命令行上敲的，反斜杠／引号／首尾空白都不能让它变成"对不上" */
+function normPath(p) {
+  return String(p == null ? '' : p).replace(/\\/g, '/').replace(/^"|"$/g, '').trim();
+}
+
+/**
+ * 「本会话自己刚改的那几份」对账（批次 301 / 队列 #108）—— 纯函数，只做集合与先后两件事：
+ *   covered  窗口内新且脏、且**在名单里**的那些
+ *   missed   窗口内新且脏但**没**在名单里（漏一份 → 整格照旧按别人在写）
+ *   before   名单里那些、mtime 却**早于**认领条子的（认领前就脏着 → 不是这一轮改的）
+ *   unused   名单里、盘上压根不在脏名单里的名字（打错／已提交 → 说话但不阻塞）
+ * 判"晚于认领"靠 `d.ageMs > g.stampAgeMs`（年龄越大越是旧的）—— 这一手是让尺**有牙**的那一手：
+ * 名单是手敲的，但"我在认领之前就已经脏着的那一份"是盘上读数，编不出来。
+ */
+function mineCensus(g, freshDirty) {
+  var declared = [];
+  (Array.isArray(g.mine) ? g.mine : String(g.mine || '').split(',')).forEach(function (p) {
+    var k = normPath(p);
+    if (k && declared.indexOf(k) === -1) declared.push(k);
+  });
+  var want = {};
+  declared.forEach(function (p) { want[p] = 1; });
+  var onDirty = {};
+  (Array.isArray(g.dirty) ? g.dirty : []).forEach(function (d) { onDirty[normPath(d.path)] = 1; });
+  var c = { declared: declared.length, list: declared, covered: [], missed: [], before: [], unused: [] };
+  (freshDirty || []).forEach(function (d) {
+    var k = normPath(d.path);
+    if (!want[k]) { c.missed.push(d); return; }
+    if (typeof d.ageMs === 'number' && typeof g.stampAgeMs === 'number' && d.ageMs > g.stampAgeMs) c.before.push(d);
+    else c.covered.push(d);
+  });
+  declared.forEach(function (p) { if (!onDirty[p]) c.unused.push(p); });
+  return c;
 }
 
 // ---------------------------------------------------------------------------
@@ -525,7 +596,8 @@ function probe(opts) {
   opts = opts || {};
   var now = Number(opts.now) || Date.now();
   var cw = opts.cliWindow || cliWindow(opts.windowSec, opts.windowMin);
-  var g = { windowMs: cw.windowMs > 0 ? cw.windowMs : DEFAULT_WINDOW_MS, stampState: 'absent', dirty: [], freshCleanBuild: 0 };
+  var g = { windowMs: cw.windowMs > 0 ? cw.windowMs : DEFAULT_WINDOW_MS, stampState: 'absent', dirty: [], freshCleanBuild: 0,
+    mine: opts.mine === undefined ? [] : opts.mine };
 
   var s = readStamp();
   g.stampMine = opts.stampMine === true;
@@ -575,6 +647,10 @@ function probe(opts) {
 // ---------------------------------------------------------------------------
 // 逐格对照：每格只在它自己身上红（AGENTS §2 #9 / 第 33、37 项的手法）
 // ---------------------------------------------------------------------------
+
+// verdict 的名字在这里只有一份真源：selftest 那句「覆盖 verdict N 种」与三处文档里手抄的
+// 「七格 / 七种」都由它读回来比（AGENTS §2 #21 / 批次 142 那一族：手抄的数必然过期）。
+var VERDICTS = ['quiet', 'other-reading', 'self-claimed', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable'];
 
 var CELLS = [
   {
@@ -912,6 +988,106 @@ var CELLS = [
       '  窗口出处：条子里 window=30 分钟比调用方的 12 分钟更宽，照它放宽',
       '  窗口 30 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。'
     ]
+  },
+  // ---- 批次 301 / 队列 #108：腿 2 的「自认领」出口 ----
+  //      起因是这一格现场每轮都要人手工对账一遍（批次 300 复发两次）：条子明明是本会话写的、
+  //      脏文件也明明是本轮改的，尺却照样判 writing / EXIT=1。修法落在**尺里**，
+  //      而且三条反面对照（漏一份／认领前就脏／条子不新鲜）各占一格 —— 只加出口不加对照，
+  //      等于把腿 2 对别人那些脏文件的拦截一起放宽（AGENTS §1.05 的原始职责）。
+  {
+    tag: '51--mine 认领全部（mtime 晚于条子）→ 放行，走 self-claimed / mine-declared 这一格',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '本会话这一轮刚改的', noteBan: ['没有生效'], fixHas: 'git add'
+  },
+  {
+    tag: '52名单漏了一份（窗口内新且脏 2 份、只声明 1 份）→ 照旧阻塞，句子点名漏的那一份',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 },
+        { path: 'src/page/40-media.js', isBuild: true, isDoc: false, ageMs: 90000 }
+      ],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1,
+    noteHas: '不在名单上', fixHas: '--mine=', ban: ['self-claimed']
+  },
+  {
+    tag: '53声明的那一份 mtime 早于认领条子（认领前就脏着）→ 不许自认领，句子点名"早于认领"',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 2 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }],
+      mine: ['HANDOVER.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1, noteHas: '早于认领条子', ban: ['self-claimed']
+  },
+  {
+    tag: '54条子陈旧（过期）时 --mine 一律失效 → 照旧阻塞并点名"腿 1 那条不新鲜"，不许把别人的脏报成自己的',
+    g: {
+      windowMs: 720000, stampState: 'stale', stampAgeMs: 30 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1, noteHas: '不新鲜或归因不到本会话', ban: ['self-claimed']
+  },
+  {
+    tag: '55条子是别人登记的 mode=read 时 --mine 同样失效 → 阻塞，且句子不许冒认"与本会话逐字相同"',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'other-3', selfSession: 'me-1',
+      stampMode: 'read', dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1,
+    noteBan: ['逐字相同', '不算"别人在写"'], ban: ['self-claimed']
+  },
+  {
+    tag: '56不带 --mine 时与本格改前逐字同形（同一条脏文件仍判 writing，且不许提自认领那句话）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'src/page/70-quiz-flow.js', isBuild: true, isDoc: false, ageMs: 60000 }]
+    },
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1,
+    noteHas: '逐字相同', noteBan: ['--mine', '没有生效'], fixBan: ['--mine=']
+  },
+  {
+    tag: '57归因走 --stamp-mine 那一支（旧格式条子没写 session）→ 自认领同样生效',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: '', stampMine: true,
+      dirty: [{ path: 'tools/check.js', isBuild: false, isDoc: false, ageMs: 60000 }],
+      mine: ['tools\\check.js']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false
+  },
+  {
+    tag: '58名单里打了盘上不脏的名字 → 放行，但那一格单独说话（不许静默吞掉对不上的声明）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md', 'tools/打错的那个.js']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0,
+    noteHas: '盘上并不脏', noteBan: ['没有生效']
+  },
+  {
+    // 53 只有**一份**脏文件：covered 天生为空，`mc.covered.length` 那一半自己就把出口挡住了，
+    // 于是「早于认领不算本轮」这一半**没有任何一格单独证过**（批次 301 反向验证 K2 撞出来的窟窿）。
+    // 这一格把两份都声明、一份晚于条子一份早于条子 —— covered 与 before 同时非空，才量得到那一半。
+    tag: '59两份都声明、一份晚于条子一份早于条子 → 早于那一行必须关掉出口（单件形状量不到）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 },
+        { path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }
+      ],
+      mine: ['CHANGELOG.md', 'HANDOVER.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1,
+    noteHas: '早于认领条子', ban: ['self-claimed']
   }
 ];
 
@@ -1058,7 +1234,7 @@ function selftest() {
     if (v.verdict === 'writing' && !v.fix) bad.push('verdict=writing 的某一格没交出处置那句话');
     if (v.verdict === 'unreadable' && !v.fix) bad.push('verdict=unreadable 的某一格没交出"下一步怎么问"那句话');
   });
-  ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading'].forEach(function (k) {
+  ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'].forEach(function (k) {
     if (!seen[k]) bad.push('verdict ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道');
   });
   // 「--quiet 只看退出码」这句承诺（AGENTS §1.05）以前没有任何东西执行它 —— 下面四格分别钉
@@ -1097,7 +1273,7 @@ function selftest() {
   console.log('并发判定逐格对照：' + CELLS.filter(function (c) { return !c.kind || c.kind === 'classify'; }).length + ' 格（classify） + ' +
     CELLS.filter(function (c) { return c.kind === 'win'; }).length + ' 格（命令行那两个窗口口子） + ' +
     CELLS.filter(function (c) { return c.kind === 'plan'; }).length + ' 格（收尾交回 --done） + ' +
-    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节），覆盖 verdict 6 种（quiet / other-reading / writing / orphan-dirty / restored-not-writing / unreadable），出口码 0/1/2 分家');
+    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节），覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '），出口码 0/1/2 分家');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
   return 0;
@@ -1114,12 +1290,20 @@ function reportLines(v, opts) {
   var raw = v.raw || {};
   if (opts.quiet) return [];
   if (opts.json) {
+    // 自认领那一族在 --json 里也要读得回"为什么没生效"：正文那句是给人看的散文，
+    // 机器只拿 verdict=self-claimed/writing 分不出「名单漏了一份」与「条子不新鲜」。
+    var fd = (raw.dirty || []).filter(function (d) {
+      return typeof d.ageMs === 'number' && d.ageMs <= (raw.windowMs || DEFAULT_WINDOW_MS);
+    });
+    var mc = mineCensus(raw, fd);
+    var justPaths = function (l) { return l.map(function (d) { return normPath(d.path); }); };
     return [JSON.stringify({
       verdict: v.verdict, via: v.via, exit: v.exit, blocked: v.blocked, note: v.note, fix: v.fix || '',
       windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
       windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
       stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
       stampSession: raw.stampSession, stampMode: raw.stampMode || '', dirty: raw.dirty, freshCleanBuild: raw.freshCleanBuild,
+      mine: mc.list, mineCensus: { declared: mc.declared, covered: justPaths(mc.covered), missed: justPaths(mc.missed), before: justPaths(mc.before), unused: mc.unused },
       commitAgeMs: raw.commitAgeMs, concatAgeMs: raw.concatAgeMs, gitErr: raw.gitErr || '', statErr: raw.statErr || ''
     }, null, 1)];
   }
@@ -1146,7 +1330,8 @@ if (require.main === module) {
     var pv = probe({
       windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
-      stampMine: hasFlag('stamp-mine')
+      stampMine: hasFlag('stamp-mine'),
+      mine: argStr('mine', '')
     });
     var rr = releaseRun({ g: pv.raw });
     if (hasFlag('json')) console.log(JSON.stringify(rr.json));
@@ -1156,7 +1341,8 @@ if (require.main === module) {
     var v = probe({
       windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
-      stampMine: hasFlag('stamp-mine')
+      stampMine: hasFlag('stamp-mine'),
+      mine: argStr('mine', '')
     });
     reportLines(v, { json: hasFlag('json'), quiet: hasFlag('quiet') }).forEach(function (l) { console.log(l); });
     process.exitCode = v.exit;
@@ -1168,5 +1354,8 @@ module.exports = {
   applyStamp: applyStamp, applyWindow: applyWindow, cliWindow: cliWindow, winMin: winMin, parsePorcelain: parsePorcelain,
   reportLines: reportLines,
   releasePlan: releasePlan, releaseRun: releaseRun,
-  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS
+  // 自认领那一族（批次 301 / 队列 #108）导出来给第 38 项直接问性质，不靠对照表里那句话
+  mineCensus: mineCensus, normPath: normPath,
+  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS,
+  VERDICTS: VERDICTS
 };

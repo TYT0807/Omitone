@@ -42,7 +42,7 @@
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
-| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；六种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
+| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
@@ -994,7 +994,7 @@ npm run field-bridge                                                            
 
 #### 起手先问两道：那张自报的条子只能证明"写过它的人在"（真源 `tools/check-concurrency.js`）
 
-用法与六格口径见上面那一行与 HANDOVER §0.45；规矩本体在 AGENTS §1.05。
+用法与七格口径见上面那一行与 HANDOVER §0.45；规矩本体在 AGENTS §1.05。
 
 ⚠️ **为什么一张条子不够**：`main-active.stamp` 是**自愿**的。现场两次并行编辑它都写着 `idle, shell only`，
 而盘上 18 个脏文件正压在 `tools/` + `src/page/` + `page.js`/`content.js` 上；另一次并发会话改完素材原档
@@ -1009,6 +1009,13 @@ npm run field-bridge                                                            
 这一族不报错，只会让我把盘上那份别人的改动当成"我上一轮留下的"（§2 #12：读不出单独占一格，不许塌进放行）。
 ⚠️ **腿 2 分不清"我这轮刚改的"**：自己的条子新鲜且命中腿 2 时，要用 `git status --porcelain` 的脏名单
 逐一对上自己这一轮的账（AGENTS §1.05 那半句），才对得起"闸门红"这三个字。
+✅ **同一族的"自己这一轮"那一半从批次 301 起有出口了**（队列 #108）：`--mine=CHANGELOG.md,tools/check.js`
+把本轮改的那几份点名，尺自己核「条子归本会话（`session=` 与自己相同或 `--stamp-mine`）∧ 窗口内每一份新脏文件
+都在名单上 ∧ 那些 mtime 都**晚于**认领条子」，三条同时成立才交 `self-claimed`／EXIT=0，不用再手工对一遍。
+**三条各挡一种错法**：归因不到本会话 = 谁都能把别人刚改的报成自己的（那是把腿 2 整条拆掉）；
+名单漏一份 = 照旧按有人在写；mtime 早于条子 = 那是认领之前就脏着的旧账，不是这轮改的。
+⚠️ **名单是手敲的**：它挡得住漏报与认领前的旧脏，**挡不住你把别人刚改的那一份抄进名单** ——
+提交仍只 `git add` 名单里那几份，`git add -A`／`git add .` 一律不许（AGENTS §3.4）。
 
 `--selftest` **纯内存、一个字节都不落盘**（不碰条子、不碰构建产物），所以并发窗口里也能安全跑；
 格数从代码里的 `CELLS.length` 读回来 —— 第 38 项自证时读的也是这一格，不抄文档。

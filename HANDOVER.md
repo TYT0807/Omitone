@@ -1247,7 +1247,7 @@ robocopy "D:\Omite" $dest /E /R:1 /W:1
 真源 `tools/check-concurrency.js`，起手跑一次就够：
 
 ```bash
-node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not-writing，可以动手
+node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not-writing/orphan-dirty/other-reading/self-claimed，可以动手
 ```
 
 它问**两道**，缺一律不算数（AGENTS §1.0 末尾那一节有完整口径）：
@@ -1263,13 +1263,27 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 `parseStamp()` 只抽 `session=` 与 `mode=`），于是「我以为窗口拉到 40 分钟」与「12 分钟就放行」同时成立 ——
 对端三轮只读实测（r68 / r70 / r114）就是那一句承诺没有尺的现场证据，机制见 `tools/README.md` 那节。
 
-六种 `verdict` 各占一格：`quiet` / `other-reading`（外部条子新鲜但写着 `mode=read` → **放行**，那一格单独说话；无 `mode=` 或不认得的值按 `write` 保守阻塞）/ `writing` / `orphan-dirty`（**只禁连带提交，不禁改、不禁跑**）/ `restored-not-writing` / `unreadable`（**git 读不出 → 当有人在写**，最保守）。
+七种 `verdict` 各占一格：`quiet` / `other-reading`（外部条子新鲜但写着 `mode=read` → **放行**，那一格单独说话；无 `mode=` 或不认得的值按 `write` 保守阻塞）/ `writing` / `orphan-dirty`（**只禁连带提交，不禁改、不禁跑**）/ `restored-not-writing` / `self-claimed`（**批次 301 补的出口**，见下面那格）/ `unreadable`（**git 读不出 → 当有人在写**，最保守）。
 ⚠️ **`orphan-dirty` 那一格是本仓库最贵的一族**：把别人没提交的在飞改动跟我这轮的一起 `git add`，等于替人提交、还把提交信息写成我的症状（§7.1「勤提交是唯一兜底」的反面）。
 取证用非 `--quiet` 那一份输出，**取 EXIT 不要接 `&&`**（工具自己红会把后面的取证整条链断掉，读起来像「盘上没线索」，真相是探针断在第一步）。
 自证：`node tools/check-concurrency.js --selftest`（格数以它自己打印的那一行为准，不在文档手抄；纯内存不落盘，所以**并发窗口里也能安全跑**）。
 反向验证实测五刀各红自己那一格、邻居照旧绿（`.workbuddy/reverse167c.log`）：A 成功句里少报一格 / B 改名 `orphan-dirty` 的 `via` / C `unreadable` 退放行码 / D 摘专节里的真源那句 / E 手工入口不带 `--selftest`。
 ⚠️ B 第一版**只改了一格**（第 17 格），b 格照样绿 —— 因为 `via: 'dirty-stale'` 被第 17、18 **两格**同时钉着，另一格替它兜住了（AGENTS §5「改坏了却没人报警，先怀疑覆盖不全」）。锚点要一次覆盖两格才算真摘掉这一族。
-⚠️ **已知缺口（下一轮要补，别当成"闸很可靠"）**：腿 2 分不清「别人正在改」与「我自己这一轮刚改的」—— 我这轮动过 `CHANGELOG.md` 之后，起手再问一次会读成 `writing / dirty-fresh`。要收口第二轮往后跑，得先给腿 2 加「脏文件名单是否全在我这一轮的账上」这一格。（**批次 175 只补了尾巴那一半** —— 提交之后交回条子现在有一条会拒绝的命令，见 §0.52；这一格照旧由人逐个对账。）
+✅ **那一格从批次 301 起在尺上了**（队列 #108，现场复发两次才点单）：`--mine=<路径,路径>` 把本轮自己改的那几份点名，
+尺自己核「条子归本会话（`session=` 与自己相同或 `--stamp-mine`）∧ 窗口内每一份新脏文件都在名单上 ∧ 那些 mtime 都晚于认领」，
+三条同时成立交 `self-claimed`／EXIT=0；**漏一份、或那一份的 mtime 早于条子，一律照旧按有人在写**。
+现场起因不是不便而是**复发的误判**：批次 300 两轮都撞上「我这轮刚改的」被读成 `writing / dirty-fresh`，
+每轮起手都要手工 `git diff --numstat` 对一遍账 —— 手工对账正是 §3.4「工具都报成功、只有最后一个生效」那一族最容易漏的一手。
+⚠️ **名单是手敲的，所以它挡不住"把别人刚改的那一份抄进名单"**：提交仍只 `git add` 名单里那几份（§3.4）。
+（**批次 175 补的是尾巴那一半** —— 提交之后交回条子现在有一条会拒绝的命令，见 §0.52。）
+批次 301 的反向验证**十刀各红自己那一格、阴性对照 0 条、越界 0 次**（`.workbuddy/reverse301.log`，盘上两份尺与基线逐字节还原）。
+三张脸是这一轮真正量出来的，比那一格判据贵：
+① **腿 1 的早退把「别人的新鲜条子」那一格送到 209 行之外** —— 外部新鲜条子在 `check-concurrency.js:173` 就交回 `writing / stamp-fresh`，
+所以 `stampSelf` 在 209 行**独承的只有「陈旧条子 + 自称本会话」**那一形状；把 `steal` 当正控会让 K4 报「预期红的没红」，红的其实是我的预期表。
+② **`covered` 与 `before` 是互斥分桶** —— 单份脏文件时 `covered` 天生为空，`mc.covered.length` 自己就把出口挡住了，
+**「mtime 早于认领」那一半一份文件永远量不到**；要两份（一份晚于条子一份早于条子）才逼得出那一半（自证格与第 38 项探针各补了一发）。
+③ **via 名单是按「在场」比的，不是按格数** —— `mine-declared` 同时挂在**三格**上，改一枚名字 b 格照样绿；
+一刀改三处（全局替换、锚点命中数预检等于 3）才给那把尺找到证人。
 ### 0.46 夹具页数有尺了，而那枚"从没真被端上来过"的夹具已经跑通（批次 168 立的闸，会话任务 #187）
 
 **一句话**：`MOCK_PAGES` 里一枚键被后写的同名词盖掉 → 批次 89 那枚「网址像课程页、DOM 还空着」的夹具

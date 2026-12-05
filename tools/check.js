@@ -6405,7 +6405,7 @@ function checkConcurrencyGate() {
     }
   }
 
-  // ---- b. 那张表必须覆盖六种 verdict 与三个出口码（新增一型忘了同步进来 = 那一型一步都走不到） ----
+  // ---- b. 那张表必须覆盖七种 verdict 与三个出口码（新增一型忘了同步进来 = 那一型一步都走不到） ----
   //
   // AGENTS §2 #18 同族：声明覆盖的范围与实际走的分支之间的差，不会自己喊出来。
   if (mod && (mod.CELLS || []).length) {
@@ -6415,17 +6415,28 @@ function checkConcurrencyGate() {
       verdicts[c.verdict] = (verdicts[c.verdict] || 0) + 1;
       if (typeof c.exit === 'number') exits[c.exit] = (exits[c.exit] || 0) + 1;
     });
-    ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading'].forEach(function (v) {
+    ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'].forEach(function (v) {
       if (!verdicts[v]) {
         bad.push('对照表里没有 verdict=' + v + ' 那一格 —— 这一型现在没有任何东西守着，改坏了不会红');
       }
     });
+    // 工具里那份名单与闸自己那份字面清单要逐名相等：改名（而不只是删格）只有这一格抓得住
+    var toolVerdicts = mod && Object.prototype.toString.call(mod.VERDICTS) === '[object Array]' ? mod.VERDICTS : null;
+    if (toolVerdicts) {
+      var wantNames = ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'];
+      var lost = wantNames.filter(function (v) { return toolVerdicts.indexOf(v) < 0; });
+      var extra = toolVerdicts.filter(function (v) { return wantNames.indexOf(v) < 0; });
+      if (lost.length || extra.length) {
+        bad.push(SRC + ' 的 VERDICTS 与闸那份清单对不上（少了 ' + (lost.join('/') || '无') +
+          '，多了 ' + (extra.join('/') || '无') + '）—— 改判据的名字要连文档一起改，别让 h 格比着一份改过的名单自证');
+      }
+    }
     [0, 1, 2].forEach(function (e) {
       if (!exits[e]) {
         bad.push('对照表里没有要求出口码 ' + e + ' 的格子 —— 三种码一旦压成两种，"读不出"就混进放行那一支');
       }
     });
-    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read'];
+    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read', 'mine-declared'];
     var haveVia = {};
     (mod.CELLS || []).forEach(function (c) { if (c.via) haveVia[c.via] = 1; });
     var viaMissing = viaWant.filter(function (w) { return !haveVia[w]; });
@@ -6459,6 +6470,76 @@ function checkConcurrencyGate() {
       !(mod.EXIT.open === 0 && mod.EXIT.blocked === 1 && mod.EXIT.unreadable === 2)) {
       bad.push('EXIT 不再是 0/1/2 分家（实读 ' + JSON.stringify(mod.EXIT) +
         '）—— 上一轮把放行／阻塞／读不出压成两种码，就是这么静默掉的');
+    }
+    // ---- c 格补刀（批次 301 / 队列 #108）：自认领那一格**唯一危险的方向** ----
+    //
+    // 加出口容易，加"只对本会话成立"的出口才难：把别人窗口内刚改的那几份报成自己刚改的，
+    // 等于把腿 2 整条拆掉 —— 而这条性质不写进闸门时，改坏 selftest 那张表里的任何一格都不会响
+    // （表是那只尺的**输出**，不是它的**约束**）。所以这里直接从判定层问四发，不经过对照表。
+    if (typeof mod.classify === 'function' && typeof mod.mineCensus === 'function') {
+      var claimBase = {
+        windowMs: 720000, stampState: 'fresh', stampAgeMs: 60000,
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 30000 }]
+      };
+      var ask = function (over) {
+        return mod.classify(Object.assign({}, claimBase, over || {}));
+      };
+      var own = ask({ stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'] });
+      if (own.verdict !== 'self-claimed' || own.blocked) {
+        bad.push('条子归本会话 + 名单覆盖全部窗口内新脏文件，却没走 self-claimed（实读 ' + own.verdict +
+          ' blocked=' + own.blocked + '）—— #108 那个出口没接上，每轮起手还得手工对账一遍');
+      }
+      var steal = ask({ stampSession: 'other-9', selfSession: 'me-1', mine: ['CHANGELOG.md'] });
+      if (steal.verdict === 'self-claimed' || !steal.blocked) {
+        bad.push('条子登记的是**别的会话**，`--mine` 却把它放行成 self-claimed（实读 ' + steal.verdict +
+          '）—— 腿 2 对别人那些脏文件的拦截被自认领顶掉了，这一族最贵的错就是这个');
+      }
+      var leak = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 30000 }, { path: 'page.js', isBuild: true, ageMs: 20000 }]
+      });
+      if (leak.verdict === 'self-claimed' || !leak.blocked) {
+        bad.push('名单**漏了一份**窗口内新且脏的文件却仍放行（实读 ' + leak.verdict +
+          '）—— "一份都不许漏"那一手没生效，报一个真名字就能连带提交别人的半成品');
+      }
+      var stale = ask({ stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'], stampState: 'stale', stampAgeMs: 30 * 60000 });
+      if (stale.verdict === 'self-claimed' || !stale.blocked) {
+        bad.push('条子陈旧（30 分钟）时 `--mine` 仍放行（实读 ' + stale.verdict +
+          '）—— 陈旧条子证明不了"这一轮真认领过"，那一格必须照旧当有人在写');
+      }
+      // 「早于认领不算本轮」那一半**必须有一个 covered 非空的形状**才量得到：单件脏文件时
+      // covered 天生为 0，`mc.covered.length` 就先把出口挡住了，摘掉 before 那一半也无人报警
+      //（批次 301 反向验证 K2 就是这样暴露出断言层的窟窿的）。
+      var mixold = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md', 'HANDOVER.md'], stampAgeMs: 3 * 60000,
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 60000 }, { path: 'HANDOVER.md', isDoc: true, ageMs: 10 * 60000 }]
+      });
+      if (mixold.verdict === 'self-claimed' || !mixold.blocked) {
+        bad.push('两份都声明、其中一份 mtime 早于认领条子时仍放行（实读 ' + mixold.verdict +
+          '）—— 认领之前就已经脏着的那一份不是本轮改的，"晚于认领"这一手必须逐份量');
+      }
+      // 反斜杠那一族必须真接上：命令行上敲 `src\page\xx.js` 是最自然的写法，对不上就成了**静默空操作**
+      // 两发都拿**同一份脏名单**（ageMs 30000 = 30 秒前刚改），只挪认领条子的年龄，才分得出"先后"量的是谁。
+      var censAfter = mod.mineCensus({ mine: ['CHANGELOG.md'], stampAgeMs: 60000 }, claimBase.dirty);   // 条子 1 分钟前 → 文件改在它**之后**
+      var censBefore = mod.mineCensus({ mine: ['CHANGELOG.md'], stampAgeMs: 1000 }, claimBase.dirty);    // 条子 1 秒前 → 文件改在它**之前**
+      var backslash = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['tools\\check.js'],
+        dirty: [{ path: 'tools/check.js', ageMs: 30000 }]
+      });
+      if (backslash.verdict !== 'self-claimed') {
+        bad.push('名单敲成反斜杠（`tools\\check.js`）就不认了（实读 ' + backslash.verdict +
+          '）—— 路径归一没接上，自认领对最自然的写法是空操作');
+      }
+      if (censBefore.covered.length !== 0 || censBefore.before.length !== 1) {
+        bad.push('mtime **早于**认领条子的那一份没被认成"认领前就脏着"（covered=' + censBefore.covered.length +
+          ' before=' + censBefore.before.length + '）—— 让尺有牙的那一手是盘上读数，缺了它名单就是随便敲');
+      }
+      if (censAfter.covered.length !== 1 || censAfter.before.length !== 0) {
+        bad.push('mtime **晚于**认领条子的那一份被误判成旧账（covered=' + censAfter.covered.length +
+          ' before=' + censAfter.before.length + '）—— 反过来会把本轮自己的改动说成别人在写，#108 白修');
+      }
+    } else if (mod) {
+      bad.push(SRC + ' 没导出 mineCensus（或 classify）—— 自认领那一族的性质在闸门里问不到，只能读那张会被人改坏的表');
     }
   } else if (mod) {
     bad.push(SRC + ' 没有导出 classify（只导出了那张表）—— 第 38 项只能读文本，判定层不能被人复用');
@@ -6626,17 +6707,101 @@ function checkConcurrencyGate() {
     });
   }
 
+  // ---- h. 自认领那一出口要真接线，且「分 N 格」那个数在四页文档里与代码同源（批次 301 / 队列 #108）----
+  //
+  // 这一格治两种"改完等于没改"：
+  //  ① `--mine=` 只在起手探针那一支 CLI 里读，另一支（`--done` 那一路）拿到 undefined ——
+  //    selftest 问的是 `classify()`，天生量不到 CLI 接线（与 f 格同一族，那一格治的是窗口口子）。
+  //  ② verdict 新增一型，代码改了而文档还写着旧的数。接手的人照那一页找"第六格"找不到，
+  //    报出来的是一句听起来像"这型没实现"的话（批次 142 那一族：手抄的数没有尺对着）。
+  var CN_NUM = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+  var verList = mod && Object.prototype.toString.call(mod.VERDICTS) === '[object Array]' ? mod.VERDICTS : null;
+  if (!verList || !verList.length) {
+    bad.push(SRC + ' 里没有 VERDICTS 那份名单 —— 文档里那句"分 N 格"没有基准可比，这一格单独红，不许读成"文档没问题"');
+  } else {
+    var hAgents = read('AGENTS.md');
+    var hTreadme = read('tools/README.md');
+    var hHand = read('HANDOVER.md');
+    var hAgAt = mdHeadingAt(hAgents, '### 1.05');
+    var hAgTo = mdHeadingAt(hAgents, '### 1.06');
+    var hTAt = mdHeadingAt(hTreadme, '#### 起手先问两道');
+    var hTNext = hTAt >= 0 ? hTreadme.indexOf('\n#### ', hTAt + 6) : -1;
+    var hHandBody = (function () {
+      if (!hHand) return '';
+      var a = mdHeadingAt(hHand, HANDOVER_START_TITLE);
+      if (a < 0) return '';
+      var n = hHand.indexOf('\n### ', a + 1);
+      return n > a ? hHand.slice(a, n) : hHand.slice(a);
+    })();
+    var hVerdictPages = [
+      { name: 'AGENTS.md §1.05', body: hAgAt >= 0 && hAgTo > hAgAt ? hAgents.slice(hAgAt, hAgTo) : '', re: /判定分\*{1,2}([一二两三四五六七八九十\d]+)格/ },
+      { name: 'tools/README.md 的工具表那一行', body: (hTreadme.match(/^\|\s*`check-concurrency\.js`\s*\|.*$/m) || [''])[0], re: /([一二两三四五六七八九十\d]+)种 verdict/ },
+      { name: 'tools/README.md 的专节', body: hTAt >= 0 && hTNext > hTAt ? hTreadme.slice(hTAt, hTNext) : '', re: /用法与([一二两三四五六七八九十\d]+)格口径/ },
+      { name: 'HANDOVER.md 的起手工序', body: hHandBody, re: /([一二两三四五六七八九十\d]+)种 `verdict`/ }
+    ];
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 那一页的 verdict 口径量不到，单独占一格（不许塌进"文档没提就当一致"）');
+        return;
+      }
+      var m = p.body.match(p.re);
+      if (!m) {
+        bad.push(p.name + ' 里找不到"N 格 / N 种 verdict"那句 —— 措辞被整段改写时扫描静默变成 0 命中，那是最坏的一种绿（§2 #21）');
+      } else {
+        var num = /^\d+$/.test(m[1]) ? Number(m[1]) : CN_NUM[m[1]];
+        if (!num) {
+          bad.push(p.name + ' 那句里的数量词「' + m[1] + '」读不出数 —— 不许猜，单独占一格');
+        } else if (num !== verList.length) {
+          bad.push(p.name + ' 写「' + m[1] + '」格，而 ' + SRC + ' 的 VERDICTS 有 ' + verList.length +
+            ' 型（' + verList.join(' / ') + '）—— 要改文档，不许改判据');
+        }
+      }
+      if (p.body.indexOf('--mine') < 0) {
+        bad.push(p.name + ' 没提 `--mine=` 这个出口 —— 自认领那一手只活在代码里，下一轮照样每轮手工对账');
+      }
+      if (p.body.indexOf('self-claimed') < 0) {
+        bad.push(p.name + ' 没写 `self-claimed` 那一型 —— 读者拿旧的名单去核判定，会把放行读成"闸坏了"');
+      }
+    });
+    if (!srcTxt) {
+      bad.push(SRC + ' 读不回源码 —— `--mine` 接线与用法头这一族量不到，单独红');
+    } else {
+      var mineHits = srcTxt.split("mine: argStr('mine', '')").length - 1;
+      if (mineHits !== 2) {
+        bad.push('`mine: argStr(...)` 在 ' + SRC + ' 里命中 ' + mineHits +
+          ' 处，应为 2 处（起手探针 + `--done` 那一路各一发）—— 少接一支，同一条命令换个入口 `--mine=` 就是不生效，而 selftest 全绿');
+      }
+      var hHeaderEnd = srcTxt.indexOf('\n */');
+      var hHeader = hHeaderEnd > 0 ? srcTxt.slice(0, hHeaderEnd) : '';
+      if (!hHeader) {
+        bad.push(SRC + ' 顶部的用法块取不到 —— 那一块是人手敲命令时唯一会读的东西，读不出不许当"写法没问题"');
+      } else if (hHeader.indexOf('--mine=') < 0) {
+        bad.push(SRC + ' 顶部的用法块里没写 `--mine=` —— 照着那一行敲命令的人不知道有这个出口，等于没有这个出口');
+      }
+      var claimAt = srcTxt.indexOf('if (stampSelf && mc.covered.length');
+      if (claimAt < 0) {
+        bad.push(SRC + ' 里找不到自认领那一判据（锚点 `if (stampSelf && mc.covered.length`）—— 出口被整句改写掉时这一格静默失守，不许读成"逻辑还在"');
+      } else {
+        var claimBody = srcTxt.slice(claimAt, claimAt + 700);
+        if (claimBody.indexOf('!mc.missed.length') < 0 || claimBody.indexOf('!mc.before.length') < 0) {
+          bad.push('自认领那一判据少了「窗口内漏一份就不放行」或「早于认领不算本轮」那一半 —— 三条同时成立才交 self-claimed 是这一出口唯一的牙');
+        }
+      }
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
     return;
   }
   pass('起手先问两道（腿 1 自报条 + 腿 2 盘上 mtime∧脏 同时成立）：' + SRC + ' 对照表 ' +
-    ((mod && mod.CELLS) || []).length + ' 格逐格全对、六种 verdict（含 mode=read 的 other-reading）与出口码 0/1/2 分家都有格守着；' +
+    ((mod && mod.CELLS) || []).length + ' 格逐格全对、' + (verList ? verList.length : 0) + ' 种 verdict（含 mode=read 的 other-reading 与自己这一轮的 self-claimed）与出口码 0/1/2 分家都有格守着；' +
     '读不出那一格真算阻塞（classify 合成读数实跑）；AGENTS §1.0、HANDOVER 起手工序、' +
     'tools/README 表行与专节四处登记齐、npm 两条入口同真源；' +
     '`--window=<秒>` / `--window-min=<分>` 与条子里那句 `window=<分>` 已接进 probe()（两处 CLI 各一发），' +
-    '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源');
+    '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源，' +
+    '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源');
 }
 
 // ---------------------------------------------------------------------------
