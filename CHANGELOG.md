@@ -22,6 +22,9 @@
 - **盘上那一发也修了**：删掉 `tools/README.md` 的孤围栏，三个反引号行 27 → **26（偶数）**；`node tools/audit-md-tables.js` 现在打印「全部表格每行的列数都与表头一致，且每一块围栏都在文末之前关上了」，EXIT=0。
 - **计数（三本账一位没动）**：本轮**没加运行时断言** —— 集成 **1122 项**、全量 e2e **172 场景 / 1865 项**、worker **149 项**；`npm test` EXIT=0（自检 0 FAIL / 1 告警），`npm run check` 仍是 **42 项**（**不新开项号**，口径同批次 148 / 151 / 157 / 168 / 184 / 191）。
 - **规矩落进 AGENTS §2 #9**（同族第三条）：孤围栏等于把后面整篇变成代码，而这一族以前一条尺都没有；改完公开文档必须跑一次 `node tools/audit-md-tables.js`，别用眼睛数。
+- **补记（13:20，六件套第 ⑥ 件跑完）**：本地提交 `a0610b5`（6 文件 / 215 增行 / 29 删行，进包字节零改动）；`npm run build` 交出 135 个文件 / 原始 3949.9 KB / 包内 2433.0 KB；`npm run release -- preview` **连跑两发** —— 第一发（`.workbuddy/preview-296.log`）动手时 `a0610b5` 还没推上去，远端头仍是 `7a03c62`，于是 tag `preview` 只跟到那里，而附件已经是本轮新包（`omitone-preview.zip` sha256 `6ba0bcce32c3…`，说明书 `e0d8262c254d…` 同摘要跳过）；`git push` 交回 `7a03c62..a0610b5` 之后再跑第二发，tag 才移到 `a0610b5`，两枚附件都按摘要判重跳过。`npm run release -- verify preview` 通过：tag 与分支头逐字一致、两附件 `state=uploaded`（pdf 2284.4 KB / zip 2433.0 KB）、说明 **5960 字**与 `release-notes-preview.md` 逐字一致、本地 dist 不早于任何进包源文件（最新一份是 `resources/table.bin`），`/releases/latest` 仍是 v1.3.2。
+  ⚠️ 两条留档。**顺序跑反了一次**：该「先推再发预览」，本轮先发了一发停在旧头的 tag，靠第二发补上 —— `preview` 在本地头未推时照样打印「tag preview 已移动」并成功退出，已排进队列 **#106**。**`preview-296b.log` 与 `verify-296.log` 尾巴上没追 `EXIT=` 那一行** —— 退出码当时是在 shell 里读的、没落进同一份文件，正是 §5「那一发 echo 必须也追进同一份日志」本轮自己没做到（`preview-296.log` / `build-296.log` 有）。
+
 ### 批次 295 · 2026-12-05 · 队列 #104：`api()` 加上退避重试，「先重试」从纪律变成代码
 
 - **门面**：不用补（本轮改动全在 `tools/` —— 发版脚本与 `tools/check.js` 都不在打包白名单里，用户看得见的界面、日志、下载口一句话没变）。
