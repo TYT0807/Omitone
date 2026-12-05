@@ -1300,6 +1300,23 @@ function ledgerFpVerdict(book, c) {
   };
 }
 
+// markdown 节标题的**行锚点**：标题必须落在行首才算命中（批次 299 第二张脸，本轮自己撞上的）：
+// 台账笔记里原样抄了一遍 `### 0.45 起手工序`，`indexOf` 的首次命中就从 91746 跳到 10264，
+// 取证窗切到 48848 字符外的那一大段，真的那一节一个字没被读到 —— 而窗口"取到了内容"，所以话还说得出。
+//
+// 另一半：节号**后面不许再跟数字** —— `### 1.0` 否则会命中 `### 1.05` 那一行（同族第三张脸，
+// 今天靠 §1.0 排在前面才没出事）。命中点是行首、且下一字符不是数字，才算这枚标题。
+function mdHeadingAt(text, title) {
+  if (!text || !title) return -1;
+  var at = text.indexOf(title);
+  while (at !== -1) {
+    var atLineStart = at === 0 || text.charAt(at - 1) === '\n';
+    if (atLineStart && !/\d/.test(text.charAt(at + title.length))) return at;
+    at = text.indexOf(title, at + 1);
+  }
+  return -1;
+}
+
 // 从 from 往后找 needle，返回它后面第一个花括号块的**内容**；取不出交 null
 // （交空串会被「空 catch」那一格当成真凶，两种成因必须分开）。
 function braceBlockAfter(code, from, needle) {
@@ -6341,6 +6358,14 @@ function checkConcurrencyGate() {
   var CELL_FLOOR = 20;   // 只钉下限：加格不碍事，删格要响（同第 37 项那一族）
   var mod = null;
 
+  // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。
+  //
+  // ⚠️ 锚点为什么必须收到节标题（批次 298 的 #107）：`indexOf('起手工序')` 取的是**全文第一次命中**，
+  //    而页首台账只要提到那四个字，命中就落在页首 —— 后面那截按字符长度切的取证窗再也盖不到 §0.45。
+  //    更贵的是**反方向**：HANDOVER 第 133 行那句页首台账里本来就写着 `check-concurrency.js:405`，
+  //    于是"这一节里有没有点名工具"会被页首那句话当成证据 —— 尺照样绿，§0.45 里一个字没写也没人响。
+  var HANDOVER_START_TITLE = '### 0.45 起手工序';
+
   // ---- a. 逐格对照真跑，且打印的格数与代码里 CELLS 的真长度相等 ----
   //
   // ⚠️ 两个数各读各的、只比"打印够不够下限"是不够的：手抄的格数正是批次 142 那一族，
@@ -6443,9 +6468,11 @@ function checkConcurrencyGate() {
   //
   // ⚠️ 判据**分两半各承重**（第 37 项 K11 那条教训就在上面几十行）：
   //    表行那一格与「真源」那一句是两件事，工具名在别处出现过不算登记。
+  // ⚠️ 取证窗**四处**共用同一枚行锚点尺 `mdHeadingAt`（批次 299 / 队列 #107）：抄在正文里的
+  //    节标题不算命中，只认顶格那一行 —— 否则台账笔记引一次标题，窗就切到别处。
   var agents = read('AGENTS.md');
-  var s10 = agents.indexOf('### 1.0');
-  var s11 = agents.indexOf('### 1.1');
+  var s10 = mdHeadingAt(agents, '### 1.0');
+  var s11 = mdHeadingAt(agents, '### 1.1');
   if (s10 < 0 || s11 < 0 || s11 <= s10) {
     bad.push('AGENTS.md 里取不到 §1.0~§1.1 那一段（读到 ' + s10 + '/' + s11 +
       '）—— 读不出单独占一格，不许因为扫不到就当这条规矩没事');
@@ -6463,10 +6490,16 @@ function checkConcurrencyGate() {
   }
 
   var hand = read('HANDOVER.md');
-  var hAt = hand.indexOf('起手工序');
-  if (hAt < 0) {
-    bad.push('HANDOVER.md 里没有「起手工序」那节 —— 接手的人只会在 AGENTS 里读到规矩、不知道命令怎么敲');
-  } else if (hand.slice(hAt, hAt + 4000).indexOf('check-concurrency') < 0) {
+  // 取证窗 = 从 §0.45 那行**顶格**标题起，到下一枚顶格 `### ` 标题为止（最后一节则到文末）。
+  // 取不到节标题交空串，由下面单独占一格（§2 #12：读不出不许塌进任何一格）。
+  var hAt = mdHeadingAt(hand, HANDOVER_START_TITLE);
+  var hNext = hAt >= 0 ? hand.indexOf('\n### ', hAt + HANDOVER_START_TITLE.length) : -1;
+  var handStart = hAt < 0 ? '' : (hNext > 0 ? hand.slice(hAt, hNext) : hand.slice(hAt));
+  if (!handStart) {
+    bad.push('HANDOVER.md 里取不到行首写着「' + HANDOVER_START_TITLE + '」的那一节 —— 取证窗按**行首的节标题**切，' +
+      '既不按「起手工序」那四个字（全文第一次命中可能落在页首台账），也不按抄在正文里的整枚标题（同一族第二张脸）。' +
+      '节没了，接手的人只会在 AGENTS 里读到规矩、不知道命令怎么敲');
+  } else if (handStart.indexOf('check-concurrency') < 0) {
     bad.push('HANDOVER.md 的「起手工序」那一节里没写 `tools/check-concurrency.js` —— 节在了但没说用哪件');
   }
 
@@ -6554,17 +6587,15 @@ function checkConcurrencyGate() {
     bad.push(SRC + ' 读不出封顶／默认窗口（capMin=' + capMin + ' defMin=' + defMin +
       '）—— 没有基准就没法比文档，这一格单独红，不许读成"文档与代码一致"');
   } else {
-    var agAt = agents.indexOf('### 1.05');
-    var agTo = agents.indexOf('### 1.06');
-    var tAt = treadme.indexOf('#### 起手先问两道');
-    var tNext = tAt >= 0 ? treadme.indexOf('#### ', tAt + 10) : -1;
-    var hAt = hand.indexOf('### 0.45 起手工序');
-    var hNext = hAt >= 0 ? hand.indexOf('### 0.46', hAt) : -1;
+    var agAt = mdHeadingAt(agents, '### 1.05');
+    var agTo = mdHeadingAt(agents, '### 1.06');
+    var tAt = mdHeadingAt(treadme, '#### 起手先问两道');
+    var tNext = tAt >= 0 ? treadme.indexOf('\n#### ', tAt + 6) : -1;
     var winPages = [
       { name: 'AGENTS.md §1.05', body: agAt >= 0 && agTo > agAt ? agents.slice(agAt, agTo) : '', defRe: /默认 \*?\*?(\d+) 分钟/ },
       { name: 'tools/README.md 的工具表那一行', body: (treadme.match(/^\|\s*`check-concurrency\.js`\s*\|.*$/m) || [''])[0] },
       { name: 'tools/README.md 的专节', body: tAt >= 0 && tNext > tAt ? treadme.slice(tAt, tNext) : '' },
-      { name: 'HANDOVER.md 的起手工序', body: hAt >= 0 && hNext > hAt ? hand.slice(hAt, hNext) : '', defRe: /≤ ?\*?\*?(\d+) 分钟/ }
+      { name: 'HANDOVER.md 的起手工序', body: handStart, defRe: /≤ ?\*?\*?(\d+) 分钟/ }
     ];
     winPages.forEach(function (p) {
       if (!p.body) {
