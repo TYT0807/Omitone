@@ -26,7 +26,7 @@
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；两条离线自测（`check-msg`、`retry-selftest`）见下方专节 |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；四条离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`）见下方专节 |
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
@@ -1216,6 +1216,7 @@ npm run release -- verify  <tag>
 npm run release -- replace-asset <tag>           # 附件过期时按同名替换，不必重发整版
 npm run release -- check-msg <提交信息文件>      # 只校验提交信息形状，不联网、不需要令牌
 npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
+npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
 ```
 
 **为什么会有 `replace-asset`**：tag 打完之后，main 上仍可能落**会影响安装包**的改动
@@ -1270,6 +1271,36 @@ node tools/github-release.js retry-selftest     # 28 格逐格对照，不联网
 等待时长取自那张表、发数等于「表长 + 1」、幂等表里有 GET/HEAD/PUT/DELETE/PATCH 而**没有 POST**、
 自测里那三格关键对照（404 不重试 / 403 与 401 不靠重试 / POST 传输层断不重发）一格都没被删、
 以及 AGENTS §7.3 与本文件两处登记都在。摘掉任意一格都要红。
+
+### `preview-selftest`（预览 tag 落在哪一发，批次 298 / 队列 #106）
+
+现场起因（批次 296）：那一轮 `preview` 跑在 12:50:28，本轮提交 `a0610b5` 的 author date 是 12:50:54 ——
+命令运行时盘上根本没有那一发，于是它诚实地把 tag 落在当时的头（`7a03c62`）上并打印成功。
+日志里只有「远端 `exp/1.3.3` = 7a03c62」一行，**本地头从头到尾没印过**，
+所以"这一发的 tag 落在哪、是不是本轮那发"在盘上**读不出来**。
+
+⚠️ 原先登记的「本地 HEAD ≠ 远端头时照样退出 0」按实测不成立：`sameTree` 那一族自 `d7ffeda` 起就会抛
+（尺是 `git log --oneline -S "sameTree" -- tools/github-release.js`）。缺口不是拦不住，是**日志没有内容**。
+
+判据是四态、不许压成两态（AGENTS §2 #12）：`match` 同一发 / `reflow` 提交号不同但树逐字相同
+（REST 回退重签）/ `behind` 既不同号又不同树（本轮没推）/ `unreadable` 连号都读不出。
+最后一格**单独占一格**：喂显示用的 7 位短号时若判成"不同 → 落后"，就等于凭空造出一条方向明确的断言。
+出口只有一条：**挡住并说「先 push 再重跑 preview（本工具不会替你 push）」** ——
+自动替人 push 会把没审过的提交推上线，不是这一族该做的事。
+
+移动 tag 之后还要**从线上读回来**再比一次（AGENTS §7.3「只看命令退出码不算」）：
+`GET /git/ref/tags/preview` → 若是标签对象再解一层 `GET /git/tags/<sha>` → 交回提交号。
+「复查本身失败」单独占一格，且**永远压过"号对上了"**：那一句只说明没能复查，不等于 tag 没移动。
+
+```bash
+node tools/github-release.js preview-selftest   # 逐格对照，不联网、不读令牌、纯内存
+```
+
+接线同样由 `npm run check` **第 42 项**守着（不新开项号，口径同批次 148 / 151 / 157 / 168 / 184 / 273）：
+它当场真跑上面那条、**格数从工具自己打印的那一行读回来**（文档里不抄数，口径同批次 142），
+再静态问 `cmdPreview()` 真的调那三个函数、不再留裸的 `if (remoteHead !== localHead)`、
+按 `fatal` 那半截挡线、把**本地头**与那一格的判定都印进日志、回读失败留下原因、
+挡线那句仍点名"工具不替你 push"。摘掉任意一格都要红。
 
 **首选 `git push`，不是这里的 `push` 子命令**（2026-09-21 更正过）：原先写的是"这台机器
 `git push` 能连上却永远不返回"，实测真正的报错是 **缺凭据** ——

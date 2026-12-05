@@ -7196,10 +7196,81 @@ function checkReleaseRetryBackoff() {
     if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
     else if (toolsReadme.indexOf('retry-selftest') < 0) bad.push('tools/README.md 没登记 `retry-selftest` 这个子命令');
     else if (toolsReadme.indexOf('第 42 项') < 0) bad.push('tools/README.md 没把「第 42 项」与退避重试写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+    // ---- f. 预览 tag 落点（批次 298，队列 #106）：四态判据必须真长在 cmdPreview 身上 ----
+    // 现场起因：批次 296 那一轮 `preview` 的日志只印「远端 exp/1.3.3 = 7a03c62」，**本地头从头到尾没印过**，
+    // 于是"tag 会不会停在上一发提交上"这一格在盘上读不出来 —— 症状不是坏，是**读不出还被当成成功**。
+    var pvAt = src.indexOf('async function cmdPreview() {');
+    var pvBody = '';
+    if (pvAt < 0) {
+      bad.push('切不出 `cmdPreview()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var pvAfter = src.slice(pvAt);
+      // ⚠️ 同样先归一换行再找顶格收口（这份文件是 CRLF，拿 '\n}\n' 去切永远切不到）
+      var pvEnd = pvAfter.search(/\r?\n\}\r?\n/);
+      if (pvEnd < 0) bad.push('`cmdPreview()` 的函数体收不了口 —— 切不出来就当读不出');
+      else pvBody = pvAfter.slice(0, pvEnd);
+    }
+    if (pvBody) {
+      ['previewHeadVerdict(', 'previewHeadNotice(', 'previewReadbackNotice('].forEach(function (fn) {
+        if (pvBody.indexOf(fn) < 0) {
+          bad.push('`cmdPreview()` 不再调用 `' + fn.slice(0, -1) + '` —— 四态判据从函数外面看等于没接，' +
+            '发完照样打印成功，只是日志读不出 tag 落在哪');
+        }
+      });
+      if (pvBody.indexOf('if (remoteHead !== localHead) {') >= 0) {
+        bad.push('`cmdPreview()` 里还留着裸的 `if (remoteHead !== localHead)` —— 两态判据会把"短号显示串"与"REST 回退重签"' +
+          '都读成"本轮没推"（§2 #12 禁止压成两态）');
+      }
+      if (pvBody.indexOf('if (headNotice.fatal)') < 0) {
+        bad.push('`cmdPreview()` 没按 `fatal` 那半截挡线 —— behind / unreadable 两态只剩一句话、不再拦线上动作');
+      }
+      if (pvBody.indexOf("'本地 HEAD") < 0 || pvBody.indexOf("'tag 落点判定 '") < 0) {
+        bad.push('`cmdPreview()` 不再把**本地头**与那一格的判定印进日志 —— 队列 #106 要的正是"日志能读出这一发的 tag 落在哪"');
+      }
+      if (pvBody.indexOf('readbackErr = eRead.message') < 0) {
+        bad.push('`cmdPreview()` 的回读把异常咽了（没留下原因）—— 「复查没做成」与「tag 没移动」必须分得开（§2 #12）');
+      }
+      if (pvBody.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
+        bad.push('挡线那句不再点名「工具不替你 push」—— 自动替人 push 会把未审的提交推上线（队列 #106 明确排除的做法）');
+      }
+    }
+    var pvCells = null;
+    var pvErr = null;
+    for (var pvAttempt = 0; pvAttempt < 2; pvAttempt++) {
+      var pr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'preview-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      pvErr = pr.error || null;
+      if (!pr.error || pr.error.code === 'ETIMEDOUT') {
+        if (pr.status !== 0) {
+          pvErr = new Error('退出码 ' + pr.status + '，末行=' +
+            JSON.stringify(String(pr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var pmc = String(pr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!pmc) pvErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(String(pr.stdout || '').trim().split(/\r?\n/).pop()));
+          else pvCells = Number(pmc[1]);
+        }
+        break;
+      }
+    }
+    if (pvErr) {
+      bad.push('预览 tag 落点的逐格对照没跑成或本身是红的：' + String(pvErr) +
+        '\n      读不出当失败 —— 「四态都测到了」这句话不能靠上一轮的绿灯续着');
+    } else if (pvCells < 20) {
+      bad.push('预览落点只报了 ' + pvCells + ' 格（下限 20）—— 有格被跳过或删掉时，"全绿"就没有内容；' +
+        '「短号算读不出」「behind 不许自动 push」「回读报错压过号对上」三族尤其承重');
+    }
+    if (toolsReadme && toolsReadme.indexOf('preview-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `preview-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比日志');
+    }
+    if (agentsText && agentsText.indexOf('preview-selftest') < 0) {
+      bad.push('AGENTS.md 没指到预览落点那一族的出口（`preview-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
+    }
   }
 
   if (bad.length) {
-    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、或只读闸被"顺手放宽"，而 preview 发版照样打印成功）：\n      ' +
+    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、只读闸被"顺手放宽"，或 preview 的日志读不出 tag 落在哪，而它照样打印成功）：\n      ' +
       bad.join('\n      ') +
       '\n      改法：修 `tools/github-release.js` 的判据与接线，别改这一项的期望；抖动只重"没答上"，写类永不重发已发出的那一发');
     return;
@@ -7208,7 +7279,8 @@ function checkReleaseRetryBackoff() {
   pass('发版退避重试（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
     '判据接在 `api()` 两处、发数取自表长、幂等表 ' +
     ((src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/) || ['', ''])[1].replace(/['"\s]/g, '')) +
-    '（POST 不在其中）；AGENTS 与 tools/README 两处登记都在）');
+    '（POST 不在其中）；预览 tag 落点 ' + pvCells + ' 格同样当场真跑，且四态判据接在 `cmdPreview()` 身上；' +
+    'AGENTS 与 tools/README 登记都在）');
 }
 
 // ---------------------------------------------------------------------------

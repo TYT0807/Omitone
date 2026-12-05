@@ -719,6 +719,71 @@ async function cmdReplaceAsset(tag) {
 // ---------------------------------------------------------------------------
 var PREVIEW_TAG = 'preview';
 var PREVIEW_NOTES = 'release-notes-preview.md';
+
+// ---------------------------------------------------------------------------
+// 「tag preview 会不会落后于本轮提交」—— 四态，不许压成两态（AGENTS §2 #12）
+//
+// 现场起因（批次 296，队列 #106）：那一轮 `preview` 跑在 12:50:28，本轮提交
+// `a0610b5` 的 author date 是 12:50:54 —— 命令运行时盘上根本没有那一发，于是它
+// 诚实的把 tag 落在当时的头（`7a03c62`）上并打印成功，日志里只有
+// 「远端 exp/1.3.3 = 7a03c62」一行，**本地头从头到尾没印过**。
+// ⚠️ 原先登记的「本地 ≠ 远端时照样退出 0」按实测不成立：`sameTree` 那一族自
+// `d7ffeda` 起就会抛（`git log --oneline -S "sameTree" -- tools/github-release.js`）。
+// 真的缺口是**日志读不出这一发的 tag 落在哪、与本轮提交是不是同一发**。
+//
+// 四态各占一格：`match` 同一发 / `reflow` 提交号不同但树逐字相同（REST 回退重签）/
+// `behind` 既不同号又不同树（本轮没推）/ `unreadable` 连号都读不出。
+// 最后一格**不许塌进 behind**：喂进显示用的 7 位短号时判成"不同 → 落后"，
+// 等于凭空造出一条方向明确的断言（同一族在 §2 #2 已踩过一次）。
+// ---------------------------------------------------------------------------
+var PREVIEW_HEAD_VERDICTS = ['match', 'reflow', 'behind', 'unreadable'];
+
+function isFullSha(s) {
+  return /^[0-9a-f]{40}$/.test(String(s == null ? '' : s).trim());
+}
+
+function previewHeadVerdict(localHead, remoteHead, sameTree) {
+  var l = String(localHead == null ? '' : localHead).trim();
+  var r = String(remoteHead == null ? '' : remoteHead).trim();
+  if (!isFullSha(l) || !isFullSha(r)) return 'unreadable';
+  if (l === r) return 'match';
+  return sameTree ? 'reflow' : 'behind';
+}
+
+/** 四态 → 一句能照着办的话；`fatal` = 线上一个字都不许动。 */
+function previewHeadNotice(verdict, localHead, remoteHead, branch) {
+  var l = String(localHead || '').slice(0, 7);
+  var r = String(remoteHead || '').slice(0, 7);
+  var br = String(branch || 'HEAD');
+  if (verdict === 'match') {
+    return { fatal: false, msg: '  ✓ 本地头 = 远端 ' + br + ' = ' + l + ' —— tag ' + PREVIEW_TAG + ' 落在这上面' };
+  }
+  if (verdict === 'reflow') {
+    return { fatal: false, msg: '  ⚠ 提交号不同但树逐字相同（REST 回退重签）—— tag ' + PREVIEW_TAG +
+      ' 停在远端 ' + r + '，本地头是 ' + l };
+  }
+  if (verdict === 'behind') {
+    return { fatal: true, msg: '本轮提交还没推：tag ' + PREVIEW_TAG + ' 只能停在远端 ' + br + ' 的 ' + r +
+      '，本地头是 ' + l + ' 且树也不同 —— 先 push 再重跑 preview（本工具不会替你 push）' };
+  }
+  return { fatal: true, msg: '读不出本地头或远端头（本地 "' + l + '" / 远端 "' + r +
+    '"）—— 「tag 会不会落后于本轮提交」这一格判不了就别发' };
+}
+
+/** 移动 tag 之后从线上读回来的那一句；`errText` = 复查本身没做成。 */
+function previewReadbackNotice(tagTarget, localHead, errText) {
+  var t = String(tagTarget == null ? '' : tagTarget).trim();
+  var l = String(localHead == null ? '' : localHead).trim();
+  // ⚠️ 「复查报错」永远压过「号对得上」：那一句是**没做成**，此时任何号都不可信。
+  //    现在这一发的两个读数是互斥的（try 成功才写 tagTarget），但判据要选**错方向那一侧兜得住**的写法 ——
+  //    真出现「有号又有错」时打印 ✓ 同一发，就是一次凭空多出来的成功（§2 #12）。
+  if (errText || !isFullSha(t) || !isFullSha(l)) {
+    return '  tag 回读       读不出' + (errText ? '（' + errText + '）' : '') +
+      '（tag "' + t.slice(0, 7) + '" / 本地头 "' + l.slice(0, 7) + '"）—— 只说明这一发没能复查，不等于 tag 没移动';
+  }
+  return '  tag 回读       ' + t.slice(0, 7) + '（本地头 ' + l.slice(0, 7) + '）' +
+    (t === l ? ' ✓ 同一发' : ' ⚠ 不同 —— 线上 tag 指的不是盘上这一发');
+}
 var PREVIEW_ASSETS = [
   { src: null, name: 'omitone-preview.zip' },                 // src 在运行时按 manifest.version 推出
   { src: '使用说明.pdf', name: 'Omitone-manual-preview.pdf' }
@@ -784,20 +849,21 @@ async function cmdPreview() {
       '）—— 预览包的源码要能在仓库里找到，先把这一支推上去');
   }
   var remoteHead = ref.object.sha;
-  if (remoteHead !== localHead) {
-    // git 通道不可用时走 REST 回退，远端提交会被 GitHub 重新签名（同树不同号）；
-    // 只认「树逐字相同」就仍是同一份代码，不能拿提交号把预览口锁死。
+  // 四态判据：号不同才去问树（`behind` 是唯一需要额外一发出 API 的那一格）
+  var headVerdict = previewHeadVerdict(localHead, remoteHead, false);
+  if (headVerdict === 'behind') {
     var localTree = String(git(['rev-parse', 'HEAD^{tree}'], true)).trim();
     var remoteCommit = await api('GET', base + '/git/commits/' + remoteHead);
-    var sameTree = !!(remoteCommit && remoteCommit.tree && remoteCommit.tree.sha === localTree);
-    if (!sameTree) {
-      throw new Error('本地 HEAD ' + localHead.slice(0, 7) + ' ≠ 远端 ' + branch + ' ' + remoteHead.slice(0, 7) +
-        ' 且树也不相同 —— 先把这一支 push 上去（tag 只能指在推上去的那份代码上）');
-    }
-    console.log('本地 HEAD 与远端提交号不同，但树逐字相同（API 回退重签）—— 按同一份代码继续');
+    if (remoteCommit && remoteCommit.tree && remoteCommit.tree.sha === localTree) headVerdict = 'reflow';
   }
+  var headNotice = previewHeadNotice(headVerdict, localHead, remoteHead, branch);
   console.log('通道         预览（' + names.version_name + '）');
-  console.log('远端 ' + branch + ' = ' + remoteHead.slice(0, 7));
+  console.log('本地 HEAD    ' + String(localHead || '').slice(0, 7) + '   远端 ' + branch + ' ' + String(remoteHead || '').slice(0, 7));
+  console.log('tag 落点判定 ' + headVerdict);
+  if (headNotice.fatal) {
+    throw new Error(headNotice.msg + '\n  → 预览包的源码要能在仓库里找得到；把这一支推上去再重跑，别指望工具替你推');
+  }
+  console.log(headNotice.msg);
 
   // ---- tag preview 指向远端当前 head（移动 tag，不是版本 tag）----
   var tagObj = await api('POST', base + '/git/tags', {
@@ -814,6 +880,23 @@ async function cmdPreview() {
     await api('POST', base + '/git/refs', { ref: 'refs/tags/' + PREVIEW_TAG, sha: tagObj.sha });
     console.log('  tag ' + PREVIEW_TAG + ' 已创建 → ' + remoteHead.slice(0, 7));
   }
+
+  // ---- 移动之后从线上读回来：tag 指的到底是不是本轮这一发（§7.3「只看命令退出码不算」）----
+  var tagTarget = '';
+  var readbackErr = '';
+  try {
+    var back = await api('GET', base + '/git/ref/tags/' + PREVIEW_TAG);
+    var refObj = back && back.object ? back.object : null;
+    if (refObj && refObj.type === 'tag') {
+      var deref = await api('GET', base + '/git/tags/' + refObj.sha);
+      tagTarget = deref && deref.object ? String(deref.object.sha) : '';
+    } else if (refObj) {
+      tagTarget = String(refObj.sha);
+    }
+  } catch (eRead) {
+    readbackErr = eRead.message;
+  }
+  console.log(previewReadbackNotice(tagTarget, localHead, readbackErr));
 
   // ---- Release（prerelease:true 是不抢 /releases/latest 的唯一保证）----
   var payload = {
@@ -1282,6 +1365,122 @@ function cmdRetrySelftest() {
   })();
 }
 
+/**
+ * 预览 tag 落点判据的逐格对照 —— 离线、四态纯函数，不联网、不读令牌、不写盘。
+ *
+ * 每一格各挡一种假绿（队列 #106）：把四态塌成「号一样 / 不一样」两态、
+ * 把"读不出"塌进 behind（凭空多出一条方向明确的断言）、
+ * behind 那句改成自动替人 push、或者回读那一发坏了却打印成"tag 没移动"。
+ * 接线（`cmdPreview` 真调用这几个函数）由 `npm run check` 第 42 项钉，不在这里重复。
+ */
+function cmdPreviewSelftest() {
+  var cells = [];
+  function cell(name, ok, detail) { cells.push({ name: name, ok: !!ok, detail: String(detail) }); }
+
+  // 样本号自己拼出来，免得手数 40 位数错（拼错时下面的前置格当场红，不会静默放宽判据）
+  function sha40(seed) { var s = ''; while (s.length < 40) s += seed; return s.slice(0, 40); }
+  var LOCAL = sha40('a1b2c3d4e5');
+  var REMOTE = sha40('f6e5d4c3b2');
+  var LOCAL7 = LOCAL.slice(0, 7);
+  var REMOTE7 = REMOTE.slice(0, 7);
+
+  cell('样本号自己是 40 位十六进制（样本坏了整轮判据都空转）',
+    isFullSha(LOCAL) && isFullSha(REMOTE) && !isFullSha(LOCAL7) && LOCAL.length === 40,
+    'local=' + LOCAL.length + '/' + LOCAL + ' remote=' + REMOTE.length);
+
+  // ---- 判据四态 ----
+  cell('两个完整号逐字相同 = match', previewHeadVerdict(LOCAL, LOCAL, false) === 'match',
+    'got=' + previewHeadVerdict(LOCAL, LOCAL, false));
+  cell('号不同 + 树逐字相同 = reflow（不许读成"本轮没推"）',
+    previewHeadVerdict(LOCAL, REMOTE, true) === 'reflow',
+    'got=' + previewHeadVerdict(LOCAL, REMOTE, true));
+  cell('号不同 + 树也不同 = behind', previewHeadVerdict(LOCAL, REMOTE, false) === 'behind',
+    'got=' + previewHeadVerdict(LOCAL, REMOTE, false));
+  cell('喂 7 位显示短号 → 判读不出，不塌进 behind（§2 #2：凭空多出方向）',
+    previewHeadVerdict(LOCAL7, REMOTE7, true) === 'unreadable',
+    'got=' + previewHeadVerdict(LOCAL7, REMOTE7, true));
+  cell('远端为空串 / null / undefined → 读不出（缺字段不许当"落后"）',
+    previewHeadVerdict(LOCAL, '', false) === 'unreadable' &&
+    previewHeadVerdict(LOCAL, null, false) === 'unreadable' &&
+    previewHeadVerdict(LOCAL, undefined, true) === 'unreadable',
+    [previewHeadVerdict(LOCAL, '', false), previewHeadVerdict(LOCAL, null, false)].join(','));
+  cell('两边都读不出 → 仍单独占一格，不猜 match',
+    previewHeadVerdict(undefined, null, true) === 'unreadable',
+    'got=' + previewHeadVerdict(undefined, null, true));
+  cell('读不出排在 match 之前（同样两个短串相等也不许判"同一发"）',
+    previewHeadVerdict('abc123', 'abc123', true) === 'unreadable',
+    'got=' + previewHeadVerdict('abc123', 'abc123', true));
+  cell('40 位但带非十六进制字符 → 读不出（不许正则放宽成"像 sha 就行"）',
+    previewHeadVerdict('z' + LOCAL.slice(1), LOCAL, true) === 'unreadable',
+    'got=' + previewHeadVerdict('z' + LOCAL.slice(1), LOCAL, true));
+  cell('首尾空白（子进程带回车）不影响判定（CRLF 归一在调用方之外也要扛住）',
+    previewHeadVerdict('  ' + LOCAL + ' \r\n', LOCAL, false) === 'match',
+    'got=' + previewHeadVerdict('  ' + LOCAL + ' \r\n', LOCAL, false));
+  cell('大写号按读不出处理（GitHub 恒回小写，"像 sha"不等于 sha —— 不猜）',
+    previewHeadVerdict(LOCAL.toUpperCase(), LOCAL, true) === 'unreadable',
+    'got=' + previewHeadVerdict(LOCAL.toUpperCase(), LOCAL, true));
+  var producedVerdicts = [previewHeadVerdict(LOCAL, LOCAL, false), previewHeadVerdict(LOCAL, REMOTE, true),
+    previewHeadVerdict(LOCAL, REMOTE, false), previewHeadVerdict(LOCAL7, REMOTE, true)];
+  cell('四态穷尽：表里每一态都构造得出来，且构造不出第五态',
+    PREVIEW_HEAD_VERDICTS.length === 4 &&
+    PREVIEW_HEAD_VERDICTS.every(function (v) { return producedVerdicts.indexOf(v) >= 0; }) &&
+    producedVerdicts.every(function (v) { return PREVIEW_HEAD_VERDICTS.indexOf(v) >= 0; }),
+    'produced=' + JSON.stringify(producedVerdicts));
+
+  // ---- 说话层 ----
+  var mNote = previewHeadNotice('match', LOCAL, REMOTE, 'exp/1.3.3');
+  cell('match 放行且把这一发与 tag 名都印出来',
+    mNote.fatal === false && mNote.msg.indexOf(LOCAL7) >= 0 && mNote.msg.indexOf(PREVIEW_TAG) >= 0,
+    'msg=' + mNote.msg);
+  var rNote = previewHeadNotice('reflow', LOCAL, REMOTE, 'exp/1.3.3');
+  cell('reflow 放行但两个号都要在场（只印一个就分不清谁停在哪儿）',
+    rNote.fatal === false && rNote.msg.indexOf(REMOTE7) >= 0 && rNote.msg.indexOf(LOCAL7) >= 0,
+    'msg=' + rNote.msg);
+  var bNote = previewHeadNotice('behind', LOCAL, REMOTE, 'exp/1.3.3');
+  cell('behind 必须挡住，且出口写的是「先 push 再重跑」',
+    bNote.fatal === true && /先 push 再重跑/.test(bNote.msg) && /本轮提交还没推/.test(bNote.msg),
+    'fatal=' + bNote.fatal + ' msg=' + bNote.msg);
+  cell('behind 那句要点名「本工具不会替你 push」（队列 #106 不许自动替人推）',
+    bNote.msg.indexOf('本工具不会替你 push') >= 0, 'msg=' + bNote.msg);
+  var uNote = previewHeadNotice('unreadable', '', REMOTE, 'exp/1.3.3');
+  cell('读不出挡住，句子说"这一格判不了"，且不许出现 behind 那句断言（"本轮提交还没推"是方向）',
+    uNote.fatal === true && /判不了/.test(uNote.msg) && uNote.msg.indexOf('本轮提交还没推') < 0,
+    'msg=' + uNote.msg);
+  cell('读不出要把空值加引号印出来（空串裸印出来等于什么都没印）',
+    uNote.msg.indexOf('""') >= 0, 'msg=' + uNote.msg);
+  cell('四态各有话且不抛（断言名承诺几态就得说几句，§2 #18）',
+    PREVIEW_HEAD_VERDICTS.every(function (v) {
+      try { var n = previewHeadNotice(v, LOCAL, REMOTE, 'exp/1.3.3'); return typeof n.msg === 'string' && n.msg.length > 10; } catch (e) { return false; }
+    }),
+    'verdicts=' + PREVIEW_HEAD_VERDICTS.join(','));
+
+  // ---- 回读层 ----
+  var ok1 = previewReadbackNotice(LOCAL, LOCAL, '');
+  cell('回读对上了要说「同一发」并带两个号',
+    ok1.indexOf('✓ 同一发') >= 0 && ok1.indexOf(LOCAL7) >= 0, 'line=' + ok1);
+  var ok2 = previewReadbackNotice(REMOTE, LOCAL, '');
+  cell('回读不上要说「线上 tag 指的不是盘上这一发」（tag 停在旧头时日志不许一片绿）',
+    ok2.indexOf('⚠ 不同') >= 0 && ok2.indexOf('线上 tag 指的不是盘上这一发') >= 0 &&
+    ok2.indexOf(REMOTE7) >= 0 && ok2.indexOf(LOCAL7) >= 0, 'line=' + ok2);
+  var ok3 = previewReadbackNotice(LOCAL, LOCAL, '404 Not Found');
+  cell('复查本身失败只说明"没能复查"，不许说成 tag 没移动（§2 #12 单独占一格）',
+    ok3.indexOf('读不出') >= 0 && ok3.indexOf('404 Not Found') >= 0 &&
+    ok3.indexOf('不等于 tag 没移动') >= 0 && ok3.indexOf('✓ 同一发') < 0 && ok3.indexOf('⚠ 不同') < 0,
+    'line=' + ok3);
+  var ok4 = previewReadbackNotice(LOCAL7, LOCAL, '');
+  cell('回读拿到的是短号 → 走读不出，不许判成"不同"（凭空多一条断言）',
+    ok4.indexOf('读不出') >= 0 && ok4.indexOf('⚠ 不同') < 0, 'line=' + ok4);
+
+  var fails = cells.filter(function (c) { return !c.ok; });
+  fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+  if (fails.length) {
+    console.log('\n预览 tag 落点自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+    process.exitCode = 1;
+    return;
+  }
+  console.log('自测通过（共 ' + cells.length + ' 格）—— 预览 tag 落点四态不联网即可核对');
+}
+
 async function cmdVerify(tag) {
   if (!tag) throw new Error('verify 需要 tag');
 
@@ -1595,6 +1794,7 @@ async function cmdVerify(tag) {
   else if (cmd === 'check-msg') cmdCheckMsg(rest.positional[0]);
   else if (cmd === 'verify-expect') cmdVerifyExpect();
   else if (cmd === 'retry-selftest') await cmdRetrySelftest();
+  else if (cmd === 'preview-selftest') cmdPreviewSelftest();
   else {
     console.log('用法:');
     console.log('  node tools/github-release.js push --message-file <文件> [--delete a,b] <文件...>');
@@ -1606,6 +1806,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js check-msg <文件>   # 只校验提交信息，不联网');
     console.log('  node tools/github-release.js verify-expect      # 只核对 verify 的通道期望表（不联网、不要令牌，#203）');
     console.log('  node tools/github-release.js retry-selftest      # 只核对退避重试那张表（不联网、不读令牌，#104）');
+    console.log('  node tools/github-release.js preview-selftest    # 只核对预览 tag 落点四态（不联网、不读令牌，#106）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }
