@@ -6330,6 +6330,10 @@ function checkBridgeVerdictGrids() {
 // 就把别人的半成品烘进 `page.js`。**条子只能证明写过它的人在，不能证明没写过它的人不在。**
 // 判据落成 `tools/check-concurrency.js` 之后，这一族必须有人守着：谁挡下的、
 // 读不出算哪一格、格数有没有被人删掉一格 —— 缺一样，下一次就是"闸门在、但恒绿"。
+//
+// 批次 297（队列 #100）在同一项里补了 f／g 两格，**不新开项号**（口径同批次 148／151／157／168／184）：
+// f 钉命令行那两个窗口口子真接进 probe()（AGENTS 与 tools/README 都承诺 `--window-min=`，
+// 而尺只认 `--window=<秒>` —— 文档写了、盘上没有），g 钉默认／封顶分钟数在四页文档与代码同源。
 // ---------------------------------------------------------------------------
 function checkConcurrencyGate() {
   var bad = [];
@@ -6498,6 +6502,99 @@ function checkConcurrencyGate() {
     });
   }
 
+  // ---- f. 命令行那两个窗口口子必须真接进 probe()（批次 297 / 队列 #100）----
+  //
+  // 这一格治的不是"少一个语法糖"：AGENTS §1.05 与 tools/README.md 那张表**都写着** `--window-min=`，
+  // 而尺只认 `--window=<秒>` —— 于是「我以为窗口放到 40 分钟」与「12 分钟就放行」同时成立，
+  // 一次都不报错（§3.4「工具都报成功、只有最后一个生效」同族；对端三轮只读实测见
+  // `.workbuddy/partners/status-9b9cc386.md` 的 r68 / r70 / r114）。
+  // **行为那半截不在这里**：条子 raw 串整条过 `parseStamp → applyWindow → applyStamp` 由对照表
+  // 第 41~49 格钉（含"放宽只改打印、不改 verdict"那一格），这里只钉接线与可复用性。
+  var srcTxt = exists(SRC) ? read(SRC) : '';
+  if (!srcTxt) {
+    bad.push(SRC + ' 那份源码读不出（空）—— 窗口接线没有可比的东西，单独占一格，不许当通过（§2 #12）');
+  } else {
+    var wireHits = srcTxt.split("windowMin: argStr('window-min', null)").length - 1;
+    if (wireHits !== 2) {
+      bad.push('窗口口子的接线只数到 ' + wireHits + " 处（该是 2 处：起手与收尾交回 `--done` 两条 CLI 路径）—— " +
+        '少一处就是那条路上 `--window-min=` 静默无效，而 `--selftest` 照样整表全绿');
+    }
+    if (srcTxt.indexOf('cliWindow(opts.windowSec, opts.windowMin)') < 0) {
+      bad.push('probe() 没把两个口子交给 cliWindow —— 参数收下了却没人换算，等于口子只对打印开着');
+    }
+    // 反向验证 K5 量出来的那一格：把 probe() 里 `applyWindow(g, s, cw);` 整行摘掉，**自证表照样 50/50 全绿**
+    // （第 41~49 格是直接调那三个纯函数的，不经过 probe），而真跑那一条路上条子里的 window= 就读不回来了。
+    // 这就是 §5「摘掉某道闸、没有任何一格会红，那一格就是要补的对照」现场撞上的形状。
+    var probeAt = srcTxt.indexOf('function probe(');
+    if (probeAt < 0) {
+      bad.push('源码里读不出 `function probe(` —— 接线判据没有可比的东西，单独占一格，不许塌进"接线没问题"');
+    } else {
+      var probeBody = srcTxt.slice(probeAt, srcTxt.indexOf('\n}', probeAt) > 0 ? srcTxt.indexOf('\n}', probeAt) : srcTxt.length);
+      var awAt = probeBody.indexOf('applyWindow(g, s, cw);');
+      var asAt = probeBody.indexOf('applyStamp(g, s, now);');
+      if (awAt < 0) {
+        bad.push('probe() 里没有人调 applyWindow —— 窗口换算只活在对照表里，真跑那一条路上条子的 window= 读不回来（自证整表照旧全绿）');
+      } else if (asAt >= 0 && awAt > asAt) {
+        bad.push('probe() 里 applyWindow 排在 applyStamp **之后** —— 窗口先定，applyStamp 才拿它对「新鲜」判定；顺序倒了放宽就不进判据');
+      }
+    }
+    var mw = mod || {};
+    if (typeof mw.applyWindow !== 'function' || typeof mw.cliWindow !== 'function') {
+      bad.push('窗口那两个纯函数没导出（applyWindow=' + typeof mw.applyWindow +
+        ' / cliWindow=' + typeof mw.cliWindow + '）—— 对照表只能重抄一份换算口径，两处必然各自漂移');
+    }
+  }
+
+  // ---- g. 窗口承诺的三页文档要与代码同源（同一批次的另一半）----
+  //
+  // 反方向也要响：文档把 180 分钟改成别的数、或整段措辞改写掉，都是"接手的人照那一页等一个不存在的口径"。
+  var capMin = mod && Number(mod.WINDOW_CAP_MS) > 0 ? Math.round(Number(mod.WINDOW_CAP_MS) / 60000) : 0;
+  var defMin = mod && Number(mod.DEFAULT_WINDOW_MS) > 0 ? Math.round(Number(mod.DEFAULT_WINDOW_MS) / 60000) : 0;
+  if (!capMin || !defMin) {
+    bad.push(SRC + ' 读不出封顶／默认窗口（capMin=' + capMin + ' defMin=' + defMin +
+      '）—— 没有基准就没法比文档，这一格单独红，不许读成"文档与代码一致"');
+  } else {
+    var agAt = agents.indexOf('### 1.05');
+    var agTo = agents.indexOf('### 1.06');
+    var tAt = treadme.indexOf('#### 起手先问两道');
+    var tNext = tAt >= 0 ? treadme.indexOf('#### ', tAt + 10) : -1;
+    var hAt = hand.indexOf('### 0.45 起手工序');
+    var hNext = hAt >= 0 ? hand.indexOf('### 0.46', hAt) : -1;
+    var winPages = [
+      { name: 'AGENTS.md §1.05', body: agAt >= 0 && agTo > agAt ? agents.slice(agAt, agTo) : '', defRe: /默认 \*?\*?(\d+) 分钟/ },
+      { name: 'tools/README.md 的工具表那一行', body: (treadme.match(/^\|\s*`check-concurrency\.js`\s*\|.*$/m) || [''])[0] },
+      { name: 'tools/README.md 的专节', body: tAt >= 0 && tNext > tAt ? treadme.slice(tAt, tNext) : '' },
+      { name: 'HANDOVER.md 的起手工序', body: hAt >= 0 && hNext > hAt ? hand.slice(hAt, hNext) : '', defRe: /≤ ?\*?\*?(\d+) 分钟/ }
+    ];
+    winPages.forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 那一页的窗口口径量不到，单独占一格（不许塌进"文档没提窗口所以没事"）');
+        return;
+      }
+      if (p.body.indexOf('--window-min=<分>') < 0) {
+        bad.push(p.name + ' 里没有 `--window-min=<分>` 这个口子名 —— 承诺被整段改写时扫描会静默变成 0 命中（§2 #21 同一族）');
+      }
+      if (!/只(能)?放宽/.test(p.body)) {
+        bad.push(p.name + ' 没说窗口「只放宽不收窄」—— 收窄等于认领的人自己把门拆了，这一条不能只活在代码里');
+      }
+      var cm = p.body.match(/封顶 \*?\*?(\d+) 分钟/);
+      if (!cm) {
+        bad.push(p.name + ' 没写出放宽的封顶分钟数 —— 没有数就没有对账，读者只会以为能无限放宽');
+      } else if (Number(cm[1]) !== capMin) {
+        bad.push(p.name + ' 写「封顶 ' + cm[1] + ' 分钟」，而代码里 WINDOW_CAP_MS 是 ' + capMin +
+          ' 分钟 —— 要改文档，不许改判据');
+      }
+      if (p.defRe) {
+        var dm = p.body.match(p.defRe);
+        if (!dm) {
+          bad.push(p.name + ' 里找不到"默认窗口 N 分钟"那句 —— 措辞改写掉了，这一页就不再对任何人承诺默认窗口');
+        } else if (Number(dm[1]) !== defMin) {
+          bad.push(p.name + ' 写默认 ' + dm[1] + ' 分钟，而 DEFAULT_WINDOW_MS 是 ' + defMin + ' 分钟 —— 同上，改文档不改尺');
+        }
+      }
+    });
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
@@ -6506,7 +6603,9 @@ function checkConcurrencyGate() {
   pass('起手先问两道（腿 1 自报条 + 腿 2 盘上 mtime∧脏 同时成立）：' + SRC + ' 对照表 ' +
     ((mod && mod.CELLS) || []).length + ' 格逐格全对、六种 verdict（含 mode=read 的 other-reading）与出口码 0/1/2 分家都有格守着；' +
     '读不出那一格真算阻塞（classify 合成读数实跑）；AGENTS §1.0、HANDOVER 起手工序、' +
-    'tools/README 表行与专节四处登记齐、npm 两条入口同真源');
+    'tools/README 表行与专节四处登记齐、npm 两条入口同真源；' +
+    '`--window=<秒>` / `--window-min=<分>` 与条子里那句 `window=<分>` 已接进 probe()（两处 CLI 各一发），' +
+    '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源');
 }
 
 // ---------------------------------------------------------------------------

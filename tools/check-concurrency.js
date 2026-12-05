@@ -6,6 +6,8 @@
  *   node tools/check-concurrency.js --session=abc       我自己的会话号（stamp 里那个 session 与我相同就不算证据）
  *   node tools/check-concurrency.js --stamp-mine        声明那条没有 session 字段的 stamp 就是我写的
  *   node tools/check-concurrency.js --window=600        换窗口（秒），默认 720（=12 分钟）
+ *   node tools/check-concurrency.js --window-min=40     同一件事按**分**说；两个都给时按更宽的那一发，并说出谁赢了
+ *   条子里那句 `window=<分>` 只把窗口**放宽**（不收窄、封顶 180 分钟），读不出与超上限各单独占一格
  *   node tools/check-concurrency.js --json              机器读的那份
  *   node tools/check-concurrency.js --selftest          逐格对照，不碰盘
  *   node tools/check-concurrency.js --done --session=abc 收尾交回：**只删自己那一发**认领条子
@@ -53,18 +55,14 @@ var spawnSync = require('child_process').spawnSync;
 var ROOT = path.join(__dirname, '..');
 var STAMP = path.join(ROOT, '.workbuddy', 'main-active.stamp');
 var DEFAULT_WINDOW_MS = 12 * 60 * 1000;
+// 条子里那句 `window=<分>` 的天花板（批次 297 / 队列 #100）。封顶管的是**手滑那一头**：
+// `window=999999` 这种写法会把 repo 永久锁死，而一把恒红的闸与没有闸一样害人（AGENTS §5）。
+var WINDOW_CAP_MS = 180 * 60 * 1000;
 var GIT_TIMEOUT_MS = 15000;
 
 // 0 = 可以动；1 = 有人在写 / 有未提交的别人改动（本轮收窄处置）；2 = 读不出（**不许读成"没事"**）
 var EXIT = { open: 0, blocked: 1, unreadable: 2 };
 
-function argNum(name, dflt) {
-  var pre = '--' + name + '=';
-  for (var i = 2; i < process.argv.length; i++) {
-    if (process.argv[i].indexOf(pre) === 0) return Number(process.argv[i].slice(pre.length));
-  }
-  return dflt;
-}
 function argStr(name, dflt) {
   var pre = '--' + name + '=';
   for (var i = 2; i < process.argv.length; i++) {
@@ -74,6 +72,54 @@ function argStr(name, dflt) {
 }
 function hasFlag(name) {
   return process.argv.indexOf('--' + name) !== -1;
+}
+
+/** 窗口换算成"分钟"那个整数（报告与台账里的句子都用它，别在多处各写一遍除法） */
+function winMin(ms) {
+  return Math.round((Number(ms) > 0 ? Number(ms) : DEFAULT_WINDOW_MS) / 60000);
+}
+
+/**
+ * 命令行那两个口子 → 一个窗口 + 说得出谁赢了（批次 297 / 队列 #100）。
+ *
+ * 立这一格的起因不是"少一个语法糖"：`AGENTS.md` §1.05 与 `tools/README.md` 那张工具表**都写着
+ * `--window-min=`**，而老那发解析只按前缀 `--window=` 匹配 —— 于是 `--window-min=40` 一个字都不生效，
+ * 认领条子的人以为自己把窗口放到了 40 分钟，问门的人 12 分钟就放行。两个人同一批文件上动手，
+ * 落到的正是 AGENTS §3.4 那族「工具都报成功、只有最后一个生效」。**承诺了却没实现比没承诺更危险**，
+ * 因为它读起来像已经防住了（口径同批次 111 那条：闸门写在文档里、没有任何东西执行它）。
+ *
+ * 两个都给时取**更宽**那一发：这一族唯一安全的失败方向是"多等一会儿"，不是"早放行"。
+ * 给了却读不出正数（`--window-min=abc` / `--window=`）单独占一格并说话，不许静默按默认走（§2 #12）。
+ *
+ * @param secText --window= 的原始串（秒），minText --window-min= 的原始串（分）；没给传 null
+ * @returns {{windowMs:number, src:string, note:string}} `windowMs=0` 表示"照默认走"
+ */
+function cliWindow(secText, minText) {
+  var rows = [['--window=<秒>', secText, 1000], ['--window-min=<分>', minText, 60000]];
+  var got = [];
+  var junk = [];
+  rows.forEach(function (r) {
+    if (r[1] === null || r[1] === undefined) return;
+    var n = Number(String(r[1]).trim());
+    if (isFinite(n) && n > 0) got.push({ name: r[0], ms: n * r[2] });
+    else junk.push(r[0].split('=')[0] + '=' + String(r[1]).trim().slice(0, 16));
+  });
+  if (!got.length) {
+    return {
+      windowMs: 0,
+      src: junk.length ? 'invalid' : 'default',
+      note: junk.length ? '给的 ' + junk.join(' / ') + ' 读不出正数，照默认 ' + winMin(DEFAULT_WINDOW_MS) + ' 分钟走' : ''
+    };
+  }
+  got.sort(function (a, b) { return b.ms - a.ms; });
+  var win = got[0];
+  return {
+    windowMs: win.ms,
+    src: got.length > 1 ? 'both-max' : (win.name.indexOf('min') >= 0 ? 'window-min' : 'window-sec'),
+    note: got.length > 1
+      ? '两个口子都给了（' + got.map(function (g2) { return g2.name + ' → ' + winMin(g2.ms) + ' 分钟'; }).join('、') + '），按更宽的 ' + win.name
+      : ''
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -358,9 +404,13 @@ function parseStamp(rawText) {
   if (!isFinite(t)) return { state: 'unparsed', line: line.slice(0, 120) };
   var sess = line.match(/session=([^\s]+)/);
   var mode = line.match(/mode=([^\s]+)/);
+  // `window=` 要区分"条子里没这一枚"（null）与"写了个空值/怪值"（字符串）—— 前者照调用方走，
+  // 后者是认领的人**本想声明时长却没写对**，必须单独说话（§2 #12：读不出不许塌进"没有"）。
+  var wnd = line.match(/window=([^\s]*)/);
   return {
     state: 'parsed', atMs: t, session: sess ? sess[1] : '',
-    mode: mode ? mode[1] : '', line: line.slice(0, 160), iso: iso
+    mode: mode ? mode[1] : '', line: line.slice(0, 160), iso: iso,
+    windowRaw: wnd ? wnd[1] : null
   };
 }
 
@@ -372,6 +422,59 @@ function readStamp() {
     return { state: e && e.code === 'ENOENT' ? 'absent' : 'unreadable', err: String((e && e.message) || e) };
   }
   return parseStamp(raw);
+}
+
+/**
+ * 条子里那句 `window=<分>` 落到窗口上 —— **只放宽、不收窄、封顶 180 分钟**（批次 297 / 队列 #100）。
+ *
+ * 为什么不做成 AGENTS 原文那句字面的"覆盖调用方参数"：把窗口**调窄**是唯一一种「自己把自己
+ * 那道门拆掉」的写法 —— 认领的人写 `window=1`，等于宣告"1 分钟后谁都能动同一批文件"，
+ * 而这一族防的正是两个人同改一份文件互相覆盖。所以现场量出来的那个数只允许往**更安全**的方向生效。
+ * 两头各有一格说话：`capped`（超上限，按上限走）与 `below`（比调用方要的还窄，忽略）。
+ *
+ * 六种状态各占一格并各自印出来（§2 #12，不许压成"生效/没生效"两态）：
+ * `absent` 条子没写 / `applied` 放宽了 / `equal` 与调用方同值 / `below` 更窄被忽略 /
+ * `capped` 超封顶按 180 / `invalid` 写了但读不出正数。
+ *
+ * @param g 判定层那块读数（就地改 windowMs / windowSrc / windowNote）
+ * @param s parseStamp 的结果
+ * @param cw cliWindow 的结果（只贡献那句话，窗口已经含在里面）
+ */
+function applyWindow(g, s, cw) {
+  var base = Number(g.windowMs) > 0 ? Number(g.windowMs) : DEFAULT_WINDOW_MS;
+  g.windowMs = base;
+  g.windowFrom = (cw && cw.src) || 'default';
+  var notes = [];
+  if (cw && cw.note) notes.push(cw.note);
+  var raw = s && typeof s.windowRaw === 'string' ? s.windowRaw : null;
+  if (raw === null) {
+    g.windowSrc = 'absent';                       // 条子没声明 —— 调用方要的那个值就是最终值
+  } else {
+    var n = Number(String(raw).trim());
+    if (!isFinite(n) || n <= 0) {
+      g.windowSrc = 'invalid';
+      notes.push('条子里 window=' + JSON.stringify(String(raw).slice(0, 12)) + ' 读不出正分钟数，照 ' +
+        winMin(base) + ' 分钟走 —— 把条子改成 `window=<分>`，别让人以为窗口已经放宽');
+    } else {
+      var want = n * 60000;
+      var allowed = Math.min(want, WINDOW_CAP_MS);
+      if (allowed > base) {
+        g.windowMs = allowed;
+        g.windowSrc = want > WINDOW_CAP_MS ? 'capped' : 'applied';
+        notes.push(g.windowSrc === 'capped'
+          ? '条子里 window=' + winMin(want) + ' 分钟超封顶，按 ' + winMin(WINDOW_CAP_MS) + ' 分钟走'
+          : '条子里 window=' + winMin(want) + ' 分钟比调用方的 ' + winMin(base) + ' 分钟更宽，照它放宽');
+      } else if (allowed === base) {
+        g.windowSrc = 'equal';
+      } else {
+        g.windowSrc = 'below';
+        notes.push('条子里 window=' + winMin(want) + ' 分钟比调用方的 ' + winMin(base) +
+          ' 分钟更窄 —— 只放宽不收窄，窄掉窗口等于认领的人自己把门拆了');
+      }
+    }
+  }
+  g.windowNote = notes.join('；');
+  return g;
 }
 
 /**
@@ -421,12 +524,13 @@ function parsePorcelain(text) {
 function probe(opts) {
   opts = opts || {};
   var now = Number(opts.now) || Date.now();
-  var windowMs = Number(opts.windowMs) > 0 ? Number(opts.windowMs) : DEFAULT_WINDOW_MS;
-  var g = { windowMs: windowMs, stampState: 'absent', dirty: [], freshCleanBuild: 0 };
+  var cw = opts.cliWindow || cliWindow(opts.windowSec, opts.windowMin);
+  var g = { windowMs: cw.windowMs > 0 ? cw.windowMs : DEFAULT_WINDOW_MS, stampState: 'absent', dirty: [], freshCleanBuild: 0 };
 
   var s = readStamp();
   g.stampMine = opts.stampMine === true;
   g.selfSession = opts.session ? String(opts.session) : (process.env.OMITONE_SESSION ? String(process.env.OMITONE_SESSION) : '');
+  applyWindow(g, s, cw);                     // 顺序要紧：窗口先定，applyStamp 才拿它对「新鲜」判定
   applyStamp(g, s, now);
 
   var st = gitJsonish(['status', '--porcelain']);
@@ -448,9 +552,9 @@ function probe(opts) {
     g.freshCleanBuild = Object.keys(inputs).filter(function (p) {
       try {
         var age = now - fs.statSync(path.join(ROOT, p)).mtimeMs;
-        return age >= 0 && age <= windowMs;
+        return age >= 0 && age <= g.windowMs;
       } catch (e) { return false; }
-    }).length - g.dirty.filter(function (d) { return d.isBuild && typeof d.ageMs === 'number' && d.ageMs <= windowMs; }).length;
+    }).length - g.dirty.filter(function (d) { return d.isBuild && typeof d.ageMs === 'number' && d.ageMs <= g.windowMs; }).length;
     if (g.freshCleanBuild < 0) g.freshCleanBuild = 0;
   }
 
@@ -717,13 +821,96 @@ var CELLS = [
   },
   {
     kind: 'out',
-    tag: '40默认出口那四行逐字节钉住：--done 是接在同一 CLI 上的旁路，它不许动任何人起手看到的字',
+    tag: '40默认出口那四行逐字节钉住：--done 是接在同一 CLI 上的旁路，它不许动任何人起手看到的字（批次 297 起读数那块真挂上了 —— 旧那一格钉的是 raw={} 的空形状，"stamp undefined"）',
     g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
     wantLines: [
       'verdict=quiet  via=clean  （可以动）',
       '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 没有 stamp 文件（同样的：不构成任何一边的证据）。',
-      '  读数：stamp undefined session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
-      '  窗口 12 分钟（--window=<秒> 可换）；这一件只读，一个字节都没写。'
+      '  读数：stamp absent session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口 12 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。'
+    ]
+  },
+  // ---- 批次 297 / 队列 #100：AGENTS §1.05 承诺的两个口子 + 条子里那句 window=<分> ----
+  //      起因是尺**从来没有对过这两句承诺**：`--window-min=40` 静默无效，条子写 `window=20` 读不回来，
+  //      于是"我以为窗口放到 40 分钟"与"12 分钟就放行"并存 —— 同族形状是 AGENTS §3.4「工具都报成功、只有最后一个生效」。
+  {
+    kind: 'win',
+    tag: '41只给 --window-min=40 → 40 分钟真生效（这一格治的就是"文档写了、盘上没有"那半截）',
+    sec: null, min: '40', expectMs: 40 * 60000, expectSrc: 'window-min', noteBan: ['读不出正数', '默认']
+  },
+  {
+    kind: 'win',
+    tag: '42只给 --window=600（秒）→ 老口子照旧，且不许多说话（两个口子各独立承重）',
+    sec: '600', min: null, expectMs: 10 * 60000, expectSrc: 'window-sec', noteBan: ['读不出正数', '两个口子']
+  },
+  {
+    kind: 'win',
+    tag: '43两个口子都给了 → 取更宽那一发并点名，不许静默挑一个（早放行才是这一族的危险方向）',
+    sec: '600', min: '5', expectMs: 10 * 60000, expectSrc: 'both-max', noteHas: '按更宽的 --window=<秒>'
+  },
+  {
+    kind: 'win',
+    tag: '44两个都读不出（abc / 负数）→ invalid 单独占一格并说话，不许塌进"照默认走"却一个字不提（§2 #12）',
+    sec: 'abc', min: '-3', expectMs: 0, expectSrc: 'invalid', noteHas: '读不出正数'
+  },
+  {
+    tag: '45条子写 window=30 而条子已 25 分钟 → 放宽后判 fresh 阻塞（不放宽就是 stale 放行：这格证明接口真接到判据，不是只改打印的数）',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-w  mode=write  note=批次297  window=30',
+    nowMs: Date.parse('2026-11-22T08:55:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 30 * 60000, expectWindowSrc: 'applied', winNoteHas: '照它放宽', winNoteBan: ['收窄'],
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '46条子写 window=999 → 按封顶 180 分钟走并说出"超封顶"，不许照抄成 16 小时（窗口越长门越开不了）',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-c  window=999',
+    nowMs: Date.parse('2026-11-22T10:10:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 180 * 60000, expectWindowSrc: 'capped', winNoteHas: '超封顶',
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '47条子写 window=abc（本想声明时长却没写对）→ invalid 单独一格、窗口照调用方，并给出怎么改',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-j  window=abc',
+    nowMs: Date.parse('2026-11-22T08:55:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 720000, expectWindowSrc: 'invalid', winNoteHas: '读不出正分钟数',
+    expectStamp: 'stale', verdict: 'quiet', via: 'clean', exit: 0
+  },
+  {
+    tag: '48条子写 window=5 而调用方要 20 分钟 → 只放宽不收窄：窗口仍是 20，且要说出自已把门拆了',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-n  window=5',
+    nowMs: Date.parse('2026-11-22T08:38:00.000Z'),
+    base: { windowMs: 20 * 60000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 20 * 60000, expectWindowSrc: 'below', winNoteHas: '只放宽不收窄',
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '49放宽的窗口必须同时喂给腿 2（自己认领的条子 + 脏 25 分钟）→ writing，不放宽这一格结构上读不出来',
+    raw: '2026-11-22T16:30:00.000+08:00  session=me-9  mode=write  note=本轮  window=30',
+    nowMs: Date.parse('2026-11-22T08:33:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', stampMine: true, freshCleanBuild: 0,
+      dirty: [{ path: 'src/page/40-media.js', isBuild: true, isDoc: false, ageMs: 25 * 60000 }]
+    },
+    expectWindow: 30 * 60000, expectWindowSrc: 'applied',
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1
+  },
+  {
+    kind: 'out',
+    tag: '50窗口出处那句话必须落在起手打印里（只写进 --json 等于人看不见）',
+    opts: {},
+    g: {
+      windowMs: 30 * 60000, windowFrom: 'default', windowSrc: 'applied',
+      windowNote: '条子里 window=30 分钟比调用方的 12 分钟更宽，照它放宽',
+      stampState: 'stale', stampAgeMs: 40 * 60000, dirty: [], freshCleanBuild: 0
+    },
+    wantLines: [
+      'verdict=quiet  via=clean  （可以动）',
+      '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 那条 stamp 距今 40 分钟 —— **注意这句话不是"没人写"的证据**，只是"最近没人在这一格里登记过"；放行靠的是腿 2。',
+      '  读数：stamp stale（距今 40 分钟） session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口出处：条子里 window=30 分钟比调用方的 12 分钟更宽，照它放宽',
+      '  窗口 30 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。'
     ]
   }
 ];
@@ -740,7 +927,11 @@ function cellG(c, i, bad) {
   var sink = Array.isArray(bad) ? bad : [];
   if (c.g !== undefined) return c.g;
   if (typeof c.raw !== 'string') return c.g;
-  var g = applyStamp(Object.assign({ windowMs: 720000 }, c.base || {}), parseStamp(c.raw), c.nowMs || Date.now());
+  var p = parseStamp(c.raw);
+  // 顺序与 probe() 逐字相同：窗口先由条子定，applyStamp 才拿它对「新鲜」判定 ——
+  // 反过来写，条子里那句 window= 就只能改打印的数字、改不了 verdict（正是这一族要拦的"接口通了但没接到判据上"）。
+  var g = applyWindow(Object.assign({ windowMs: 720000 }, c.base || {}), p, null);
+  applyStamp(g, p, c.nowMs || Date.now());
   var tag = '第 ' + (typeof i === 'number' && i >= 0 ? i + 1 : '?') + ' 格[' + c.tag + ']';
   if (c.expectStamp && g.stampState !== c.expectStamp) {
     sink.push(tag + ' 解析读出 stampState=' + g.stampState + '，期望 ' + c.expectStamp +
@@ -749,6 +940,23 @@ function cellG(c, i, bad) {
   if (c.expectSession && g.stampSession !== c.expectSession) {
     sink.push(tag + ' session 归因成 ' + JSON.stringify(g.stampSession) + '，期望 ' + JSON.stringify(c.expectSession) +
       ' —— 归因读不出时腿 1 就是瞎的');
+  }
+  // ---- 批次 297 / 队列 #100：条子里那句 window=<分> 必须真落到窗口上（不只落到打印里） ----
+  if (typeof c.expectWindow === 'number' && g.windowMs !== c.expectWindow) {
+    sink.push(tag + ' 条子写 window=' + JSON.stringify(String(p.windowRaw)) + '，窗口却是 ' +
+      winMin(g.windowMs) + ' 分钟（期望 ' + winMin(c.expectWindow) + '）—— 接口读回来了却没接到判据上，' +
+      '这正是 AGENTS §1.05 那句承诺曾经断掉的地方');
+  }
+  if (c.expectWindowSrc && g.windowSrc !== c.expectWindowSrc) {
+    sink.push(tag + ' 窗口出处读成 ' + JSON.stringify(g.windowSrc) + '，期望 ' + JSON.stringify(c.expectWindowSrc) +
+      '（§2 #12：applied / equal / below / capped / invalid / absent 六格不许压成"生效/没生效"两态）');
+  }
+  if (c.winNoteHas && String(g.windowNote || '').indexOf(c.winNoteHas) === -1) {
+    sink.push(tag + ' 窗口那句话说不出「' + c.winNoteHas + '」（实际 ' + JSON.stringify(String(g.windowNote).slice(0, 70)) + '）');
+  }
+  if (c.winNoteBan) {
+    var wj = c.winNoteBan.filter(function (s) { return String(g.windowNote || '').indexOf(s) >= 0; });
+    if (wj.length) sink.push(tag + ' 窗口那句话说了不属于这一格的话：' + wj.join(' / '));
   }
   return g;
 }
@@ -772,16 +980,44 @@ function checkPlan(c, g, tag, bad) {
 }
 
 function checkOut(c, tag, bad) {
-  var got = reportLines(classify(cellG(c, -1, [])), c.opts || {});
+  // 把读数那块一起挂上，与 probe() 交给 CLI 的那一发同形 —— 少这一手，钉住的永远是
+  // `raw = {}` 那个空形状（"stamp undefined"），窗口、条子年龄那些字**结构上量不到**。
+  var gg = cellG(c, -1, []);
+  var got = reportLines(Object.assign(classify(gg), { raw: gg }), c.opts || {});
   if (JSON.stringify(got) !== JSON.stringify(c.wantLines)) {
     bad.push(tag + ' 默认出口的句子变了：期望 ' + JSON.stringify(c.wantLines) + '，实际 ' + JSON.stringify(got) +
       ' —— 起手那一发对每一轮都是这几行字；若这是**有意**改口径，就来这一格同步钉句，别改判据迁就红项');
   }
 }
 
+/**
+ * 命令行那两个口子（kind:'win' 格）→ 只问 cliWindow，不进判定层。
+ * 单独占一型的原因：`--window-min=40` 这一族的失败形状是"字不生效"，不是"判错"——
+ * 拿 classify 去量它，量到的是判定逻辑，接口本身坏了照样绿（AGENTS §5「根本没走到那一层」）。
+ */
+function checkWin(c, tag, bad) {
+  var w = cliWindow(c.sec, c.min);
+  var why = [];
+  if (typeof c.expectMs === 'number' && w.windowMs !== c.expectMs) {
+    why.push('窗口=' + winMin(w.windowMs) + ' 分钟，期望 ' + winMin(c.expectMs));
+  }
+  if (c.expectSrc && w.src !== c.expectSrc) {
+    why.push('出处=' + JSON.stringify(w.src) + '，期望 ' + JSON.stringify(c.expectSrc));
+  }
+  if (c.noteHas && String(w.note || '').indexOf(c.noteHas) === -1) {
+    why.push('那句话说不出「' + c.noteHas + '」（实际 ' + JSON.stringify(String(w.note).slice(0, 70)) + '）');
+  }
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(w.note || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不该说的话：' + hb.join(' / '));
+  }
+  if (why.length) bad.push(tag + ' 窗口口子走岔：' + why.join('；'));
+}
+
 function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
+    if (c.kind === 'win') { checkWin(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -810,7 +1046,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -859,6 +1095,7 @@ function selftest() {
     return 1;
   }
   console.log('并发判定逐格对照：' + CELLS.filter(function (c) { return !c.kind || c.kind === 'classify'; }).length + ' 格（classify） + ' +
+    CELLS.filter(function (c) { return c.kind === 'win'; }).length + ' 格（命令行那两个窗口口子） + ' +
     CELLS.filter(function (c) { return c.kind === 'plan'; }).length + ' 格（收尾交回 --done） + ' +
     CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节），覆盖 verdict 6 种（quiet / other-reading / writing / orphan-dirty / restored-not-writing / unreadable），出口码 0/1/2 分家');
   console.log('对照格数: ' + CELLS.length);
@@ -879,7 +1116,9 @@ function reportLines(v, opts) {
   if (opts.json) {
     return [JSON.stringify({
       verdict: v.verdict, via: v.via, exit: v.exit, blocked: v.blocked, note: v.note, fix: v.fix || '',
-      windowMs: raw.windowMs, stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
+      windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
+      windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
+      stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
       stampSession: raw.stampSession, stampMode: raw.stampMode || '', dirty: raw.dirty, freshCleanBuild: raw.freshCleanBuild,
       commitAgeMs: raw.commitAgeMs, concatAgeMs: raw.concatAgeMs, gitErr: raw.gitErr || '', statErr: raw.statErr || ''
     }, null, 1)];
@@ -893,7 +1132,9 @@ function reportLines(v, opts) {
       '窗口内新且脏 ' + ((raw.dirty || []).filter(function (d) { return typeof d.ageMs === 'number' && d.ageMs <= (raw.windowMs || DEFAULT_WINDOW_MS); }).length) + ' 份 / ' +
       '干净但新鲜 ' + (raw.freshCleanBuild || 0) + ' 份 / 最近提交 ' + mins(raw.commitAgeMs) +
       ' / page.js ' + mins(raw.concatAgeMs),
-    '  窗口 ' + Math.round((raw.windowMs || DEFAULT_WINDOW_MS) / 60000) + ' 分钟（--window=<秒> 可换）；这一件只读，一个字节都没写。'
+    raw.windowNote ? '  窗口出处：' + raw.windowNote : '',
+    '  窗口 ' + winMin(raw.windowMs) + ' 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 ' +
+      winMin(WINDOW_CAP_MS) + ' 分钟）；这一件只读，一个字节都没写。'
   ].filter(function (l) { return l !== ''; });
 }
 
@@ -903,7 +1144,7 @@ if (require.main === module) {
   } else if (hasFlag('done')) {
     // 收尾交回（批次 175）：全场唯一动盘的出口。读数走的是 probe() 同一把尺，判据全在 releasePlan 那张表里。
     var pv = probe({
-      windowMs: argNum('window', 0) ? argNum('window', 0) * 1000 : DEFAULT_WINDOW_MS,
+      windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
       stampMine: hasFlag('stamp-mine')
     });
@@ -913,7 +1154,7 @@ if (require.main === module) {
     process.exitCode = rr.exit;
   } else {
     var v = probe({
-      windowMs: argNum('window', 0) ? argNum('window', 0) * 1000 : DEFAULT_WINDOW_MS,
+      windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
       stampMine: hasFlag('stamp-mine')
     });
@@ -924,7 +1165,8 @@ if (require.main === module) {
 
 module.exports = {
   classify: classify, probe: probe, selftest: selftest, readStamp: readStamp, parseStamp: parseStamp,
-  applyStamp: applyStamp, parsePorcelain: parsePorcelain, reportLines: reportLines,
+  applyStamp: applyStamp, applyWindow: applyWindow, cliWindow: cliWindow, winMin: winMin, parsePorcelain: parsePorcelain,
+  reportLines: reportLines,
   releasePlan: releasePlan, releaseRun: releaseRun,
-  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, EXIT: EXIT, CELLS: CELLS
+  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS
 };

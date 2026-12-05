@@ -42,7 +42,7 @@
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
-| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；六种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window-min=` 换窗口、`--session=` 让条子认出是不是自己、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
+| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；六种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
@@ -1012,6 +1012,18 @@ npm run field-bridge                                                            
 
 `--selftest` **纯内存、一个字节都不落盘**（不碰条子、不碰构建产物），所以并发窗口里也能安全跑；
 格数从代码里的 `CELLS.length` 读回来 —— 第 38 项自证时读的也是这一格，不抄文档。
+
+⚠️ **窗口那两个口子与条子里那句 `window=<分>`，从批次 297 起才真接到判据上**（队列 #100）：
+`--window=<秒>` 与 `--window-min=<分>` 都给时按**更宽**那一发并说出谁赢了；条子里那句 `window=<分>`
+**只能放宽不能收窄**（窄掉窗口等于认领的人自己把门拆了），放宽**封顶 180 分钟**；读不出的值（`window=abc`）
+单独占一格并照调用方走。放宽后的窗口同时喂给腿 1（新鲜判定）与腿 2（脏文件 mtime 过滤）——
+只改打印数字、不改判定的那种"接口通了"由对照表第 45 与 49 格逮住（那一格把条子的 raw 串整条过
+`parseStamp → applyWindow → applyStamp`，与 `probe()` 走同一把映射）。
+**为什么"更宽"不是宽容**：这一族的危险方向永远是**早放行**。把 12 分钟误读成 40 分钟不会坏事，
+把 40 分钟读成 12 分钟却让两个人同时动手 —— 旧那一版正是两种都读不到：`--window-min=40` 静默无效
+（真开关叫 `--window=`、单位是秒），条子里的 `window=` 从头到尾没人解析，
+于是「我以为窗口放到 40 分钟」与「12 分钟就放行」同时成立，一条测试都不红
+（对端读数见 `.workbuddy/partners/status-9b9cc386.md` r68/r70/r114 那三格）。
 
 **全场唯一会动盘的那一发是 `--done`**（批次 175，会话任务 #60）：`node tools/check-concurrency.js --done --session=<本会话号>`。
 它读的是起手那一发同一份读数（`probe()` 交回的 `raw`），所以"这一发归谁"在两处不会长成两种说法。六格：
