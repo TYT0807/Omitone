@@ -76,7 +76,7 @@ check('手感配比：1 次摸头 = 10 分钟刷课；每日摸头 6 / 刷课 15
   && GAME.RULES.studyPointsDailyCap > GAME.RULES.patDailyCap,
   JSON.stringify(GAME.RULES));
 
-check('等级表判定（0/14 初识 · 15 打过招呼 · 30 熟络）',
+check('等级表判定（0/14 初识 · 15 打招呼 · 30 熟络）',
   GAME.levelOf(0) === 0 && GAME.levelOf(14) === 0 && GAME.levelOf(15) === 1 && GAME.levelOf(30) === 2);
 
 check('追加等级判定（139 形影不离 · 140 心有灵犀 · 200 岁月同行 · 214/215 长夜同守 · 231/232 往后都在 · 240 仍封顶）',
@@ -211,7 +211,7 @@ var again = GAME.evaluateAchievements(marked, DAY).map(function (a) { return a.i
 check('点亮后不重复解锁', again.indexOf('pat100') < 0 && again.indexOf('study600') < 0, again);
 
 var winter = GAME.evaluateAchievements(GAME.rollDay(null, '2026-12-20'), '2026-12-20');
-check('初雪之约在冬季点亮（12 月）', winter.map(function (a) { return a.id; }).indexOf('firstSnow') >= 0);
+check('初雪约定在冬季点亮（12 月）', winter.map(function (a) { return a.id; }).indexOf('firstSnow') >= 0);
 
 var patLine = GAME.onPat(GAME.rollDay(null, DAY), DAY);
 check('onPat 返回体仍含 line/level（伴侣与弹窗共用）',
@@ -269,11 +269,28 @@ var WORST = { name: '岁月同行', line: '从初识走到今天，谢谢你没�
 function filledOf(s) {
   return String(s).replace(/\{([A-Za-z_]\w*)\}/g, function (w, k) { return WORST[k] === undefined ? w : WORST[k]; });
 }
+// ── 批次 302 把 8 句改回作者原字之后重新量回来的两档。⚠️ 上面那句「34 是不比原来更长」的实测对象已经换了：
+//   旧上限量的是"它替换掉的硬编码那句"，而这一轮的地板换成了**作者素材原字**（用户 2026-12-05 点单：
+//   「这 8 句全按素材原字改回去」），所以两档重新从盘上量：平池最长 23（「这个点还能坐得住，太强了 (๑•̀ㅂ•́)و✧」）、
+//   带占位填完之后最长 36（`study3600` 那枚）—— 各留 3~4 字余量，不是拍出来的。
+//   真物理线（气泡截断）不写死，从 content.js 那句读回来；读不出单独占一格（§2 #12，
+//   没有那一线，"够不到线"这一格就成了空断言）。
+var TRUNC_READ = (function () {
+  try {
+    var src = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8');
+    var m = src.match(/clean\.length > (\d+) \? clean\.slice\(0, (\d+)\)/);
+    return m ? Number(m[1]) : -1;
+  } catch (e) { return -1; }
+})();
+var TRUNC = TRUNC_READ;
+var PLAIN_MAX = 26, TPL_MAX = 40;
+check('气泡截断线能从 content.js 读回来（读不出=两档上限失去物理依据，不许拿旧常数继续当"够不到线"）',
+  TRUNC > 0, 'TRUNC=' + TRUNC);
 var tooLong = allLines.filter(function (s) {
   var out = filledOf(s);
-  return /\{/.test(s) ? out.length > 34 : out.length > 20;
+  return /\{/.test(s) ? out.length > TPL_MAX : out.length > PLAIN_MAX;
 });
-check('台词长度按"填完之后"量：平池 ≤20 字，带占位那几族 ≤34 字（页面气泡 60 字才截断）',
+check('台词长度按"填完之后"量：平池 ≤' + PLAIN_MAX + ' 字，带占位那几族 ≤' + TPL_MAX + ' 字（页面气泡 ' + TRUNC + ' 字才截断）',
   tooLong.length === 0, JSON.stringify(tooLong));
 // 占位名打错（{mians}）在生产里等于"她永远不说这一句"（fill 缺值回空串），一条测试都看不见 ——
 // 所以把占位名单钉成"界面真的会传的那几个键"。
@@ -324,6 +341,18 @@ function collectStrings(node, at, out) {
 var spokenBy = {};
 SPOKEN_KEYS.forEach(function (k) { spokenBy[k] = []; collectStrings(GAME[k], k, spokenBy[k]); });
 var spoken = SPOKEN_KEYS.reduce(function (acc, k) { return acc.concat(spokenBy[k]); }, []);
+// 两档软上限之上再加一条真物理线：够到那一线她自己就说出「…」，而下面那一格明令说出口的句子
+// 不许带省略号 —— 那才是这条线真正在防的事。扫描面**比软上限宽**（上面两档只量 `SAY`，
+// 而 `LEVELS` / `ACHIEVEMENTS` / `PAT_*` 里的句子历来没有长度尺对着，实测 `LEVELS[0]` 已 25 字），
+// 所以「一条 LEVELS 长句」只有这一格会红 —— 它不是软上限的重复品。名单复用 `SPOKEN_KEYS`，
+// 另写一份池子清单必然与它分叉（AGENTS §5「断言名字里的清单要和谓词一一对应」）。
+// 截断线读不回来时这一格**不判定**：证人交给「读得回来」那一格，免得把"没有线"说成"每句都超线"。
+var overHard = TRUNC > 0
+  ? spoken.filter(function (o) { return filledOf(o.s).length >= TRUNC; })
+      .map(function (o) { return o.at + ' ' + filledOf(o.s).length + ' 字 ' + filledOf(o.s); })
+  : [];
+check('五族说出口的每一句（含等级／成就／摸头封顶那几族）填完之后都够不到气泡截断线（' + TRUNC + ' 字）',
+  TRUNC <= 0 || overHard.length === 0, JSON.stringify(overHard));
 var thinFam = SPOKEN_KEYS.filter(function (k) { return spokenBy[k].length < SPOKEN_MIN[k]; });
 check('五族说出口的话各自扫得到（' + SPOKEN_KEYS.map(function (k) {
   return k + ':' + spokenBy[k].length;
@@ -436,7 +465,7 @@ check('带上上一句就不会连着两句一模一样（200 轮 × 四格都�
 //   那道避让分支一次都不会走到，200 轮里 1/4 概率撞带，红得毫无悬念（不是恒绿的摆设）。
 var tRepeat = [];
 [['levelup', { name: '熟络', line: '和你待在一起很安心。' }],
-  ['achievement', { name: '温柔惯犯', line: '被你摸了一百次，都摸出习惯来了。' }],
+  ['achievement', { name: '摸头百斩', line: '摸了一百下，习惯成自然啦 (≧◡≦)' }],
   ['daily', { mins: '42' }], ['dailyHigh', { mins: '128' }]].forEach(function (pair) {
   var last = GAME.pickLine(pair[0], pair[1]);
   for (var i = 0; i < 200; i++) {
@@ -647,7 +676,7 @@ check('新增三档 need 真会被判达标（峰值到顶 / 摸满当日 / 刷�
   ['peakTop', 'fullDayPats', 'fullDayStudy'].every(function (i) { return evalIds.indexOf(i) >= 0; }),
   JSON.stringify(evalIds));
 
-// 成就表本身的形状：id 唯一、四样齐全、台词填进庆祝模板后仍在 34 字上限内
+// 成就表本身的形状：id 唯一、四样齐全、台词填进庆祝模板后仍在带占位那档上限（`TPL_MAX`）之内
 var achIdsAll = GAME.ACHIEVEMENTS.map(function (a) { return a.id; });
 var dupAch = achIdsAll.filter(function (v, i) { return achIdsAll.indexOf(v) !== i; });
 var thinAch = GAME.ACHIEVEMENTS.filter(function (a) {
@@ -660,10 +689,10 @@ var achOverflow = [];
 GAME.ACHIEVEMENTS.forEach(function (a) {
   (GAME.SAY.achievement || []).forEach(function (tpl) {
     var out = filledOf(tpl.replace(/\{name\}/g, a.name).replace(/\{line\}/g, a.line));
-    if (out.length > 34) achOverflow.push(a.id + '=' + out.length);
+    if (out.length > TPL_MAX) achOverflow.push(a.id + '=' + out.length);
   });
 });
-check('成就台词填进庆祝模板后仍 ≤34 字（量的是**填完之后**，不是句子本身）',
+check('成就台词填进庆祝模板后仍 ≤' + TPL_MAX + ' 字（量的是**填完之后**，不是句子本身）',
   achOverflow.length === 0, JSON.stringify(achOverflow));
 check('纪念成就说明里那个数就是登记过的当年上限（写了数字就得同源）',
   byId(OLD.grant) && String(byId(OLD.grant).desc).indexOf(String(OLD.max)) >= 0,
@@ -776,6 +805,32 @@ check('每一枚成就的名字都出现在 README 与说明书里（新增成�
   docNameBad.length === 0, JSON.stringify(docNameBad));
 check('每一档好感称号名都出现在 README 与说明书里（追加档位没登记=用户不知道自己到过哪）',
   docLevelNameBad.length === 0, JSON.stringify(docLevelNameBad));
+// ⚠️ 上面那一格只问「每个名字在不在」，问不出「顺序对不对、有没有重复」—— 批次 302 用整行替换改这一串时
+//   把尾巴拼重复了（`熟络 → 亲近 → … → 往后都在 → 亲近 → … → 往后都在`，17 档），两页同时中，
+//   而上面那格照旧绿（AGENTS §5「整行替换留下旧续行，拼出一句重复的话」在台词链上的形状）。
+//   所以按**整串**对：链本身从 LEVELS 读回来当权威，两页各自抽一次，不等就点名是哪一页。
+var docChainBad = [];
+var CHAIN_AUTH = GAME.LEVELS.map(function (l) { return l.name; }).join(' → ');
+var NAME_SET = {};
+GAME.LEVELS.forEach(function (l) { NAME_SET[l.name] = 1; });
+['README.md', 'docs/manual.html'].forEach(function (f) {
+  var txt = docText(f);
+  if (txt === null) { docChainBad.push(f + ' 读不到'); return; }
+  // 抽**所有**由称号名组成的箭头串（`初识` 在别的句子里也出现过，不能拿它当锚点）
+  var runs = (txt.match(/[\u4e00-\u9fff]{2,6}(?:\s*→\s*[\u4e00-\u9fff]{2,6})+/g) || []).filter(function (s) {
+    return s.split(/\s*→\s*/).every(function (n) { return NAME_SET[n]; });
+  }).map(function (s) { return s.replace(/\s*→\s*/g, ' → '); });
+  if (runs.length !== 1) {
+    docChainBad.push(f + ' 称号链扫到 ' + runs.length + ' 串（要 1）：' + JSON.stringify(runs));
+    return;
+  }
+  if (runs[0] !== CHAIN_AUTH) {
+    docChainBad.push(f + ' 链=' + runs[0].split(' → ').length + ' 档、真源 ' + GAME.LEVELS.length +
+      ' 档：' + runs[0] + '（重复／漏档／顺序错都算不等）');
+  }
+});
+check('两页那串好感称号链与等级表逐档同序、无重复（整行替换拼出的重复尾巴只有这一格看得见）',
+  docChainBad.length === 0, JSON.stringify(docChainBad));
 
 // ⚠️ 句数也是**对用户承诺的数字**（AGENTS §4「改了行为没改文档」那一族）。这两处原先写的是
 //   「二十五句 / 一百三十来句」—— 后面那个数从没量过（真源 95 句，现在 110），

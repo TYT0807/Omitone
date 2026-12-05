@@ -190,7 +190,7 @@
           m0.setAttribute("data-snow", String(Math.min(3, snowClicks)));
           if (snowClicks >= 3) {
             m0.setAttribute("data-pose", "happy");
-            say("雪人堆好啦！", 2600);
+            say("雪人堆好啦，玛卡巴卡 (≧∇≦)ﾉ", 2600);
           }
         }
       } else if (season === "summer") {
@@ -1527,12 +1527,12 @@
             var stored = r && r[BOND_KEY];
             if (stored) {
               // 尺度换算（PAST_SCALES）在 rollDay 里做一次；做过就必须落盘，
-              // 否则「旧日的满格」那一格每次开面板重算、纪念成就永远点不亮。
+              // 否则「旧版满格」那一格每次开面板重算、纪念成就永远点不亮。
               var wasVersion = Number(stored.bondVersion) || 1;
               bondState = game.rollDay(stored, todayKey());
               if (wasVersion < game.BOND_VERSION) {
                 persistBond();          // 换算过就钉住版本，别每次开面板重算一遍
-                checkAchievements();    // 「旧日的满格」在这一步点亮，不必等下一次摸头
+                checkAchievements();    // 「旧版满格」在这一步点亮，不必等下一次摸头
               }
             } else {
               var legacy = null;

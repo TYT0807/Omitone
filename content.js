@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'd45ecd9483';
+var OMITONE_CODE_REV_BRIDGE = '2b3a6dc619';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -3225,7 +3225,7 @@ var OMITONE_CODE_REV_BRIDGE = 'd45ecd9483';
             // 拖完那一下 pointerup 会跟着派发 click —— 不许她因此被"摸"一次
             suppressPatUntil = Date.now() + 260;
             persistPagePetPos();
-            pagePetSay('想把我放哪儿，拽着我就行～', 2000);
+            pagePetSay('想放哪儿直接拽我走就行 (｡･ω･)ﾉ', 2000);
           }
         } catch (e) {}
       };

@@ -4608,7 +4608,7 @@ SCENARIOS.push({
       await client.evaluate('!document.getElementById("mascot").hasAttribute("data-eat")') === true);
 
     await reloadPet(ctx, { mood: 79 });
-    // 批次 150 落了四季成就：11 月摸头必解锁「秋叶来信」，它的庆祝演出（setPose 1400ms）
+    // 批次 150 落了四季成就：11 月摸头必解锁「秋日落叶」，它的庆祝演出（setPose 1400ms）
     // 会把 busy 从 1050ms 拉长到 1650ms，moodHigh 补播就迟到 —— 这一族单独测的是跨档补播，
     // 成就有自己的专项。照摸头话场景的手法把成就全点灯（id 从规则层读回，不手抄清单），
     // 好感钉在 40（与摸头话场景同档：这一摸不跨级）。
@@ -4834,7 +4834,7 @@ SCENARIOS.push({
   url: 'chrome-extension://{EXT}/popup/popup.html?play=1&ui=fancy',
   inject: false,
   run: async function (ctx) {
-    // 11 月摸头会必解锁四季成就「秋叶来信」，它的庆祝演出会抢掉下面三连戳的 dodge。
+    // 11 月摸头会必解锁四季成就「秋日落叶」，它的庆祝演出会抢掉下面三连戳的 dodge。
     // 和同文件 moodHigh 那一场同样，先把成就全点灯、好感钉在同档，再测躲开。
     await ctx.client.evaluate(
       'new Promise(function (res) {' +
@@ -5618,7 +5618,7 @@ SCENARIOS.push({
       !!afterStudy && afterStudy.affection === 8 && afterStudy.countedSeconds === 3600 && afterStudy.patsToday === 2,
       JSON.stringify(afterStudy));
 
-    // 跨级：把好感拨到 14 → 等 onChanged → 再摸一下 → 15 → 徽章换「打过招呼」
+    // 跨级：把好感拨到 14 → 等 onChanged → 再摸一下 → 15 → 徽章换「打招呼」
     await ctx.client.evaluate(
       'new Promise(function (res) { chrome.storage.local.get("omitonePetBond", function (r) {' +
       'var bond = r.omitonePetBond; bond.affection = 14; bond.patsToday = 0;' +
@@ -5651,8 +5651,8 @@ SCENARIOS.push({
       '});' +
       '});'
     );
-    check('好感到 15 → 徽章换成「打过招呼」（无页面异常）',
-      !!leveled && leveled.badge === '打过招呼' && leveled.aff === 15 && leveled.errs.length === 0,
+    check('好感到 15 → 徽章换成「打招呼」（无页面异常）',
+      !!leveled && leveled.badge === '打招呼' && leveled.aff === 15 && leveled.errs.length === 0,
       JSON.stringify(leveled));
 
     // ⑦ 升级那一句的**归因**（批次 65：这一句以前是弹窗里拼出来的，现在只从规则层 levelup 那一族出）。
@@ -5958,7 +5958,7 @@ SCENARIOS.push({
       );
     }
     var lvMin = [0, 15, 30, 50, 70, 90, 140, 200];
-    var lvName = ['初识', '打过招呼', '熟络', '亲近', '挚友', '形影不离', '心有灵犀', '岁月同行'];
+    var lvName = ['初识', '打招呼', '熟络', '亲近', '挚友', '形影不离', '心有灵犀', '岁月同行'];
     var affMatch = /好感度\s*(\d+)/.exec((mounted && mounted.title) || '');
     var aff = affMatch ? Number(affMatch[1]) : -1;
     var expectName = null;

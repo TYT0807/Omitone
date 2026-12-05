@@ -56,103 +56,103 @@
     {
       code: 'media-dead', severity: 3, action: 'reload',
       needles: ['media pipeline dead', 'media has no source', 'media error', 'media play failed'],
-      title: '这一节的视频放不出来',
-      advice: '重新加载这一页；还不行就手动点一下播放键，让浏览器认一次用户手势'
+      title: '视频播不出来',
+      advice: '重新加载这一页；仍不行就点一下播放键，补一次用户手势'
     },
     {
       code: 'start-stuck', severity: 2, action: 'reload',
       needles: ['media start stuck, no site start control', 'media start stuck, left to human'],
-      title: '视频开头点不亮，要人工搭把手',
-      advice: '亲手点一下「开始」或按 F5；反复出现就关掉 Edge 的「效率模式」（edge://settings/system）'
+      title: '视频开头卡住没动',
+      advice: '点一下「开始」或按 F5；常卡就关掉 Edge「效率模式」'
     },
     {
       code: 'stuck', severity: 3, action: 'reload',
       needles: ['study stuck:'],
-      title: '这一节卡住了，她已停止空转',
-      advice: '重新加载这一页；仍不动就手动点一次下一节'
+      title: '这一节卡住已停转',
+      advice: '重新加载这一页；还不动就手动点一次下一节'
     },
     {
       code: 'captcha-human', severity: 3, action: '',
       needles: ['needs a human', 'stop spending', 'waiting for a human',
         'captcha submit: no strategy worked'],
-      title: '验证码要人工过一次',
-      advice: '手动把那张验证墙点过去，再让她继续 —— 她已经停止为这道题花钱了'
+      title: '验证码要人工处理',
+      advice: '手动过一次验证码再继续，这边已停掉该题请求'
     },
     {
       code: 'displaced', severity: 3, action: '',
       needles: ['study displaced, gave up', 'study displaced, held back'],
-      title: '这一门被站点顶下线了',
-      advice: '同一账号一次只能开一门课：先关掉别的学习通标签页，再回来刷这一门'
+      title: '账号被其它页面顶掉',
+      advice: '同一账号只留一个学习通标签页，关掉多余页再刷这门'
     },
     {
       code: 'foreign-ext', severity: 2, action: '',
       needles: ['检测到其他浏览器扩展注入了页面资源'],
-      title: '有别的扩展在动这一页',
-      advice: '先把其它刷课/脚本类扩展停掉 —— 两家抢同一条视频管线会一起卡住'
+      title: '有其它扩展抢管线',
+      advice: '先停掉其它刷课或脚本类扩展，避免抢占同一视频管线'
     },
     {
       code: 'garbled', severity: 2, action: 'reload',
       needles: ['quiz paused: text stays garbled', 'font decrypt miss', 'font decrypt incomplete'],
-      title: '题目文字是乱码（字体反爬没解开）',
-      advice: '重新加载这一页让字体表重挂一次；反复出现请把这段日志发出来'
+      title: '题干出现乱码',
+      advice: '刷新这一页重挂字体表；仍乱码就把这段日志贴出来'
     },
     {
       code: 'api-missing', severity: 2, action: 'open-settings',
       needles: ['skip quiz because api unavailable', 'skip popup quiz because api unavailable',
         'api connection failed, skip quiz', 'quiz blocked by api, holding unit'],
-      title: '答题没走模型（配置或连接问题）',
-      advice: '到设置里补齐 API 地址与 Key，再按「检测连接」验一次'
+      title: '缺 API 地址或 Key',
+      advice: '去设置里填好 API 地址与 Key，再点「检测连接」确认'
     },
     {
       code: 'llm-fail', severity: 2, action: 'open-settings',
       needles: ['llm_request rejected (permanent)', 'quiz llm rejected permanently, no retry',
         'llm_request direct failed', 'vision request failed', 'llm_request aborted'],
-      title: '问模型失败了',
-      advice: '看余额与模型名是否填对；先换成普通对话模型试一轮'
+      title: '模型请求失败',
+      advice: '核对余额与模型名是否正确，先切到普通对话模型试一轮'
     },
     {
       code: 'watchdog', severity: 2, action: 'reload',
       needles: ['tick watchdog: stuck tick force-released'],
-      title: '有一轮卡死后被强制放开',
-      advice: '单次能自愈；反复出现就重载扩展 + F5，并把这段日志发出来'
+      title: '发生卡死后已强制放行',
+      advice: '单次可自愈；反复出现请重载扩展并按 F5，附带这段日志'
     },
     {
       code: 'quiz-zero', severity: 1, action: 'reload',
       needles: ['quiz scan found 0 questions', 'quiz skipped: no question could be filled'],
-      title: '题抠不出来',
-      advice: '确认这一节真的有题；重新加载这一页再看一次'
+      title: '当前页面没抓到题目',
+      advice: '先确认这一节确实有题目，再刷新这一页重新看一次'
     },
     {
       code: 'wrong-entry', severity: 1, action: '',
       needles: ['study idle declined', 'course home declined', 'study idle: not our page'],
-      title: '这一页不是能刷课的页面',
-      advice: '从课程目录点进章节，或让她换下一门 —— 停在用户中心/门户页她干不了活'
+      title: '当前不是可刷课页面',
+      advice: '从课程目录点进具体章节，别停在门户或个人中心页'
     },
     {
       code: 'switch-budget', severity: 1, action: 'open-settings',
       needles: ['course switch declined: switch budget used up',
         'course switch declined: auto switch is off'],
-      title: '换课被上限或开关挡住了',
-      advice: '设置里放开自动换课（或调高上限），也可以手动挑下一门'
+      title: '自动换课被上限或开关拦住',
+      advice: '在设置里开自动换课或调高上限，也可手动切下一门'
     },
     {
       code: 'unsupported', severity: 1, action: '',
       needles: ['unsupported task point type, skipped'],
-      title: '有任务点类型她不认识，已跳过',
-      advice: '这类任务点可能要手动做一次；把日志里的类型名反馈出来好加上'
+      title: '遇到未支持任务点已跳过',
+      advice: '这类任务点先手动做一次，把日志里的类型名发出来'
     },
     {
       code: 'keepalive', severity: 0, action: '',
       needles: ['audio keepalive stayed suspended'],
-      title: '保活音轨没起来（缺一次用户手势）',
-      advice: '在页面上随便点一下再开始刷课；不点也不影响正常播放'
+      title: '保活音轨缺用户手势',
+      advice: '在页面上随便点一下再开始刷课，不点也不影响正常播放'
     },
     {
       code: 'all-done', severity: 0, action: '',
       needles: ['no course with unfinished task points', 'course finished, back to user center',
         'course finished, auto switch is off'],
-      title: '没有还有任务点没做完的课了',
-      advice: '这就是刷完了；要把已完成的再刷一遍，去设置里开「已完成任务重学」'
+      title: '当前课程任务已全部完成',
+      advice: '这门课已刷完；想重刷就去设置里开「已完成任务重学」'
     }
   ];
 
@@ -258,7 +258,7 @@
     if (!found.length && windowMs >= MIN_IDLE_WINDOW_MS && stats.inWindow >= 3 && !stats.progress) {
       found.push({
         code: 'no-progress', severity: 1, action: '', title: '这段时间没看到刷课推进',
-        advice: '看右下角面板是不是暂停了，或者这一页根本不是学习页',
+        advice: '先看右下角面板是否已暂停，或确认当前是否为学习页',
         count: stats.inWindow, lastAt: now, evidence: ''
       });
     }
