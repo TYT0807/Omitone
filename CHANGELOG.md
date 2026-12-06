@@ -59,6 +59,17 @@
   （`popup/pet-game.js` 450/133、`omitone-pet-game-test.cjs` 63/8、`libs/diagnose.js` 33/33、`tools/browser-e2e.js` 6/6、
   `docs/manual.html` 7/7、`README.md` 3/3、`popup/pet.js` 3/3、`content.js` 2/2（只有桥戳）、外加重出的 `使用说明.pdf`
   与三份只追加的台账），**名单里没有一份不是我改的**。
+- ⚠️ **`npm run build` 之后体积账本那一格真的红了 5 处**（立绘重写动了进包字节，而 §12.1 那五个手抄数还停在构建前）：
+  `node tools/check.js` 读回 **EXIT=1**，`用户入口守卫` 第 8 格点名
+  「第 8 行 `popup/` 写 1.85 MB / 实际 **1.86 MB**（1946230 字节）、占比 47.9% / 实际 **48.0%**、
+  第 9 行 `page.js` 占比 33.3% / 实际 **33.2%**、第 10 行 `libs/` 写 227 KB / 实际 **226 KB**（231677 字节）、
+  总量句 3.86 MB / 实际 **3.87 MB**（4055084 字节，`omitone-1.3.3.zip` = 2495594 字节）」。
+  按 §4「**要改文档，不许改判据**」办：只改那四处数字，外加把「2026-12-06 批次 302 随构建再算」补进那一长串重算台账，
+  `tools/audit-readme-size.js` 一字未动。改完三发各自 **EXIT=0**（都不接管道取码，§5「管道吞退出码」）：
+  `node tools/audit-readme-size.js`、`node tools/audit-md-tables.js`（扫 30 份 .md、14 格对照全过）、`node tools/check.js`（只剩那枚老告警）。
+  - 📌 **顺手量清一件事，免得下一轮误改门面**：支线这一格**只比工作树那一份** ——
+    `tools/check.js:802-812` 写明「实验支线的 zip 不是 main 门面承诺的那份字节，main 门面的体积由稳定工作树自核」，
+    所以 `git show main:README.md` 那句 3.85 MB / 48.1% **不是漏改**，拿实验包去"修"它才是错（实测：门面读得到、只是不比对，读不到才单独占一格）。
 
 
 ### 批次 301 · 2026-12-05 · 队列 #108：起手闸门认得「这些脏是我这一轮的」了 —— 名单点名、mtime 晚于认领，才交 `self-claimed`
