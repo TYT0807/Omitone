@@ -1906,6 +1906,13 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
 >
 > 实测 8 个本地提交一次性推上去、历史完整、本地远端 sha 一致。
 > 输出里可能带令牌，需要的话用 `| sed "s/${TOKEN}/***/g"` 打码。
+> ⚠️ **裸跑 `git push origin <分支>` 会把用户的登录框弹出来**（批次 308 现场 12-06 实测）：
+> 本机 HTTPS 远端**没有凭证助手**，git 于是叫起 Windows 凭证管理器 —— 用户屏幕上看到的是
+> 「你要我登录」，而钥匙一直躺在 `~/.omitone-release.ghtoken` 里（§7.5：不许催 revoke、不许每轮要新令牌）。
+> 框被取消后报 `fatal: User cancelled dialog.` + `could not read Username for 'https://github.com'`，
+> **退出码 128** —— 那是没问到凭据，不是没权限，也不是网络不通（别照 §7.3 下面那节去重试网络）。
+> 判据：**凡是要联网的那几发（`push` / `ls-remote`）一律带 `-c credential.helper=` 与令牌 URL，从不裸跑**；
+> `git status` / `log` / `add` / `commit` 不联网，照旧裸跑。
 
 #### ⚠️ 但"连不上"是另一回事 —— 先重试，别急着改用 API
 

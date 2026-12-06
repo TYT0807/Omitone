@@ -37,13 +37,13 @@
   这正是 §2 #19 自己教的那一课：**"几行"必须带量回来的时刻**，而我是在把句子写完之后才去量的（§2 #22「命中数读错」同族）。
   ② 那句「批次 307 **台账**把 60 / 324 写成没标身份的两栏」**过宽** —— 逐份复量：`CHANGELOG.md:72` 确实没标（37 行插在本小节上文，旧 `:35` 已换算），
   但 `HANDOVER.md:29` 与真源 `.workbuddy/reload307r.log:55-56` **都标了**。判据不变：**「这一族没被标身份」要说得出是哪一份文件的那一行**。
-- **验收**：`npm test` **EXIT=0**（`.workbuddy/test308b.log`，`[FAIL]` **0** 条、`自检通过（1 项告警）` =
+- **验收**：`npm test` **EXIT=0**（最终树那一趟 `.workbuddy/test308d.log`；先前那趟 `test308b.log` 跑在指针换算**之前**，`[FAIL]` **0** 条、
   `popup/visual-debug.js` 那条旧死代码告警、`集成测试通过：1122 / 1122 项`）；`node tools/audit-md-tables.js` **EXIT=0**
   （扫 30 份 .md、14 格对照全过）；`git ls-files --eol` 两份台账与守则仍是 `i/lf w/crlf`（没引入混合换行）。
 - **为什么本轮不跑全量 e2e、两本计数也不回填**（口径同批次 307）：`src/`、`tools/`、`content.js`、`libs/` 一个字没动，
   `npm run build` 之后 `git status --porcelain` 仍只有 `AGENTS.md` 一格 ⇒ 进包字节零改动，断言条数与场景数没有可动的对象；
   本轮**没新增断言**，所以收口六件套第 ③ 件（反向验证）**没有对象**，不算欠账。
-- **发布线**：`v1.3.2` 的 tag 与 `omitone.zip` / 说明书两个正式附件**一位没动**（§3.8 冻结口径），只换预览包。
+- **发布线**：`v1.3.2` 的 tag 与 `omitone.zip` / 说明书两个正式附件**一位没动**（§3.8 冻结口径），只换预览包：`c15896f` → `d11712c`（指针换算那一发）推 `exp/1.3.3` 读回逐字相同，`tag preview` 落在 `d11712c`（zip 与说明书按 sha256 判重跳过），`verify preview` 全绿。⚠️ **本轮新立一条环境守则**（§7.3）：裸跑 `git push origin <分支>` 在这台机器上会把**用户的登录框**弹出来 —— 远端是 HTTPS 而本机没有凭证助手，框被取消得到 `User cancelled dialog.` / 退出码 **128**，而钥匙一直躺在 `~/.omitone-release.ghtoken`。判据：**`push` 与 `ls-remote` 一律带 `-c credential.helper=` 加令牌 URL，从不裸跑**（不联网的 `status` / `log` / `add` / `commit` 照旧）。
 
 ### 批次 307 · 2026-12-06 · 欠账：`navType` 正控 —— 同址重载到底留不留 `visits` 行
 
