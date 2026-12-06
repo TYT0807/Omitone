@@ -78,6 +78,23 @@
 - **发版凭据**（六件套第 ⑥ 件，台账补在发版之后）：`npm test` **EXIT=0**（`.workbuddy/test307.log` 同一份文件里追了 `EXIT=`，
   `[FAIL]` **0 条**）与 `node tools/audit-md-tables.js` **EXIT=0**（含本轮三份文档）→ 提交 → 推 `exp/1.3.3` 之后
   **从远端把分支头读回来**逐字相同 → `npm run build` → `release -- preview` → `release -- verify preview`（逐发读数在收口后补在本节末尾）。
+  - **补记（第 ⑥ 件跑完，17:18）**：提交 **`4c5554a`**（主题「刷新页面留不留浏览记录这条欠账量清楚了」，
+    `git show --stat` 回 **2 份文件 / +80 −1**，只 `git add` 了 `CHANGELOG.md` 与 `HANDOVER.md`）→
+    `git push origin exp/1.3.3` 连**三发** `timeout` 超时（**EXIT=124**，日志全空），而同一时刻 `git ls-remote` **秒回** ——
+    §7.3「push 通道单独不通，不是网络也不是凭证」这一族 —— 本轮三发各挂满自己的 `timeout`（一发 90 秒 + 两发 75 秒），
+    而 AGENTS §7.3 记着的那一发当年挂满 **5 分半**仍在运行。正解仍按 §7.3：**把令牌放进 URL 那一发**
+    （一次性脚本 `.workbuddy/push307.sh`，跑完连原始日志一起删；打印全程打码，`grep -c "$TOKEN"` 在原始日志里回 **0**）：
+    **EXIT=0**、`0d37ad6..4c5554a`。⚠️ **退出码不算证据**：推完再问一发 `git ls-remote origin exp/1.3.3` 读回
+    `4c5554ad42ccda8e3f9c55156bb75b32547bd87b`，与 `git rev-parse HEAD` **逐字相同**（`.workbuddy/lsrem307c.log`）。
+    `npm run build` **EXIT=0**（`.workbuddy/build307.log`，构建戳 `1.3.3 experimental b20261206-1717`、135 个文件、
+    2437.1 KB，`dist/omitone-1.3.3.zip` 的 sha256 前缀 **`2ec897e0ec89`**）→ `release -- preview` **EXIT=0**
+    （`.workbuddy/preview307.log`：本地头 = 远端 = `4c5554a` ⇒ **tag 落点 match**、tag 移动后**回读**仍是 `4c5554a`；
+    旧预览附件删掉重传 `omitone-preview.zip` 2437.1 KB、sha256 `2ec897e0ec89…` 与磁盘那份对上；
+    `Omitone-manual-preview.pdf` 按 sha256 判「已是最新」跳过 `628fd79258e6…`；正式通道 `/releases/latest` 仍指 `v1.3.2`、
+    两条通道无交集）→ `release -- verify preview` **EXIT=0**（`.workbuddy/verify307.log`：两枚附件 `state=uploaded`、
+    tag 与 `exp/1.3.3` 完全一致、线上说明与 `release-notes-preview.md` **逐字一致 6018 字**、本地 dist 不早于任何进包源文件）。
+    ⚠️ 台账里那句「与磁盘对上」的出处是 **preview 那一发自己打印的摘要**，`verify` 那一趟只打印体积与 `state`
+    （`grep -c 2ec897e0` 在 `verify307.log` 里回 **0**）—— 引读数要说清是哪一发交回来的。
 - **队首交给 #112**（Edge 升到 158 系之后，§2 #19 那些带版本限定语的结论要按新版本重述，含本轮那句作废的「刷新结构性是哑的」）；
   其后 **#113**（`content bridge ready` 补 `href` + 文档身份 = 这一族唯一的尺）。**§2 #19 仍是对端预留地盘，不许顺手改。**
 
