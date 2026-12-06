@@ -6541,7 +6541,7 @@ function checkConcurrencyGate() {
         bad.push('对照表里没有要求出口码 ' + e + ' 的格子 —— 三种码一旦压成两种，"读不出"就混进放行那一支');
       }
     });
-    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read', 'mine-declared'];
+    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read', 'mine-declared', 'mine-declared-preclaim'];
     var haveVia = {};
     (mod.CELLS || []).forEach(function (c) { if (c.via) haveVia[c.via] = 1; });
     var viaMissing = viaWant.filter(function (w) { return !haveVia[w]; });
@@ -6612,16 +6612,49 @@ function checkConcurrencyGate() {
         bad.push('条子陈旧（30 分钟）时 `--mine` 仍放行（实读 ' + stale.verdict +
           '）—— 陈旧条子证明不了"这一轮真认领过"，那一格必须照旧当有人在写');
       }
-      // 「早于认领不算本轮」那一半**必须有一个 covered 非空的形状**才量得到：单件脏文件时
-      // covered 天生为 0，`mc.covered.length` 就先把出口挡住了，摘掉 before 那一半也无人报警
-      //（批次 301 反向验证 K2 就是这样暴露出断言层的窟窿的）。
+      // 「早于认领」这一格现在**不关出口**（批次 306 / 队列 #111）：AGENTS §1.05 承诺的
+      // 「mtime 晚于认领」现场**永远读不出** —— 行首那枚是**最后一次 touch**（每完成一步就重刷），
+      // 于是「先把台账改完、收尾才认领」这一族正常工序结构性被读成别人在写。
+      // 政策反过来之后，这一格钉的是**反向**那半截：早于认领的必须**逐份点名到文件**，
+      // 不点名等于把别人正在改的那一份静默算进本轮（把 `preN` 那句整段摘掉，这里当场红）。
+      // 单件脏文件量不到这一手（只有一份时打印不出"份数"这个维度），所以这里给两份、一新一旧。
       var mixold = ask({
         stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md', 'HANDOVER.md'], stampAgeMs: 3 * 60000,
         dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 60000 }, { path: 'HANDOVER.md', isDoc: true, ageMs: 10 * 60000 }]
       });
-      if (mixold.verdict === 'self-claimed' || !mixold.blocked) {
-        bad.push('两份都声明、其中一份 mtime 早于认领条子时仍放行（实读 ' + mixold.verdict +
-          '）—— 认领之前就已经脏着的那一份不是本轮改的，"晚于认领"这一手必须逐份量');
+      if (mixold.verdict !== 'self-claimed' || mixold.blocked) {
+        bad.push('两份都声明、其中一份 mtime 早于**最后一次 touch** 时不再放行（实读 ' + mixold.verdict +
+          ' blocked=' + mixold.blocked + '）—— 行首那枚不是"第一次认领"，"先改台账、收尾才认领"这一族就又被读成别人在写（#111）');
+      }
+      if (mixold.via !== 'mine-declared-preclaim') {
+        bad.push('早于认领那一族没走 `mine-declared-preclaim` 那一格（实读 via=' + mixold.via +
+          '）—— 出口与"全部晚于认领"共用同一句话时，盘上就再也分不出这一轮到底有没有旧账');
+      }
+      if (String(mixold.note || '').indexOf('早于认领（HANDOVER.md）') < 0) {
+        bad.push('放行那句话没把"早于认领"点名到文件（实读 note=' + String(mixold.note || '').slice(0, 120) +
+          '）—— 只说"有 1 份早于认领"等于没证据：下一轮无法判断那一份是不是本轮该提交的');
+      }
+      // 基准真的会换：同一份脏文件（1 分钟前改的），拿**最后一次 touch**（10 秒前）比是"认领前就脏着"，
+      // 拿条子里 `claimedAt=`（5 分钟前认领）比是"本轮改的"。这一格是 #111 的全部意义，
+      // 只钉上面那格的话，把 `refAge` 写死成 `g.stampAgeMs` 照样全绿。
+      var oneDirty = [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 60000 }];
+      var claimLead = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        stampAgeMs: 10000, dirty: oneDirty
+      });
+      var claimReal = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        stampAgeMs: 10000, stampClaimMs: 5 * 60000, dirty: oneDirty
+      });
+      if (claimLead.via !== 'mine-declared-preclaim' || claimReal.via !== 'mine-declared') {
+        bad.push('条子里那句 `claimedAt=` 没参与基准（lead 读 ' + claimLead.via + ' / claim 读 ' + claimReal.via +
+          '）—— 基准还停在最后一次 touch，#111 修的是标签而不是判据，现场照旧读不出');
+      }
+      if (String(claimReal.note || '').indexOf('条子里 claimedAt=') < 0 ||
+        String(claimLead.note || '').indexOf('条子没写 claimedAt=') < 0) {
+        bad.push('基准出处没印进那句话（claim note=' + String(claimReal.note || '').slice(0, 110) +
+          ' / lead note=' + String(claimLead.note || '').slice(0, 110) +
+          '）—— 判"晚于认领"要有出处，否则下一轮只能拿散文猜是哪枚时刻在比');
       }
       // 反斜杠那一族必须真接上：命令行上敲 `src\page\xx.js` 是最自然的写法，对不上就成了**静默空操作**
       // 两发都拿**同一份脏名单**（ageMs 30000 = 30 秒前刚改），只挪认领条子的年龄，才分得出"先后"量的是谁。
@@ -6642,6 +6675,50 @@ function checkConcurrencyGate() {
       if (censAfter.covered.length !== 1 || censAfter.before.length !== 0) {
         bad.push('mtime **晚于**认领条子的那一份被误判成旧账（covered=' + censAfter.covered.length +
           ' before=' + censAfter.before.length + '）—— 反过来会把本轮自己的改动说成别人在写，#108 白修');
+      }
+      // ---- 基准那五格（批次 306 / 队列 #111）：只有「写得对」那一枚用自报值，其余四张脸一律退回盘上读数 ----
+      //
+      // 这一族的危险方向是**让自报字段说话**：`claimedAt=` 是可以随便敲的，若"读不出"被实现成
+      // "拿自报那枚减去点什么"，下一轮就能凭一句假话把认领前躺着的旧账洗成本轮改动（或直接反过来卡死）。
+      // 判据：**四种拿不到基准的脸，`ageMs` 必须逐字等于行首那次 touch**，且各自还要留下一句不同的话 ——
+      // 压成一句"退回行首"就读不出是哪一枚敲错了（AGENTS §2 #12）。
+      if (typeof mod.claimBase === 'function') {
+        var NOW = 1700000000000, TOUCH = 60000;   // 行首那次 touch = 1 分钟前
+        var faceOf = function (s) { return mod.claimBase(s, NOW, TOUCH); };
+        var bLead = faceOf({ claimRaw: null });
+        var bBad = faceOf({ claimRaw: '昨天下午', claimAtMs: NaN });
+        var bFuture = faceOf({ claimRaw: '2026-11-22T17:30:00.000Z', claimAtMs: NOW + 120000 });
+        var bNewer = faceOf({ claimRaw: '2026-11-22T16:39:30.000Z', claimAtMs: NOW - 30000 });
+        var bGood = faceOf({ claimRaw: '2026-11-22T16:32:00.000Z', claimAtMs: NOW - 300000 });
+        var bases = { '(没写)': bLead, '(读不出)': bBad, '(在未来)': bFuture, '(比 touch 还新)': bNewer };
+        Object.keys(bases).forEach(function (k) {
+          var r = bases[k];
+          if (r.ageMs !== TOUCH) {
+            bad.push('基准那格 ' + k + ' 交回的 ageMs 不是行首那次 touch（实读 ' + r.ageMs + '）—— ' +
+              '四种拿不到基准的脸必须**拿盘上读数**，退回任何自报值都等于让条子里那句话决定本轮动了哪几份');
+          }
+        });
+        if (bGood.base !== 'claimedAt' || bGood.ageMs !== 300000) {
+          bad.push('写得对的那枚 `claimedAt=` 反而没被采用（base=' + bGood.base + ' ageMs=' + bGood.ageMs +
+            '）—— #111 要修的就是这一格，全退回行首等于改动没落地');
+        }
+        var baseNames = [bLead.base, bBad.base, bFuture.base, bNewer.base, bGood.base];
+        var dup = {}; var collide = [];
+        baseNames.forEach(function (n) { if (dup[n]) collide.push(n); dup[n] = 1; });
+        if (collide.length) {
+          bad.push('基准那五格塌成了同一名（重复：' + collide.join('/') + ' 实读 ' + baseNames.join(' / ') +
+            '）—— 四张"拿不到"的脸各自要单独说话，压成一句就看不出条子里那枚到底错在哪');
+        }
+        if (bBad.note.indexOf('昨天下午') < 0) {
+          bad.push('读不出那一格没把条子里的**原值**印出来（实读 note=' + String(bBad.note).slice(0, 80) +
+            '）—— 只说"对不上日期"，下一轮还得重开条子才知道是谁敲错的');
+        }
+        if (bNewer.note.indexOf('还新') < 0) {
+          bad.push('「比行首那次 touch 还新」那一格没说话（实读 note=' + String(bNewer.note).slice(0, 80) +
+            '）—— 认领之后没再 touch 是条子自己前后矛盾，不点名就等于允许它把旧账洗白');
+        }
+      } else if (mod) {
+        bad.push(SRC + ' 没导出 claimBase —— 基准那五格只能靠对照表里那句话自证，闸门问不到判定层');
       }
     } else if (mod) {
       bad.push(SRC + ' 没导出 mineCensus（或 classify）—— 自认领那一族的性质在闸门里问不到，只能读那张会被人改坏的表');
@@ -6867,6 +6944,9 @@ function checkConcurrencyGate() {
       if (p.body.indexOf('self-claimed') < 0) {
         bad.push(p.name + ' 没写 `self-claimed` 那一型 —— 读者拿旧的名单去核判定，会把放行读成"闸坏了"');
       }
+      if (p.body.indexOf('claimedAt=') < 0) {
+        bad.push(p.name + ' 没提条子里那句 `claimedAt=` —— 认领时刻与"最后一次 touch"现在分开了，那一页还只教行首那枚，"先改台账、收尾才认领"这一族就照旧被读成别人在写');
+      }
     });
     if (!srcTxt) {
       bad.push(SRC + ' 读不回源码 —— `--mine` 接线与用法头这一族量不到，单独红');
@@ -6883,14 +6963,33 @@ function checkConcurrencyGate() {
       } else if (hHeader.indexOf('--mine=') < 0) {
         bad.push(SRC + ' 顶部的用法块里没写 `--mine=` —— 照着那一行敲命令的人不知道有这个出口，等于没有这个出口');
       }
-      var claimAt = srcTxt.indexOf('if (stampSelf && mc.covered.length');
+      var claimAt = srcTxt.indexOf('if (stampSelf && !mc.missed.length)');
       if (claimAt < 0) {
-        bad.push(SRC + ' 里找不到自认领那一判据（锚点 `if (stampSelf && mc.covered.length`）—— 出口被整句改写掉时这一格静默失守，不许读成"逻辑还在"');
+        bad.push(SRC + ' 里找不到自认领那一判据（锚点 `if (stampSelf && !mc.missed.length)`）—— 出口被整句改写掉时这一格静默失守，不许读成"逻辑还在"');
       } else {
-        var claimBody = srcTxt.slice(claimAt, claimAt + 700);
-        if (claimBody.indexOf('!mc.missed.length') < 0 || claimBody.indexOf('!mc.before.length') < 0) {
-          bad.push('自认领那一判据少了「窗口内漏一份就不放行」或「早于认领不算本轮」那一半 —— 三条同时成立才交 self-claimed 是这一出口唯一的牙');
+        var claimBody = srcTxt.slice(claimAt, claimAt + 900);
+        if (claimBody.indexOf('mc.before.length') < 0 || claimBody.indexOf('mine-declared-preclaim') < 0) {
+          bad.push('自认领那一判据丢了「哪几份早于认领」那一格 —— 早于认领现在不关出口，但必须点名到文件；不点名等于把别人正在改的那一份静默算进本轮');
         }
+        if (claimBody.indexOf('REF_SRC_TXT[') < 0) {
+          bad.push('自认领那句话没印「基准取哪一枚时刻」—— 判"晚于认领"要有出处（比的是行首那次 touch 还是条子里 `claimedAt=`），否则下一轮只能拿散文猜');
+        }
+      }
+      // 新鲜度只许读盘上那次 touch：自报的 `claimedAt=` 一接管，条子就变成谁都能发的永久门卡。
+      //
+      // ⚠️ 拿 `match(/g\.stampState = [^\n]*/)` 的**第一发**当那一行是一把空守卫：真源里前面
+      // 先有三处 `g.stampState = 'absent' / s.state / 'blank'`，第一发永远落在那一族字面量赋值上，
+      // 于是把"按窗口算新鲜度"那一行改成读 `stampClaimMs` 也**一条都不红**（批次 306 反向验证撞出来的）。
+      // 认那一行的维度是**它比的是窗口**，不是它长得像赋值。
+      var stLines = srcTxt.match(/g\.stampState = [^\n]*/g) || [];
+      var freshCands = stLines.filter(function (l) { return l.indexOf('windowMs') >= 0; });
+      if (!freshCands.length) {
+        bad.push(SRC + ' 里找不到"按窗口算新鲜度"那一行 `stampState` 赋值（全文 ' + stLines.length +
+          ' 处赋值里没有一处比 `windowMs`）—— "自报值不许接管新鲜度"这一手量不到了，单独红');
+      } else if (freshCands.length > 1) {
+        bad.push(SRC + ' 有 ' + freshCands.length + ' 处按窗口算的 `stampState` 赋值 —— 尺只认一行的话另一行就是没人看的后门，先说清哪一行才算数');
+      } else if (freshCands[0].indexOf('stampClaimMs') >= 0) {
+        bad.push('stampState 那一行读的是自报的 `claimedAt=` —— 把认领时刻往前写就能让一条没人碰的旧条子永远读成新鲜，这一族的门卡不许这么发');
       }
     }
   }

@@ -9,8 +9,10 @@
  *   node tools/check-concurrency.js --window-min=40     同一件事按**分**说；两个都给时按更宽的那一发，并说出谁赢了
  *   node tools/check-concurrency.js --mine=CHANGELOG.md,tools/check.js
  *                                                       把「窗口内新且脏」里**本会话刚改的那几份**声明出来（批次 301 / 队列 #108）：
- *                                                       只有条子新鲜、归因到本会话、且**每一**份脏文件都在名单里、
- *                                                       mtime 都晚于认领，才放行；漏一份或认领前就脏着，照旧按别人在写
+ *                                                       只有条子新鲜、归因到本会话、且**每一**份脏文件都在名单里才放行；
+ *                                                       漏一份照旧按别人在写。名单里那些 mtime **早于认领**的，走
+ *                                                       `self-claimed / mine-declared-preclaim` 那一格（批次 306 / 队列 #111），
+ *                                                       句子里点名是哪几份、基准取的是哪一枚时刻
  *   条子里那句 `window=<分>` 只把窗口**放宽**（不收窄、封顶 180 分钟），读不出与超上限各单独占一格
  *   node tools/check-concurrency.js --json              机器读的那份
  *   node tools/check-concurrency.js --selftest          逐格对照，不碰盘
@@ -37,6 +39,13 @@
  *         条子里 `mode=read`（协议补丁 #224）→ 语义是"这一轮只读"，放行由腿 2 给，落 `other-reading` 单独说话；
  *         `mode=write` 或没有这一枚照旧阻塞（向后兼容），认不出的值按最保守的 write 处置。
  *         stamp 陈旧**永远不能**用来证明没人写 —— 它只记录"谁最后自觉登记过一次"。
+ *         条子里可加一枚 `claimedAt=<同一形状>`，说的是**首次认领**那一刻（批次 306 / 队列 #111）：
+ *         行首那一枚按协议是**最近一次 touch**（「干活过程中每完成一步就再 touch 一次」），
+ *         所以它天生量不到「什么时候开始干的」—— 于是「先改台账、收尾才认领」这一族正常工序
+ *         会被读成"认领前就脏着"，`self-claimed` 结构上不可达（批次 304 现场两半）。
+ *         ⚠️ `claimedAt=` 只改**标签**（把"本轮刚改"与"认领前就已脏"分开说），**不改放行、不参与新鲜度** ——
+ *         拿它把一条早就没人碰的条子读成新鲜，等于把自报条变成永久门卡。
+ *         写了却读不出 / 在未来 / 比行首那次 touch 还新，三格各自退回行首那一枚当基准并单独说话。
  *   腿 2  盘上层：**mtime 落在窗口内** 与 **`git status` 里带改动** 两条同时成立才算活跃写入者。
  *         只有 mtime 新（树干净）= 刚有人还原过 → `restored-not-writing`，明说"可以动"。
  *         只有脏（mtime 陈旧）= 未提交的半成品 → `orphan-dirty`，不锁死整轮，但那几份不许 `git add`。
@@ -206,14 +215,20 @@ function classify(g) {
   if (freshDirty.length) {
     var mc = mineCensus(g, freshDirty);
     var stampAgeTxt = typeof g.stampAgeMs === 'number' ? mins(g.stampAgeMs) : '(读不出)';
-    if (stampSelf && mc.covered.length && !mc.missed.length && !mc.before.length) {
-      return out('self-claimed', 'mine-declared', EXIT.open,
-        '窗口内新且脏的 ' + mc.covered.length + ' 份**全部**在 `--mine` 名单里，且 mtime 都晚于认领条子（条子距今 ' + stampAgeTxt +
-        '）—— 那是**本会话这一轮刚改的**，不是别人在写。可以动、可以跑套件；提交时仍只 `git add` 名单里那几份（AGENTS §3.4）。' +
+    if (stampSelf && !mc.missed.length) {
+      var preN = mc.before.length;
+      return out('self-claimed', preN ? 'mine-declared-preclaim' : 'mine-declared', EXIT.open,
+        '窗口内新且脏的 ' + freshDirty.length + ' 份**全部**在 `--mine` 名单里（条子距今 ' + stampAgeTxt +
+        '，基准取' + (REF_SRC_TXT[mc.refSrc] || mc.refSrc || '(读不出)') + '）—— 那是**本会话这一轮刚改的**，不是别人在写。走 ' +
+        (preN ? 'self-claimed / mine-declared-preclaim' : 'self-claimed / mine-declared') + ' 那一格。' +
+        '可以动、可以跑套件；提交时仍只 `git add` 名单里那几份（AGENTS §3.4）。' +
+        (preN ? ' 其中 ' + preN + ' 份 mtime 早于认领（' + names2(mc.before.map(function (d) { return d.path; }), 4) + '）—— 那是「先把台账改完、收尾才认领」这一族正常工序，' +
+          '不是别人在写：窗口只兜得住 ' + Math.round(windowMs / 60000) + ' 分钟内的脏，更旧的那一族落 `orphan-dirty`（那一格同样不许把工作树里那份别人的改动一起提交）。' : '') +
+        (g.claimNote ? ' 另：' + g.claimNote + '。' : '') +
         (mc.unused.length ? ' 另：名单里有 ' + mc.unused.length + ' 份盘上并不脏（' + names2(mc.unused, 4) + '）—— 多半是名字打错或已经提交掉了，不影响放行，但要说出来（AGENTS §2 #12：对不上单独占一格）。' : ''),
         false,
-        '提交只 `git add` 名单里那几份，别 `git add -A`／`git add .`（AGENTS §3.4）；下一轮换了别的文件，`--mine=` 名单要跟着换。名单是**手敲的**，尺只核「条子归本会话 + mtime 晚于认领 + 一份都不许漏」这三样，' +
-        '所以它挡得住"漏报"（照样阻塞）与"认领前就脏着"，**挡不住你把别人刚改的那一份抄进名单** —— 那仍然是 AGENTS §3.4 里「提交掉别人的改动」那一族。');
+        '提交只 `git add` 名单里那几份，别 `git add -A`／`git add .`（AGENTS §3.4）；下一轮换了别的文件，`--mine=` 名单要跟着换。名单是**手敲的**，尺只核「条子新鲜且归因到本会话 + 每一份窗口内新脏都在名单上 + 基准由盘上 mtime 与条子里那枚时刻算」这三样，' +
+        '所以它挡得住"漏报"（漏一份照样阻塞），**挡不住你把别人刚改的那一份抄进名单** —— 那仍然是 AGENTS §3.4 里「提交掉别人的改动」那一族，靠 `git diff` 通读 + 只 add 名单里那几份兜底。');
     }
     var buildN = freshDirty.filter(function (d) { return d.isBuild; });
     var docN = freshDirty.filter(function (d) { return d.isDoc; });
@@ -227,7 +242,7 @@ function classify(g) {
       var why = [];
       if (!stampSelf) why.push('腿 1 那条不新鲜或归因不到本会话（条子距今 ' + stampAgeTxt + '）—— 自认领只在「已认领」成立时才管用，否则等于谁都能把别人的脏文件报成自己的');
       if (mc.missed.length) why.push('窗口内新且脏的 ' + freshDirty.length + ' 份里有 ' + mc.missed.length + ' 份不在名单上（' + names(mc.missed, 4) + '）—— 漏一份就整格按别人在写');
-      if (mc.before.length) why.push('名单里的 ' + mc.before.length + ' 份 mtime 早于认领条子（' + names(mc.before, 4) + '）—— 那是认领之前就已经脏着，不是这一轮刚改的');
+      if (mc.before.length) why.push('名单里的 ' + mc.before.length + ' 份 mtime 早于认领条子（' + names(mc.before, 4) + '）—— 那是认领之前就已经脏着的旧账，本轮没有证据说它是这一家改的');
       mineRefuse = ' 另：带了 `--mine` ' + mc.declared + ' 份自认领，**没有生效** —— ' + why.join('；') + '。';
     }
     return out('writing', buildN.length ? 'dirty-fresh-build' : 'dirty-fresh', EXIT.blocked,
@@ -401,13 +416,16 @@ function normPath(p) {
 }
 
 /**
- * 「本会话自己刚改的那几份」对账（批次 301 / 队列 #108）—— 纯函数，只做集合与先后两件事：
- *   covered  窗口内新且脏、且**在名单里**的那些
+ * 「本会话自己刚改的那几份」对账（批次 301 / 队列 #108；批次 306 / 队列 #111 补基准）——
+ * 纯函数，只做集合与先后两件事，**政策一律在 classify 里**：
+ *   covered  窗口内新且脏、且**在名单里**、mtime 不早于基准的那些
  *   missed   窗口内新且脏但**没**在名单里（漏一份 → 整格照旧按别人在写）
- *   before   名单里那些、mtime 却**早于**认领条子的（认领前就脏着 → 不是这一轮改的）
+ *   before   名单里那些、mtime 却**早于**基准的（认领前就脏着 —— 「先改台账、收尾才认领」那一族）
  *   unused   名单里、盘上压根不在脏名单里的名字（打错／已提交 → 说话但不阻塞）
- * 判"晚于认领"靠 `d.ageMs > g.stampAgeMs`（年龄越大越是旧的）—— 这一手是让尺**有牙**的那一手：
- * 名单是手敲的，但"我在认领之前就已经脏着的那一份"是盘上读数，编不出来。
+ * 判"晚于认领"靠 `d.ageMs > refAge`（年龄越大越是旧的）。`refAge` 优先取条子里那枚
+ * `claimedAt=`（首次认领），取不到就退回行首那次 touch —— 见 claimBase() 那五格。
+ * 输出的 `refAgeMs` / `refSrc` 是说得出基准的凭据，不许只在散文里声称"晚于认领"。
+ * ⚠️ 这一手仍是让尺**有牙**的那一手：名单是手敲的，但"哪几份窗口内新且脏"是盘上读数，编不出来。
  */
 function mineCensus(g, freshDirty) {
   var declared = [];
@@ -419,11 +437,16 @@ function mineCensus(g, freshDirty) {
   declared.forEach(function (p) { want[p] = 1; });
   var onDirty = {};
   (Array.isArray(g.dirty) ? g.dirty : []).forEach(function (d) { onDirty[normPath(d.path)] = 1; });
-  var c = { declared: declared.length, list: declared, covered: [], missed: [], before: [], unused: [] };
+  var hasClaim = typeof g.stampClaimMs === 'number' && isFinite(g.stampClaimMs);
+  var refAge = hasClaim ? g.stampClaimMs : g.stampAgeMs;
+  var c = {
+    declared: declared.length, list: declared, covered: [], missed: [], before: [], unused: [],
+    refAgeMs: refAge, refSrc: hasClaim ? (g.claimBase || 'claimedAt') : 'stampAgeMs'
+  };
   (freshDirty || []).forEach(function (d) {
     var k = normPath(d.path);
     if (!want[k]) { c.missed.push(d); return; }
-    if (typeof d.ageMs === 'number' && typeof g.stampAgeMs === 'number' && d.ageMs > g.stampAgeMs) c.before.push(d);
+    if (typeof d.ageMs === 'number' && typeof refAge === 'number' && d.ageMs > refAge) c.before.push(d);
     else c.covered.push(d);
   });
   declared.forEach(function (p) { if (!onDirty[p]) c.unused.push(p); });
@@ -453,35 +476,61 @@ function buildInputs() {
   return set;
 }
 
+/** 条子里那一枚时间戳的**唯一**形状：`年-月-日[T|空格]时:分:秒[.毫秒][时区]`。批次 306 起两处共用（行首那次 touch 与 `claimedAt=`） */
+var STAMP_TS = /^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*(Z|[+-]\d{2}:?\d{2})?/;
+
 /**
- * 把条子那一行解析成读数 —— 纯函数，`--selftest` 喂合成文本走的就是这一发（批次 170）。
+ * 把 STAMP_TS 那四段拼回 Date.parse 吃得了的串并算出毫秒 —— 同一族只许有一份（AGENTS §5「掩码只许有一份」同规矩）。
  *
- * ⚠️ 毫秒必须带小数点拼回去。上一版把捕到的 `563` 直接接在秒后面，拼出
+ * ⚠️ 毫秒必须**带小数点**拼回去。上一版把捕到的 `563` 直接接在秒后面，拼出
  *   `16:30:43563+08:00` 这种没人写得出的格式，`Date.parse` 回 NaN，于是**任何带毫秒的条子**
  *   都判成 unparsed、归因印成 `session=(无)`：腿 1 那天正好是瞎的，而 verdict 照旧打印。
+ * ⚠️ 没写时区按 **UTC** 读 —— 宁可判旧，也不凭空判新（判新等于把门自己拆了）。
+ */
+function stampIsoMs(datePart, timePart, frac, zone) {
+  var iso = datePart + 'T' + timePart + (frac ? '.' + frac : '') + (zone || '');
+  return { iso: iso, ms: Date.parse(zone ? iso : iso + 'Z') };
+}
+
+/**
+ * 把条子那一行解析成读数 —— 纯函数，`--selftest` 喂合成文本走的就是这一发（批次 170）。
  */
 function parseStamp(rawText) {
   var text = String(rawText === undefined || rawText === null ? '' : rawText);
   // blank 的成因是「整个文件没有一处非空白」—— 谁 touch 出来却没写内容。
   // 有字但对不上日期（英文速记、只剩注释）那是 unparsed，两格不许混：混了就把
   // 「碰过条子却没登记」读成「格式不认」，而放行/dispatch 说的根本不是同一件事。
-  if (!text.trim()) return { state: 'blank', line: '' };
+  if (!text.trim()) return { state: 'blank', line: '', claimRaw: null, claimAtMs: null };
   var line = text.split(/\r?\n/).filter(function (s) { return s.trim(); })[0] || '';
-  if (!line) return { state: 'blank', line: '' };
-  var m = line.match(/^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*(Z|[+-]\d{2}:?\d{2})?/);
-  if (!m) return { state: 'unparsed', line: line.slice(0, 120) };
-  var iso = m[1] + 'T' + m[2] + (m[3] ? '.' + m[3] : '') + (m[4] || '');
-  var t = Date.parse(m[4] ? iso : iso + 'Z');   // 没带时区的按 UTC 读（宁可判旧，也不凭空判新）
-  if (!isFinite(t)) return { state: 'unparsed', line: line.slice(0, 120) };
+  if (!line) return { state: 'blank', line: '', claimRaw: null, claimAtMs: null };
+  var m = line.match(STAMP_TS);
+  if (!m) return { state: 'unparsed', line: line.slice(0, 120), claimRaw: null, claimAtMs: null };
+  var parsed = stampIsoMs(m[1], m[2], m[3], m[4]);
+  var iso = parsed.iso, t = parsed.ms;
+  if (!isFinite(t)) return { state: 'unparsed', line: line.slice(0, 120), claimRaw: null, claimAtMs: null };
   var sess = line.match(/session=([^\s]+)/);
   var mode = line.match(/mode=([^\s]+)/);
   // `window=` 要区分"条子里没这一枚"（null）与"写了个空值/怪值"（字符串）—— 前者照调用方走，
   // 后者是认领的人**本想声明时长却没写对**，必须单独说话（§2 #12：读不出不许塌进"没有"）。
   var wnd = line.match(/window=([^\s]*)/);
+  // `claimedAt=` 三态同规矩：null = 没写（照旧拿行首那次 touch 当基准），'' = 写了个空值，
+  // 怪串 = 写了但对不上日期 —— 后两格由 claimBase() 交回单独的读数，不许塌进"没写"。
+  // ⚠️ 抽取那一手必须认得 STAMP_TS 承诺的**同一族形状**（`年-月-日[T|空格]时:分:秒`）。上一版写
+  //   `claimedAt=([^\s]*)`，空格处直接截断 —— 于是条子按**本地写法**（`2026-12-06 15:17:54+08:00`，
+  //   与行首那次 touch 逐字同形状）登记时，`claimedAt=` 永远读成「写的是「2026-12-06」—— 对不上日期」，
+  //   基准恒退回行首，这一族修的东西一个字没生效（批次 306 现场第一次真写这枚就撞上）。
+  //   只多认**恰好一枚**空格：`claimedAt=昨天下午`、`claimedAt=2026-12-06`（只有日期）仍走"读不出"那一格。
+  var cl = line.match(/(?:^|\s)claimedAt=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?(?: ?(?:Z|[+-]\d{2}:?\d{2}))?|[^\s]*)/);
+  var claimAtMs = null;
+  if (cl) {
+    var cm = cl[1] ? cl[1].match(STAMP_TS) : null;
+    claimAtMs = cm ? stampIsoMs(cm[1], cm[2], cm[3], cm[4]).ms : NaN;
+  }
   return {
     state: 'parsed', atMs: t, session: sess ? sess[1] : '',
     mode: mode ? mode[1] : '', line: line.slice(0, 160), iso: iso,
-    windowRaw: wnd ? wnd[1] : null
+    windowRaw: wnd ? wnd[1] : null,
+    claimRaw: cl ? cl[1] : null, claimAtMs: claimAtMs
   };
 }
 
@@ -549,6 +598,56 @@ function applyWindow(g, s, cw) {
 }
 
 /**
+ * 「认领基准」取哪一枚时刻的读数 —— **五格，不许压成"有没有 claimedAt="两态**（AGENTS §2 #12）。
+ * 只有 `claimedAt` 那一格用的是条子里声明的首次认领；其余四格一律退回行首那次 touch，
+ * 因为行首那一枚是**盘上读数**（谁写过它、什么时候写的），而 `claimedAt=` 是手敲的自报值：
+ * 拿自报值覆盖盘上读数只能往"更保守"那一边走，不能往"更容易放行"一边走。
+ *   claimedAt         写了、对得上日期、且不晚于最近一次 touch → 拿它比"这份脏是不是认领之后改的"
+ *   lead              条子里没这一枚（旧格式）→ 拿行首
+ *   unreadable        写了但对不上日期（含只写个 `claimedAt=`）→ 拿行首并单独说话
+ *   future            在未来 → 拿行首（时钟跳了／手抄错）
+ *   newer-than-touch  比行首那次 touch 还新 → 拿行首；条子自己前后矛盾，不能让它把"认领前就脏着"洗白
+ * ⚠️ 新鲜度**永远只读行首那次 touch**（applyStamp 那一发不碰这一枚）—— 否则把 `claimedAt=` 往前写
+ *    就能让一条早就没人碰的条子读成新鲜，等于把自报条变成永久门卡。
+ */
+var CLAIM_BASES = ['claimedAt', 'lead', 'unreadable', 'future', 'newer-than-touch'];
+
+/** 放行那一句话要能说清「比的是哪一枚时刻」—— 认不出的值原样印出来，不许塌进"行首"那一格（§2 #12） */
+var REF_SRC_TXT = {
+  claimedAt: '条子里 claimedAt=（首次认领）',
+  lead: '行首那次 touch（条子没写 claimedAt=）',
+  stampAgeMs: '行首那次 touch（条子没写 claimedAt=）',
+  unreadable: '行首那次 touch（claimedAt= 读不出）',
+  future: '行首那次 touch（claimedAt= 在未来）',
+  'newer-than-touch': '行首那次 touch（claimedAt= 比 touch 还新）'
+};
+
+function claimBase(s, now, touchMs) {
+  if (typeof touchMs !== 'number') return { base: 'lead', ageMs: touchMs, note: '' };
+  if (s.claimRaw === null || s.claimRaw === undefined) return { base: 'lead', ageMs: touchMs, note: '' };
+  if (typeof s.claimAtMs !== 'number' || !isFinite(s.claimAtMs)) {
+    return {
+      base: 'unreadable', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 写的是「' + String(s.claimRaw).slice(0, 40) + '」—— 对不上日期，基准退回行首那次 touch'
+    };
+  }
+  var age = now - s.claimAtMs;
+  if (age < 0) {
+    return {
+      base: 'future', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 在未来（比现在还早 ' + mins(-age) + ' 说不通）—— 基准退回行首那次 touch'
+    };
+  }
+  if (age < touchMs) {
+    return {
+      base: 'newer-than-touch', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 比行首那次 touch **还新** ' + mins(touchMs - age) + ' —— 认领之后就没再 touch 过？基准退回行首，不让它把"认领前就脏着"洗白'
+    };
+  }
+  return { base: 'claimedAt', ageMs: age, note: '' };
+}
+
+/**
  * 解析结果 → 判定层那一格 stampState。**probe() 与 selftest() 共用这一发**，
  * 否则对照表测的是另一条路径、真盘那一条坏了没人知道（批次 170 立的口径）。
  * 'blank'（文件在、里面没内容）单独占一格：它既不是「没有条子」，也不是「读不出格式」。
@@ -562,6 +661,11 @@ function applyStamp(g, s, now) {
   else if (s.state === 'blank') g.stampState = 'blank';
   else {
     g.stampAgeMs = now - s.atMs;
+    g.stampTouchMs = g.stampAgeMs;
+    var cb = claimBase(s, now, g.stampAgeMs);
+    g.claimBase = cb.base;
+    g.stampClaimMs = cb.ageMs;
+    if (cb.note) g.claimNote = cb.note;
     // 未来的时间戳（时钟跳了 / 抄错）单独按 unparsed 说话：它既不该当"新鲜"阻塞，也不该当"陈旧"放行
     g.stampState = g.stampAgeMs < -g.windowMs ? 'unparsed' : (g.stampAgeMs <= g.windowMs ? 'fresh' : 'stale');
     if (g.stampState === 'unparsed') g.stampNote = 'stamp 里的时间在未来';
@@ -1018,13 +1122,14 @@ var CELLS = [
     noteHas: '不在名单上', fixHas: '--mine=', ban: ['self-claimed']
   },
   {
-    tag: '53声明的那一份 mtime 早于认领条子（认领前就脏着）→ 不许自认领，句子点名"早于认领"',
+    tag: '53声明的那一份 mtime 早于认领（条子没写 claimedAt=）→ 放行但走 mine-declared-preclaim，句子点名"早于认领"是哪几份',
     g: {
       windowMs: 720000, stampState: 'fresh', stampAgeMs: 2 * 60000, stampSession: 'me-1', selfSession: 'me-1',
       dirty: [{ path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }],
       mine: ['HANDOVER.md']
     },
-    verdict: 'writing', via: 'dirty-fresh', exit: 1, noteHas: '早于认领条子', ban: ['self-claimed']
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '早于认领', noteBan: ['没有生效'], fixHas: 'git add'
   },
   {
     tag: '54条子陈旧（过期）时 --mine 一律失效 → 照旧阻塞并点名"腿 1 那条不新鲜"，不许把别人的脏报成自己的',
@@ -1074,10 +1179,11 @@ var CELLS = [
     noteHas: '盘上并不脏', noteBan: ['没有生效']
   },
   {
-    // 53 只有**一份**脏文件：covered 天生为空，`mc.covered.length` 那一半自己就把出口挡住了，
-    // 于是「早于认领不算本轮」这一半**没有任何一格单独证过**（批次 301 反向验证 K2 撞出来的窟窿）。
-    // 这一格把两份都声明、一份晚于条子一份早于条子 —— covered 与 before 同时非空，才量得到那一半。
-    tag: '59两份都声明、一份晚于条子一份早于条子 → 早于那一行必须关掉出口（单件形状量不到）',
+    // 53 只有**一份**脏文件：covered 天生为空，于是「covered 与 before 同时非空」这一形状
+    // 没有任何一格量到过（批次 301 反向验证 K2 撞出来的窟窿）。批次 306 起政策反过来：
+    // 「早于认领」不再关出口，而是**要在有晚于认领的邻居时仍被点名到文件**——
+    // 只有这一格能证明那一句打印的是份数与名单，而不是随手写的一串。
+    tag: '59两份都声明、一份晚于条子一份早于条子 → 放行，且把早的那一份点名到文件与份数（单件形状量不到）',
     g: {
       windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
       dirty: [
@@ -1086,8 +1192,128 @@ var CELLS = [
       ],
       mine: ['CHANGELOG.md', 'HANDOVER.md']
     },
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '其中 1 份 mtime 早于认领（HANDOVER.md）', noteBan: ['其中 2 份', '没有生效']
+  },
+  // ---- 批次 306 / 队列 #111：`claimedAt=` 那枚「首次认领」基准 ----
+  //      起因是 AGENTS §1.05 承诺的「mtime 晚于认领」现场**永远读不出**：条子每完成一步都重 touch，
+  //      行首那一枚因此是「最后一笔」而不是「第一次认领」。于是「先改台账、收尾才认领」这一族
+  //      正常工序（批次 304 现场那张条子就是 `idle, shell only` + 18 份脏）恒被读成别人在写。
+  //      修法只放开**标签**：认领时刻由条子里自报的 `claimedAt=` 回答，新鲜度照旧只读行首那次 touch
+  //      （否则把 `claimedAt=` 往前写就把自报条变成永久门卡），且四种拿不到基准的脸
+  //      （没写／读不出／在未来／比 touch 还新）一律退回行首并各自单独说话 —— 拿盘上读数盖自报值。
+  {
+    tag: '60条子写了 claimedAt=（比行首旧）→ 那份"晚于 touch、早于旧基准"的脏现在算本轮，句子说得出基准是哪一枚',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:32:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '基准取条子里 claimedAt=（首次认领）', noteBan: ['早于认领'], fixHas: 'git add'
+  },
+  {
+    tag: '61claimedAt= 比行首那次 touch 还新 → 基准退回行首并说出"不让它把认领前就脏着洗白"，不许冒认首次认领',
+    raw: '2026-11-22T16:35:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:38:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 3 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '比行首那次 touch **还新**', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '62claimedAt= 写了但对不上日期 → 单独一格把原值印回来（空值走同一支），基准退回行首，不许塌进"没写"',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=昨天下午',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '写的是「昨天下午」', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '63claimedAt= 在未来 → 那一格单独说话、基准退回行首（时钟跳了／手抄错不许把门开到未来）',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T17:30:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '在未来', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '64基准换成 claimedAt= 之后"早于认领"那一格照旧说话，而且份数按新基准算（旧基准会多数一份）',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:32:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 },
+        { path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }
+      ],
+      mine: ['CHANGELOG.md', 'HANDOVER.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '其中 1 份 mtime 早于认领（HANDOVER.md）', noteBan: ['其中 2 份']
+  },
+  {
+    // 这一格钉的是**新鲜度那半截**：claimedAt= 只有 2 分钟、行首 touch 已 30 分钟。
+    // 若尺改成都拿自报值，条子会被读成"新鲜"→ 出口打开，而盘上没有任何东西证明这一家还在。
+    tag: '65claimedAt= 很新但行首那次 touch 已过期 → 陈旧照旧按行首算，自认领不生效（不许把条子读成永久门卡）',
+    raw: '2026-11-22T16:10:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:38:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'stale',
     verdict: 'writing', via: 'dirty-fresh', exit: 1,
-    noteHas: '早于认领条子', ban: ['self-claimed']
+    noteHas: '条子距今 30 分钟', noteBan: ['走 self-claimed', '基准取'], ban: ['self-claimed']
+  },
+  {
+    // 批次 306 现场自撞的那一格：条子按**本地写法**（`年-月-日 时:分:秒+08:00`，与行首那次 touch 同形状）
+    // 登记时，`claimedAt=([^\s]*)` 在空格处截断 → 基准永远退回行首，这一族修的东西一个字没生效。
+    // 这一格与 60 格只差时间戳写法（T → 空格），期望逐字相同；旧抽取写法下它会红。
+    tag: '66claimedAt= 用行首那种"日期 空格 时间"本地写法 → 与 60 格同判（同形状不许一种认一种不认）',
+    raw: '2026-11-22 16:38:00+00:00  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22 16:32:00+00:00',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '基准取条子里 claimedAt=（首次认领）', noteBan: ['早于认领', '对不上日期']
+  },
+  {
+    // 放宽只放宽那一族形状：`日期 空格 时:分`（缺秒）仍算读不出 —— 否则"认不出"被空格洗成"认得出"（§2 #12）。
+    tag: '67空格写法缺了秒 → 照旧走"对不上日期"那一格并退回行首，不许被放宽读成合法基准',
+    raw: '2026-11-22 16:38:00+00:00  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22 16:32',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '对不上日期', noteBan: ['基准取条子里 claimedAt=']
   }
 ];
 
@@ -1356,6 +1582,7 @@ module.exports = {
   releasePlan: releasePlan, releaseRun: releaseRun,
   // 自认领那一族（批次 301 / 队列 #108）导出来给第 38 项直接问性质，不靠对照表里那句话
   mineCensus: mineCensus, normPath: normPath,
+  claimBase: claimBase, CLAIM_BASES: CLAIM_BASES, REF_SRC_TXT: REF_SRC_TXT,
   buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS,
   VERDICTS: VERDICTS
 };
