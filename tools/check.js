@@ -5254,6 +5254,13 @@ function checkProfileSweep() {
 //         判据落在每一轮往 CHANGELOG 自己那一节写下的 `**门面**：` 那一行，两种形状缺一不可：
 //         引片段的（片段要能在用户看得见的那几页里取到）／写明「不用补（理由）」的；
 //         一节都扫不到单独报红，口径同 h —— 那句要求被整段删掉时不许静默变成通过
+//       i2 批次号断档（批次 310 补）：**别的页**写了这一轮而 CHANGELOG 没有 `### 批次 N` 那一节就红 ——
+//         真源只有两枚盘上读数（板「## … 批次 N … 收口」、HANDOVER「> **批次 N（」）。
+//         为什么不是 git log：795 条提交主题只数到 9 枚批次号且 9 枚全有节，而 305 那一轮压根没提交
+//         （只读取证轮）—— 那句是**空守卫**，看不见它自己该拦的那件事（AGENTS §5「空守卫比没有守卫更贵」）。
+//         ⛔ 不拿连续整数硬推：批次号本来就允许跳（294 从未有过）。不写批次号的那 5 枚板收口标题**只数不判**
+//         （判了就是当场 5 条假红）；反方向实测 13 / 122 处命中，是恒红守卫，不做；
+//         board 在 gitignore 区，读不到走**告警**不进 bad（§2 #12）；两维全 0 命中单独红，口径同 h
 //       j verify 的期望表**按通道**取（#203）：期望自测要跑绿且格数不掉，且 cmdVerify 的函数体
 //         真的用那张表（名字那一族写死回 ASSETS 也单独红）—— 否则 `verify preview` 恒红三条
 //         结构上不可能成立的断言，而每轮收口第 ⑥ 件都要跑它
@@ -5566,6 +5573,75 @@ function checkChannelGate() {
     }
   }
 
+  // ---- i2. 批次号断档：别的页写了这一轮，CHANGELOG 却没有那一节（批次 310 补）----
+  //     为什么要有：批次 305 整轮只读取证，板上有「## 2026-12-06 批次 305 收口」那一节，
+  //     CHANGELOG 里却一个字没有；批次 302 的**节标题**被 52ca917 顶成了 303，正文还留在原地 ——
+  //     而 i 格扫的是 `^### 批次 N`：标题没了连「缺标记」都不会报，两种断档**一条测试都不红**，
+  //     表现是下一轮接手的人照 CHANGELOG 数轮次，数出「305 没做过、302 不存在」。
+  //     判据只认盘上真写了这一轮的那两页，⛔ **不拿连续整数硬推** —— 批次号本来就允许跳（294 从未有过）。
+  //     ⛔ 对端 brief 给的那句「从 git log 读到批次号而 CHANGELOG 没有节」按实测是**空守卫**：
+  //     795 条提交主题里只数到 9 枚批次号（112/116/121/157/246/250/253/255/256）且 9 枚全有节，
+  //     而 305 那一轮压根没有提交 —— git log 那一族结构上看不见它要拦的那件事。
+  //     换成下面两维后各抓到一条真断档（A=305、B=302），补完台账才回到 0。
+  //     ⚠️ A 维只认**带批次号**的那些收口标题：盘上有 5 枚「主会话收口」不写批次号（早于批次编号那批），
+  //     把它们算进判据就是当场 5 条假红（§5「会误报的守卫和没有守卫一样害人」）—— 只数不判。
+  //     ⚠️ 反方向（CHANGELOG 有节而那一页没写行）实测板→HANDOVER 13 处、CHANGELOG→HANDOVER 122 处命中，
+  //     是恒红守卫，不做。
+  //     ⚠️ board.md 在 gitignore 区，读不到只出一句告警、不进 bad —— 那是"没跑"，不是"没有断档"（§2 #12）。
+  var gapHave = {};
+  sections.forEach(function (s) { gapHave[s.no] = true; });
+  var gap = { board: 0, hand: 0, missBoard: [], missHand: [], boardOff: 0, boardRead: true };
+  var boardText = null;
+  try {
+    boardText = fs.readFileSync(path.join(ROOT, '.workbuddy', 'partners', 'board.md'), 'utf8');
+  } catch (eBoard) {
+    boardText = null;
+  }
+  if (boardText === null) {
+    gap.boardRead = false;
+    warn('批次号断档那一格少跑了一维：.workbuddy/partners/board.md 读不出（它在 gitignore 区，换机器就没有）—— ' +
+      '板上那些「收口」标题本轮一个字都没被看过。这是"没跑"，不是"板上没有断档"（AGENTS §2 #12）');
+  } else {
+    String(boardText).split(/\r?\n/).forEach(function (ln) {
+      if (!/^##\s/.test(ln) || ln.indexOf('收口') < 0) return;
+      var mb = ln.match(/批次\s*(\d+)/);
+      if (!mb) { gap.boardOff++; return; }
+      var nb = Number(mb[1]);
+      if (nb < FACADE_FROM) return;
+      gap.board++;
+      if (!gapHave[nb] && gap.missBoard.indexOf(nb) < 0) gap.missBoard.push(nb);
+    });
+  }
+  var handText = '';
+  try { handText = exists('HANDOVER.md') ? String(read('HANDOVER.md') || '') : ''; } catch (eHand) { handText = ''; }
+  if (!handText) {
+    warn('批次号断档那一格少跑了一维：HANDOVER.md 读不出 —— 每轮那一行（`> **批次 N（`）本轮没被看过，' +
+      '这是"没跑"，不是"没有断档"（AGENTS §2 #12）');
+  } else {
+    handText.split(/\r?\n/).forEach(function (ln) {
+      var mh = ln.match(/^>\s*\*\*批次\s*(\d+)\s*（/);
+      if (!mh) return;
+      var nh = Number(mh[1]);
+      if (nh < FACADE_FROM) return;
+      gap.hand++;
+      if (!gapHave[nh] && gap.missHand.indexOf(nh) < 0) gap.missHand.push(nh);
+    });
+  }
+  var missAll = gap.missBoard.concat(gap.missHand).filter(function (n, i, a) { return a.indexOf(n) === i; });
+  if (missAll.length) {
+    bad.push('批次号断档：' + missAll.join('、') + ' 在别的页上写了收口，CHANGELOG 里却没有 `### 批次 N` 那一节 —— ' +
+      (gap.missBoard.length ? '板上「## … 批次 ' + gap.missBoard.join(' / ') + ' … 收口」写着这一轮；' : '') +
+      (gap.missHand.length ? 'HANDOVER 每轮那一行写着「> **批次 ' + gap.missHand.join(' / ') + '（」；' : '') +
+      '出处点名到文件，别只说"没记录"。这一格以前**一条尺都没有**（批次 310 补）：302 的节标题被上一轮的' +
+      '整行替换顶掉、正文留下当孤儿，305 整轮做完连节都没有，两族现场都活了至少一整轮、`npm test` 全绿。' +
+      '补节按史实补（含 `- **门面**：` 那一行），**不许为把这一格读绿去改判据**');
+  } else if (gap.boardRead && handText && gap.board + gap.hand === 0) {
+    // ⚠️ 前提是两个来源**都真读得到**：读不到只出上面那两句告警，不许再红这一格 ——
+    //     否则"两份都拿不到"会被写成一句"行形状被整体改写"，那是把读不出当结论用（AGENTS §2 #12）。
+    bad.push('批次号断档那一格一格都没扫到（板收口 0 枚、HANDOVER 每轮 0 行，而 CHANGELOG 有 ' + sections.length +
+      ' 节）—— 0 命中不是通过：是那一页的行形状被整体改写，这把尺从此扫不到任何东西（口径同 h）');
+  }
+
   // ---- j. verify 的期望必须**按通道**取（#203）----
   //     这一族的形状与 c 格刚好配对：c 管"不许把只读核验挡死"，j 管"核验问的话得问在对的通道上"。
   //     批次 149–153 实测：`verify preview` 拿**正式通道**的期望问预览那一发
@@ -5705,6 +5781,9 @@ function checkChannelGate() {
     (stanceUnread.length ? '（读不出 ' + stanceUnread.length + ' 页）' : '') + '，' +
     '门面逐轮登记：批次 ≥' + FACADE_FROM + ' 共 ' + ledger.total + ' 节，引门面 ' + ledger.cited +
     ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），' +
+    '批次号断档：板收口 ' + gap.board + ' 枚' + (gap.boardRead ? '' : '（板读不出，只跑了 HANDOVER 那一维）') +
+    ' + HANDOVER 每轮 ' + gap.hand + ' 行 → CHANGELOG 缺节 ' + missAll.length + ' 处' +
+    '（板上另有 ' + gap.boardOff + ' 枚不写批次号的收口标题，只数不判），' +
     '门面按通道分边：工作树=' + (isExp ? '工作笔记（指针已带，未抄门面）' : '门面') +
     '、门面那一份（' + facadeFrom + '，' + facade.length + ' 字）带实验版入口且不撞稳定名字）');
 }
