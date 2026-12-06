@@ -8,6 +8,74 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 304 · 2026-12-06 · 队列 #110：`__vp` 那把尺不再"安全但永久失明"，基线能重挂到按身份现搜的活节点
+
+- **门面**：不用补（只动排查用的现场探针与技能台账，`src/` / `tools/` / 弹窗一个字没改，进包的那批字节一位没动）
+- **队列原话**（`.workbuddy/partners/board.md:1603` 与 `:1619`）：「`vp-live-check.expr` 的
+  `baseline-invalid` 长期挂着 ⇒ 把"看不见换支"读成"没换过支"。要把基线重挂到**按身份现搜**的活节点」；
+  出处格还钉着「症状里出现的每一个名字都要带 `文件:行号` 出处」。
+
+- **定因先否掉了上一轮的诊断**（这是本轮最贵的一手）：R52 那句「补立基线读的是 `__vp.el` 同一引用，
+  换节之后它指向**已离档的旧节点**（`duration` 恒 NaN）」**是推论、不是读数**。
+  `.workbuddy/d300-vp.log`（12-05 19:10 那一发）自己就把它否掉了：
+  `nodeIdentity:{haveRef:true, sameObjectFoundInWalk:true, walkLabel:"d2#0", inOwnDoc:true,
+  connected:true, durNow:1381.68}` 且 `samplerNodeStillInDoc:true`、`livenessRuler:"对象身份（最硬）"` ——
+  绑的那一枚**在场、连着、时长读得回**，坏的只有 `sampler.dur:0` 这一个数。
+- **真断点是两道**（都不在"离档"上）：① 装尺那片在 `rebind()` 与换支那一发把
+  `st.dur = Number(best.v.duration) || 0` 写回（`.workbuddy/video-watch-start.expr:241` / `:315`）——
+  站点换节那一瞬读不回时长，基线就**合法地**归零；② 探针 F3 的补立闸门写成
+  `if (!window.__vp.durFixedAt)`（**整页只补一次**），而 `durFixedAt` 是探针私有字段、装尺那片从不回零。
+  两半一叠 ⇒ **碰上一次 `rebind` 就永久失明**，而不是"偶尔说一句读不出"（台账 :1420 那句"再也补不动"是对的，
+  但**归因归错了对象**）。
+- **落点**（`skills/omitone-chaoxing-field-triage/scripts/expr/vp-live-check.expr`，
+  514 行 / 35074 字节 / 25630 字符，sha256 `175c2a2d…`，与 `.workbuddy` 那份孪生件逐字节相同）：
+  基线不正**且绑定节点自己**报正有限时长 ⇒ 补立（新格 `baseline-only`，不再受一次性闸门管）；
+  节点离档／身上没媒体 ⇒ **按身份现搜**活节点，**恰一枚**才重挂 `el`/`bound`/`dur`（`rehung`），
+  0 枚 `no-live-node`、多枚 `ambiguous`、总重挂 ≥3 `cap-reached`、老表无 `el` `no-identity`，
+  **认不出就不猜**（§2 #12）；重挂之后**重读一次身份**，下游说的都是新那枚。
+  写入面由两格扩到六格（`dur` / `durFixedAt` / `el` / `bound` / `rehangs` / `rehangLog`），
+  SKILL §0 的「第四种最小写」与 `probes.md` §8 都按新面值同步，**站点零副作用计数器每格都断 0**。
+- **新增闸④（在场）**：`onTree = identity.haveRef && identity.inOwnDoc === true`。
+  它**只做一件事** —— 把前三道闸的结论往下压成"读不出"；三道闸一字未动，
+  所以这一族不会因为"能重挂"就退化成"什么都敢说"（离线 S6 是它唯一的独立证人：三道全过、只有在场不成立）。
+- **另两格收紧**：`samplesStillOn` 补第三格 `node-source-changed`（样本尾名与 `bound` 同为一支、
+  而这一枚 `<video>` 此刻 `src` 已是另一支 ⇒ `__vpLife` 那本账横跨两支，不许按"同一支全程"读；
+  **改采样目标归装尺那片，探针不抢**）；末尾 `meaning` 链**收成只认 `swapCheck` 那一把尺**（§2 #18 ——
+  原先它自己另立一套判据，与三道闸并存时那句专门给换支的话**永远走不到**）。
+- **现场两发**（12-06 14:22，CDP 9334 那台，`.workbuddy/vp304-live-1.log` / `vp304-install.log` /
+  `vp304-live-2.log`）：装尺前读回 **`no-ruler`**（这一页压根没有尺，探针不 invent 数）；
+  装尺后 `swapCheck.verdict:"same-source"` / `baseOk:true` / `onTree:true` / `rehang:"baseline-ok"` /
+  `durFix:null` / `samplesStillOn:"same-node"` —— 与 `d300-vp.log` 那个永久 `baseline-invalid` 是直接对照。
+  顺带量到 **`pwCoverage.verdict:"playing-in-subdocument"`**（正在播那枚在**嵌套文档**里，
+  `__pw` 的"0 条 pointer"只覆盖顶层帧 —— 写进 `notes/field-304-vp-rehang.md` §一）。
+- **反向验证 = 这一族唯一的机器闸**（仓库对 skill 的 `.expr` 没有任何尺，所以尺必须自己带）：
+  `.workbuddy/reverse304.js` → **绿 168 条 / 红 0 条 / `REVERSE-GREEN` / `EXIT=0`**。
+  12 格覆盖九种重挂分格 ＋ 三道闸各一个独立证人 ＋ 闸④独立证人（S6）＋ 采样账第三格证人（S10）。
+  ⚠️ 轮中**红过 4 条，红的全是假 DOM 台子**：`detach()` 只把节点摘出 `_members`、没摘 `videos`
+  （于是"死节点"照样被 walk 数到）；`mkVp()` 漏传 `durFixedAt`/`rehangs`/`rehangLog`
+  （于是 S2 那句「`durFixedAt` 被刷新」是**空断**、S6 读成 `rehung` 而不是 `cap-reached`）。
+  两处修好之后 `assertRan` 那四个下限（2/3/2/2）变成过期读数，按实测改成 **1/2/1/1 并各补一条等长断言** ——
+  **改的是台子的假设，不是探针的判据**。
+- **⚠️ 仍不许当成已证**：`rehung` / `ambiguous` / `cap-reached` 三格**只有离线证人**
+  （现场本轮没轮到真 `rebind`，也没为它制造导航 —— §2 #15、用户「不要乱开东西」）；
+  R52 开头那句「原地换源**到今天仍没有一次 live 读数**」**照旧成立**，
+  这一轮修的是尺的失明，**不是**给"换支"找到现场证据。
+- **起手闸门那次假红（另记一格，判据已进 AGENTS §1.05）**：裸跑 `check-concurrency.js --quiet`
+  读出 `verdict=writing`／EXIT=1，而那是**我自己写的条子** —— 少了 `--session=` 它就无法把条子归到本会话，
+  只读 `mode=write` 加新鲜时间戳。**修法是把会话号报给尺，不是为过闸去动窗口**（§1.05「红有两张脸」）。
+- **台账卫生自抓两条**：① 并发窗口里那份交接记录声称 AGENTS.md 那一刀「已落盘」，
+  `grep -c` 回读是 **0 处** —— 真没写进去。§3.4「工具都报成功，只有最后一个生效」在这一族的反面
+  （这次是**报成功却没落盘**）：**台账里那句"改完了"要拿 grep 回读顶上，别照抄会话里的自述**。
+  ② 本轮自己写 304 那一节时**把 `### 批次 303` 那一行标题整个顶掉了** —— 303 的正文从此挂在 304 底下，
+  文件语法正常、`npm test` 里没有任何一条数台账标题，**只有 `git diff` 里那句 `-### 批次 303 …` 看得见**。
+  §5「用整行替换改一条多行 bullet，旧续行会留在原地」的同族，且更贵（丢的是**分节边界**，不是续行）。
+  判据：**往 append-only 台账插节后，当场 `git diff -- <台账> | grep "^-[^-]"` 必须 0 行** ——
+  这一族的合法形状是纯追加，出现任何删除行就是顶掉了别人的历史；已按 HEAD 那份原句把标题补回（净增 **63 行 / 删 0 行**）。
+- **没有动的东西**：`src/page/` 片段一个字未改 ⇒ 不需要 `npm run concat`；`tools/` 与文档不在源码指纹里
+  ⇒ 两本计数账不判旧；集成 **1122 项**、全量 e2e **172 场景 / 1865 项**、worker **149 项**本轮未动，
+  自检仍 **42 项**；版本号不升（§3.7 硬标准：这一轮没有修用户看得见的 bug）；
+  `v1.3.2` 的 tag 与两个正式附件一位没动。
+
 ### 批次 303 · 2026-12-06 · 队列 #109：现场日志的命中数从此交得出机器可读那一行
 
 - **门面**：不用补（只动 `tools/` 与台账文档，进包的那批字节一个字没改，用户看得见的页面没有新话要说）
