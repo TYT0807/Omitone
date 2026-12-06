@@ -6091,7 +6091,10 @@ function checkBridgeVerdictGrids() {
   var fieldCells = 0;   // 现场读数那一栏实际有几格（pass 那句不许手抄）
 
   // ---- a. 两份逐格对照都真跑（只钉下限：加格不碍事，删格要响） ----
-  var MIN = { bridge: 30, logs: 23 };
+  // logs 那一档从 23 提到 **54**（队列 #109 现场量回来的读数，不是拍的）：
+  // 那一轮给命中数加了 20 格（两个出口同源 / -1 与 null 各占一格 / needle 不进 JSON）。
+  // 下限写死是故意的 —— 删一格当场红，而"格数只比代码里的下限"量不到散文里手抄的那个数（AGENTS §3.8 同一族）。
+  var MIN = { bridge: 30, logs: 54 };
   [['bridge', 'tools/field-bridge.js'], ['logs', 'tools/field-logs.js']].forEach(function (pair) {
     var name = pair[0], file = pair[1];
     if (!exists(file)) { bad.push('判定层的真源不存在：' + file); return; }
@@ -6328,6 +6331,107 @@ function checkBridgeVerdictGrids() {
     bad.push('tools/README.md 里没说清"桥断那一格要 F5"—— 现场看到 verdict=invalidated 的人会去重装扩展');
   }
 
+  // ---- h. 命中数有机器可读出口，且那一行不自带 needle（队列 #109） ----
+  // 现场起因（批次 300 的读数，本轮在现场复量到同一形状）：`--grep=tick` 那一发，
+  // 拿 `grep -c tick` 数**工具自己的输出**读出 **41** 而真命中 **54**、屏幕只有 **40** 行 ——
+  // 回显那句「筛选「tick」：命中 …」自己就带着 needle（恒多 1），`--tail` 又把命中截断（印出 ≠ 命中）。
+  // 这一栏钉的是**接线**：出口存在、只有一行、那一行不含 needle、"读不出"落成 -1/null 而不是 0。
+  if (!/process\.argv\.indexOf\(['"]--json['"]\)/.test(logsCode)) {
+    bad.push('tools/field-logs.js 没有 `--json` 这一枚开关 —— 命中数只剩散文一个出口，' +
+      '于是"数几条"永远靠 grep 工具自己的回显（批次 300 实测恒多 1）');
+  }
+  // 「打印 E/H 条」必须**永远**在句子里（原来只在截断时才说），两个出口由同一份 census 渲染
+  if (logsCode.indexOf('console.log(censusProseLine(c))') < 0) {
+    bad.push('tools/field-logs.js 的散文那句不再由 `censusProseLine()` 渲染 —— 两个出口各算各的数，' +
+      '正是这一族要杀的死法（屏幕上 40 行 vs 自报 72 条，两句都是"真话"）');
+  }
+  // ⚠️ 那一格要**圈在 reportFilter 体内**扫，不能扫整个文件：反向验证 F 刀实测 ——
+  //    把生产那句改成 `），tail='` 之后，文件里 `打印 0/0 条（--tail=` 仍数到 **2 处**（第 711 行
+  //    自证那句自己就带着它），整文件扫描当场变**半空守卫**：真句没了它照样绿。口径同上面圈
+  //    `censusJson` 函数体那一手，也同批次 299「取证窗要按节/行切，不按全文第一次命中」。
+  var rfAt = logsCode.indexOf('function reportFilter(');
+  var rfEnd = logsCode.indexOf('\n}', rfAt);
+  if (rfAt < 0 || rfEnd < 0) {
+    bad.push('tools/field-logs.js 里圈不出 `reportFilter` 的函数体（改名或换行了）—— 同上：圈不出是**读不出**，单独占一格');
+  } else if (logsCode.slice(rfAt, rfEnd).indexOf('打印 0/0 条') < 0) {
+    bad.push('tools/field-logs.js 的「命中 0 条」那一格不再报比值 —— 0 也是一格读数，' +
+      '要连着把"打印了几条"说出来，否则读不出与真 0 条分不开（AGENTS §2 #12）');
+  }
+  // censusJson 的函数体不许摸 needle：一旦把 `--grep` 的字面值塞回那一行，回显自计数就复活
+  var cjAt = logsCode.indexOf('function censusJson(');
+  var cjEnd = logsCode.indexOf('\n}', cjAt);
+  if (cjAt < 0 || cjEnd < 0) {
+    bad.push('tools/field-logs.js 里圈不出 `censusJson` 的函数体（改名或换行了）—— ' +
+      '这一栏的判据建在"能圈出那一族"上，圈不出就是**读不出**，不许塌进通过（AGENTS §2 #12）');
+  } else {
+    var cjBody = logsCode.slice(cjAt, cjEnd);
+    if (cjBody.indexOf('GREP') >= 0 || cjBody.indexOf('LEVEL') >= 0) {
+      bad.push('`censusJson` 的函数体里出现了 needle 本身（GREP / LEVEL）—— ' +
+        '那一行从此自己带着筛选词，`grep -c <needle>` 又会恒多 1（批次 300 那一族复活）');
+    }
+    if (!/ringTotal/.test(cjBody) || !/echoed/.test(cjBody) || !/truncated/.test(cjBody)) {
+      bad.push('`censusJson` 交回的字段少了 ringTotal / echoed / truncated —— ' +
+        '#109 要的正是"总数、打印数、是否截断"三格同时在，缺一格就回到两个数挑一个错的');
+    }
+  }
+  // 掩码只许有一份（AGENTS §4 第 30 项同规矩）：闸门要自己再解析一遍 JSON，就是两份口径
+  if (logsCode.indexOf('censusOf: censusOf, censusJson: censusJson') < 0) {
+    bad.push('`censusOf` / `censusJson` 没导出 —— 现场脚本要拿命中数只能重抄一份口径，' +
+      '两份必然各自漂移（这一族的正解是复用真源）');
+  }
+  // 工具自己的逐格对照里那一格要在（名字出现在**代码**里，注释不算：logsCode 已剥注释）
+  if (logsCode.indexOf('那一行不含 needle') < 0) {
+    bad.push('tools/field-logs.js 的 --selftest 不再钉「--json 那一行不含 needle」—— ' +
+      '这一格是"回显自计数被杀掉"的唯一证人，删掉它 MIN.logs 那把尺量不到（格数掉了才响，改名字不响）');
+  }
+  // 真跑一遍出口（不碰现场浏览器：显式指向一枚死端口，走"连不上"那一支）。
+  // ⚠️ 断言只钉**两种环境都成立**的那几格：只有一行、parse 得出来、读不出落 -1/null。
+  //    不许钉"这一发一定连不上所以 ok:false 之外没别的"以外的现场数（装了现场浏览器时会误报）。
+  var deadPort = '1';
+  var jsonNeedle = 'zz-census-7788';
+  var jr = spawnSync(process.execPath, [path.join(__dirname, 'field-logs.js'),
+    '--json', '--port=' + deadPort, '--grep=' + jsonNeedle], { encoding: 'utf8', timeout: 20000 });
+  if (jr.error) {
+    bad.push('--json 那一发没跑成：' + String(jr.error.code || jr.error) + ' —— 读不出当失败，不许当通过');
+  } else {
+    var jLines = String(jr.stdout || '').split(/\r?\n/).filter(function (x) { return x.trim() !== ''; });
+    if (jLines.length !== 1) {
+      bad.push('--json 交了 ' + jLines.length + ' 行（应为 1）—— 多一行日志头，脚本自己 JSON.parse 就死，' +
+        '而死的不是被测那一层（AGENTS §5「取最后一行再 parse 抓到的是收尾那个 }」同族）');
+    } else {
+      var jObj = null;
+      try { jObj = JSON.parse(jLines[0]); } catch (eJ) { jObj = null; }
+      if (!jObj) {
+        bad.push('--json 那一行 parse 不出来（' + JSON.stringify(jLines[0].slice(0, 80)) + '）');
+      } else {
+        if (jObj.ok !== false || jObj.ringTotal !== -1 || jObj.hits !== -1 || jObj.truncated !== null) {
+          bad.push('连不上时 --json 没把"读不出"各占一格：' + JSON.stringify(
+            { ok: jObj.ok, ringTotal: jObj.ringTotal, hits: jObj.hits, truncated: jObj.truncated }) +
+            ' —— -1 与 null 是"不知道"，写成 0 / false 就是凭空多出一条"确认没有"的断言（AGENTS §2 #2／#12）');
+        }
+        if (String(jLines[0]).indexOf(jsonNeedle) >= 0) {
+          bad.push('--json 那一行带着 needle（`' + jsonNeedle + '`）出场 —— 回显自计数那一族没被杀掉');
+        }
+        if (jr.status === 0) {
+          bad.push('--json 连不上却退出 0 —— 读不出被当成成功，脚本层看不出这一发其实什么都没量到');
+        }
+      }
+    }
+    var jErr = String(jr.stderr || '');
+    if (jErr.trim() !== '' && jErr.indexOf(jsonNeedle) >= 0) {
+      bad.push('stderr 里也回显了 needle —— 调用方按 2>&1 合并读日志时会重新数进去');
+    }
+  }
+  // ⚠️ 同样要**圈在 field-logs 那一行**里扫：`--json` 在 tools/README.md 里数到 **12 处**
+  //    （H 刀实测：整行摘掉之后整文件扫描照样绿）。点名行 = 表格里以 `` `field-logs.js` `` 开头那一格。
+  var flRow = (treadme.match(/^\|[ \t]*`field-logs\.js`[^\n]*/m) || [''])[0];
+  if (!flRow) {
+    bad.push('tools/README.md 的表里找不到 `field-logs.js` 那一行 —— 读不出单独占一格，不许塌进「登记过了」');
+  } else if (flRow.indexOf('--json') < 0) {
+    bad.push('tools/README.md 的 field-logs 那一行没登记 `--json` —— 现场的人不知道有机器可读出口，' +
+      '就继续拿 `grep -c` 数散文（这一族的表现形式是"命中数差 1"，不是报错）');
+  }
+
   if (bad.length) {
     fail('现场桥的判定没分成格（这族 bug 的表现是"整夜把没 F5 读成扩展坏了，日志环看着像死"）：\n      ' +
       bad.join('\n      '));
@@ -6335,6 +6439,7 @@ function checkBridgeVerdictGrids() {
   }
   pass('现场"问不到后台"分成五格（桥判定 ' + cells.bridge + ' 格 + 读环 ' + cells.logs +
     ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
+    '命中数有机器可读出口（--json 只交一行、不含 needle、读不出落 -1/null）；' +
     '处置那句 F5 只有一份真源，AGENTS §3.3 第 3 步与 npm 入口同真源；默认路径仍只读）');
 }
 

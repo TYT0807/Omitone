@@ -7,6 +7,7 @@
  *   node tools/field-logs.js --grep=rejected --width=4000   // 把某一条的取证读到底
  *   node tools/field-logs.js --watch=90             // 持续追 90 秒（每 3 秒一轮，只打新条）
  *   node tools/field-logs.js --wake                 // 问不到后台时多发**一条** ping 叫醒它（不写不跳）
+ *   node tools/field-logs.js --json --grep=tick     // 只交一行 JSON：{ringTotal,hits,echoed,…}
  *
  * 为什么要有这一步：守则与 HANDOVER 反复写着「现场出问题**先看日志再改代码**」，
  * 但日志一直只有两个出口 —— 弹窗里「查看日志」用眼睛看，或「复制日志」手动粘出来。
@@ -34,6 +35,34 @@
  *      一枚都没有时要走 `--open-popup`：那会新开一枚后台标签再关掉，**属于动现场，要先跟人确认**。
  *   3. 环**读得到却冻住**（最新一条比 `--stale=` 还旧）是另一格：那不等于"没在刷"，
  *      现场量过的形状是 `tickEpoch` 照涨而环零新增 —— 照样去问判定层，别自己猜。
+ *
+ * ## 命中数是读回来的，不是数出来的（队列 #109，2026-12-06）
+ *
+ * 现场踩过的两张脸（`CHANGELOG.md` 批次 300 记的读数）：`--grep=tick` 那一发，
+ * 拿 `grep -c tick` 数工具自己的输出读出 **41** 而真命中 **40** —— 因为「筛选「tick」：命中 …」
+ * 那句回显**自己就带着 needle**，恒多 1；同一发它自报「命中 **72** 条」而屏幕上只有 **40** 行 ——
+ * 因为 `--tail` 默认 40 会把命中截断。**"印出的行数"与"命中数"是两件事，散文把它们挤在一行里，
+ * 于是谁都能拿错的那一个当结论。**
+ * - 正解不是把散文写得更啰嗦，是给**一个机器读得回来的出口**：`--json` 只交**一行** JSON
+ *   （标题、空行、条目全闭嘴，于是 `JSON.parse(stdout)` 直接吃得下）：
+ *   `{ringTotal, hits, echoed, tail, truncated, filtered, newestHitAgeS, ok, stale, bridgeVerdict}`
+ *   - `hits` ＝ 环里真命中的条数；`ringTotal` ＝ 环内总条数（**都受"环只留最后 200 条"这个口径限制**，
+ *     所以 `hits` 是"环内命中"，不是"这一轮响过几次"）。
+ *   - `echoed` ＝ 按 `--tail` 那一档限出来的条目行数；两个模式里是**同一个数**，
+ *     追日志那一轮的本轮新增由 `fresh` 单独说（一个字段两种含义，必然有人在某一档读错）。
+ *   - 读不出**各占一格**：`ringTotal`/`hits`/`echoed` 交 `-1`、`truncated` 交 `null`、
+ *     `newestHitAgeS` 交 `-1`，`ok:false` 时还有 `verdict`/`exit`（§2 #12）。
+ *   - `stale`/`bridgeVerdict` 是**读数**不是打印：以前"环冻住 → 去问桥"只落在屏幕上，
+ *     脚本拿不到那一格；现在 `not-probed / 桥答出的那一格 / bridge-unreadable` 三态一起交回来。
+ * - ⚠️ 那一行**故意不带 needle**（`--grep` / `--level` 的字面值不进 JSON）：
+ *   `grep -c <needle>` 在它上面数到 **0**，所以"把回显自己数进去"这一族在 JSON 出口上结构性不可能。
+ *   `tools/field-logs.js --selftest` 有格钉这一手，摘掉它当场红。
+ * - 散文那句同步改成**永远**带「打印 E/H 条（--tail=N）」（原来只在截断时才说），
+ *   两个出口由同一个 `censusOf()` 渲染 —— 两份口径各说各话是这一族的另一种死法。
+ * - 接线：`censusOf` / `censusJson` 已进 `module.exports`，`tools/check.js` 第 37 项（不新开项号）
+ *   拿**同一把尺**自证「筛 `tick` 时那一行 JSON 里 `tick` 恒 0 处」—— 外部消费者是技能
+ *   `omitone-chaoxing-field-triage` 的 `references/probes.md`，它原先教人 `grep` 那句散文取数，
+ *   现在应当改读 `--json` 的 `hits`。
  */
 'use strict';
 
@@ -54,10 +83,17 @@ function arg(name, dflt) {
 }
 
 var PORT = Number(arg('port', process.env.OMITONE_DEBUG_PORT || 9334));
-var TAIL = Number(arg('tail', 40));
+// ⚠️ `--tail` 同样要过 safeNum：`slice(-NaN)` 等于 `slice(NaN)` → **整个环**都打出来，
+// 而那句「只打最后 N 条」会印成 `NaN`。#109 要钉的正是「打印 E/H 条」这个比值，
+// 分子本身算错时，机器可读出口交出去的是一条自洽的假话（AGENTS §2 #2 同一族）。
+var TAIL = safeNum(arg('tail', 40), 40);
 var GREP = String(arg('grep', ''));
 var LEVEL = String(arg('level', ''));
 var WATCH_MS = Number(arg('watch', 0));
+// 机器可读出口（队列 #109）：只交一行 JSON，散文全部闭嘴。
+// 起因是 `grep -c tick` 把工具自己那句回显也数进去（恒多 1），而 `--tail` 截断让
+// 「印出的行数」≠「命中数」—— 两个读数挤在同一行散文里，谁都能拿错的那个当结论。
+var JSON_ONLY = process.argv.indexOf('--json') >= 0;
 var TIMEOUT = Number(arg('timeout', 20000));
 // 问不到后台时是否多发**一条** `ping`（只让后台回 `startedAt`，不写配置、不发请求、不导航）。
 var WAKE = process.argv.indexOf('--wake') >= 0;
@@ -332,23 +368,78 @@ function pick(logs) {
   return logs.filter(matchesFilter).slice(-TAIL);
 }
 
-// 把「筛了什么、命中几条、最新一条命中距今多久」当一句话交出去；没筛就不打这行。
+// 散文与 --json 共用的**唯一**一份命中数（队列 #109）。
+// ⚠️ 环读不出时交 **-1** 而不是 0：`0` 是一条合法读数（"环里真的一条都没命中"），
+//    把"读不出"写成 0 就是替现场凭空多出一条断言，而它的方向是放行（AGENTS §2 #2 / #12）。
+function censusOf(allLogs, nowMs) {
+  var readable = Array.isArray(allLogs);
+  var hit = readable ? allLogs.filter(matchesFilter) : [];
+  var newestRaw = hit.length ? Number(hit[hit.length - 1].time) : NaN;
+  var canAge = Number.isFinite(newestRaw) && newestRaw > 0 && Number.isFinite(Number(nowMs));
+  return {
+    ringTotal: readable ? allLogs.length : -1,
+    hits: readable ? hit.length : -1,
+    echoed: readable ? Math.min(hit.length, TAIL) : -1,
+    tail: TAIL,
+    // ⚠️ 环读不出时交 `null` 而不是 `false`：`false` 是一句真话（"命中没超过 --tail"），
+    //    拿它当"不知道"就是把读不出塌进任何一格（AGENTS §2 #12）。
+    truncated: readable ? hit.length > TAIL : null,
+    filtered: !!(GREP || LEVEL),
+    newestHitAgeS: canAge ? Math.round((Number(nowMs) - newestRaw) / 1000) : -1
+  };
+}
+
+function filterLabel() {
+  return (GREP ? "「" + GREP + "」" : '') + (GREP && LEVEL ? ' + ' : '') + (LEVEL ? 'level=' + LEVEL : '');
+}
+
+// ⚠️ 那一行 JSON **故意不含 needle**（`--grep` / `--level` 的字面值不进对象）：
+//    于是 `grep -c <needle>` 在它上面数到 0 —— 「工具自己的回显把命中数顶成 N+1」
+//    这一族（批次 300 实测 `--grep=tick` 读出 41 而真命中 40）在 JSON 出口上结构性不可能。
+//    代价要说清：这一行不自带"筛的是什么"，多发混在一份日志里时要靠调用顺序自己认。
+function censusJson(c, extra) {
+  var out = {
+    ringTotal: c.ringTotal, hits: c.hits, echoed: c.echoed, tail: c.tail,
+    truncated: c.truncated, filtered: c.filtered, newestHitAgeS: c.newestHitAgeS
+  };
+  if (extra) Object.keys(extra).forEach(function (k) { out[k] = extra[k]; });
+  return JSON.stringify(out);
+}
+
+// 「打印 E/H 条（--tail=N）」这一截**永远**在句子里 —— 原来只在截断时才说，
+// 于是"命中 72 条"配上屏幕上 40 行时，读的人只剩两个数可以挑一个错的（#109 的现场起因）。
+function censusProseLine(c) {
+  var age = c.newestHitAgeS < 0 ? '读不出' : c.newestHitAgeS + ' 秒';
+  return '筛选 ' + filterLabel() + '：命中 ' + c.hits + ' 条（环内共 ' + c.ringTotal + ' 条），打印 ' +
+    c.echoed + '/' + c.hits + ' 条（--tail=' + c.tail + '）' +
+    '，最新命中距今 ' + age +
+    (c.truncated ? '；还有 ' + (c.hits - c.echoed) + ' 条没打出来（--tail= 可放宽）' : '');
+}
+
+// 把「筛了什么、命中几条、打了/会打几条、最新命中距今多久」当一句话交出去；没筛就不打这行。
+// ⚠️ `echoed` 的口径在两个模式里是**同一个数**（按 `--tail` 那一档限出来的条目行数），
+//    不被"这一发实际打了多少行"改写 —— 那是另一个量，追日志那一轮由它自己的字段 `fresh` 说
+//    （§5「同一件事三个来源必须先收敛成一种写法」：一个字段两种含义必然有人在某一档读错）。
 function reportFilter(allLogs, nowMs) {
-  if (!GREP && !LEVEL) return;
-  var hit = allLogs.filter(matchesFilter);
-  var label = (GREP ? "「" + GREP + "」" : '') + (GREP && LEVEL ? ' + ' : '') + (LEVEL ? 'level=' + LEVEL : '');
-  var tail = '（环内共 ' + allLogs.length + ' 条）';
-  if (!hit.length) {
-    console.log('筛选 ' + label + '：命中 0 条' + tail);
-    console.log('  ⚠️ 0 条不等于「没发生过」：环只留最后 ' + allLogs.length + ' 条；' +
+  var c = censusOf(allLogs, nowMs);
+  if (JSON_ONLY) return c;
+  if (!c.filtered) return c;
+  if (!c.hits) {
+    console.log('筛选 ' + filterLabel() + '：命中 0 条（环内共 ' + c.ringTotal + ' 条），打印 0/0 条（--tail=' + c.tail + '）');
+    console.log('  ⚠️ 0 条不等于「没发生过」：环只留最后 ' + c.ringTotal + ' 条；' +
       '也可能是 needle 与日志真名不符 —— 先回源码 grep emitRuntimeLog 把原句抄出来，' +
       '且 --grep 是子串不是正则，写成 a|b 恒 0（AGENTS §2 #22）。');
-    return;
+    return c;
   }
-  var newestHit = Number(hit[hit.length - 1].time) || 0;
-  console.log('筛选 ' + label + '：命中 ' + hit.length + ' 条' + tail +
-    '，最新命中距今 ' + Math.round((nowMs - newestHit) / 1000) + ' 秒' +
-    (hit.length > TAIL ? '；下面只打最后 ' + TAIL + ' 条（--tail= 可放宽）' : ''));
+  console.log(censusProseLine(c));
+  return c;
+}
+
+// `--json` 之下所有散文走这一发：标题、警告、条目一律不出屏幕，
+// 于是 `JSON.parse(stdout)` 直接吃得下（混一行日志头进去就是批次 297 那族「取最后一行再 parse
+// 抓到的是收尾那个 `}`」的反面 —— 那一族死在解析器自己，不是死在被测行为上）。
+function say(text) {
+  if (!JSON_ONLY) console.log(text);
 }
 
 // 环读得到、却像冻住了 —— 这是与"取不到环"**另一格**（notes/field-159-logring-dead.md）：
@@ -360,21 +451,26 @@ function isRingStale(ageS, forced) {
   return forced === true || (Number(ageS) > STALE_S);
 }
 
+// 返回值现在是**读数**（`{stale, verdict}`），不再只是打印：
+// `--json` 要把桥的判定一起交出去，而打印那半截不许变成唯一出口。
+// `verdict` 三格各有名字：`not-probed`（没到问桥的档口）/ 桥答出的那一格 / `bridge-unreadable`。
 async function reportStaleRing(ageS, forced) {
-  if (!isRingStale(ageS, forced)) return;
-  console.log(forced === true
+  if (!isRingStale(ageS, forced)) return { stale: false, verdict: 'not-probed' };
+  say(forced === true
     ? '⚠️ 环是空的 —— 这一格单独问桥，不许读成"没有新日志"。'
     : '⚠️ 环像冻住了：最新一条已 ' + ageS + ' 秒没动（--stale= 改这一档，默认 ' + STALE_S + '）。');
-  console.log('   这一格**不等于没在刷、也不等于刷完了**：页面自己还在 tick 时，缺的是"发了没落地"那一截。');
+  say('   这一格**不等于没在刷、也不等于刷完了**：页面自己还在 tick 时，缺的是"发了没落地"那一截。');
   try {
     var v = await bridge.probe({ port: PORT, wake: WAKE });
-    console.log('   桥的判定：verdict=' + v.verdict + (v.via ? '（via=' + v.via + '）' : '') +
+    say('   桥的判定：verdict=' + v.verdict + (v.via ? '（via=' + v.via + '）' : '') +
       (v.final === false ? '（嫌疑，未下终审）' : ''));
-    console.log('     ' + v.note);
-    if (v.fix) console.log('     处置：' + v.fix);
+    say('     ' + v.note);
+    if (v.fix) say('     处置：' + v.fix);
+    return { stale: true, verdict: String(v.verdict || 'unreadable') };
   } catch (e) {
     // 问不出桥的读数也要单独占一格，不许因为探针失败就把上面那句"冻住"撤回
-    console.log('     桥问不出去：' + String((e && e.message) || e).slice(0, 120) + ' —— 这一格是读不出，不是"环没事"。');
+    say('     桥问不出去：' + String((e && e.message) || e).slice(0, 120) + ' —— 这一格是读不出，不是"环没事"。');
+    return { stale: true, verdict: 'bridge-unreadable' };
   }
 }
 
@@ -394,42 +490,79 @@ function exitForError(e) {
   return 3;
 }
 
+// 命中数的**唯一出口**：散文一行、JSON 一行，都由同一份 census 渲染（#109）。
+// 两个出口各算各的数，就是这一族原本的死法（屏幕上 40 行 vs 自报 72 条，两个都是"真话"）。
+function emitCensus(allLogs, nowMs, extra) {
+  var c = reportFilter(allLogs, nowMs);
+  if (JSON_ONLY) console.log(censusJson(c, extra));
+  return c;
+}
+
 function main() {
   return (async function () {
     var first = await readLogs();
-    console.log('SW: ' + first.swUrl);
-    console.log('日志环：共 ' + first.logs.length + ' 条（工具只读 runtimeLogs 这一个键，绝不碰同存储里的其它键）');
+    say('SW: ' + first.swUrl);
+    say('日志环：共 ' + first.logs.length + ' 条（工具只读 runtimeLogs 这一个键，绝不碰同存储里的其它键）');
     if (!first.logs.length) {
-      console.log('环是空的 —— 这**不是**"没有新日志"：要么刚清过，要么页面那条 `content bridge ready` 压根没送进来。');
-      console.log('后者现在单独一格，去问桥（不猜）：node tools/field-bridge.js' + (WAKE ? ' --wake' : ''));
-      await reportStaleRing(0, true);
-      console.log('下一步：node tools/debug-probe.js --port=' + PORT + ' --expr="return {rev:(typeof OMITONE_CODE_REV!==\'undefined\'?OMITONE_CODE_REV:\'(无)\'),app:typeof window._xxtApp}"');
+      say('环是空的 —— 这**不是**"没有新日志"：要么刚清过，要么页面那条 `content bridge ready` 压根没送进来。');
+      say('后者现在单独一格，去问桥（不猜）：node tools/field-bridge.js' + (WAKE ? ' --wake' : ''));
+      var stEmpty = await reportStaleRing(0, true);
+      emitCensus(first.logs, Date.now(), {
+        ok: true, emptyRing: true,
+        stale: stEmpty.stale, bridgeVerdict: stEmpty.verdict
+      });
+      say('下一步：node tools/debug-probe.js --port=' + PORT + ' --expr="return {rev:(typeof OMITONE_CODE_REV!==\'undefined\'?OMITONE_CODE_REV:\'(无)\'),app:typeof window._xxtApp}"');
       return;
     }
     var nowMs = Date.now();
     var newest = Number(first.logs[first.logs.length - 1].time) || 0;
     var newestAge = Math.round((nowMs - newest) / 1000);
-    console.log('环内最新一条距今 ' + newestAge + ' 秒（没过滤，整环最后一条）');
-    await reportStaleRing(newestAge);
-    reportFilter(first.logs, nowMs);
-    console.log('');
-    pick(first.logs).forEach(function (x) { console.log(line(x, nowMs)); });
+    say('环内最新一条距今 ' + newestAge + ' 秒（没过滤，整环最后一条）');
+    var st = await reportStaleRing(newestAge);
+    var picked = pick(first.logs);
+    emitCensus(first.logs, nowMs, {
+      ok: true, newestAgeS: newestAge, stale: st.stale, bridgeVerdict: st.verdict
+    });
+    // ⚠️ `--json` 只交那一行：条目、空行、标题全闭嘴。混着打会让 `JSON.parse(stdout)` 当场死，
+    //    而"取最后一行再 parse"是批次 297 记过的另一种死法（抓到的是收尾那个 `}`）。
+    if (!JSON_ONLY) {
+      console.log('');
+      picked.forEach(function (x) { console.log(line(x, nowMs)); });
+    }
 
     if (!WATCH_MS) return;
     var lastTime = newest;
     var until = Date.now() + WATCH_MS * 1000;
-    console.log('\n--- 追 ' + WATCH_MS + ' 秒（每 3 秒一轮，只打比 ' + new Date(lastTime).toLocaleTimeString() + ' 更新的）---');
+    var roundNo = 0;
+    say('\n--- 追 ' + WATCH_MS + ' 秒（每 3 秒一轮，只打比 ' + new Date(lastTime).toLocaleTimeString() + ' 更新的）---');
     while (Date.now() < until) {
       await new Promise(function (r) { setTimeout(r, 3000); });
       // ⚠️ 追日志的每一轮走 quick：现场进入"没有 SW 目标"那一形时，5 轮 × 6 秒会让这一发自己变成负载
       var round = await readLogs(true);
       var fresh = round.logs.filter(function (x) { return (Number(x.time) || 0) > lastTime && matchesFilter(x); });
-      fresh.forEach(function (x) { lastTime = Math.max(lastTime, Number(x.time) || 0); console.log(line(x, Date.now())); });
+      // 每一轮各交一行**整环口径**的 census（不是只交最后一轮）；本轮新增由 `fresh` 单独说
+      emitCensus(round.logs, Date.now(), {
+        ok: true, watch: true, round: ++roundNo, fresh: fresh.length
+      });
+      fresh.forEach(function (x) {
+        lastTime = Math.max(lastTime, Number(x.time) || 0);
+        if (!JSON_ONLY) console.log(line(x, Date.now()));
+      });
     }
-    console.log('--- 追完 ---');
+    say('--- 追完 ---');
   })().catch(function (e) {
-    console.log('失败: ' + (e && e.message ? e.message : String(e)));
-    process.exit(exitForError(e));
+    var code = exitForError(e);
+    // --json 的错误路径也交一行结构化读数：环到底有没有拿到、是哪一格 verdict、退出码是几。
+    // 拿不到环时 ringTotal/hits 是 **-1**（"读不出"），不是 0（§2 #12 在 JSON 出口那一侧的形状）。
+    if (JSON_ONLY) {
+      console.log(censusJson(censusOf(null, Date.now()), {
+        ok: false, error: String((e && e.message) || e).slice(0, 200),
+        verdict: String((e && e.verdict) || 'no-verdict'), exit: code
+      }));
+    } else {
+      console.log('失败: ' + (e && e.message ? e.message : String(e)));
+    }
+    process.exit(code);
   });
 }
 
@@ -519,7 +652,98 @@ function selftest() {
   eq('空环 forced 单独走这一格（不看秒数）', isRingStale(0, true), true);
   STALE_S = keepStale;
 
-  console.log('读环侧逐格对照：' + cells + ' 格（退出码分家 / 兜底选目标 / 敏感键屏蔽 / 截断自证 / 阈值卫生）');
+  // 6. 命中数是一个读回来的数，两个出口共用（队列 #109）
+  //    ⚠️ 每格只在它自己身上红：`--tail` 那一档、needle 自计数、"读不出"那一格，各钉各的。
+  var keepTail = TAIL, keepGrep = GREP, keepLevel = LEVEL, keepJson = JSON_ONLY;
+  var NOW = 1000000000000;
+  function mkRing(n) {
+    var arr = [];
+    for (var i = 0; i < n; i++) arr.push({ time: NOW - (n - i) * 1000, level: 'info', message: 'tick ' + i, meta: {} });
+    return arr;
+  }
+  function capture(fn) {
+    var keep = console.log, out = [];
+    console.log = function (t) { out.push(String(t)); };
+    try { fn(); } finally { console.log = keep; }
+    return out;
+  }
+  var ring5 = mkRing(5);
+  TAIL = 40; GREP = ''; LEVEL = ''; JSON_ONLY = false;
+  var cAll = censusOf(ring5, NOW);
+  eq('没筛选时 hits 就是整环条数（不是 0，也不是"没筛=不知道"）',
+    [cAll.ringTotal, cAll.hits, cAll.filtered], [5, 5, false]);
+  eq('没截断那一档 echoed = hits（这一档原本散文一个字都不说）',
+    [cAll.echoed, cAll.truncated], [5, false]);
+  eq('最新命中距今要真算（这一环最后一条差 1 秒，不是 -1 也不是拍的 0）', cAll.newestHitAgeS, 1);
+
+  TAIL = 2;
+  var cCut = censusOf(ring5, NOW);
+  eq('--tail=2 时打印 2/5 并承认截断', [cCut.echoed, cCut.hits, cCut.truncated], [2, 5, true]);
+  // ⚠️ 散文那两格必须**真的在筛**才打得出句子：没筛时 reportFilter 直接早退（"没筛就不打这行"），
+  //    拿它当"尺坏了"的读数是一次假红（AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」）。
+  GREP = 'tick';
+  // 散文与 JSON 必须同源：把两边都渲染一次，比的是**同一组数**（各算各的是这一族的原始死法）
+  var proseCut = capture(function () { reportFilter(ring5, NOW); }).join('\n');
+  var mCut = proseCut.match(/打印 (\d+)\/(\d+) 条（--tail=(\d+)）/);
+  var jCut = JSON.parse(censusJson(cCut));
+  eq('散文那一行永远带「打印 E/H 条（--tail=N）」（截断档）',
+    mCut && [Number(mCut[1]), Number(mCut[2]), Number(mCut[3])], [2, 5, 2]);
+  eq('同一发散文与 JSON 的 hits/echoed/tail 逐格对上',
+    [jCut.hits, jCut.echoed, jCut.tail, jCut.ringTotal], [5, 2, 2, 5]);
+  eq('截断那句要说还剩几条没打', proseCut.indexOf('还有 3 条没打出来') >= 0, true);
+  TAIL = 40;
+  var proseFull = capture(function () { reportFilter(ring5, NOW); }).join('\n');
+  eq('没截断的那一档同样带「打印 5/5 条」', /打印 5\/5 条（--tail=40）/.test(proseFull), true);
+  eq('没截断时不许凭空说"还有 N 条没打出来"', proseFull.indexOf('没打出来'), -1);
+
+  // needle 自计数那一族：批次 300 实测 `--grep=tick` 被工具自己的回显顶成 41（真命中 40）
+  var jNeedle = censusJson(censusOf(ring5, NOW));
+  eq('--json 那一行不含 needle（`grep -c tick` 在它上面恒 0）', jNeedle.indexOf('tick'), -1);
+  eq('也不把 needle 换个键名再塞回去（`grepFields` 那族同规矩）', jNeedle.indexOf('"grep"'), -1);
+  eq('去掉回显自计数之后，仍能判断"当时确实筛过"', JSON.parse(jNeedle).filtered, true);
+  GREP = 'never-响的-string';
+  var cZero = censusOf(ring5, NOW);
+  eq('命中 0 条是合法读数（与"读不出"的 -1 分得开）', [cZero.hits, cZero.newestHitAgeS], [0, -1]);
+  eq('命中 0 时散文仍报 0/0 并留"0 条不等于没发生过"（地板句不许被新出口顶掉）',
+    (function () { var p = capture(function () { reportFilter(ring5, NOW); }).join('\n');
+      // ⚠️ 名字里的清单要逐条有谓词（AGENTS §5「断言名字里的清单要和谓词一一对应」）：
+      //    「仍报 0/0」这一半先前没钉，只在闸门扫源码时钉 —— 现场那句改回「tail=」时工具自己不会响。
+      return [p.indexOf('命中 0 条') >= 0, p.indexOf('打印 0/0 条（--tail=') >= 0, p.indexOf('0 条不等于') >= 0]; })(),
+    [true, true, true]);
+
+  var cBad = censusOf(null, NOW);
+  eq('环读不出时 ringTotal/hits/echoed 各交 -1（不许塌进 0）',
+    [cBad.ringTotal, cBad.hits, cBad.echoed], [-1, -1, -1]);
+  eq('环读不出时 truncated 交 null，不是"没截断"那句真话', cBad.truncated, null);
+  // ⚠️ 这一族必须**先把筛子换回真会命中的那个**：`censusOf` 读的是模块态 `GREP`，
+  //    上面刚把 needle 换成永不响的串，直接造环会得到 `hits:0` —— 看着像"时间读不出把整行作废了"，
+  //    真相是上一格的 needle 还挂着（§5「红 0 条的第一嫌疑人是根本没跑到」，这里是"红在错的因上"）。
+  GREP = 'tick';
+  var cNoTime = censusOf([{ level: 'info', message: 'tick x' }], NOW);
+  eq('命中在场但时间读不出 → newestHitAgeS 单独占 -1 这一格', cNoTime.newestHitAgeS, -1);
+  eq('时间读不出那一格仍要说"命中几条"（不是整行作废）', cNoTime.hits, 1);
+  eq('散文在时间读不出时说"距今 读不出"，不编一个秒数',
+    (function () { LEVEL = '';
+      return capture(function () { reportFilter([{ level: 'info', message: 'tick x' }], NOW); }).join('\n'); })()
+      .indexOf('最新命中距今 读不出') >= 0, true);
+
+  // --json 的对外形状：只有一行、parse 得出来、桥那一格跟着走
+  GREP = 'tick'; LEVEL = ''; TAIL = 40; JSON_ONLY = true;
+  var outJson = capture(function () { emitCensus(ring5, NOW, { ok: true, stale: true, bridgeVerdict: 'invalidated' }); });
+  eq('--json 只交一行（标题/空行/条目全闭嘴）', outJson.length, 1);
+  eq('那一行 parse 得出来（不许混进日志头）', (function () {
+    try { return !!JSON.parse(outJson[0]).hits; } catch (e) { return false; } })(), true);
+  eq('冻住与桥的判定随 census 一起交（读数不再只有打印这一个出口）',
+    [JSON.parse(outJson[0]).stale, JSON.parse(outJson[0]).bridgeVerdict], [true, 'invalidated']);
+  JSON_ONLY = false;
+  var outProse = capture(function () { emitCensus(ring5, NOW, { ok: true }); });
+  eq('散文模式下 emitCensus 不许多吐一行 JSON', outProse.some(function (l) { return /^\{/.test(l); }), false);
+  eq('say 在 --json 下静音（标题行不能让脚本自己 parse 死）', (function () {
+    JSON_ONLY = true; var o = capture(function () { say('SW: xxx'); }); JSON_ONLY = keepJson; return o.length; })(), 0);
+  TAIL = keepTail; GREP = keepGrep; LEVEL = keepLevel; JSON_ONLY = keepJson;
+
+  console.log('读环侧逐格对照：' + cells +
+    ' 格（退出码分家 / 兜底选目标 / 敏感键屏蔽 / 截断自证 / 阈值卫生 / 命中数两个出口同源）');
   console.log('对照格数: ' + cells);
   if (bad.length) {
     console.log('自检：' + (cells - bad.length) + ' / ' + cells + ' 格通过 —— 以下 ' + bad.length + ' 条：');
@@ -535,8 +759,12 @@ if (require.main === module) {
   else main();
 }
 
+// ⚠️ censusOf / censusJson 现在**对外可见**（队列 #109）：`tools/check.js` 第 37 项要拿同一把尺
+//    自证「--json 那一行确实不含 needle」。让闸门**自己再写一份解析**去数命中，等于把这条断言
+//    建在闸门对 needle 的猜测上 —— 生产改了字段名，闸门只会红成「读不出」，说不出谁动了。
+//    导出不等于放宽：check.js 只许用它们**造读数**，不许反过来改 `GREP` / `LEVEL` 这两个模块态。
 module.exports = { exitForError: exitForError, EXIT_BY_VERDICT: EXIT_BY_VERDICT,
   findExtensionPageTarget: findExtensionPageTarget, isRingStale: isRingStale, safeNum: safeNum,
-  selftest: selftest, whyNoSw: whyNoSw };
+  censusOf: censusOf, censusJson: censusJson, selftest: selftest, whyNoSw: whyNoSw };
 
 
