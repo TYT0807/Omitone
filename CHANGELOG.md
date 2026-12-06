@@ -70,7 +70,18 @@
   文件语法正常、`npm test` 里没有任何一条数台账标题，**只有 `git diff` 里那句 `-### 批次 303 …` 看得见**。
   §5「用整行替换改一条多行 bullet，旧续行会留在原地」的同族，且更贵（丢的是**分节边界**，不是续行）。
   判据：**往 append-only 台账插节后，当场 `git diff -- <台账> | grep "^-[^-]"` 必须 0 行** ——
-  这一族的合法形状是纯追加，出现任何删除行就是顶掉了别人的历史；已按 HEAD 那份原句把标题补回（净增 **63 行 / 删 0 行**）。
+  这一族的合法形状是纯追加，出现任何删除行就是顶掉了别人的历史；已按 HEAD 那份原句把标题补回（**删 0 行**）。
+- **收口第 ⑥ 件**：`npm test` **EXIT=0**（`.workbuddy/test-304.log` 同一份文件里追了 `EXIT=`；
+  自检 **0 FAIL / 1 告警** = 既有的 `popup/visual-debug.js` 死代码提醒；集成 **1122 / 1122 项**）、
+  `node tools/audit-md-tables.js` **EXIT=0**（30 份 .md、14 格对照全过）→ 三份台账逐份量过
+  `git diff | grep "^-[^-]"` 各 **0 行** → 台账主体提交 `5f36d7e`（**3 文件 / 73 增 / 0 删**：AGENTS 4/0、CHANGELOG 68/0、HANDOVER 1/0）
+  → `node .workbuddy/push304.js` 推 `exp/1.3.3`，`git ls-remote` 读回与本地头**逐字相同**
+  （日志 `.workbuddy/push-304.log`，令牌值 `grep -c` **0 处**）→ `npm run build` EXIT=0（zip **2437.1 KB**，进包字节零改动）
+  → `release -- preview` EXIT=0（**四态 `match`**、tag 回读 = 本地头 ✓ 同一发、`omitone-preview.zip` 换成 sha256 `21b10a3704c5…`、
+  说明书按摘要判重跳过）→ `verify preview` EXIT=0（两附件 `state=uploaded`、说明 6018 字与 `release-notes-preview.md` 逐字一致、
+  本地 dist 不早于任何进包源文件、tag 与分支头完全一致）。`/releases/latest` 仍是 **v1.3.2**，那两个正式附件一位没动。
+  ⚠️ 收口这一格是**第二发**补记的，所以两发提交号只落在 board（gitignore 区，写完不再变）——
+  台账**故意不钉自己的 sha**：一钉，补记那一发就把上面那句变成假话（§5「"扫到 N 处"这类读数是自指的」同族）。
 - **没有动的东西**：`src/page/` 片段一个字未改 ⇒ 不需要 `npm run concat`；`tools/` 与文档不在源码指纹里
   ⇒ 两本计数账不判旧；集成 **1122 项**、全量 e2e **172 场景 / 1865 项**、worker **149 项**本轮未动，
   自检仍 **42 项**；版本号不升（§3.7 硬标准：这一轮没有修用户看得见的 bug）；
