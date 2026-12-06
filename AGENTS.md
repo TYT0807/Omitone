@@ -74,10 +74,10 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
   - ✅ **采纳前自己复量过这三样**（§5 那条「对端／子代理交回的『文件:行号 + 函数名』，落进任何判据之前自己复量一遍」，
     本轮不是照抄对端的清单）：`hasSwitchSignal` / `switchStreak` 在 `page.js` / `content.js` /
     `background.js` / `src/` / `tools/` **各 0 处** —— 对端那句"死 needle"是对的；
-    `_nextUnitNoopStuck` 在 `src/page/60-tasks-detect.js:1715-1716`（对端报的 `:1714` 是它所在
-    那枚记账访问器 `_nextUnitNoopMemo` 的**定义行** —— 两种都算出处，但句子要写清指的是哪一行）；
-    `noop.rounds >= 3` 在**同一文件 `:2109`**、`course finished, auto switch is off` 在
-    `src/page/64-tasks-loop.js:830`，两句**逐字对上**。
+    `_nextUnitNoopStuck` 在 `src/page/60-tasks-detect.js` 里 `_nextUnitNoopMemo()` 那枚访问器之内
+    （对端当时报的是它的**定义行** —— 两种都算出处，但句子要写清指哪一行）；**号不写死**，`grep -n _nextUnitNoopStuck src/page/60-tasks-detect.js` 现读；
+    `noop.rounds >= 3` 在**同一文件**那句 `if (noop.rounds >= 3)`、`course finished, auto switch is off` 在
+    `src/page/64-tasks-loop.js` 里那句 `emitRuntimeLog('warn', 'course finished, auto switch is off'`，两句**逐字对上**（号都现读）。
   - ⚠️ 这一族**只往登记侧加闸**：`_nextUnitNoopStuck` 与 `noop.rounds` 的行为口径照旧在 §2 #13／#20，
     §2 #19 那一格是对端本轮预留的地盘，**不许在这里顺手改**。
 - ⚠️ 唯一例外：手上的改动**正是**新报告的成因 —— 那就并到这一轮一起修，
@@ -1437,7 +1437,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
   在生产判据**之前**就短路（`skip quiz because api unavailable`），表现成"日志一条都没有"，
   于是"改坏了也没人报警"。每个场景自己 `writeConfig(...)` + 赋 `app.configs` + 清相关计数，
   别依赖"上一个场景跑过所以状态是对的"。**`xxtRunning` 更毒**：任何跑过 `run()` 的场景都会把它写成
-  true，之后**每一页加载时 content.js 都自动续跑一遍**（`content.js:3153` → `run()`），于是凡是把
+  true，之后**每一页加载时 content.js 都自动续跑一遍**（`content.js` 里 `maybeMarkAutoResume()` 读 `xxtRunning` 后写上 `AUTO_START_ATTR`，再由 `run()` 认它；号现读 `grep -n AUTO_START_ATTR content.js`），于是凡是把
   前提写成「这一页**本来没有** X」的场景都会被它毒化 —— 定向跑绿、全量跑恒红（批次 69 实测）。
   判据：**前提按"哪个动作被调了几次"归因，不按"本来没有"归因**；动手前先把自启那一支的循环按掉。
   ⚠️ **同族第二例（批次 96 实测）**：那条自动续跑不只写配置，还会把**页面内存里那本账**
@@ -1660,7 +1660,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
 
 - ⚠️ **「静态数到几个 `check(`」与「计数账涨了几条」本来就允许不等 —— 但差额要能点名到那一句。**
   批次 146 收尾量出来静态净 **+9**（13 增 / 4 删）而运行时账 **+10**：多的那一条是**新增那场把公用自证**
-  `check('page.js 在真实 Edge 中加载成功', …)` 又跑了一遍（`tools/browser-e2e.js:24984`，
+  `check('page.js 在真实 Edge 中加载成功', …)` 又跑了一遍（`tools/browser-e2e.js` 里那一发同名 `check(`，号现读 `grep -n "在真实 Edge 中加载成功" tools/browser-e2e.js`
   一个静态调用点、全量一趟被执行 128 次）。两种合法成因：① 调用点坐在循环／多页里被执行多次；
   ② 多一场就多用一次公共自证。判据：差额要**按名字对回全量日志**（新加的每条名字各数到几次、
   删掉的每条是否 0 次），数得拢就把机制写进台账、**数不拢才按 §2 #12 单独占一格** ——
@@ -1707,12 +1707,21 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
 
 - ⚠️ **对端／子代理交回的「文件:行号 + 函数名」，落进任何判据之前自己复量一遍**（批次 117 实测）。
   那次分歧的两半都真实：A「那句只出现在 F12」对，B「另有镜像函数」错 —— 但 B 给出的是
-  **`src/page/30-log.js:364` + `_mirrorConsoleLine()`** 这种**看起来最像证据**的东西，
+  **`src/page/30-log.js:364` + `_mirrorConsoleLine()`** 这种**看起来最像证据**的东西（那枚号是**当时**编出来的假引用，从来不是真源），
   而全仓 `grep _mirrorConsoleLine` **0 处**、`30-log.js` 只有 **402 行**（它随后改口 :416，同样不存在）。
   判据：**行号用带磁盘行号的 Read／`grep -n` 坐实，函数名用 `grep -rn` 坐实**，
   再决定信哪一半 —— **引用写得越具体越要量**，具体的假引用比没有引用更容易被当成证据。
   ⚠️ 同一族的另一半：**"我也量过、也是这个数"不能当复核**，要交**出处**（命令 + 文件:行号）；
   拿不出出处的复述，和上面那种假引用是同一类东西，只是更隐蔽。
+
+- ⚠️ **台账里写死的「文件:行号」指针是一枚会烂的引用** —— 从批次 313 起这一族有机器尺了：`npm run check` 第 43 项（真源 `tools/audit-live-pointers.js`）。
+  `--selftest` 逐格对照，格数由它自己打印那一行读回来，文档不抄。
+  口径按实测收窄成**只判代码文件的裸行号**：那一类指针上面只要插进一行就漂，而漂了没有任何东西会红
+  （批次 308 就把台账里那一枚 CHANGELOG 的号顶错过一整轮，报出来像"那行写着别的事"）。
+  判据两句：**要么指出口**（写「号现读 `grep -n <真名> <文件>`」或「号不写死」），**要么写成历史句**
+  （带「当时」「按史实」「已作废」那一族掩码）；文档之间互指的号**不判** —— 立尺前先用只读探针量过两轮：
+  引句回读当场假红 **740 / 1153（64%）**，"引用目标里找得到那句话" **22 / 33（67%）**，
+  **会误报的守卫和没有守卫一样害人**（上面那条「行号用 `grep -n` 坐实」是这条纪律的动手版，第 43 项是它的机器版）。
 
 - ⚠️ **静态 grep 方法体时，注释也照样进证据 —— 落进断言的只能是代码。**
   批次 98 实测：给 72 片段写的注释里引了一句真源 `if (!/^[A-F]$/i.test(l))`，而那条断言
@@ -1730,7 +1739,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（172 个场景 / 1865 项）
   读者反而以为测到了。判据：**加半句名字就得补半句谓词**；反过来删谓词时要把名字一起删干净。
 
 - ⚠️ **在 e2e 里手动驱动 `_runTick()`，必须先补 `run()` 开头那一发 `_resetRuntimeState()`**。
-  真实链路里 `_runtimeVersion` 由 `run()` 初始化（真源 `10-config-state.js:488`），而 OCS 循环与
+  真实链路里 `_runtimeVersion` 由 `run()` 初始化（真源 `src/page/10-config-state.js` 里 `this._runtimeVersion = (this._runtimeVersion || 0) + 1;` 那一句，号现读 `grep -n "_runtimeVersion = " src/page/10-config-state.js`），而 OCS 循环与
   style 分支都拿它当**退出条件**；场景绕过 `run()` 直接拍 tick，它是 `undefined` → 版本闸判定"版本变了"
   → **一步活不干、一条日志不留**（会话任务 #190 的 190-L 第一次就红在这里，比 `_chapterChangedAt` 那一半更早，
   看着像"捡回没生效"，真相是那一拍压根没走到分支）。配套三条：

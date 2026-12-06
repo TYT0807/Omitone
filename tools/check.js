@@ -6079,8 +6079,8 @@ function checkWebSearchGate(manifest) {
       原话: facadeRes.text === null ? facadeRes.why : '' }
   ];
   // ⚠️ **「说默认关着」「说会花钱」两格落在「联网搜索」那句话自己的邻接窗里，不许整页扫。**
-  //    说明书整页有 5 处「默认关着」，其中三处说的**是别的开关**（docs/manual.html:753 聊天回复、
-  //    :769 医生主动提醒、:1022 那枚按需的）—— 原先按整页 `indexOf` 扫时，P6 那一刀把讲这枚开关的
+  //    说明书整页有 5 处「默认关着」，其中三处说的**是别的开关**（聊天回复、医生主动提醒、
+  //    `它会消耗你的余额` 那枚按需的；号现读 `grep -n 默认关着 docs/manual.html`）—— 原先按整页 `indexOf` 扫时，P6 那一刀把讲这枚开关的
   //    两句摘干净，尺照样绿（实测「红 0 条」），因为别的开关那句话替它兜着。那就是
   //    「一条不会失败的检查」（AGENTS §5）。反误报那一族现在共用同一个窗与同一个半径，不写第二把尺。
   var WIN = 160;
@@ -7763,6 +7763,167 @@ function checkReleaseRetryBackoff() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 43 项 —— 指令页上的活指针对账（批次 313，队列 #116）
+//
+// 现场起因（本轮量回来的，不是推的）：`CHANGELOG.md:35` 被上一轮整行替换顶成了 `:72`，
+// `tools/README.md` 另有四处行号指向 AGENTS.md 早已漂掉的行 —— 台账里那种「文件:行号」
+// **上面插进一行就错，而错了没有任何东西会红**（表现是下一轮照着错号去搜，搜不到就当"这条没证过"）。
+//
+// 全书尺按实测否决，没照对端的清单抄：引句回读那把尺 740/1153 **当场假红（64%）**
+// （`.workbuddy/probe313k-anchor.out`），"引用目标里找得到那句话" 22/33（67%，`.workbuddy/probe313l-rule.out`）——
+// 会误报的守卫和没有守卫一样害人（§5），所以这一项只拦最窄的一族：
+// **三页指令面上写给代码文件的裸行号，同行既没有出口句（现读／号不写死／grep -n）也没有历史句（当时／按史实／已作废）**。
+// ⚠️ 「越界」那一格今天单独是抓不住这批 bug 的：`docs/manual.html` 有 2277 行，
+//    而那三个错号是 753 / 769 / 1022 —— 全在范围内，看着完全"合法"。
+// ---------------------------------------------------------------------------
+function checkLivePointers() {
+  var TOOL = 'audit-live-pointers.js';
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
+    return;
+  }
+
+  var bad = [];
+
+  // ---- a. 逐格对照**当场真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  if (selfErr) {
+    fail('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      '\n      读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着');
+    return;
+  }
+  if (cells < 12) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 12）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 光看格数不够：把某一格整段删掉再补一句别的，格数照样够。承重的那五族要点名在场 ——
+  //    缺任何一族，这把尺就退化成"只拦越界"（而越界今天正好拦不住本轮那批错号）。
+  ['只剩「实测」', '只留「号不写死」', '历史句摘成', '围栏代码块里那枚',
+    '一处指针都扫不到', 'git 读不出', '某一页整个读不到'].forEach(function (needle) {
+    if (selfOut.indexOf(needle) < 0) {
+      bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"掩码词表掺进『实测』／围栏被算进判据／' +
+        '正则哑了还打印通过／三态压成两态"都不会再有人证');
+    }
+  });
+
+  // ---- b. 真页当场对账（不许只信工具的退出码：这一格要拿到识别数，防止"扫不到所以绿"）----
+  var res = null;
+  try {
+    res = mod.auditFiles({
+      pages: mod.readRealPages(),
+      lineCountOf: mod.lineCountFromDisk,
+      trackedOf: mod.trackedFromGit
+    });
+  } catch (e) {
+    bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  }
+  if (res) {
+    if (!res.ok) {
+      bad.push('三页活指针面有 ' + res.problems.length + ' 条不成：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改法是**把指针写成出口句或历史句**（`grep -n <真名> <文件>` 现读），不是放宽掩码词表');
+    }
+    res.warnings.forEach(function (w) { warn('活指针（只告警不红）：' + w); });
+    // 识别数掉到 0 而工具没报卫生红 = 两把尺互相替对方兜着（§5「断言"绿"有两种」同族）
+    if (res.ptrs.length === 0 && !res.problems.some(function (p) { return /一枚.*都没认出来|扫不到/.test(p); })) {
+      bad.push('真页识别到 0 枚指针，而卫生那一格却没红 —— 说明形状被整体改写，这把尺从此扫不到东西（§2 #21）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 这一格割的是**执行段**那一发，不是"全文件出现几次"。
+    //    旧口径数 `match(/名字/g).length < 2`，而这个函数名在本文件里天然出现 5 次
+    //    （定义、a/b/c 格自己的正则与消息、执行段调用）—— 把执行段那行删掉照样 ≥2，
+    //    于是它**永远抓不住自己声明的那个症状**（§5「断言"绿"有两种：走到了、和根本没走到那一层」）。
+    //    锚点写法同 checkScratchDirHygiene：带**真换行前缀**只匹配顶格那一发调用 ——
+    //    本文件源码里那份引号文本在 raw 字节里是反斜杠 + n，不是换行，所以不会自指命中。
+    //    ⚠️ 边界（说清才不算又一把空尺）：这一格只拦「调用点被搬走／缩进／改名」那一族 ——
+    //    **整行删掉时本函数压根不跑**，那一族由「自检 N 项」那把尺兜（它数执行段里的 `checkXxx(` 调用，
+    //    与 HANDOVER 承诺的项数比）。两族各有一刀反向验证，谁都不许替谁说话。
+    var execAt43 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt43 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支**必须按行首锚**，不能写成裸 indexOf：原先那一句正是 `indexOf('function …(')`，
+      //    而**被搜的字面串躺在搜它的那两行里**（正则 + 消息各一份），于是把定义改名成
+      //    `var … = function ()` 之后它照样 ≥0 —— 是一条恒绿的空尺。批次 313 的 K3c 照这个形状注入，
+      //    红 0 条才把它逮住（§5「自述 0 处的那句话自己就带着那个 needle」的反面同族）。
+      //    消息与注释里也不许原样抄那一整句字面量，否则这一族在**本行**又自指一次。
+      if (!/^function checkLivePointers\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkLivePointers` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 43 项」指的实现已经不叫这个名' +
+          '（定义与调用各占一格，压成一格就分不清是谁动了）');
+      }
+      if (selfSrc.slice(execAt43).indexOf('\ncheckLivePointers();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkLivePointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有（整行删掉那一族由「自检 N 项」那把尺拦）');
+      }
+    }
+  }
+
+  // ---- d. 登记面：AGENTS 指到尺，tools/README 登记第 43 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var ptLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('指针') >= 0 && /行号/.test(l);
+    });
+    if (!ptLines.length) bad.push('AGENTS.md 没有一处把「指针」与「行号」写在一起 —— 只立尺不讲规矩，下一轮照样手抄行号');
+    else if (!ptLines.some(function (l) { return l.indexOf('audit-live-pointers.js') >= 0 || l.indexOf('第 43 项') >= 0; })) {
+      bad.push('AGENTS.md 那句指针规矩没指到出口（`audit-live-pointers.js` 或「第 43 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-live-pointers.js') < 0) bad.push('tools/README.md 没登记 `audit-live-pointers.js` 这把尺');
+  else if (toolsReadme.indexOf('第 43 项') < 0) bad.push('tools/README.md 没把「第 43 项」与活指针对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  if (bad.length) {
+    fail('活指针对账不成立（症状：台账里的 `文件:行号` 上面插了一行就漂，而漂了没有任何东西会红）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：把漂的号改成出口句（`grep -n <真名> <文件>` 现读）或写成历史句（当时／按史实），别改掩码词表迁就它');
+    return;
+  }
+
+  pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；判据接在 check.js 执行段；' +
+    'AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -7809,6 +7970,7 @@ checkDarkThemePairing();
 checkScratchDirHygiene();
 checkReleaseLineClaims();
 checkReleaseRetryBackoff();
+checkLivePointers();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
