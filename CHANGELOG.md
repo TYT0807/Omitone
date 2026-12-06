@@ -84,6 +84,11 @@
   `tools/` 与文档都不在 `tools/source-fingerprint.js` 的名单里 ⇒ 两本计数账**不判旧**；没有任何真实浏览器行为被改 ⇒
   真实浏览器那一趟全量跑不是这一轮的验收面（批次 303 / 304 同一口径）。集成 **1122 项**、全量 e2e **172 场景 / 1865 项**、
   worker **149 项**、自检 **42 项**（**不新开项号**）均不变；`v1.3.2` 的 tag 与两个正式附件一位没动。
+- **发版凭据**（六件套第 ⑥ 件，台账补在发版之后 —— §5「门面 → 发版 → 改台账 → 再跑全套」）：`npm test` **EXIT=0**
+  （`.workbuddy/test306c.log`，`[FAIL]` 0 条）→ 提交 `976d38f` → 推 `exp/1.3.3` 之后**从远端把分支头读回来**逐字相同 →
+  `npm run build`（`dist/omitone-1.3.3.zip`，sha256 前缀 `d38d4a2fc2cd`）→ `release -- preview`：tag 落点 **match**
+  （本地头 = 远端 = `976d38f`），线上那枚预览附件摘要与磁盘对上、说明书那枚按 sha256 判"已是最新"跳过 →
+  `release -- verify preview` **EXIT=0**（两枚附件 state=uploaded、线上说明与源文件逐字一致、本地 dist 不早于任何进包源文件）。
 - **队首交给 #105**（`tools/README.md` 围栏配对 + 给 `audit-md-tables.js` 补「围栏必须成对」那一格）；
   `notes/takeover-card-live.md:49` 欠的 `navType`（navigate / reload）那一格与 §2 #19 的正控**排在其后**，
   且 **§2 #19 是对端预留地盘，不许顺手改**。
