@@ -70,6 +70,22 @@
   - 📌 **顺手量清一件事，免得下一轮误改门面**：支线这一格**只比工作树那一份** ——
     `tools/check.js:802-812` 写明「实验支线的 zip 不是 main 门面承诺的那份字节，main 门面的体积由稳定工作树自核」，
     所以 `git show main:README.md` 那句 3.85 MB / 48.1% **不是漏改**，拿实验包去"修"它才是错（实测：门面读得到、只是不比对，读不到才单独占一格）。
+- **收口第 ⑥ 件本轮补跑了**（上一夜 12:50 那发 preview 跑在本轮提交之前，六件套因此一直缺这一件）：
+  提交 `c0e3e23`（只点名 `README.md` + `CHANGELOG.md`，`git add` 没用 `-A`）→ 推 `exp/1.3.3` →
+  `git ls-remote origin exp/1.3.3` 读回 `c0e3e2339b35ad89f7fa07e100067d8f68c8be9c`，与 `git rev-parse HEAD` **逐字相同**。
+  `npm run build` **EXIT=0**（135 个文件 / 原始 3959.8 KB / zip 2437.1 KB），构建后再量一次体积尺仍 **EXIT=0**
+  （`README.md` 是 `.md`、被打包排除，所以那五个数不随构建漂移）；
+  `npm run release -- preview` **EXIT=0**，四态判定读回 **`match`**（本地头 = 远端 = `c0e3e23`），
+  附件换成 `omitone-preview.zip` 2437.1 KB（sha256 `8735ed810426…`）与 `Omitone-manual-preview.pdf` 2284.4 KB（`628fd79258e6…`），
+  并明确打印「两条通道没有交集：正式版直链照旧给 v1.3.2 的 `omitone.zip`」；
+  `npm run release -- verify preview` **EXIT=0** —— 附件 state 都 `uploaded`、`tag 与 exp/1.3.3 完全一致`、
+  本地 dist 不早于任何进包源文件、线上说明与 `release-notes-preview.md` **逐字一致（6018 字）**。
+  - ⚠️ **`v1.3.2` 那枚 tag 与它的两个正式附件一个字没动**（AGENTS §3.8：已转正的那一版不再追加改动）。
+  - ⚠️ **`npm test` 那一轮的"绿"不是从通知的 exit code 读来的**：日志 `.workbuddy/test302b.log` 里**没有** `EXIT=` 行
+    （我上一轮把 `echo` 打到了 stdout，正是 §5 批次 291 那一格），而链是 `&&`，末尾出现了最后一发
+    `ACCEPTANCE_TEST_REPORT {"passed":true,…}` ⟹ 前面每一环都退了 0。逐环报告都在盘上：
+    自检「通过（1 项告警）」、集成 **1122 / 1122**、worker 自证、`REGRESSION_SELF_TEST passed:true 26`、
+    暴力 **9**、小游戏 **123**、日志 **20**、弹窗日志 **33**、验收 **46**。下一轮把 `echo "EXIT=$?" >> 同一份日志` 补上。
 
 
 ### 批次 301 · 2026-12-05 · 队列 #108：起手闸门认得「这些脏是我这一轮的」了 —— 名单点名、mtime 晚于认领，才交 `self-claimed`
