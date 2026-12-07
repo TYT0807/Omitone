@@ -17,6 +17,12 @@
  *   node tools/check-concurrency.js --json              机器读的那份
  *   node tools/check-concurrency.js --selftest          逐格对照，不碰盘
  *   node tools/check-concurrency.js --done --session=abc 收尾交回：**只删自己那一发**认领条子
+ *   node tools/check-concurrency.js --task=#121 --session=abc
+ *                                                       顺带问**第二道**（批次 319 / 队列 #121）：这一件活登记在谁名下。
+ *                                                       读数取自 `.workbuddy/partners/board.md` 那一行写的 `owner=<会话号>`；
+ *                                                       只有「板上写着别家的号」与「同一号有两个不同 owner」拦线（exit 1），
+ *                                                       没登记 / 旧写法没 owner / 一行点了几枚号 / 板读不出 / 已交回
+ *                                                       **各占一格说话并放行**，谁都不许塌进「没人领，所以可以领」。
  *
  * ## 为什么仓库里要有这一件（2026-11-22 现场，`notes/ledger-165-draft.md`）
  *
@@ -58,6 +64,16 @@
  * ⚠️ 除 `--done` 那一发之外**一个字都不写**：只 `stat` 与跑 `git status` / `git log` 两条只读命令，
  * 带超时。`--done` 是全场唯一的动盘出口，而它删的只可能是**本会话自己写的那一发条子**
  * （归因不到、是别人的、读不出的，一律不删并单独说话）；往后进 stamp 用 Write 落，不在这把尺里。
+ *
+ * ## 第二道问的是「归谁」，不是「谁在写」（批次 319 / 队列 #121）
+ *
+ * 腿 1 / 腿 2 管的是**文件** —— 此刻有没有人在改同一批字节。板队尾那一件活归谁，是**正交的另一维**：
+ * 现场（批次 315）两家在没有 brief 的情况下同做同一条队列条目，而 §1.05 腿 2 读的是 `git status`，
+ * `.workbuddy/` 整个躺在 gitignore 区 —— 那一腿**对任务板结构性失明**（AGENTS §7.11 同一族）。
+ * 所以归属不能停在散文里：写成板那一行的 `owner=<会话号>`，由 `--task=#NN` 读回来，
+ * 挂在**大家都在跑的这一条起手命令**上，而不是另开一条"记得先看板"的自觉。
+ * 两维各说各的：文件维度 blocked 才是「本轮收窄」，只有条目维度拦人时首行说的是
+ * 「文件可以动，条目归别家」—— 压成两态就会把"换一条领"读成"停工"。
  */
 'use strict';
 
@@ -75,6 +91,23 @@ var GIT_TIMEOUT_MS = 15000;
 
 // 0 = 可以动；1 = 有人在写 / 有未提交的别人改动（本轮收窄处置）；2 = 读不出（**不许读成"没事"**）
 var EXIT = { open: 0, blocked: 1, unreadable: 2 };
+
+// ---- 条目归属那一维（批次 319 / 队列 #121）----
+// 任务板在 gitignore 区：§1.05 腿 2 读的是 `git status`，对这一份文件**一个字都量不到**，
+// 所以归属必须有自己的一格读数，不能指望文件那一维替它说话。
+var BOARD = path.join(ROOT, '.workbuddy', 'partners', 'board.md');
+// 「已交回」的几种写法：交回的人写的值，语义是"谁都能领"，**不是**"归他"。
+var TASK_RELEASED = { 'none': 1, 'no-one': 1, '无': 1, '交回': 1, '没人': 1 };
+// 数字边界是这一维最要紧的一手：`#12` 命中 `#121` 会让一枚没登记的号读成"有主"（AGENTS §5「数字前缀骗锚」在这一维的形状）。
+// ⚠️ 但**承重的是 ownerCensus 里 `distinct[wanted]` 那一枚精确键比对，不是正则里的前瞻** ——
+//    `(?!\d)` 跟在贪心 `\d+` 后面、且后面再没有别的式子，结构性不可能失败；批次 319 拿 422 行语料
+//    （17 个手写形状 + 板上全部带 `#` 的行）逐行比过两种写法的命中，**差异 0 行**（`.workbuddy/probe121-re-1fd1c8df.js`）。
+//    一枚永远不会失败的守卫比没有守卫更贵（它会让下一轮把"摘掉它"当反面证人），所以不留，改在自证里钉真那一手。
+var ITEM_NUM_RE = /#(\d+)/g;
+var OWNER_TOKEN_RE = /(?:^|[^\w])owner=([^\s、，,;；：:（）()【】<>|`"'~]*)/g;
+var OWNER_ANY_RE = /(?:^|[^\w])owner=/;
+var TASK_STATES = ['not-asked', 'bad-task', 'no-board', 'not-registered', 'no-owner', 'ambiguous',
+  'self-unknown', 'mine', 'other', 'conflict', 'released'];
 
 function argStr(name, dflt) {
   var pre = '--' + name + '=';
@@ -745,6 +778,175 @@ function probe(opts) {
 
   var v = classify(g);
   v.raw = g;
+  // 条目归属：只在真问了那一发才读板（没人问时一个字节都不多读，与 --task 之前逐字节相同）。
+  if (opts.task !== undefined && String(opts.task) !== '') {
+    var bd = readBoard();
+    applyTask(v, taskReadout({
+      task: opts.task, selfSession: g.selfSession, boardText: bd.text, boardWhy: bd.why
+    }));
+  }
+  return v;
+}
+
+/** 只读板那一份；读不到**单独占一格**（§2 #12），不许塌进「板上没有这条」 */
+function readBoard() {
+  var rel = path.relative(ROOT, BOARD).replace(/\\/g, '/');
+  try {
+    var txt = fs.readFileSync(BOARD, 'utf8');
+    if (!String(txt).trim()) return { text: '', why: rel + ' 是空的' };
+    return { text: txt, why: '' };
+  } catch (e) {
+    return { text: '', why: rel + ' 读不到（' + String((e && e.code) || e) + '）' };
+  }
+}
+
+/** 只剥 markdown 的强调符与尾巴标点 —— 会话号长得像 hex，别拿"清洗"当"识别" */
+function cleanOwner(v) {
+  return String(v == null ? '' : v).replace(/^[*_~`]+/, '').replace(/[*_~`]+$/, '').trim();
+}
+
+/** `--task=` 那个串 → 条目号；问法坏了是**读不出**（exit 2），不是「这枚号没人领」 */
+function parseTaskArg(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return { asked: false, num: '', why: '' };
+  if (s.charAt(0) === '#') s = s.slice(1).trim();
+  if (!/^\d+$/.test(s)) return { asked: true, num: '', why: '「' + String(raw).slice(0, 24) + '」去掉 # 之后不是纯数字' };
+  var n = Number(s);
+  if (!isFinite(n) || n <= 0) return { asked: true, num: '', why: '没有 0 号条目（板上的号从 1 起）' };
+  if (n > 9999) return { asked: true, num: '', why: s + ' 大得不像条目号（板上的号还没到五位）' };
+  return { asked: true, num: String(n), why: '' };
+}
+
+/**
+ * 板那份文本 → 这一枚条目号的归属读数。纯函数（不读盘、不看进程），所以 selftest 与现场走同一把尺。
+ * 三条纪律：一行只认**一枚**号（并写 `#121 / #122` 时那枚 owner 归谁是我们猜的 → ambiguous）；
+ * `owner=` 后面没东西只算「写了没填」（→ 空值不等于归我，§2 #12）；号多行钉不住 → conflict。
+ */
+function ownerCensus(text, num) {
+  var wanted = String(num);
+  var res = { rows: 0, owners: [], ambiguous: 0, unfilled: 0 };
+  if (!text) return res;
+  String(text).split(/\r?\n/).forEach(function (line) {
+    var hits = line.match(ITEM_NUM_RE);
+    if (!hits) return;
+    var distinct = {};
+    hits.forEach(function (m) { distinct[String(Number(m.slice(1)))] = 1; });
+    if (!distinct[wanted]) return;
+    res.rows++;
+    if (Object.keys(distinct).length > 1) {
+      if (OWNER_ANY_RE.test(line)) res.ambiguous++;
+      return;
+    }
+    var real = [];
+    var it = line.matchAll(OWNER_TOKEN_RE);
+    for (var step = it.next(); !step.done; step = it.next()) {
+      var c = cleanOwner(step.value[1]);
+      if (!c) res.unfilled++;
+      else real.push(c);
+    }
+    real.forEach(function (c) { if (res.owners.indexOf(c) === -1) res.owners.push(c); });
+  });
+  return res;
+}
+
+/** 把"板上扫到几行"这件事本身说出来 —— 读者要能分清「只有一行钉得住」与「扫到三行、其中两行没算进来」 */
+function rowTail(cs, num) {
+  var t = [];
+  if (cs.rows > 1) t.push('板上有 ' + cs.rows + ' 行提到 #' + num);
+  if (cs.ambiguous) t.push('其中 ' + cs.ambiguous + ' 行一行点了几枚号，没算进归属');
+  if (cs.unfilled) t.push('另有 ' + cs.unfilled + ' 行写了 owner= 却没填值');
+  return t.length ? '（' + t.join('；') + '）' : '';
+}
+
+function taskReadout(o) {
+  o = o || {};
+  var p = parseTaskArg(o.task);
+  var out = {
+    asked: p.asked, task: p.num, owner: '', owners: [], rows: 0, ambiguous: 0, unfilled: 0,
+    state: 'not-asked', exit: EXIT.open, blocked: false, note: '', fix: ''
+  };
+  if (!p.asked) {
+    out.note = '没问这一维 —— 只有带 `--task=#NN` 才问归属；这一格永远不许被读成「条目没主」';
+    return out;
+  }
+  if (!p.num) {
+    out.state = 'bad-task'; out.exit = EXIT.unreadable; out.blocked = true;
+    out.note = '条目号读不出：' + p.why + ' —— 问法坏了，不是盘上坏了';
+    out.fix = '写成 `--task=#121` 那样重问一发（起手照旧带 `--session=<本会话号>`）；这一格不许据此停工，也不许为把它读绿去动判据';
+    return out;
+  }
+  var text = String(o.boardText == null ? '' : o.boardText);
+  if (!text.trim()) {
+    out.state = 'no-board';
+    out.note = '任务板读不出（' + String(o.boardWhy || '板是空的') + '）—— 归属这一格答不了，与「板上没这条」是两件事';
+    out.fix = '先确认板在不在（它在 gitignore 区，起手闸腿 2 对它失明，AGENTS §7.11）；读不出不许当「没登记」，也不许当「没主所以可以领」';
+    return out;
+  }
+  var cs = ownerCensus(text, p.num);
+  out.rows = cs.rows; out.owners = cs.owners; out.ambiguous = cs.ambiguous; out.unfilled = cs.unfilled;
+  var tail = rowTail(cs, p.num);
+  if (!cs.rows) {
+    out.state = 'not-registered';
+    out.note = '板上一行都没有 #' + p.num + ' —— 要么这条还没登记，要么号写错了（不许读成「没人认领，所以可以领」）';
+    out.fix = '回 ' + path.relative(ROOT, BOARD).replace(/\\/g, '/') + ' 核这一枚号；确实没有就按 §1.0 把它排进队尾并登记，别跳过登记直接动手';
+    return out;
+  }
+  if (cs.owners.length > 1) {
+    out.state = 'conflict'; out.owner = cs.owners[0]; out.exit = EXIT.blocked; out.blocked = true;
+    out.note = '板上 #' + p.num + ' 钉住了 ' + cs.owners.length + ' 个不同 owner（' + cs.owners.join(' / ') + '）—— 归属读不出，最保守当有人在动' + tail;
+    out.fix = '让登记的那一家把板改回一行一个 owner；读的人不许挑一个信（挑中的那一个恰好是自己的号时，这一格就恒绿了）';
+    return out;
+  }
+  if (!cs.owners.length) {
+    if (cs.ambiguous) {
+      out.state = 'ambiguous';
+      out.note = '#' + p.num + ' 唯一那些 owner= 全躺在「一行点了几枚号」的那几行上（' + cs.ambiguous + ' 行）—— 归属钉不住，那是并写 #a / #b 的写法给的歧义，不是没主' + tail;
+      out.fix = '把板那一行拆成「一行一号 + owner=」再问；**不许**把并写那行的 owner 派给某一张条目（§2 #12 不许猜）';
+      return out;
+    }
+    out.state = 'no-owner';
+    out.note = '#' + p.num + ' 在板上有 ' + cs.rows + ' 行，没有一行钉得住 owner= —— 那是旧写法；既不能读成「归我」，也不能读成「没主所以可以领」' + tail;
+    out.fix = '往那一行补 `owner=<会话号>`（改板的是**登记的那一家**，不是读的人）；补不上就先问一句再动手（AGENTS §1.06「领任务时把 owner 写成自己」）';
+    return out;
+  }
+  var owner = cs.owners[0];
+  out.owner = owner;
+  if (TASK_RELEASED[String(owner).toLowerCase()]) {
+    out.state = 'released';
+    out.note = '板上 #' + p.num + ' 写的是 owner=' + owner + ' —— 已交回，这一枚谁都能领' + tail;
+    out.fix = '领的时候把那一行的 owner 改成自己的会话号（别留着 none 让下一家再改一遍）';
+    return out;
+  }
+  var self = String(o.selfSession || '').trim();
+  if (!self) {
+    out.state = 'self-unknown'; out.exit = EXIT.unreadable; out.blocked = true;
+    out.note = '板上 #' + p.num + ' 写着 owner=' + owner + '，而这一发没带 `--session=` —— 归谁答不出' + tail;
+    out.fix = '加 `--session=<本会话号>` 重问一发即可（AGENTS §1.05 那句「起手一律带 --session=」在这一维同样成立）；不许据此停工，也不许替别人改板';
+    return out;
+  }
+  if (owner.toLowerCase() === self.toLowerCase()) {
+    out.state = 'mine';
+    out.note = '板上 #' + p.num + ' 的 owner 就是本会话（' + owner + '）—— 这一枚归我，接着做' + tail;
+    return out;
+  }
+  out.state = 'other'; out.exit = EXIT.blocked; out.blocked = true;
+  out.note = '板上 #' + p.num + ' 的 owner=' + owner + '，不是本会话（' + self + '）—— 这一件别领：同做一件就是批次 315 现场那次' + tail;
+  out.fix = '按板上的顺序换下一条无主的领；要交回由**它自己**把 owner= 改成 none，不许替别人改板（AGENTS §1.06）';
+  return out;
+}
+
+/**
+ * 两维合并：文件那一维归 classify，条目那一维归 ownerCensus。
+ * `blockedFiles` 单独留一格 —— 首行那句「可以动 / 本轮收窄」问的是文件，
+ * 压成"整体能不能动"就会把「换一条领」读成「停工」（这一族在 §2 #12 是同一件事）。
+ */
+function applyTask(v, t) {
+  if (!v) return v;
+  v.task = t || null;
+  if (typeof v.blockedFiles !== 'boolean') v.blockedFiles = !!v.blocked;
+  if (!t || !t.asked || t.exit === EXIT.open) return v;
+  v.blocked = true;
+  v.exit = Math.max(v.exit, t.exit);   // 取更严那一头：文件已被人占住(1) 时不因"问法坏了"降级成读不出
   return v;
 }
 
@@ -1314,6 +1516,182 @@ var CELLS = [
     expectStamp: 'fresh',
     verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
     noteHas: '对不上日期', noteBan: ['基准取条子里 claimedAt=']
+  },
+  // ---- 批次 319 / 队列 #121：条目归属那一维（正交于"谁在写文件"）----
+  //      板在 gitignore 区，起手闸腿 2 对它失明（AGENTS §7.11），所以归属必须有自己的一格读数。
+  //      下面每一格只顶一个形状：`#12` 与 `#121` 那一格要**把 ownerCensus 的精确键换成子串匹配**才红
+  //      （摘 `(?!\d)` 红 0 条 —— 那枚前瞻恒真，见 ITEM_NUM_RE 上方注释与批次 319 的 422 行语料实测），
+  //      「一行一号」那一格摘掉那条约束就红 —— 各道闸各配自己的反面证人（AGENTS §5）。
+  {
+    kind: 'task',
+    tag: '68没带 --task → 那一维一个字都不说，且**不许**被读成「条目没主」',
+    task: '', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'not-asked', exit: 0, blocked: false,
+    noteHas: '没问这一维', noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '69--task= 去掉 # 之后不是纯数字 → 读不出（2），不是「没人领」（1）',
+    task: '#abc', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true,
+    noteHas: '问法坏了', noteBan: ['owner=sessB', '没人领'], fixHas: '不许据此停工'
+  },
+  {
+    kind: 'task',
+    tag: '70--task=#0 → 「没有 0 号条目」单独说话，不许走「板上没这条」那一格蒙过去',
+    task: '#0', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true, noteHas: '没有 0 号条目'
+  },
+  {
+    kind: 'task',
+    tag: '71--task=#12345（五位）→ 大得不像条目号，算问法坏了而不是「没登记」',
+    task: '#12345', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true, noteHas: '大得不像条目号'
+  },
+  {
+    kind: 'task',
+    tag: '72板读不到 → no-board 放行并说出读不到，**不许**塌进「板上没这条」',
+    task: '#121', self: 'sessA', board: '', boardWhy: 'board.md 读不到（ENOENT）',
+    state: 'no-board', exit: 0, blocked: false,
+    noteHas: '任务板读不出', noteBan: ['一行都没有', '没主所以可以领'], fixHas: '不许当「没登记」'
+  },
+  {
+    kind: 'task',
+    tag: '73板读得到、这一枚号一行都没有 → 放行但要说「没登记」，不许读成「没主所以可以领」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#900** owner=sessB\n- 队首 **#12** owner=sessC',
+    state: 'not-registered', exit: 0, blocked: false,
+    noteHas: '一行都没有 #121', noteBan: ['owner=sessB', 'owner=sessC', '归我'], fixHas: '排进队尾并登记'
+  },
+  {
+    kind: 'task',
+    tag: '74数字边界：问 #12 而板上只有 #121 → 不是「有主」，是「没登记」（把精确键换成子串匹配这一格才红）',
+    task: '#12', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'not-registered', exit: 0, blocked: false, rows: 0,
+    noteHas: '一行都没有 #12', noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '75反方向：问 #121 而板上只有 #12 → 别把短号那一行的 owner 派给长号',
+    task: '#121', self: 'sessA', board: '- 队尾 **#12** owner=sessB',
+    state: 'not-registered', exit: 0, blocked: false, rows: 0, noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '76板上写着别家的会话号 → 拦线（1），处置要说「换一条领」而不是「停工」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121**（批次 315 现场复发） owner=sessB\n- 下一条 **#122** owner=sessD',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB', rows: 1,
+    noteHas: '不是本会话', noteBan: ['谁都能领'], fixHas: '换下一条无主的领'
+  },
+  {
+    kind: 'task',
+    tag: '77owner 就是本会话（大小写不同也算同一枚）→ 放行，这一枚归我',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=SESSA',
+    state: 'mine', exit: 0, blocked: false, owner: 'SESSA',
+    noteHas: '这一枚归我', noteBan: ['换下一条', '别领']
+  },
+  {
+    kind: 'task',
+    tag: '78owner=none（已交回）→ 放行，且话要说「谁都能领」而不是「归他」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=none',
+    state: 'released', exit: 0, blocked: false, owner: 'none',
+    noteHas: '已交回，这一枚谁都能领', noteBan: ['别领', '归我'], fixHas: '改成自己的会话号'
+  },
+  {
+    kind: 'task',
+    tag: '79owner 被 markdown 加粗包住（板上的号都写成 **#121**）→ 星号要洗干净，否则 owner 读成 **sessB** 认不出别家',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=**sessB**',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB',
+    noteHas: 'owner=sessB', noteBan: ['owner=**sessB**']
+  },
+  {
+    kind: 'task',
+    tag: '80owner= 写了没填值（模板里的 owner=<会话号> 就长成这样）→ 「写了没填」单独占一格，**不许**读成归我',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=<会话号>\n- 队首 **#70**',
+    state: 'no-owner', exit: 0, blocked: false, unfilled: 1, rows: 1,
+    noteHas: '写了 owner= 却没填值', noteBan: ['就是本会话', '这一枚归我'], fixHas: '补 `owner=<会话号>`'
+  },
+  {
+    kind: 'task',
+    tag: '81旧写法：板上有这一行、一个字没钉 owner → 「旧写法」那一格，既不能读成归我也不能读成没主',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121**（无 brief 就与别人同做一件队列条目 —— 批次 315 现场复发，本轮只登记）',
+    state: 'no-owner', exit: 0, blocked: false, rows: 1, owners: [],
+    noteHas: '没有一行钉得住 owner=', noteBan: ['这一枚归我', '谁都能领'], fixHas: '不是读的人'
+  },
+  {
+    kind: 'task',
+    tag: '82一行点了几枚号（#121 / #122 并写）→ 归属钉不住走 ambiguous，**不许**把那行 owner 派给某一张条目（摘掉「一行一号」这一格就红）',
+    task: '#121', self: 'sessA', board: '- 排队登记 **#121 / #122** owner=sessB',
+    state: 'ambiguous', exit: 0, blocked: false, ambiguous: 1, rows: 1, owners: [],
+    noteHas: '一行点了几枚号', noteBan: ['归我', 'owner=sessB，不是本会话'], fixHas: '拆成「一行一号 + owner=」'
+  },
+  {
+    kind: 'task',
+    tag: '83两行钉了两个不同 owner → conflict 走最保守那一格，处置要写「不许挑一个信」（挑中自己就恒绿了）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB\n- 复账 **#121** owner=sessD',
+    state: 'conflict', exit: 1, blocked: true, owners: 2, rows: 2,
+    noteHas: '钉住了 2 个不同 owner', noteBan: ['归我'], fixHas: '不许挑一个信'
+  },
+  {
+    kind: 'task',
+    tag: '84多行提到同一枚号、owner 一致 → 仍然放行，但话里要把"扫到几行"说出来（读得出与只扫到一行不是一件事）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB\n- 复账 **#121** 收口 owner=sessB\n- 无关 **#70** owner=sessZ',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB', rows: 2,
+    noteHas: '板上有 2 行提到 #121'
+  },
+  {
+    kind: 'task',
+    tag: '85没带 --session 而板上写着别家 → self-unknown 算读不出（2）：归谁答不出，不是归别家',
+    task: '#121', self: '', board: '- 队尾 **#121** owner=sessB',
+    state: 'self-unknown', exit: 2, blocked: true,
+    noteHas: '而这一发没带 `--session=`', noteBan: ['不是本会话', '归我'], fixHas: '加 `--session=<本会话号>` 重问一发'
+  },
+  {
+    kind: 'task',
+    tag: '86两维合并：文件安静 + 条目归别家 → 拦线，但首行必须说「文件可以动，条目归别家」（压成两态就把"换一条领"读成"停工"）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'other', exit: 1, blocked: true,
+    merge: {
+      g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+      exit: 1, blocked: true, blockedFiles: false, phrase: '文件可以动，条目归别家'
+    }
+  },
+  {
+    kind: 'task',
+    tag: '87两维合并：文件有人在写 + 条目归我 → 首行照旧「本轮收窄」，条目那一格不许把文件维度的阻塞洗掉',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessA',
+    state: 'mine', exit: 0, blocked: false,
+    merge: {
+      g: {
+        windowMs: 720000, stampState: 'absent', freshCleanBuild: 0,
+        dirty: [{ path: 'page.js', isBuild: true, isDoc: false, ageMs: 60000 }]
+      },
+      exit: 1, blocked: true, blockedFiles: true, phrase: '本轮收窄'
+    }
+  },
+  {
+    kind: 'task',
+    tag: '88两维合并：文件安静 + 问法坏了 → 出口码走读不出那一头（2），blockedFiles 仍为 false',
+    task: '#abc', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true,
+    merge: {
+      g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+      exit: 2, blocked: true, blockedFiles: false, phrase: '文件可以动，条目归属读不出'
+    }
+  },
+  {
+    kind: 'out',
+    tag: '89默认出口：问了 --task 才在末尾追加条目那一行（没问时逐字节与第 40 格相同）',
+    g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+    task: '#121', taskSelf: 'sessA',
+    taskBoard: '- 队尾 **#121** owner=sessB',
+    wantLines: [
+      'verdict=quiet  via=clean  （文件可以动，条目归别家）',
+      '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 没有 stamp 文件（同样的：不构成任何一边的证据）。',
+      '  读数：stamp absent session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口 12 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。',
+      '  条目 #121 归谁：板上 #121 的 owner=sessB，不是本会话（sessA）—— 这一件别领：同做一件就是批次 315 现场那次',
+      '  条目处置：按板上的顺序换下一条无主的领；要交回由**它自己**把 owner= 改成 none，不许替别人改板（AGENTS §1.06）'
+    ]
   }
 ];
 
@@ -1385,11 +1763,79 @@ function checkOut(c, tag, bad) {
   // 把读数那块一起挂上，与 probe() 交给 CLI 的那一发同形 —— 少这一手，钉住的永远是
   // `raw = {}` 那个空形状（"stamp undefined"），窗口、条子年龄那些字**结构上量不到**。
   var gg = cellG(c, -1, []);
-  var got = reportLines(Object.assign(classify(gg), { raw: gg }), c.opts || {});
+  var v = Object.assign(classify(gg), { raw: gg });
+  // 问了条目那一维时，出口要多说的话必须从这里读回来 —— 与 probe() 走同一发 applyTask，
+  // 否则这一格钉的是"没有 --task 的那一路"，改动 reportLines 里追加的那两行永远不会有人发现。
+  if (c.taskBoard !== undefined) {
+    applyTask(v, taskReadout({
+      task: c.task, selfSession: c.taskSelf || '', boardText: c.taskBoard, boardWhy: c.taskBoardWhy || ''
+    }));
+  }
+  var got = reportLines(v, c.opts || {});
   if (JSON.stringify(got) !== JSON.stringify(c.wantLines)) {
     bad.push(tag + ' 默认出口的句子变了：期望 ' + JSON.stringify(c.wantLines) + '，实际 ' + JSON.stringify(got) +
       ' —— 起手那一发对每一轮都是这几行字；若这是**有意**改口径，就来这一格同步钉句，别改判据迁就红项');
   }
+}
+
+/**
+ * 条目归属那一维（批次 319 / 队列 #121）→ 只问 taskReadout，不进 classify。
+ * 单独占一型的理由与 kind:'win' 同一句：这一族的失败形状是"归属读不出"或"读得出却没接到红绿上"，
+ * 拿 classify 量它量到的是文件那一维，条目那一维坏了照样绿（AGENTS §5「根本没走到那一层」）。
+ * `merge` 那一栏是这一型唯一能证明"两维没被压成一维"的地方 —— 只看 taskReadout 自己的 exit，
+ * 永远量不到"文件安静 + 条目归别家"被合并成一句「本轮停工」那种塌法。
+ */
+function checkTask(c, tag, bad) {
+  var t = taskReadout({
+    task: c.task, selfSession: c.self || '',
+    boardText: c.board == null ? '' : c.board, boardWhy: c.boardWhy || ''
+  });
+  var why = [];
+  if (c.state && t.state !== c.state) why.push('期望 state=' + c.state + '，实际 ' + t.state);
+  if (typeof c.exit === 'number' && t.exit !== c.exit) why.push('期望出口码 ' + c.exit + '，实际 ' + t.exit);
+  if (typeof c.blocked === 'boolean' && t.blocked !== c.blocked) why.push('期望 blocked=' + c.blocked + '，实际 ' + t.blocked);
+  // 期望自己也要自洽：这一条钉的是"我这个预期有没有把两格写成互相矛盾"，不是被测的尺
+  if (typeof c.exit === 'number' && typeof c.blocked === 'boolean' && (c.exit !== 0) !== (c.blocked === true)) {
+    why.push('这一格自己的期望就矛盾（出口码 ' + c.exit + ' 与 blocked=' + c.blocked + '）—— 两边不同向时其中一边永远不响');
+  }
+  if (t.exit !== 0 && t.blocked !== true) why.push('出口码 ' + t.exit + '（非 0）却把 blocked 写成 ' + t.blocked +
+    ' —— CLI 按 exit 拦、require 进来的调用方按 blocked 拦，两边不同向就是其中一边永久失明');
+  if (t.exit === 0 && t.blocked === true) why.push('放行（exit 0）却把 blocked 立成 true —— 同一格两种说法，调用方不知道听哪一边');
+  if (t.exit !== 0 && !t.fix) why.push('state=' + t.state + ' 拦了线却没交出"下一步怎么问"那句话');
+  if (typeof c.owner === 'string' && t.owner !== c.owner) why.push('期望 owner=' + JSON.stringify(c.owner) + '，实际 ' + JSON.stringify(t.owner));
+  if (typeof c.owners === 'number' && (t.owners || []).length !== c.owners) why.push('期望读出 ' + c.owners + ' 个不同 owner，实际 ' + (JSON.stringify((t.owners || []).join(' / ') || '(无)')));
+  if (typeof c.rows === 'number' && t.rows !== c.rows) why.push('期望板上 ' + c.rows + ' 行提到这一枚号，实际 ' + t.rows);
+  if (typeof c.ambiguous === 'number' && t.ambiguous !== c.ambiguous) why.push('期望 ' + c.ambiguous + ' 行"一行点了几枚号"，实际 ' + t.ambiguous);
+  if (typeof c.unfilled === 'number' && t.unfilled !== c.unfilled) why.push('期望 ' + c.unfilled + ' 行"写了 owner= 没填值"，实际 ' + t.unfilled);
+  if (c.noteHas && String(t.note || '').indexOf(c.noteHas) === -1) {
+    why.push('话里找不到「' + c.noteHas + '」（实际 ' + JSON.stringify(String(t.note).slice(0, 90)) + '）');
+  }
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(t.note || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不属于这一格的话：' + hb.join(' / ') + '（"读不出"被塌进别的那一格就长这样）');
+  }
+  if (c.fixHas && String(t.fix || '').indexOf(c.fixHas) === -1) {
+    why.push('处置里找不到「' + c.fixHas + '」（实际 ' + JSON.stringify(String(t.fix).slice(0, 90)) + '）');
+  }
+  if (c.merge) {
+    var mv = classify(c.merge.g);
+    var mFiles = !!mv.blocked;
+    applyTask(mv, t);
+    var mWhy = [];
+    if (typeof c.merge.exit === 'number' && mv.exit !== c.merge.exit) mWhy.push('合并后出口码 ' + mv.exit + '，期望 ' + c.merge.exit);
+    if (typeof c.merge.blocked === 'boolean' && mv.blocked !== c.merge.blocked) mWhy.push('合并后 blocked=' + mv.blocked + '，期望 ' + c.merge.blocked);
+    if (typeof c.merge.blockedFiles === 'boolean' && mv.blockedFiles !== c.merge.blockedFiles) {
+      mWhy.push('合并后 blockedFiles=' + mv.blockedFiles + '，期望 ' + c.merge.blockedFiles +
+        ' —— 这一格是"两维不许压成一维"唯一的证人：把它去掉，「换一条领」与「停工」就读成同一件事了');
+    }
+    if (mv.blockedFiles !== mFiles) mWhy.push('applyTask 改了文件那一维（合并前 blocked=' + mFiles + '，合并后 blockedFiles=' + mv.blockedFiles + '）—— 条目维度只许动条目那一格');
+    if (c.merge.phrase) {
+      var first = reportLines(mv, {})[0] || '';
+      if (first.indexOf(c.merge.phrase) === -1) mWhy.push('首行说不出「' + c.merge.phrase + '」（实际 ' + JSON.stringify(first) + '）');
+    }
+    if (mWhy.length) why.push('两维合并走岔：' + mWhy.join('；'));
+  }
+  if (why.length) bad.push(tag + ' 条目归属格走岔：' + why.join('；'));
 }
 
 /**
@@ -1420,6 +1866,9 @@ function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
     if (c.kind === 'win') { checkWin(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // 条目归属那一型不看条子/脏文件，它问的是板上那一行 —— 放在 cellG 之前，
+    // 否则这一发的 g 会被判成"没有 stamp"，把文件那一维的读数当成条目那一维的结果（两维压成一维）。
+    if (c.kind === 'task') { checkTask(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -1448,7 +1897,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -1462,6 +1911,16 @@ function selftest() {
   });
   ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'].forEach(function (k) {
     if (!seen[k]) bad.push('verdict ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道');
+  });
+  // 条目那一维同样要"每一格都有证人"（AGENTS §5「立新尺时自带『一处都没扫到就单独说话』那一格」）。
+  // 只数 task 型那些格：把 verdict 的对照格算进来，等于用另一维的覆盖冒充这一维已证过。
+  var seenTask = {};
+  CELLS.filter(function (c) { return c.kind === 'task'; }).forEach(function (c) {
+    seenTask[c.state] = 1;
+    if (typeof c.exit !== 'number') bad.push('条目格 ' + c.tag + ' 没写预期出口码 —— 无预期等于这一格只打印不承重');
+  });
+  TASK_STATES.forEach(function (k) {
+    if (!seenTask[k]) bad.push('条目归属 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（板上的写法一变就静默失灵）');
   });
   // 「--quiet 只看退出码」这句承诺（AGENTS §1.05）以前没有任何东西执行它 —— 下面四格分别钉
   // 打印函数的三格形状 + CLI 那一发接线，缺一格就回到"文档里有、盘上没有"。
@@ -1499,7 +1958,9 @@ function selftest() {
   console.log('并发判定逐格对照：' + CELLS.filter(function (c) { return !c.kind || c.kind === 'classify'; }).length + ' 格（classify） + ' +
     CELLS.filter(function (c) { return c.kind === 'win'; }).length + ' 格（命令行那两个窗口口子） + ' +
     CELLS.filter(function (c) { return c.kind === 'plan'; }).length + ' 格（收尾交回 --done） + ' +
-    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节），覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '），出口码 0/1/2 分家');
+    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节） + ' +
+    CELLS.filter(function (c) { return c.kind === 'task'; }).length + ' 格（条目归属 --task=#NN）' +
+    '，覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '）与 state ' + TASK_STATES.length + ' 种，出口码 0/1/2 分家');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
   return 0;
@@ -1525,6 +1986,10 @@ function reportLines(v, opts) {
     var justPaths = function (l) { return l.map(function (d) { return normPath(d.path); }); };
     return [JSON.stringify({
       verdict: v.verdict, via: v.via, exit: v.exit, blocked: v.blocked, note: v.note, fix: v.fix || '',
+      // 两维各留各的读数：blocked 是合并后的"这一轮怎么走"，blockedFiles 只回答"文件能不能动"。
+      // 少这一枚，require 进来的人拿不到"是条目挡的还是文件挡的"，只能重新猜一遍。
+      blockedFiles: typeof v.blockedFiles === 'boolean' ? v.blockedFiles : !!v.blocked,
+      task: v.task || null,
       windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
       windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
       stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
@@ -1533,8 +1998,15 @@ function reportLines(v, opts) {
       commitAgeMs: raw.commitAgeMs, concatAgeMs: raw.concatAgeMs, gitErr: raw.gitErr || '', statErr: raw.statErr || ''
     }, null, 1)];
   }
-  return [
-    'verdict=' + v.verdict + '  via=' + v.via + (v.blocked ? '  （本轮收窄）' : '  （可以动）'),
+  // 首行那句"能不能动"必须把两维分开说：文件那一维（blockedFiles）与条目那一维（task.blocked）。
+  // 压成一格的话，「换一条无主的领」会被读成「停工」—— 那是 §2 #12 在出口句上的同形版。
+  var fileBlocked = typeof v.blockedFiles === 'boolean' ? v.blockedFiles : !!v.blocked;
+  var t = v.task || null;
+  var asked = !!(t && t.asked);
+  var tail = fileBlocked ? '  （本轮收窄）'
+    : (asked && t.blocked ? (t.exit === EXIT.unreadable ? '  （文件可以动，条目归属读不出）' : '  （文件可以动，条目归别家）') : '  （可以动）');
+  var out = [
+    'verdict=' + v.verdict + '  via=' + v.via + tail,
     '  ' + v.note,
     v.fix ? '  处置：' + v.fix : '',
     '  读数：stamp ' + raw.stampState + (typeof raw.stampAgeMs === 'number' ? '（距今 ' + mins(raw.stampAgeMs) + '）' : '') +
@@ -1545,7 +2017,14 @@ function reportLines(v, opts) {
     raw.windowNote ? '  窗口出处：' + raw.windowNote : '',
     '  窗口 ' + winMin(raw.windowMs) + ' 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 ' +
       winMin(WINDOW_CAP_MS) + ' 分钟）；这一件只读，一个字节都没写。'
-  ].filter(function (l) { return l !== ''; });
+  ];
+  // 条目那一维的话追加在**末尾**，不插进文件那一维的四行里 —— 插进去，老那四行就不再是
+  // 「起手那一发对每一轮都是这几行字」（第 38 项 out 格钉的是逐字节，位置变了同样红）。
+  if (asked) {
+    out.push('  条目 #' + t.task + ' 归谁：' + t.note);
+    if (t.fix) out.push('  条目处置：' + t.fix);
+  }
+  return out.filter(function (l) { return l !== ''; });
 }
 
 if (require.main === module) {
@@ -1568,7 +2047,10 @@ if (require.main === module) {
       windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
       stampMine: hasFlag('stamp-mine'),
-      mine: argStr('mine', '')
+      mine: argStr('mine', ''),
+      // 只在起手读取那一发问条目归属；--done 那一支不接 --task（交回只看条子，不板块上的 owner，
+      // 否则"替别人删条子"那一族会多一条把板读成许可的路径）。
+      task: argStr('task', '')
     });
     reportLines(v, { json: hasFlag('json'), quiet: hasFlag('quiet') }).forEach(function (l) { console.log(l); });
     process.exitCode = v.exit;
@@ -1584,5 +2066,9 @@ module.exports = {
   mineCensus: mineCensus, normPath: normPath,
   claimBase: claimBase, CLAIM_BASES: CLAIM_BASES, REF_SRC_TXT: REF_SRC_TXT,
   buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS,
-  VERDICTS: VERDICTS
+  VERDICTS: VERDICTS,
+  // 条目归属那一维（批次 319 / 队列 #121）导出来给第 38 项直接问性质，不靠对照表里那句话
+  taskReadout: taskReadout, ownerCensus: ownerCensus, parseTaskArg: parseTaskArg, applyTask: applyTask,
+  cleanOwner: cleanOwner, readBoard: readBoard, TASK_STATES: TASK_STATES,
+  TASK_RELEASED: TASK_RELEASED, BOARD: BOARD
 };

@@ -7142,6 +7142,118 @@ function checkConcurrencyGate() {
     }
   }
 
+  // ---- i. 条目归属那一维要真接线（批次 319 / 队列 #121）----
+  //
+  // 这一格治五族"改完等于没改"：
+  //  ① `--task=` 只在 selftest 的内存读数里成立，CLI 没接 —— 现场起手照旧读不到归属，
+  //    而整套对照全绿（selftest 问的是纯函数，天生量不到命令行接线，与 f / h 格同一族）。
+  //  ② 有人把 `--task=` 也接进 `--done` 那一路 —— 那张条子的语义是「我要写」，交回只看条子。
+  //    让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的路。
+  //  ③ 两维被压成一维（`blockedFiles` 那一枚丢了）—— 于是「文件可以动、这一枚别领」读成「停工」，
+  //    而这是本队列立这一维唯一要买的东西。
+  //  ④ state 名单加了一型而对照表没同步 —— 那一型坏了没人知道（与 b 格同一族）。
+  //  ⑤ 锚点写在**全文**而不是写在**该在的那个函数**里 —— `applyTask(v, taskReadout({` 在 selftest
+  //    的合成读数里也有一发（`grep -n` 数到 2 处）。拿全文 indexOf 当判据，把 probe() 里那一发删掉
+  //    尺照样绿，正是要拦的那件"现场读不到"（§5「取证用的那个字符串不许同时是被比对的那个字符串」同族）。
+  function iBody(name) {
+    var a = srcTxt.indexOf('function ' + name + '(');
+    if (a < 0) return null;
+    var b = srcTxt.indexOf('\nfunction ', a);
+    return b < 0 ? srcTxt.slice(a) : srcTxt.slice(a, b);
+  }
+  var iStates = mod && Object.prototype.toString.call(mod.TASK_STATES) === '[object Array]' ? mod.TASK_STATES : null;
+  var iMissing = [];
+  ['taskReadout', 'ownerCensus', 'applyTask', 'readBoard', 'TASK_STATES', 'TASK_RELEASED', 'BOARD'].forEach(function (k) {
+    if (!mod || mod[k] === undefined) iMissing.push(k);
+  });
+  if (iMissing.length) {
+    bad.push(SRC + ' 少了条目那一维的出口：' + iMissing.join(' / ') +
+      ' —— 判定层不能被复用时，这一维只能靠散文核（与「没导出 classify」同一族）');
+  }
+  if (!iStates || !iStates.length) {
+    bad.push(SRC + ' 读不回 TASK_STATES 那份名单 —— 文档里那句"state N 种"没有基准可比，单独红，不许读成"归属口径没问题"');
+  }
+  if (!srcTxt) {
+    bad.push(SRC + ' 读不回源码 —— 条目归属那一维的接线量不到，单独红');
+  } else {
+    var taskHits = srcTxt.split("task: argStr('task', '')").length - 1;
+    if (taskHits !== 1) {
+      bad.push('`task: argStr(...)` 在 ' + SRC + ' 里命中 ' + taskHits + ' 处，应为 **1** 处 —— ' +
+        '这一枚与 `--mine=` 不同，只许接在起手读取那一发；0 处则是 CLI 根本没接，selftest 全绿而现场读不到归属');
+    }
+    var doneAt = srcTxt.indexOf('hasFlag(\'done\')');
+    var doneHits = srcTxt.split("hasFlag('done')").length - 1;
+    var doneWin = '';
+    if (doneAt >= 0) {
+      // 取的是那一发 probe 的**实参对象**，不是"往后数若干字符"—— 定长窗会越过 `} else {`
+      // 一直吃到起手那一支里的 `task:`，于是干净树上恒红（§5「取证窗要按节切，不按定长字符窗」同族）。
+      var dpAt = srcTxt.indexOf('probe({', doneAt);
+      var dpEnd = dpAt < 0 ? -1 : srcTxt.indexOf('});', dpAt);
+      if (dpAt >= 0 && dpEnd > dpAt) doneWin = srcTxt.slice(dpAt, dpEnd);
+    }
+    if (doneHits !== 1 || doneAt < 0) {
+      bad.push(SRC + ' 里 `hasFlag(\'done\')` 命中 ' + doneHits + ' 处（应为 1）—— 交回那一支读不出来，' +
+        '「`--done` 不许板块上的 owner」这一格就没有证人，单独红，不许塌进通过');
+    } else if (!doneWin) {
+      bad.push(SRC + ' 的 `--done` 那一路读不出它传给 probe() 的实参 —— 同上，读不出单独占一格');
+    } else if (doneWin.indexOf('task:') >= 0) {
+      bad.push(SRC + ' 的 `--done` 那一路接了 `task:` —— 条子的语义是「我要写」，交回只看条子归谁；' +
+        '让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的路（AGENTS §1.05）');
+    }
+    var probeBody = iBody('probe');
+    if (probeBody === null) {
+      bad.push(SRC + ' 里找不到 `function probe(` —— 条目那一维接到哪儿了量不到，不许因"全文有锚点"就算通过');
+    } else if (probeBody.indexOf('applyTask(v, taskReadout({') < 0) {
+      bad.push('probe() 自己没把条目那一维并进总判定（probe 体内找不到 `applyTask(v, taskReadout({`）—— ' +
+        '两维各说各话时，起手那句 exit 码永远只反映文件那一维');
+    }
+    var apBody = iBody('applyTask');
+    if (apBody === null) {
+      bad.push(SRC + ' 里找不到合并函数 `function applyTask(` —— 两维不许压成一维，压了就没有证人');
+    } else {
+      if (apBody.indexOf('v.blockedFiles = !!v.blocked') < 0) {
+        bad.push('applyTask 丢了「文件那一维单独留一格」—— 首句「可以动 / 本轮收窄」一旦跟着条目走，' +
+          '「文件可以动，条目归别家」就退化成停工（§2 #12 同一族）');
+      }
+      if (apBody.indexOf('Math.max(v.exit, t.exit)') < 0) {
+        bad.push('applyTask 没取更严那一头的出口码 —— 文件已被人占住(1) 时会因"问法坏了"降级成读不出(2)，那是一次把阻塞读成"只是看不清"');
+      }
+    }
+    var repBody = iBody('reportLines');
+    if (repBody === null) {
+      bad.push(SRC + ' 里找不到 `function reportLines(` —— 起手打印那一面量不到，两维是否被压成一维无人知道');
+    } else {
+      if (repBody.indexOf('blockedFiles: typeof v.blockedFiles') < 0) {
+        bad.push('reportLines 的 --json 那一行没交 `blockedFiles` —— 机器读的那一面只剩压完的总判定，两维在证据里就并成一根了');
+      }
+      if (repBody.indexOf('（文件可以动，条目归别家）') < 0 || repBody.indexOf('（文件可以动，条目归属读不出）') < 0) {
+        bad.push('reportLines 里那句"文件可以动"的分格说法不见了 —— 归因通道一断，"换一条领"与"停工"就读成一个了' +
+          '（AGENTS §5「让为什么没做变成读得回来的值」同族）');
+      }
+    }
+    var iPrint = String(typeof out === 'string' ? out : '').match(/state\s+(\d+)\s+种/);
+    if (!iPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「state N 种」—— 条目那一维的覆盖格数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (iStates && Number(iPrint[1]) !== iStates.length) {
+      bad.push(SRC + ' 打印 state ' + iPrint[1] + ' 种，而 TASK_STATES 有 ' + iStates.length +
+        ' 型 —— 新加那一型没进对照表就是"那一型坏了没人知道"（与 b 格同一族）');
+    }
+  }
+  var iTasks = [];
+  if (mod && hVerdictPages && hVerdictPages.length) {
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) return;
+      if (p.body.indexOf('--task=') < 0) {
+        bad.push(p.name + ' 没提 `--task=#NN` 这一问 —— 归属这一维只活在代码里，下一轮照旧靠散文猜谁领了哪条');
+      } else {
+        iTasks.push(p.name);
+      }
+    });
+    if (!iTasks.length) {
+      bad.push('四页登记里没有一处提到 `--task=` —— 一把只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中，那是最坏的一种绿（§2 #21 同一族）');
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
@@ -7153,7 +7265,9 @@ function checkConcurrencyGate() {
     'tools/README 表行与专节四处登记齐、npm 两条入口同真源；' +
     '`--window=<秒>` / `--window-min=<分>` 与条子里那句 `window=<分>` 已接进 probe()（两处 CLI 各一发），' +
     '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源，' +
-    '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源');
+    '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源，' +
+    '`--task=#NN` 只接起手那一发且条目归属那一维（state 名单 ' + ((iStates && iStates.length) || 0) +
+    ' 型 / blockedFiles 单独一格）四页都教了');
 }
 
 // ---------------------------------------------------------------------------

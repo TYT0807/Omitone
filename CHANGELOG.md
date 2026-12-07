@@ -8,6 +8,20 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 319 · 2026-12-07 · 队列 #121 收口：把「这一枚条目归谁」变成起手就读得回来的第三问（并发门从一根变两根）
+
+- **门面**：不用补（本轮五份落点全在指令页、尺与台账 —— `AGENTS.md` §1.05／§1.06、`tools/check-concurrency.js`、`tools/check.js`、`tools/README.md`、`HANDOVER.md`、本文件；进包白名单一个都不碰，`page.js` / `content.js` / `background.js` / `libs/` 逐字节不动，`docs/manual.html` 没改所以 pdf 不重出、README 那句页数不动）
+- **这一件为什么排得上**：批次 315 现场**两家同做队尾那一条**（板那一行明明写着另一家的会话号），而起手那道门只问「有没有人在写文件」—— 归属只活在 `board.md` 的散文里，**盘上一个字都读不回来**。§1.06 早写着「没有 brief 的轮次不许自行找活」，但那是靠人自觉的纪律，不是一条会说话的读数。#121 本轮由 1fd1c8df 认领（`owner=1fd1c8df`），做法是**把归属变成从盘上读回来的格子**，而不是再加一句纪律。
+- **做法（三件，缺一不可）**：① 板「条目归属」那张表定死词表 —— `owner=<会话号>` 归某家、`owner=none` 无主可领、`owner=hold` 用户叫停、只有键名没值 = 写了没填、**一行只写一枚条目号**；② `tools/check-concurrency.js` 加起手第三问 `--task=#NN`，把「这一枚归谁」交成 **11 型各占一格**（`not-asked / bad-task / no-board / not-registered / no-owner / ambiguous / self-unknown / mine / other / conflict / released`）；③ 规程进 `AGENTS.md` §1.05 第三口子 + §1.06「领条目先问归属，再动手」，判据进 `tools/check.js` 第 38 项 i 格。
+- **两根不许压成一根**（§2 #12）：文件那一维 `classify` 的 **7** 格一个没动（VERDICTS 不变），条目那一维由 `applyTask` 单独合并 —— 出口码取 `Math.max`，**只有 `other` 与 `conflict` 挡线（1）**，`bad-task`／`self-unknown` 走 **2**（问法坏了加参数重问即可，不是盘上坏了），`not-asked` 那一格**永远不许被读成「条目没主」**。合并时 `blockedFiles` 单独留一格，首行那句只回答文件维度：条目归别家时打印「**文件可以动，条目归别家**」——压成两态就把「按板上的顺序换下一条领」读成停工。
+- **⛔ 两件边界**：`--task=` **只接起手那一发**，`--done` 那一路不读板（条子语义是「我要写」，交回只看条子归谁 —— 让板上的 owner 参与交回，等于给「替别人删条子」那一族多开一条把板读成许可的路；第 38 项把这句钉在源码上，接进去就红）；`--task=` **不参与新鲜判定**，与 `claimedAt=` 同一族 —— 只挪「这一枚算不算归我」那把标签，永远不能把 12 分钟窗口重开或收窄（§1.05「门卡只能从盘上量」）。
+- **现场读数（真跑，不是推的）**：`--task=#121` → `mine`（板那一行写着本会话号）；`--task=#68` → `other` 且**挡线**（`owner=hold`，用户明确说过先别领 —— 正是「换下一条」该响的那一格）；`--task=#999` → `not-registered`（放行但要说「没登记」）；问 `#12` 而板上只有 `#121` → 走**没登记**而不是「有主」（精确键，不是子串）；条子新鲜 + `--mine=` 五份 → `self-claimed via=mine-declared`；两维同时命中时首行照旧说文件、条目那一行另说。
+- **落点与尺**：`tools/check-concurrency.js` +494 / −8，对照格 **67 → 89**（净 **+22**，格数由它自己打印那一行读回来，文档不手抄）；`tools/check.js` +115 / −1（第 38 项 i 格把「接线／十一型互斥／`--done` 不许读板／AGENTS 两处登记／`tools/README.md` 表行与专节」各钉一格）；`AGENTS.md` +26 / −0、`tools/README.md` +25 / −1（表行 + 专节）、`HANDOVER.md` +10 / −0（§0.45 第三道问 8 行 + 本轮台账行 + 补回那枚空行）、`CHANGELOG.md` +14 / −0。
+- **反向验证 K0 + 八刀**（`.workbuddy/reverse319-1fd1c8df.js` → `.workbuddy/reverse319-1fd1c8df.log`，末尾 `EXIT=0`；收尾 `git grep -c 'REV319-INJECT'` 在跟踪文件里 **0 处**、`GREP_EXIT=1`）：K0 干净树 **89/89 且 FAIL 块 0 张**；A1 摘 CLI 接线 / A2 让 `--done` 接上板上的 task / A5 结论句少报一型 / A6 表行不再教 `--task=` —— 各红 **check.js 起手闸门 1 张、selftest 照旧 89/89**（证明那几格由文档闸承重，不是自证）；A3 把两维压成一根 → 红 **86,87,88,89** 四格；A4 摘「文件可以动，条目归别家」那句 → 红 **86,89** 两格；B1 精确键换子串 → 红 **74**；B2 摘「一行一号」→ 红 **82**。**每刀只红该红那一格，越界 0 次**。
+- ⚠️ **两处自暴都在测试台自己（被验的那两把尺一个字没动）**：① **A6 第一版红的是第 25 项「公开文档里有 1 处表格列数与表头不一致」而不是被验那一格** —— 我把注入标记拼在表格行的收尾竖线**外面**，那一行当场渲染成多一列，正是 `AGENTS.md` §2 #9（批次 110 立的那条）在**注入侧**复发。修法是把标记落进收尾竖线**之内**，并给驱动脚本加一条不变量「注入不许改表格行的竖线根数」——**不是放宽第 25 项、也不是把那条红宣布成合法邻居**。② `--only A6` 定向重跑那一趟，结论仍打印「全部 8 刀 + K0 都只红该红的那一格」—— 盘上只跑了 1 刀，那是凭空造的话，证据文件下一轮会照抄；改成按实跑刀数说话（「本轮只跑 N 刀，其余 M 刀的读数不在这一趟里」）。
+- **进包影响**：**0 处**（`tools/` 与跟踪文档都不在 `tools/build.js` 白名单，也不在 `tools/source-fingerprint.js` 的名单里）⇒ 两本计数不动、说明书没改所以不重出 pdf、无浏览器行为改动所以不跑全量 e2e；收口第 ⑥ 件走只读那一支 `npm run release -- verify preview`（不比附件、不把 `preview` tag 追到记账提交上，口径同批次 313／316／318）。
+- **验收**：`node tools/check-concurrency.js --selftest` **89 / 89 格通过**；`npm test` 见 `.workbuddy/test319-1fd1c8df.log` 末尾 `TEST_EXIT=0`（集成 **1122** / worker **149** 两本账不动）；`node tools/audit-md-tables.js` 与 `node tools/audit-live-pointers.js --report` 各 EXIT=0 —— 本轮 HANDOVER／CHANGELOG 只增行、不写任何代码文件的裸行号（活指针一律按名字或引句锚，第 43 项口径）。
+
 ### 批次 318 · 2026-12-07 · 队列 #33 收口：说明书 §7 从此有**反方向**那一半（面板会发的中文日志名必须教）
 
 - **门面**：不用补（本轮四份跟踪落点全在尺与台账 —— `tools/audit-manual-log-names.js`、`tools/check.js`、`tools/README.md`、`AGENTS.md`；进包白名单一个都不碰，`page.js` / `content.js` / `background.js` / `libs/` 逐字节不动，`docs/manual.html` 没改所以 pdf 不重出、README 那句页数不动）

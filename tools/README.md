@@ -42,7 +42,7 @@
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
-| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
+| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
@@ -1056,6 +1056,30 @@ npm run field-bridge                                                            
 **永远读不出**、基准恒退回行首 —— 自证格若只钉 `T` 那一发，这一族坏了也是绿的。**缺秒／只写日期仍算「对不上日期」**，不许被放宽洗成「读得出」。
 ⚠️ **名单是手敲的**：它挡得住漏报，**挡不住你把别人刚改的那一份抄进名单** ——
 提交仍只 `git add` 名单里那几份，`git add -A`／`git add .` 一律不许（AGENTS §3.4）。
+
+✅ **第三道问的是「这一枚条目归谁」**（批次 319 / 队列 #121）：`node tools/check-concurrency.js --session=<本会话号> --task=#NN`。
+判据读 `.workbuddy/partners/board.md`「条目归属」那张表里的 `owner=`，**十一型 state 各占一格**：
+`not-asked` 没问这一维 / `bad-task` 问法坏了（`--task=` 后面没写号、写的不是 `#数字`）/ `no-board` 板读不出 /
+`not-registered` 板上没这枚号 / `no-owner` 有行但没有一行钉得住 owner / `ambiguous` owner 全躺在「一行写了两枚号」那些行上 /
+`self-unknown` 没带 `--session=` / `mine` 归我 / `other` 归别家 / `conflict` 一行钉了多个 owner /
+`released` 已交回谁都能领。**只有 `other` 与 `conflict` 挡线（EXIT=1）**；`bad-task`／`self-unknown` 走 **2**
+（问法坏了不是盘上坏了，加参数重问即可）；余下一律放行并各说各的话。
+- ⚠️ **这一维与文件那一维是两根，不许压成一根**：合并后 `blockedFiles` 单独留一格，首行那句「可以动／本轮收窄」
+  只回答文件；条目归别家时打印的是「文件可以动，条目归别家」—— 压成两态就把「按板上的顺序换下一条领」读成「停工」。
+- ⚠️ **`--task=` 只接起手那一发，`--done` 那一路不接**：条子的语义是「我要写」，交回只看条子归谁；
+  让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的口子。
+  这一句由第 38 项 i 格钉在源码上（`--done` 那一发 `probe({...})` 的实参对象里出现 `task:` 就红）。
+- ⚠️ **「一行一号」是这一格唯一的前提**：并写 `#a / #b` 的那一行读出来是 `ambiguous`（归属钉不住），
+  **不是**「没主所以可以领」；散文里那种「队首／队尾几枚号并排」照旧留着给人看，**归属只认那张表**。
+- ⚠️ **`owner=` 的词汇表**：填会话号 = 归那一家；`none` = 无主可领（→ `released`）；`hold` = 用户叫停别领（→ 按 `other` 挡线）；
+  **只有键名没有值 = 写了没填**（→ `no-owner`），不许被读成 `none`。领的那一家自己改 `owner=`，交回由它自己改回 `none`。
+- ⚠️ **`--task=` 不参与新鲜判定**：它与 `claimedAt=` 同一族 —— 只挪「这一枚算不算归我」那把标签，
+  永远不能把窗口重开或收窄（腿 1／腿 2 的读数与它无关）。
+**为什么要立这一格**（批次 315 现场）：两家同做队尾那一条，而起手那道门只问「有没有人在写文件」——
+板上那行明明写着另一家的会话号，盘上却一个字都读不回来，于是「谁领了哪条」只能靠散文猜。
+第 38 项 i 格同时钉接线（`probe()`  bodies 里真调 `applyTask(v, taskReadout({`、`applyTask` 里真写
+`v.blockedFiles` 与 `Math.max(v.exit, t.exit)`、`reportLines` 里那两句「文件可以动…」还在、
+CLI 里 `task: argStr('task', '')` 恰一发）与四页登记（**一处都没提就红**，措辞被整体改写时扫描会静默变成 0 命中）。
 
 `--selftest` **纯内存、一个字节都不落盘**（不碰条子、不碰构建产物），所以并发窗口里也能安全跑；
 格数从代码里的 `CELLS.length` 读回来 —— 第 38 项自证时读的也是这一格，不抄文档。
