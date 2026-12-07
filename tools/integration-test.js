@@ -3787,6 +3787,16 @@ async function testOcsDiscoveryWindow() {
   check('④`study finished on page` 带着「凭什么说做完了」：附件数 + 实际等了多久',
     /'study finished on page'[\s\S]{0,200}attachments:\s*discovery\.seen[\s\S]{0,80}waitedMs:/.test(runnerBody),
     runnerBody.slice(runnerBody.indexOf('study finished on page'), runnerBody.indexOf('study finished on page') + 220).replace(/\s+/g, ' '));
+  // 上面那一格只扫 `_ensureOcsStudyRunner` 的体，而**没有可读 `#iframe` 的那一类页**走的是
+  // style 那一支、自己另有一句收尾日志。字段不齐时倍速问价对账与本地医生的规则表在这一支
+  // 上结构性看不见（判断栏 #30 裁定的「缺口 2」）。
+  var styleFinishAt = style.indexOf("'study finished on page'");
+  check('④style 那一支的收尾日志同样带「凭什么说做完了」：附件数 + 实际等了多久',
+    /'study finished on page'[\s\S]{0,220}attachments:\s*attachments\.length[\s\S]{0,80}waitedMs:/.test(style),
+    (styleFinishAt < 0 ? '(这一支压根没有那句收尾日志)' : style.slice(styleFinishAt, styleFinishAt + 240).replace(/\s+/g, ' ')));
+  check('④style 那一支的 `waitedMs` 起点真记过账（紧挨开窗口那一处赋值，没写就是拿 `Date.now() - undefined` 冒充读数）',
+    /_ocsSearchDeadline = now \+ waitTimeout;[\s\S]{0,240}this\._ocsSearchStartedAt = now;/.test(style),
+    JSON.stringify({ startAtHit: style.indexOf('_ocsSearchStartedAt = now') }));
 
   check('④窗口口径只有一份：style runner 也走 `_taskDiscoveryWindowMs`，不再自带公式',
     style.indexOf('this._taskDiscoveryWindowMs(') >= 0 && !/Math\.min\(3 \+/.test(style),

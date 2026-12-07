@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '454e220afc';
+var OMITONE_CODE_REV = '5204b30272';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -9409,6 +9409,9 @@ var OMITONE_CODE_REV = '454e220afc';
         // 不是给最短）—— 两份公式各写一处，早晚会漂回「读 0 就 3 秒断定没活干」。
         var waitTimeout = this._taskDiscoveryWindowMs(attachments.length || 0);
         this._ocsSearchDeadline = now + waitTimeout;
+        // `waitedMs` 的起点与终点同一处记账 —— 只写终点，收尾那句就会拿
+        // `Date.now() - undefined` 冒充一个读数。
+        this._ocsSearchStartedAt = now;
         emitRuntimeLog('info', 'study begin', { attachments: attachments.length, runner: 'style' });
       }
 
@@ -9491,7 +9494,13 @@ var OMITONE_CODE_REV = '454e220afc';
       if (this._ocsSearchedJobs.length > 0) {
         if (!this._studyCompleteAt) {
           this._studyCompleteAt = now;
-          emitRuntimeLog('info', 'study finished on page', { searchedCount: this._ocsSearchedJobs.length });
+          emitRuntimeLog('info', 'study finished on page', {
+            searchedCount: this._ocsSearchedJobs.length,
+            // 与 `_ensureOcsStudyRunner` 那一支同一组字段：只报 `searchedCount` 那一句
+            // 没法回答「凭什么说做完了」，字段不齐时倍速问价对账在这一支根本看不见它。
+            attachments: attachments.length,
+            waitedMs: Date.now() - this._ocsSearchStartedAt
+          });
           return true;
         }
         if (now - this._studyCompleteAt >= 3000) {
