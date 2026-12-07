@@ -8345,6 +8345,156 @@ function checkLivePointers() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 44 项 —— 令牌口径跨页对账（批次 328，队列 #120）
+//
+// 现场起因（不是推的）：批次 314 量到 `tools/README.md` 写着「用完**立刻 revoke 并删掉**，
+// 它不该长期留在磁盘上；顺序是"发版 → 核验远端 → 再删令牌"」，而用户 2026-11-21 已把口径改成
+// 「一个月有效期内每轮直接复用、不许催 revoke、不许主动删那份文件」。那句话不报错、不留日志，
+// 只会让下一轮照着**删掉自己的令牌**，然后 Release 与附件发不出去（§7.5 记的那次真实翻车同族）。
+//
+// 两族判据都量过才选的：禁句 + 行级掩码阶梯 553 → 13 → 5 → 3 → 1，最后那 1 行是
+// `HANDOVER.md:906` 的一句**真话**，而 motivating 那句违纪原话在 L2／L4 各被同行那句免责话拦掉 ——
+// 假红 1、真阳性 0（命令句与免责句躺在同一行，行级掩码天生分不开）。
+// 反向极性（**谈清理的那一页必须同时写着现行口径**）复量：干净树 3 页谈清理、缺 0 页，
+// 314 改前那一版缺 1 页且点名的正是 `tools/README.md` —— 假红 0、真阳性 1，两格都过才立尺。
+// 探针为一次性只读件（`.workbuddy/probe120*-1fd1c8df.js`），读数只抄在这里。
+// ---------------------------------------------------------------------------
+function checkTokenPolicy() {
+  var TOOL = 'audit-token-policy.js';
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
+    return;
+  }
+
+  var bad = [];
+
+  // ---- a. 逐格对照当场真跑，格数从它自己打印那行读回来（不许手抄，同批次 142/151）----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  if (selfErr) {
+    fail('令牌口径的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      '\n      读不出当失败 —— 「豁免名单真在承重」这句话不能靠上一轮的绿灯续着');
+    return;
+  }
+  if (cells < 13) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 13）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数够不等于各格都在：删掉「台账豁免」那一格，这把尺就会去判台账违纪；
+  //    删掉「只谈令牌不谈清理」那一格，射程被放宽成"满仓令牌句都算"也不会红。要点名在场。
+  //    ① 也要点名（队列 #120 这一轮的反向验证量到的缺口，批次 328）：只装下限 12 时，十三格里删掉任何**一格**
+  //    都还剩 12 格、下限不红 —— 于是「干净夹具必须 0 红」那一格被整格删掉，闸门照样打印通过。
+  ['干净夹具', '把口径那一行整行摘掉', '只谈令牌不谈清理', '主语不是令牌', '每一型各造一页都认',
+    '分处两页', '一处都没扫到', '某一页列在面上却整个读不到', '面本身读不出',
+    '台账豁免真生效', '同一份内容搬到非豁免页', '真历史阳性', '本尺自己豁免'].forEach(function (needle) {
+    if (selfOut.indexOf(needle) < 0) {
+      bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"射程被放宽／豁免名单失效／' +
+        '判据退化成全仓配对／三态压成两态"都不会再有人证');
+    }
+  });
+
+  // ---- b. 真页当场对账（不许只信工具退出码：这一格要拿到识别数，防"扫不到所以绿"）----
+  var res = null;
+  try {
+    res = mod.auditPages({ pages: mod.readRealPages() });
+  } catch (e) {
+    bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  }
+  if (res) {
+    if (!res.ok) {
+      bad.push('令牌口径面有 ' + res.problems.length + ' 条不成：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改法是**把那一页的现行口径写清楚**（有效期内直接复用／不许催 revoke／不许主动删那份文件），' +
+        '或把旧话写成历史句（当时／按史实／已作废），不是放宽那三张表');
+    }
+    res.warnings.forEach(function (w) { warn('令牌口径（只告警不红）：' + w); });
+    // 谈清理掉到 0 页而卫生格没红 = 两把尺互相替对方兜着（§5「断言"绿"有两种」同族）
+    if (res.talking.length === 0 && !res.problems.some(function (p) { return /一页都没谈|一处都没扫到/.test(p); })) {
+      bad.push('真面识别到 0 页谈令牌清理，可卫生那一格却没红 —— 说明形状被整体改写，这把尺从此扫不到东西（§2 #21）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 43 项 c 格
+    //    （整行删掉这一发时本函数压根不跑，那一族由「自检 N 项」那把尺兜）。
+    var execAt44 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt44 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）。
+      if (!/^function checkTokenPolicy\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkTokenPolicy` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 44 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt44).indexOf('\ncheckTokenPolicy();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkTokenPolicy();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：AGENTS 把规矩指到尺，tools/README 登记第 44 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var tokLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('令牌') >= 0 && l.indexOf('口径') >= 0;
+    });
+    if (!tokLines.length) bad.push('AGENTS.md 没有一处把「令牌」与「口径」写在一起 —— 只立尺不讲规矩，下一轮照样各页各写一份');
+    else if (!tokLines.some(function (l) { return l.indexOf('audit-token-policy.js') >= 0 || l.indexOf('第 44 项') >= 0; })) {
+      bad.push('AGENTS.md 那句令牌口径没指到出口（`audit-token-policy.js` 或「第 44 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-token-policy.js') < 0) bad.push('tools/README.md 没登记 `audit-token-policy.js` 这把尺');
+  else if (toolsReadme.indexOf('第 44 项') < 0) bad.push('tools/README.md 没把「第 44 项」与令牌口径对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  if (bad.length) {
+    fail('令牌口径跨页对账不成立（症状：某一页还在教人"用完立刻 revoke 并删掉"，而口径早已改成有效期内直接复用）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一页的话，不是那三张判据表（放宽表 = 把 §7.5 那次真实翻车重新打开）');
+    return;
+  }
+
+  pass('令牌口径跨页对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真面 ' + (res ? res.stats.join('，') : '读不出') + '；判据接在 check.js 执行段；' +
+    'AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -8392,6 +8542,7 @@ checkScratchDirHygiene();
 checkReleaseLineClaims();
 checkReleaseRetryBackoff();
 checkLivePointers();
+checkTokenPolicy();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
