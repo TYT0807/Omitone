@@ -6232,6 +6232,12 @@ function checkWebSearchGate(manifest) {
 //       ③ 现场那三份读数不再各占一格（桥断 / MV3 正常回收 / 来错页）；
 //       ④ 默认路径开始动现场（createTarget 跑出 --open-popup 那一支）；
 //       ⑤ 出口码、npm 入口、AGENTS §3.3 与 tools/README.md 那几句登记断了。
+//     批次 322（队列 #122）把**现场启动器**并到同一项，不新开项号（口径同批次 148/151/157/168/184）：
+//     `tools/field-browser.js` 那句「CDP 没起来」现场量到**四种成因**（handed-off / silent /
+//     not-started / unreadable），症状逐字相同而处置完全不同（关窗口 / 等 / 查可执行文件 / 先问名单），
+//     与上面 ③ 那一族是同一件事 —— 都是"读不出被压成一句听起来像结论的话"（AGENTS §2 #12）。
+//     ⚠️ 本项从此会 spawn 它，所以另钉一条**顺序**判据：`--selftest` 那一支必须排在 `cp.spawn(` 之前，
+//     否则 `npm run check` 每次提交都在起真浏览器 + 抢现场档案（AGENTS §7.8：那里有登录态）。
 // ---------------------------------------------------------------------------
 function checkBridgeVerdictGrids() {
   var bad = [];
@@ -6242,8 +6248,38 @@ function checkBridgeVerdictGrids() {
   // logs 那一档从 23 提到 **54**（队列 #109 现场量回来的读数，不是拍的）：
   // 那一轮给命中数加了 20 格（两个出口同源 / -1 与 null 各占一格 / needle 不进 JSON）。
   // 下限写死是故意的 —— 删一格当场红，而"格数只比代码里的下限"量不到散文里手抄的那个数（AGENTS §3.8 同一族）。
-  var MIN = { bridge: 30, logs: 54 };
-  [['bridge', 'tools/field-bridge.js'], ['logs', 'tools/field-logs.js']].forEach(function (pair) {
+  // ---- a0. 启动器的顺序闸 —— 排在 spawn 之前，因为本项自己就要 spawn 它 ----
+  // 反直觉的那半：加了第三档之后，`npm run check` 每次提交都会跑 `field-browser.js --selftest`。
+  // 若那一支被挪到读参数之后（改名、换行、整段重排都会），本项拿到的不是「这一栏没格可数」，
+  // 而是一句离家很远的读数 —— 现场量回来的（刀 A）：退出码 **2**、末行
+  // 「不接受的那一发: "--selftest"（判读=flag）—— 没有启动任何浏览器」，因为 argv[0] 正是 `--selftest`，
+  // 被起始网址那一格判成了旗标。红是红了，报的却是「工具坏了」，不是「顺序反了」。
+  // ⚠️ 旧那句「顺序反了等于 npm run check 每提交起一次真浏览器抢现场档案」**按实测不成立**，已改掉：
+  // check.js 传的就是 `--selftest`，那一发在旗标分支就退 2 了，**走不到 cp.spawn**。
+  // 顺序闸真正买到的两件事：红名直接指到成因（顺序），以及顺序不对时**连那一发 spawn 都不做**（下面的过滤）。
+  var browserCode = exists('tools/field-browser.js') ? stripComments(read('tools/field-browser.js')) : '';
+  if (!browserCode) {
+    bad.push('现场启动器的真源读不出（tools/field-browser.js 没了或剥注释后为空）—— 这一栏是读不出，不等于通过（AGENTS §2 #12）');
+  }
+  var bSelftest = browserCode.indexOf("'--selftest'");
+  var bSpawn = browserCode.indexOf('cp.spawn(');
+  var browserSafe = bSelftest >= 0 && bSpawn >= 0 && bSelftest < bSpawn;
+  if (!browserSafe) {
+    bad.push('tools/field-browser.js 的 --selftest 那一支没有排在 cp.spawn( 之前（读到 selftest@' + bSelftest +
+      ' spawn@' + bSpawn + '）—— 本项每轮都要 spawn 它做逐格对照；顺序反了那一发会在起始网址那一格退 2，' +
+      '报出来像"工具坏了"而不是"顺序反了"，所以这一栏先点名成因、并且连那一发 spawn 都不做');
+  }
+
+  var MIN = { bridge: 30, logs: 54, browser: 24 };
+  // 每一档的"掉了格会怎样"各写一份 —— 旧那句「桥判定少一格」硬编在循环体里，
+  // 加第三档时它会把现场启动器的掉格说成桥的事（同一句话指两个真源，AGENTS §2 #18 同一族）。
+  var PAIRS =
+  [['bridge', 'tools/field-bridge.js', '桥判定少一格对照就回到"三种形状压成一句"'],
+   ['logs', 'tools/field-logs.js', '读环少一格对照就回到"命中数与打印数挑一个数"'],
+   ['browser', 'tools/field-browser.js', '启动器少一格对照就回到"CDP 没起来只有一句话"']];
+  // 顺序闸没过时**连这一档的 spawn 都不做**：红已经推上去了，不必再拿一次真浏览器换一句读数。
+  if (!browserSafe) PAIRS = PAIRS.filter(function (p) { return p[0] !== 'browser'; });
+  PAIRS.forEach(function (pair) {
     var name = pair[0], file = pair[1];
     if (!exists(file)) { bad.push('判定层的真源不存在：' + file); return; }
     var r = spawnSync(process.execPath, [path.join(__dirname, path.basename(file)), '--selftest'],
@@ -6261,11 +6297,47 @@ function checkBridgeVerdictGrids() {
       bad.push(file + ' 自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
     } else if (Number(m[2]) < MIN[name]) {
       bad.push(file + ' 的对照格数从下限 ' + MIN[name] + ' 掉到 ' + m[2] +
-        ' —— 删掉的那一格不会自己喊，桥判定少一格对照就回到"三种形状压成一句"');
+        ' —— 删掉的那一格不会自己喊，' + pair[2]);
     } else {
       cells[name] = Number(m[2]);
     }
   });
+
+  // ---- a2. 启动器：四格判读不许塌回一句话，起始网址不许裸接命令行 ----
+  // 现场起因（批次 322 / 队列 #122）：那句「CDP 没起来（端口 9334）」下面同时躺着四种成因，
+  // 而现场那一次是 handed-off（profile 被一台**没带调试端口**的 Edge 占着，Chromium 单例把网址
+  // 交给它就自己退了）。压成一句话时，下一轮接手的人去查"为什么没起来"，其实该查"谁占着档案"。
+  if (browserCode) {
+    ['handed-off', 'silent', 'not-started', 'unreadable'].forEach(function (v) {
+      if (browserCode.indexOf("'" + v + "'") < 0) {
+        bad.push('tools/field-browser.js 的代码里不再有 ' + v + ' 这一格 —— 四格塌回一格，' +
+          '而每一格的处置完全不同（关窗口 / 等 / 查可执行文件 / 先问名单）');
+      }
+    });
+    // ⚠️ 这一格**不许只问 `判读=` 在不在**：旗标那一发（`不接受的那一发 …（判读=flag）`）也带着这四个字，
+    // 于是把 CDP 那一发改成「原因=」时旧口径照旧绿 —— 反向验证刀 B 实测红 0 条才露出来的（批次 322）。
+    // 合同收紧成**同一句里**同时出现「CDP 没起来」与「判读=」；真要把这句话拆成两行重写，改的是这一针，别放宽成只问四字。
+    if (!/CDP 没起来[^\n]*判读=/.test(browserCode)) {
+      bad.push('tools/field-browser.js 那句「CDP 没起来」不再同句打印判读 —— 四种成因又只能靠人猜（AGENTS §2 #12）');
+    }
+    // 名单只许有一份：切 --user-data-dir 的正则躺在那份 ps1 里，启动器只拆字段（口径同 §7.9b「不另写第二份名单」）
+    if (browserCode.indexOf('list-edge-user-data-dirs.ps1') < 0 || browserCode.indexOf("'-Full'") < 0) {
+      bad.push('tools/field-browser.js 不再经 tools/list-edge-user-data-dirs.ps1 的 -Full 读名单 —— ' +
+        '要么它开始自己正则命令行（两份口径必然各自漂移），要么它已经不问了');
+    }
+    if (browserCode.indexOf('CommandLine') >= 0) {
+      bad.push('tools/field-browser.js 里出现了 CommandLine —— 进程命令行只在一份 ps1 里切过一次，' +
+        '这里再切一遍就是第二份名单（AGENTS §7.9b 同一族）');
+    }
+    if (/process\.argv\[2\]\s*\|\|/.test(browserCode)) {
+      bad.push('tools/field-browser.js 又把 process.argv[2] 直接当起始网址 —— 于是 `--help` 会把浏览器' +
+        '开在字面量 "--help" 上（批次 322 量到的第二格粗糙）');
+    }
+    if (browserCode.indexOf('pickStartUrl(') < 0 || browserCode.indexOf('pick.url') < 0) {
+      bad.push('tools/field-browser.js 的起始网址不再走 pickStartUrl()/pick.url —— 网址那一格没有出口分家，' +
+        '旗标与伪协议又能被送进浏览器');
+    }
+  }
 
   // ---- b. 判定层只有一份，读取层不许再猜、也不许自己写处置句 ----
   var logsCode = stripComments(read('tools/field-logs.js'));
@@ -6586,7 +6658,7 @@ function checkBridgeVerdictGrids() {
     return;
   }
   pass('现场"问不到后台"分成五格（桥判定 ' + cells.bridge + ' 格 + 读环 ' + cells.logs +
-    ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
+    ' 格 + 启动器 ' + cells.browser + ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
     '命中数有机器可读出口（--json 只交一行、不含 needle、读不出落 -1/null）；' +
     '处置那句 F5 只有一份真源，AGENTS §3.3 第 3 步与 npm 入口同真源；默认路径仍只读）');
 }
