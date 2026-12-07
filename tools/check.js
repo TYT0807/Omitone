@@ -4772,10 +4772,14 @@ function checkCourseProbeClaims() {
     sc.total + ' 格自证）');
 }
 
-// 32. 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句
+// 32. 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句（正反两向）
 //     第 27 项只管**界面字样**（面板徽标 / 弹窗顶部 / 任务种类词），那张日志名表以前没有任何东西对着。
 //     批次 117 实测抓到 3 处过期，其中 `quiz skipped: text stays garbled` 正是用户照着根本找不到的那种
 //     （代码发的是 `quiz paused: …`，而 `quiz skipped:` 这个前缀下面另有真句子 —— 按前缀比会绿，所以比整句）。
+//     队列 #33（作者 2026-12-07 点单「立窄尺 + 补那 2 行」）补上**反方向**那一半：
+//     正向只能证「手册教的字样代码里发得出来」，**证不了「代码发过的手册教没教」** ——
+//     删掉一整行手册，正向的 50 格照样全绿（批次 r51 反向验证刀 D 实测）。
+//     窄只窄在这一族：**面板会发的、名字里含中文**的真日志名（纯英文与只在 F12 那一面都不在射程）。
 function checkManualLogNames() {
   var audit;
   try {
@@ -4787,7 +4791,7 @@ function checkManualLogNames() {
   }
   var bad = [];
 
-  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 23 格 selftest（口径同第 24 / 31 项）：
+  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 28 格 selftest（口径同第 24 / 31 项）：
   //    只把审计里的期望改掉不能把这道闸蒙过去。
   var NAMES = [
     { name: 'quiz paused: text stays garbled', where: 'x', via: 'panel' },
@@ -4835,6 +4839,56 @@ function checkManualLogNames() {
     }
   });
 
+  // ---- 反方向那一族（队列 #33）：代码真发过的中文日志名，手册有没有教 ----
+  // 六格各承重，摘掉任意一格都会把「删一整行手册」那一族放过去：
+  //   a 教过 → scope 1 / untaught 0        b 没教 → untaught 1（红就红在这里）
+  //   c 只在 F12 那一面 → 射程外            d 纯英文面板名 → 射程外（尺不许放宽成"每条真名都要教"）
+  //   e 散文格冒充"教过" → 仍然算没教       f 「头 … 尾」缩写 → 算教过（红在它上面就是恒红）
+  var RNAMES = [
+    { name: 'study stuck: 下一节点了没反应，已停止空转', where: 'x', via: 'panel' },
+    { name: 'study idle declined: 这一页认不出课程结构，不点前进', where: 'x', via: 'panel' },
+    { name: 'course finished, auto switch is off', where: 'x', via: 'panel' },
+    { name: 'quiz answers count: 这一屏只认到 0 道', where: 'x', via: 'console' }
+  ];
+  function rcell(t, skip) { var c = cell(t); if (skip) c.skip = true; return c; }
+  var REVCASES = [
+    { name: '反向 a：手册有那一格 → 教过',
+      cells: [rcell('study stuck: 下一节点了没反应，已停止空转')], only: RNAMES.slice(0, 1), scope: 1, untaught: 0, none: false },
+    { name: '反向 b：手册删了那一行 → 必须红',
+      cells: [rcell('course finished, auto switch is off')], only: RNAMES.slice(0, 1),
+      scope: 1, untaught: 1, none: false, needle: 'study stuck' },
+    { name: '反向 c：只在 F12 那一面的中文句不进射程',
+      cells: [], only: RNAMES.slice(3), scope: 0, untaught: 0, none: true },
+    { name: '反向 d：纯英文的面板真名不进射程（窄尺就窄在这一格）',
+      cells: [], only: RNAMES.slice(2, 3), scope: 0, untaught: 0, none: true },
+    { name: '反向 e：散文格（无 code）不许冒充"教过"',
+      cells: [rcell('study stuck: 下一节点了没反应，已停止空转', true)], only: RNAMES.slice(0, 1),
+      scope: 1, untaught: 1, none: false, needle: 'study stuck' },
+    { name: '反向 f：「头 … 尾」那一族缩写算教过',
+      cells: [rcell('study idle declined: …不点前进')], only: RNAMES.slice(1, 2), scope: 1, untaught: 0, none: false }
+  ];
+  REVCASES.forEach(function (t) {
+    var r;
+    try {
+      r = audit.reverseAudit(t.cells, t.only);
+    } catch (e9) {
+      bad.push(t.name + '：反向核对本身抛了 ' + String((e9 && e9.message) || e9));
+      return;
+    }
+    if (r.scope !== t.scope) {
+      bad.push(t.name + '：射程 ' + r.scope + ' 条，期望 ' + t.scope + ' 条（射程判据被改宽/改窄了）');
+    }
+    if (r.untaught.length !== t.untaught) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，期望 ' + t.untaught + ' 条 ' +
+        JSON.stringify(r.untaught.map(function (n) { return n.name; })));
+    } else if (t.needle && !r.untaught.some(function (n) { return n.name.indexOf(t.needle) >= 0; })) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，但没有一条点到「' + t.needle + '」');
+    }
+    if (r.none !== t.none) {
+      bad.push(t.name + '：射程为空那一格读成 ' + r.none + '，期望 ' + t.none + '（"一个都没扫到"不许塌进通过，也不许塌进红）');
+    }
+  });
+
   // 表形那一族：找不到表 / 只圈出三格，都必须交回 error，**不许读成"0 条 = 通过"**
   function tableHtml(rows, headerInTh) {
     return '<table><tr><th>字样</th><th>' + (headerInTh ? '日志里的字样' : '什么意思') + '</th></tr>' +
@@ -4866,8 +4920,8 @@ function checkManualLogNames() {
     }
   });
 
-  // 审计自带的那 23 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
-  var SELFTEST_LINES = 23;
+  // 审计自带的那 28 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
+  var SELFTEST_LINES = 28;
   var stOut = '';
   var stStatus = null;
   var stErr = null;
@@ -4899,6 +4953,7 @@ function checkManualLogNames() {
     return;
   }
   var res = audit.evaluate(got.cells, reg.names);
+  var rev = audit.reverseAudit(got.cells, reg.names);
   if (bad.length) {
     fail('手册日志名对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
     return;
@@ -4922,11 +4977,25 @@ function checkManualLogNames() {
       '\n      要改的是手册那一行，不是这把尺（AGENTS §4「要改文档，不许改判据」）');
     return;
   }
+  // 反向那一族三格各说一句（AGENTS §2 #12）：射程为空 / 有没教的 / 全教了
+  if (rev.none) {
+    fail('手册日志名对账的反向射程一条都没扫到 —— 现在「面板发的、名字里含中文」的真日志名一个都不存在？' +
+      '多半是 `via` 那一格或汉字判据被改哑了，那是最坏的一种绿（AGENTS §2 #21）。要改的是判据的成因，不是这里的下限');
+    return;
+  }
+  if (rev.untaught.length) {
+    fail('面板真会发的中文日志名，说明书 §7 没教 ' + rev.untaught.length + ' 处：\n      ' +
+      rev.untaught.map(function (n) { return n.name + '  ← 出处 ' + n.where; }).join('\n      ') +
+      '\n      要补的是手册那一行（改 docs/manual.html 后跑 npm run manual 重出 pdf，并看 README 那句页数要不要同步）');
+    return;
+  }
   pass('说明书日志名对账（表内 ' + res.checked + ' 条逐个对着代码里真发过的那一句；' +
+    '反向：面板发的 ' + rev.scope + ' 条中文日志名说明书都教了；' +
     '真源 ' + reg.names.length + ' 条 = 面板 ' +
     reg.names.filter(function (n) { return n.via === 'panel'; }).length + ' / 控制台 ' +
     reg.names.filter(function (n) { return n.via === 'console'; }).length +
     '，另有 ' + reg.dynamic + ' 处名字整个拼自变量静态核不到；含 ' + CASES.length + ' 格合成表 + ' +
+    REVCASES.length + ' 格反向对照 + ' +
     shape.length + ' 格表形 FATAL + 审计自带 ' + SELFTEST_LINES + ' 格自证）');
 }
 
