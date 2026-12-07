@@ -2600,7 +2600,9 @@ function checkPublicHygiene() {
   // ② 内容闸。两份文件天生带着这些字面量，属于"检测器自己的样例"，排除掉：
   //    publish-audit.js 的注释里写着 `C:/Users/<用户名>`，本文件写着这些正则。
   var SELF_EXPLAIN = ['tools/publish-audit.js', 'tools/check.js'];
-  var TEXT_EXT = /\.(js|cjs|mjs|json|md|html|css|txt|xml|yml|yaml|expr|gitignore|editorconfig|svg)$/i;
+  // 批次 325 起带上 `ps1`：`tools/list-edge-user-data-dirs.ps1` 是「命令行 → 身份」的名单真源，
+  // 上一轮它悄悄带着本机账户名活了一整轮 —— 不是漏改，是这一支尺**结构上看不到它**（§7.8 闸 1）。
+  var TEXT_EXT = /\.(js|cjs|mjs|json|md|html|css|txt|xml|yml|yaml|expr|ps1|gitignore|editorconfig|svg)$/i;
   var home = (os.homedir() || '').replace(/\\/g, '/');
   function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
   // 本仓库的**夹具号一律 9 开头**（章节 9000049xxx、课程 900000001、任务 9000000000000001）。
@@ -5023,8 +5025,13 @@ function checkProfileSweep() {
   // 批次 273（队列 #68）把「开局端口自收」并进这一项而不新开项号（口径同批次 148/151/157/168/184）：
   //   项数是 tools/README.md 与台账里手抄的数，多一项要动一串文档。两把尺共用的还是同一条纪律 ——
   //   **认人靠命令行，不靠端口**（AGENTS §7.8 表：现场那台 CDP 9334 带学习通登录态，杀不起）。
-  var PORT_CELLS_MIN = 17;   // 实测 17 格，钉到实际值：删任何一格对照都当场红
+  var PORT_CELLS_MIN = 21;   // 实测 21 格，钉到实际值：删任何一格对照都当场红
   var portCells = null;
+  // 名单真源（tools/list-edge-user-data-dirs.ps1）的对照格下限（批次 325 / 队列 #126 起有尺）。
+  // 为什么这一族以前一条尺都没有：**没有任何东西跑过那份自证** —— 16 格对照只活在人想起来手跑的那一次，
+  // 与 §7.9 那句「可手动删除」是同一族（写在日志里、从来没人执行的承诺）。
+  var PS1_CELLS_MIN = 16;
+  var ps1Cells = null;
 
   // ---- a. 逐闸自证 ----
   // 本轮实测 8 格（闸 1 的两半各一格），只钉下限：有人删对照格就红，加格不会碍事
@@ -5167,6 +5174,102 @@ function checkProfileSweep() {
         bad.push('tools/list-port-candidates.ps1 没把 CommandLine 交回来 —— 归属无从判起，只能退回按进程名乱杀');
       }
     }
+
+    // ---- e2. 名单真源那份取径的自证要**真跑**（批次 325 / 队列 #126）----
+    //   现场量到的那一形：Chromium 对**含空格的参数**写的是整枚开关一起包进引号
+    //     "--user-data-dir=C:\Edge Runtime\User Data"
+    //   而两份取径原先都只认「值带引号」→ 路径截在第一个空格上（读出 `…\Edge\User`）。
+    //   后果不是"名单少一行"：§7.8 闸 1 靠这份名单认「这台在跑」，截断后带空格目录的 profile 认不回身份，
+    //   「这台在跑」被读成「一枚没人用的路径在跑」→ 可能把带学习通登录态的那台当没在跑而删（只能人肉重登）。
+    //   为什么这一格必须真 spawn 而不是只 grep 源码：红 0 条的第一嫌疑人是根本没跑到 ——
+    //   一份语法坏掉的 ps1 在纯静态 needle 眼里长得和好的那份一模一样，而那 16 格本来就没人执行过。
+    var rosterPs1 = path.join(__dirname, 'list-edge-user-data-dirs.ps1');
+    if (!exists('tools/list-edge-user-data-dirs.ps1')) {
+      bad.push('命令行→身份的名单真源不存在：tools/list-edge-user-data-dirs.ps1 —— §7.8 闸 1 与 §7.9b 一起失去唯一尺');
+    } else {
+      var rsOut = '';
+      var rsStatus = null;
+      var rsErr = null;
+      for (var rs = 0; rs < 2; rs++) {
+        var rr = spawnSync('powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', rosterPs1, '-SelfTest'],
+          { encoding: 'utf8', timeout: 60000 });
+        rsErr = rr.error || null;
+        rsOut = String(rr.stdout || '') + String(rr.stderr || '');
+        rsStatus = rr.status;
+        if (!rr.error || rr.error.code === 'ETIMEDOUT') break;   // 只有"起不来"值得重试
+      }
+      if (rsErr && rsErr.code === 'ENOENT') {
+        // 本机没有 powershell：这一格**没跑**，不等于"跑过且没问题"（红与告警不许压成两态，口径同源码身份那格）
+        warn('名单取径自证在本机没能跑（找不到 powershell.exe）—— ' + PS1_CELLS_MIN + ' 格对照这一轮一次都没执行，别读成通过');
+      } else if (rsErr) {
+        bad.push('名单取径自证没跑成（' + String(rsErr.code || rsErr.message) + '）—— 读不出当失败，不当通过');
+      } else {
+        // 只认那枚 ASCII 机器可读行：936 代码页下中文那句「自检：N / M 格通过」node 按 utf8 读不回来，
+        // 于是"尺坏了"与"屏上全是乱码"两种读法同形 —— 这一行故意一个汉字都不含。
+        var psm = rsOut.match(/PS1-SELFTEST\s+pass=(\d+)\s+total=(\d+)/);
+        // 下面每一支各占一格，**格数不在注释里手抄**（K1 反向验证量到的：原先「退出码非 0」排在最前，把「有红格」那一格**结构性吃掉**了 ——
+        // ps1 自证红了就是退 1，于是坏名单与问不到名单读出的是同一句话，而处置不同：
+        // 前者要改取径，后者是这台机器问不出（§2 #12「读不出」单独占一格））。
+        if (!psm) {
+          bad.push('名单取径自证那句机器可读行 `PS1-SELFTEST pass=N total=M` 没打印（退出码 ' + rsStatus + '，末行=' +
+            JSON.stringify(rsOut.trim().split(/\r?\n/).pop()) + '）—— 问不到就是问不到，读不出当失败，不当通过');
+        } else if (Number(psm[1]) !== Number(psm[2])) {
+          bad.push('名单取径自证红 ' + (Number(psm[2]) - Number(psm[1])) + ' / ' + psm[2] + ' 格（退出码 ' + rsStatus +
+            '）：\n      ' + rsOut.trim().replace(/\r?\n/g, '\n      '));
+        } else if (rsStatus !== 0) {
+          bad.push('名单取径自证全绿却退出码 ' + rsStatus + ' —— 读数与退出码反着说，这一格不许读成通过（末行=' +
+            JSON.stringify(rsOut.trim().split(/\r?\n/).pop()) + '）');
+        } else if (Number(psm[2]) < PS1_CELLS_MIN) {
+          bad.push('名单取径的对照格数从下限 ' + PS1_CELLS_MIN + ' 掉到 ' + psm[2] +
+            ' —— 删掉的那格不会自己喊（现场逐字那一形正躺在里面）');
+        } else {
+          ps1Cells = Number(psm[2]);
+        }
+      }
+
+      // ---- e3. 同一批形状喂给 node 那一份取径，行为必须对上（批次 325 / 队列 #126）----
+      //   为什么两份都要钉：名单只有 ps1 那一份是权威，可**端口自收在 node 里另写了一份**
+      //   （§7.9b 那句"只切一次"管不到它 —— 它拿的是 list-port-candidates.ps1 交回的原始 CommandLine，
+      //    而那份 ps1 不认路径）。两把尺对同一件事两种写法 = 修一边忘一边，
+      //   而症状（名单少一行 / 端口收不掉）与改之前逐字相同，一条测试都不会红。
+      //   判据写成**行为**（这串喂进去要出什么），不写成正则或花括号形状 —— 实现换了，尺不用跟着换。
+      var CUT_CASES = [
+        ['现场逐字：整枚开关带引号且路径含空格（旧那一支截在第一个空格）',
+          '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=crashpad-handler "--user-data-dir=C:\\Edge Runtime\\User Data" /prefetch:4 --annotation=plat=Win64',
+          'C:\\Edge Runtime\\User Data'],
+        ['整枚引号形 + 路径本身带空格 + 后面紧跟另一枚带引号旗标（闭合处必须停）',
+          'msedge.exe "--user-data-dir=D:\\Temp With Space\\omitone-e2e-A1\\profile" "--database=D:\\Temp With Space\\Crashpad" /prefetch:4',
+          'D:\\Temp With Space\\omitone-e2e-A1\\profile'],
+        ['只值带引号且路径含空格（旧那一支唯一认得的形，不能因为支持了新形就丢掉它）',
+          'msedge.exe --user-data-dir="C:\\Edge Runtime\\User Data" --x=1',
+          'C:\\Edge Runtime\\User Data'],
+        ['裸路径不含空格（我们自己那台现场启动器的写法）',
+          'msedge.exe --user-data-dir=D:\\Omite\\.workbuddy\\real-edge-profile --no-first-run',
+          'D:\\Omite\\.workbuddy\\real-edge-profile'],
+        ['引号没闭合 → 交空串，绝不猜一段出来（AGENTS §2 #18：认不出就交空串）',
+          'msedge.exe "--user-data-dir=D:\\a b\\c --x=1',
+          '']
+      ];
+      var cut = null;
+      try { cut = require(portTool).userDataDirFromCmd; }
+      catch (e) { bad.push('读不出 tools/clear-e2e-ports.js 的取径函数（require 抛了：' + e.message + '）—— 这一族没有可对账的出口'); }
+      if (cut && typeof cut !== 'function') {
+        bad.push('tools/clear-e2e-ports.js 导出的 userDataDirFromCmd 不是函数 —— 取径对账无从问起');
+      }
+      if (typeof cut === 'function') {
+        CUT_CASES.forEach(function (cs) {
+          var got = '';
+          try { got = String(cut(cs[1])); } catch (e2) { got = '（抛出：' + e2.message + '）'; }
+          if (got !== cs[2]) {
+            bad.push('node 那份取径在「' + cs[0] + '」上对不上：取回 ' + JSON.stringify(got) +
+              '，应为 ' + JSON.stringify(cs[2]) + ' —— 名单真源（ps1）认得这一形而这份不认，' +
+              '端口自收就会把带空格的 profile 落进 not-ours（拒杀）而名单侧把它读成另一台机器');
+          }
+        });
+      }
+    }
+
     // 默认端口必须与 runner 同源同数：runner 改默认而这里没改 = 自收去收一枚没人用的端口
     var cdpLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_CDP_PORT\s*=\s*(\d+)/);
     var mockLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_MOCK_PORT\s*=\s*(\d+)/);
@@ -5274,7 +5377,8 @@ function checkProfileSweep() {
     return;
   }
   pass('临时 profile 跑完即清 + e2e 开局端口自收（逐闸自证 ' + cells + ' 格、端口自收 ' + portCells +
-    ' 格全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
+    ' 格、名单取径 ' + (ps1Cells === null ? '本机没能跑' : ps1Cells + ' 格') +
+    ' 全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
 }
 
 // ---------------------------------------------------------------------------

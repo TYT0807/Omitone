@@ -101,16 +101,38 @@ function readCandidates() {
   return { ok: true, reason: '', rows: rows };
 }
 
-/** --user-data-dir 后面那串路径（带引号与不带引号两种写法现场都出现过） */
+/**
+ * --user-data-dir 后面那串路径。
+ * ⚠️ 与 tools/list-edge-user-data-dirs.ps1 里 Get-UserDirFromCmd **逐字同口径**（两侧各写一份必然漂移，
+ *    而这两份合起来就是「归属只从命令行判」那条生死线的唯一真源）。按**位置**切，不按正则切：
+ *    ① 开关**左边**那枚字符是引号 → Chromium 对含空格的参数写的是**整枚开关一起包引号**
+ *      （`"--user-data-dir=C:\Edge Runtime\User Data"`，形状 12-07 从现场进程名单逐字摘回、目录换成合成值），闭合引号前整段都是值；
+ *    ② 值开头是引号 → 只值带引号；
+ *    ③ 都不是 → 裸路径认到下一个空白或引号。
+ *    旧口径只有 ②③，于是 ① 在第一个空格处截断：带空格的 profile 目录认不回身份 ——
+ *    这一族错法在清理侧是**危险方向**（§7.8 闸 1 把「这台在跑」读成「没在跑」→ 删带登录态的那台），
+ *    在自收侧是安全方向但留死端口（认不出 ours → 拒杀）。引号没闭合一律交空串，不猜（§2 #18 同族）。
+ */
 function userDataDirFromCmd(cmd) {
   var s = String(cmd || '');
-  var m = s.match(/--user-data-dir=("([^"]*)"|'([^']*)'|(\S))/i);
-  if (!m) return '';
-  if (m[2]) return m[2];
-  if (m[3]) return m[3];
-  var rest = s.slice(m.index + m[0].length);
+  var needle = '--user-data-dir=';
+  // Windows 命令行不分大小写，漏认＝把在跑的那台读成没在跑 —— 与 ps1 一样走不分大小写
+  var ix = s.toLowerCase().indexOf(needle);
+  if (ix < 0) return '';
+  var valAt = ix + needle.length;
+  var prev = ix > 0 ? s.charAt(ix - 1) : '';
+  if (prev === '"' || prev === "'") {
+    var end = s.indexOf(prev, valAt);
+    return end < 0 ? '' : s.slice(valAt, end);
+  }
+  var head = valAt < s.length ? s.charAt(valAt) : '';
+  if (head === '"' || head === "'") {
+    var end2 = s.indexOf(head, valAt + 1);
+    return end2 < 0 ? '' : s.slice(valAt + 1, end2);
+  }
+  var rest = s.slice(valAt);
   var stop = rest.search(/["'\s]/);
-  return (m[4] || '') + (stop === -1 ? rest : rest.slice(0, stop));
+  return stop < 0 ? rest : rest.slice(0, stop);
 }
 
 /**
@@ -339,7 +361,13 @@ function selfTest() {
     { pid: 105, ppid: 1, name: 'node.exe', created: '', cmd: '' },
     { pid: 106, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-sandbox-bb22\\profile' },
     { pid: 107, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\not-omitone-e2e-cc33\\profile' },
-    { pid: 108, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-dd44\\profile --remote-debugging-port=9222' }
+    { pid: 108, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-dd44\\profile --remote-debugging-port=9222' },
+    // ⑱–⑳ 用的现场形状：**整枚开关带引号** + 路径含空格。旧口径取回 `C:\Edge`，
+    //      isOursPath 认不出目录段 → 我们的台被读成 not-ours → 端口收不掉；同一把尺在清理侧更贵（§7.8 闸 1）。
+    //      目录是合成值：被验的是取径，不是本机账户名（公开面卫生闸拦的就是带用户名的用户目录）。
+    { pid: 109, ppid: 1, name: 'msedge.exe', cmd: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=crashpad-handler "--user-data-dir=C:\\Edge Runtime\\User Data" /prefetch:4 "--database=C:\\Edge Runtime\\User Data\\Crashpad" --annotation=ver=158.0.4370.61' },
+    { pid: 110, ppid: 1, name: 'msedge.exe', cmd: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=renderer "--user-data-dir=D:\\Temp With Space\\omitone-e2e-ee55\\profile" --remote-debugging-port=9222' },
+    { pid: 111, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe "--user-data-dir=D:\\a b\\c --x=1' }
   ];
   var listeners = { ok: true, reason: '', map: { 9222: [101], 8899: [100] } };
 
@@ -442,6 +470,25 @@ function selfTest() {
       userDataDirFromCmd('msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-2 --no-first-run') === TMP + '\\omitone-e2e-2',
     '带引号=' + userDataDirFromCmd('msedge.exe --user-data-dir="D:\\a b\\omitone-e2e-1" --x=1') +
       ' 不带=' + userDataDirFromCmd('msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-2 --no-first-run'));
+  // ⑱ 现场逐字形状（整枚开关带引号）—— 这一格是本轮的成因格：旧两支尺都在这里截断，
+  //    而 ⑰ 那种「只值带引号」的夹具全绿，等于测的是"代码和自己一致"（§5「夹具要长得像现场」）。
+  expect('⑱现场逐字：整枚开关带引号且路径含空格 → 取回完整目录（旧口径截在 User 那一段）',
+    userDataDirFromCmd(rows[9].cmd) === 'C:\\Edge Runtime\\User Data',
+    '取回=' + JSON.stringify(userDataDirFromCmd(rows[9].cmd)));
+  // ⑲ 不只证字符串取回，要证**归属那一格真的翻对** —— 生死线是 ours/not-ours，不是路径漂亮。
+  expect('⑲带空格的我们的台（整枚引号形）→ classifyOwner 判 ours-browser（旧口径截在空格前会误判 not-ours）',
+    classifyOwner(rows[10], 999) === 'ours-browser',
+    'dir=' + JSON.stringify(userDataDirFromCmd(rows[10].cmd)) + ' classify=' + classifyOwner(rows[10], 999));
+  // 归属那一维照设计说话：`unknown` 只留给「命令行压根读不出」（空串），
+  //   已知浏览器名 + 路径认不出 = `not-ours`（拒杀）—— 这一格要钉的是**绝不成 ours**，
+  //   而不是替它新立第六格（五格归属是 planReap 与 AGENTS §7.9b 的口径，加格要有加格的理由）。
+  expect('⑳引号没闭合 → 交空串不猜路径，且绝不被认成 ours（已知浏览器名落 not-ours＝拒杀，安全方向）',
+    userDataDirFromCmd(rows[11].cmd) === '' && classifyOwner(rows[11], 999) === 'not-ours' &&
+      classifyOwner(rows[11], 999) !== 'ours-browser',
+    'dir=' + JSON.stringify(userDataDirFromCmd(rows[11].cmd)) + ' classify=' + classifyOwner(rows[11], 999));
+  expect('㉑开关写成大写也认（与 ps1 同口径；漏认＝把在跑的那台读成没在跑）',
+    userDataDirFromCmd('msedge.exe "--USER-DATA-DIR=D:\\a b\\omitone-e2e-9"') === 'D:\\a b\\omitone-e2e-9',
+    '取回=' + JSON.stringify(userDataDirFromCmd('msedge.exe "--USER-DATA-DIR=D:\\a b\\omitone-e2e-9"')));
 
   console.log('自检：' + (results.length - bad) + ' / ' + results.length + ' 格通过（端口自收，五格归属各占一格，纯内存不碰进程）');
   if (bad) process.exit(1);
