@@ -22,6 +22,7 @@
 - **顺手修掉一处台账损坏**：批次 319 那一节的「落点与尺」整行被上一轮**补记提交**顶成一句孤儿（盘上只剩 `` `CHANGELOG.md` +15 / −0 ``，前面那半句没了），靠 `git show f191262:CHANGELOG.md` 读回原文才拼得回去 —— 正是 §5「整行替换改多行 bullet 会把旧内容顶成孤儿」在**记账侧**复发，而**没有任何一条尺看得见**（不是数字过期，是句子掉了）。本轮按补记后的真数复原那一整行。
 - **进包影响**：**0 处**（三份落点都在 `tools/`，不在 `tools/build.js` 的 `INCLUDE`，也不在 `tools/source-fingerprint.js` 的名单里）⇒ 两本计数不动、说明书没改所以不重出 pdf、没碰任何页面行为所以不跑全量 e2e；收口第 ⑥ 件走只读那一支 `npm run release -- verify preview`（口径同批次 313／316／318／319）。
 - **验收**：`node tools/field-browser.js --selftest` **24 / 24**；全量 `npm test` 见 `.workbuddy/npmtest122-1fd1c8df.log`，末尾 `NPMTEST_EXIT=0`（集成 **1122 / 1122**、worker **149** 条两本账不动；第 37 项打印「桥判定 30 格 + 读环 54 格 + 启动器 **24** 格逐格对照全对」；验收报告 `{"passed":true,"cases":46}`）；那 **1** 条告警是既有的 `popup/visual-debug.js`（动态加载导致的尺盲区，本轮未动）。文档改完再跑 `node tools/audit-md-tables.js` 与 `node tools/audit-live-pointers.js --report`（本轮 HANDOVER／CHANGELOG／板只增行，代码文件的引用一律走函数名或「号现读」）。
+- **发布线（收口 ⑥ 的读数）**：本轮三份落点全在 `tools/` ⇒ **不重新构建、不动 `preview` 那一发的 tag**（进包字节一个都没变，口径同批次 313／316／318／319）。第 ⑥ 件走只读那一支：`npm run release -- verify preview` 末尾 `VP_EXIT=0` —— 远端 `exp/1.3.3` 读回 `7f2abde`（与本地 `git rev-parse HEAD` 逐字相同）、两枚附件都在（`omitone-preview.zip` 2437.1 KB / `Omitone-manual-preview.pdf` 2284.4 KB，`state=uploaded`）、`preview` tag 之后多的 **3** 个提交逐份判为「不影响」、`dist` 不早于任何进包源文件、线上说明与 `release-notes-preview.md` 逐字一致（6018 字）。推送读数是 `60eeac7..7f2abde`，走 §7.3 那枚令牌 URL，回读用带令牌的 `ls-remote` 比 sha（裸跑会把用户的登录框弹出来，§7.3 那格记的正是这一族）。
 
 ### 批次 319 · 2026-12-07 · 队列 #121 收口：把「这一枚条目归谁」变成起手就读得回来的第三问（并发门从一根变两根）
 
