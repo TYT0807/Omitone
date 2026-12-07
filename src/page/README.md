@@ -172,7 +172,7 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 
 ### `64-tasks-loop.js`
 
-*2047 行 / 55 方法*
+*2057 行 / 55 方法*
 
 **主 tick 循环 `_runTick` / `_tick`**（⚠️ 它的判定顺序就是仲裁顺序，改它是高风险操作）、
 任务点完成度快照与「做不完就放弃」名单（`_taskGiveUpMap` / `_markTaskGivenUp` / `_countTaskIncomplete`）、
@@ -187,6 +187,10 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 **不要把它或它的判定挪进 `_runTick` 的判定链**：本轮只立尺，"要不要因此按住刷课"是另一轮拿现场读数裁的事。
 后台那句网址判据（`background.js` 的 `EXAM_URL_RE`）与 `70-quiz-flow.js` 里 `_detectQuiz` 的佐证
 **必须同一套**，集成层拿逐支互相对上钉住它。
+
+⚠️ 它进门先问 `_courseGuardId()`：**认不出自己属于哪门课的那枚文档不问也不说**（队列 #123 量的
+是"学习页 + 用户中心各按自己的地板说一遍"那双倍灌水）。这不是静音 —— 地板句
+`study idle declined`（每 120 秒、带当前地址）一个字没少，交回的是**话轮归谁**（§2 #16）。
 
 ### `65-discussion.js`
 

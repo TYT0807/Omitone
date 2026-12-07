@@ -14713,7 +14713,7 @@ async function testPlayheadRewindAttribution() {
  *   ⑨–⑮ 页面那四件（问／判／说／接线）—— 两个地板的毫秒数全部从 `00-shell-constants.js` 读回来比。
  */
 async function testSameCourseExamMutex() {
-  console.log('\n[62] 同课「刷课 + 考试」：四态各占一格、只读不动手、问到过没用必须说话（队列 #78）');
+  console.log('\n[62] 同课「刷课 + 考试」：四态各占一格、只读不动手、问到过没用必须说话（队列 #78）；#123 治那句 warn 的频次');
 
   var read = function (rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -14723,6 +14723,8 @@ async function testSameCourseExamMutex() {
   var loop = read('src/page/64-tasks-loop.js');
   var cTxt = read('content.js');
   var quiz = read('src/page/70-quiz-flow.js');
+  // 队列 #123：频次门的课程身份**只沿用**这把尺，真源在 `40-media.js`，所以要把它读回来对
+  var mediaTxt = read('src/page/40-media.js');
 
   var boundsOf = function (src, name) {
     var at = src.indexOf(name + ': function');
@@ -14902,10 +14904,13 @@ async function testSameCourseExamMutex() {
     ASKS.push({ type: type, settle: settle });
     return p;
   };
-  var mkApp = function (cache) {
+  var mkApp = function (cache, guardId) {
     return {
       _sameCourseExamCache: cache || null,
       _withTimeout: function (p) { return p; },
+      // 队列 #123：`_syncSameCourseExam` 现在先问「这一枚文档认不认得出自己是哪门课」。
+      // 这把尺的真源在 `src/page/40-media.js`，测试台只喂它的**取值**，不另写一份判定（§2 #23）。
+      _courseGuardId: function () { return guardId === undefined ? '990001|77001' : String(guardId); },
       _syncSameCourseExam: fSync, _askSameCourseExam: fAsk,
       _sameCourseExamCell: fCell, _saySameCourseExam: fSay
     };
@@ -15100,6 +15105,78 @@ async function testSameCourseExamMutex() {
     bgRoute.indexOf('sameCourseExamVerdict(') >= 0 && bgRoute.indexOf('chrome.tabs, \'create\'') < 0 &&
     bgRoute.indexOf('reload') < 0,
     JSON.stringify({ page: loop.indexOf("bridgeSend('same_course_exam')") >= 0, cMs: cMs, ask: ASK, cRouteLen: cRoute.length, bgRouteLen: bgRoute.length, bgRouteHasGuard: bgRoute.indexOf('invalid_payload') >= 0 }));
+
+  // ---- ⑯ 队列 #123：认不出自己属于哪门课的文档 —— 一问、一说、一账都不许有 ----
+  // 现场读数（36 分钟 14 发同名 warn，约 150 秒一发）：学习页与用户中心 `space/index` 各按
+  // **自己那一份** `SAME_EXAM_SAY_MS` 地板喊一遍，两枚文档叠起来就是双倍灌水。
+  // ⚠️ 阳性对照要让那一格**本来就有的话说**（答案新鲜不再重问、说话地板已过、格名 `same-course`）——
+  //    否则"没日志"读的是"本来就没什么可说"，门坏了也照样绿（§5 断言"绿"有两种：走到了 / 根本没走到）。
+  var speakable = function () {
+    return cacheOf({ cell: 'same-course', blocks: true, examTabs: 2, sameTabs: 1, halfKnown: 0,
+      at: fakeNow - Math.floor(FRESH / 2), saidCell: 'no-exam', saidAt: fakeNow - SAY - 1000 });
+  };
+  LOGS.length = 0;
+  var blindMark = ASKS.length;
+  var appBlind = mkApp(speakable(), '');
+  var blindRef = appBlind._sameCourseExamCache;
+  fSync.call(appBlind, fakeNow);
+  var blindLogs = LOGS.slice(0);
+  var blindAsks = ASKS.length - blindMark;
+  LOGS.length = 0;
+  var seenMark = ASKS.length;
+  var appSeen = mkApp(speakable());
+  fSync.call(appSeen, fakeNow);
+  var seenLogs = LOGS.slice(0);
+  var seenAsks = ASKS.length - seenMark;
+  // 另一族形状：压根没缓存。门开着要问那一发；门关着连那格缓存都不许造（造了就是把"没说"记成"正在问"）。
+  var appBlindNull = mkApp(null, '');
+  var blindNullMark = ASKS.length;
+  fSync.call(appBlindNull, fakeNow);
+  var blindNullAsks = ASKS.length - blindNullMark;
+  LOGS.length = 0;
+  var appSeenNull = mkApp(null);
+  var seenNullMark = ASKS.length;
+  fSync.call(appSeenNull, fakeNow);
+  var seenNullAsks = ASKS.length - seenNullMark;
+  var seenNullLogs = LOGS.slice(0);
+  if (ASKS[seenNullMark]) ASKS[seenNullMark].settle.res({ success: true, cell: 'no-exam', examTabs: 0, sameTabs: 0, halfKnown: 0 });
+  await flush();
+  check('⑯ 队列 #123 的频次门只认已有那把课程身份尺：认不出自己属于哪门课的文档**不问、不说、账也不记**' +
+    '（' + blindAsks + ' 问 / ' + blindLogs.length + ' 句 / 空缓存那一路 ' + blindNullAsks + ' 问），' +
+    '而身份齐的**同一份缓存**照旧要说那一句、没缓存时照旧要问那一发 —— 没有这组阳性对照，' +
+    '"门挡住了灌水"与"整族被关死"两种读数逐字相同',
+    blindAsks === 0 && blindLogs.length === 0 && appBlind._sameCourseExamCache === blindRef &&
+    appBlind._sameCourseExamCache.saidCell === 'no-exam' &&
+    seenAsks === 0 && seenLogs.length === 1 && seenLogs[0].level === 'warn' &&
+    seenLogs[0].message === 'same-course exam open elsewhere' &&
+    seenLogs[0].meta.sameTabs === 1 && appSeen._sameCourseExamCache.saidCell === 'same-course' &&
+    blindNullAsks === 0 && appBlindNull._sameCourseExamCache === null &&
+    seenNullAsks === 1 && seenNullLogs.length === 0,
+    JSON.stringify({ blindAsks: blindAsks, blindLogs: blindLogs.map(function (l) { return l.message; }).join('|'),
+      blindSaidCell: appBlind._sameCourseExamCache.saidCell, blindSameRef: appBlind._sameCourseExamCache === blindRef,
+      seenAsks: seenAsks, seenLogs: seenLogs.map(function (l) { return l.message; }).join('|'),
+      seenSaidCell: appSeen._sameCourseExamCache.saidCell,
+      blindNullAsks: blindNullAsks, blindNullCache: appBlindNull._sameCourseExamCache,
+      seenNullAsks: seenNullAsks, seenNullLogs: seenNullLogs.length }));
+
+  // ---- ⑰ 这道门的身份只许沿用那一把尺（§2 #23：同一件事的基准只许有一份定义）----
+  var syncBody123 = bodyOf(loop, '_syncSameCourseExam');
+  var gateAt123 = syncBody123.indexOf('this._courseGuardId()');
+  var askAt123 = syncBody123.indexOf('this._askSameCourseExam');
+  var ownId123 = ['_currentStudyParams', 'courseid', 'clazzid', 'location.href', 'URLSearchParams']
+    .filter(function (n) { return syncBody123.indexOf(n) >= 0; });
+  var guardDefs = [];
+  fs.readdirSync(path.join(ROOT, 'src/page')).forEach(function (f) {
+    if (!/\.js$/.test(f)) return;
+    if (read('src/page/' + f).indexOf('_courseGuardId: function') >= 0) guardDefs.push(f);
+  });
+  var guardBody123 = bodyOf(mediaTxt, '_courseGuardId');
+  check('⑰ 频次门的课程身份**只沿用** `src/page/40-media.js` 的 `_courseGuardId()`（全库 ' + guardDefs.length + ' 处定义）：' +
+    '本方法体里不许自己再解一遍课班号 —— 同一件事两份定义必然漂移，漂移之后"这一枚文档认不认得出自己"读回来是假的；' +
+    '门要排在问与说**之前**（排在后面等于把灌水留着只删一句话），且那把尺认不出时交空串而不是合法读数（§2 #12）',
+    gateAt123 >= 0 && askAt123 >= 0 && gateAt123 < askAt123 && guardDefs.length === 1 &&
+    ownId123.length === 0 && guardBody123.length > 60 && guardBody123.indexOf("return ''") >= 0,
+    JSON.stringify({ gateAt: gateAt123, askAt: askAt123, defs: guardDefs.join(','), ownId: ownId123.join(','), guardLen: guardBody123.length }));
 }
 
 // ---------------------------------------------------------------------------

@@ -117,16 +117,20 @@ var WIDTH = safeNum(arg('width', 240), 240);
 // 会把批次 9-D / 10-A 争来的帧签名全部打成 `…`，而且无声无息）——
 // 那把尺如今由 `LOG_REDACT.maxDepthFromWidth()` 自己带，调用方不许再各配一份。
 
-function getJson(p) {
+// ⚠️ `portOverride` 是给**别的工具复用**这一手时显式传端口用的（批次 323：`sw-loaded-rev.js`
+//    要问同一句「SW 目标进没进列表」）。不传才读自己 argv 里的 `--port=` —— 让第二个调用方
+//    靠"我们的命令行长得一样"来对上端口，等于把两把尺绑在同一份 argv 上。
+function getJson(p, portOverride) {
+  var port = Number(portOverride || PORT);
   return new Promise(function (resolve, reject) {
-    http.get({ host: '127.0.0.1', port: PORT, path: p, timeout: 8000 }, function (res) {
+    http.get({ host: '127.0.0.1', port: port, path: p, timeout: 8000 }, function (res) {
       var body = '';
       res.on('data', function (d) { body += d; });
       res.on('end', function () {
-        try { resolve(JSON.parse(body)); } catch (e) { reject(new Error('端口 ' + PORT + ' 上不是 CDP：' + body.slice(0, 60))); }
+        try { resolve(JSON.parse(body)); } catch (e) { reject(new Error('端口 ' + port + ' 上不是 CDP：' + body.slice(0, 60))); }
       });
     }).on('error', function (e) {
-      reject(new Error('连不上 127.0.0.1:' + PORT + '（' + e.message + '）—— 现场调试浏览器没开？先跑 node tools/debug-live.js'));
+      reject(new Error('连不上 127.0.0.1:' + port + '（' + e.message + '）—— 现场调试浏览器没开？先跑 node tools/debug-live.js'));
     });
   });
 }
@@ -165,7 +169,7 @@ var READ_EXPR = [
 // 所以「问不到」的第一嫌疑人是后台在睡，不是扩展没装。
 // ⚠️ --watch 的每一轮走 quick（只问一轮）：不然现场一旦进入"没有 SW 目标"那一形，
 //    每 3 秒睡 30 秒，追日志这个动作自己就变成了负载。
-async function scanSwTargets(quick) {
+async function scanSwTargets(quick, port) {
   var asked = ['/json/list?includeServiceWorkers=true', '/json/list'];
   var rounds = quick ? 1 : 5;
   var sws = [];
@@ -173,7 +177,7 @@ async function scanSwTargets(quick) {
   for (var round = 0; round < rounds && !sws.length; round++) {
     tries++;
     for (var i = 0; i < asked.length && !sws.length; i++) {
-      sws = (await getJson(asked[i])).filter(function (t) {
+      sws = (await getJson(asked[i], port)).filter(function (t) {
         return t.type === 'service_worker' && /^chrome-extension:\/\//.test(String(t.url || '')) && t.webSocketDebuggerUrl;
       });
     }
@@ -765,6 +769,10 @@ if (require.main === module) {
 //    导出不等于放宽：check.js 只许用它们**造读数**，不许反过来改 `GREP` / `LEVEL` 这两个模块态。
 module.exports = { exitForError: exitForError, EXIT_BY_VERDICT: EXIT_BY_VERDICT,
   findExtensionPageTarget: findExtensionPageTarget, isRingStale: isRingStale, safeNum: safeNum,
-  censusOf: censusOf, censusJson: censusJson, selftest: selftest, whyNoSw: whyNoSw };
+  censusOf: censusOf, censusJson: censusJson, selftest: selftest, whyNoSw: whyNoSw,
+  // 批次 323 起 `scanSwTargets` 也对外可见：「SW 目标进没进列表」那一手的双 URL + 5 轮 × 6 秒
+  // 重试口径**只许有一份定义**（AGENTS §2 #23）。新工具 `tools/sw-loaded-rev.js` 要问同一句，
+  // 自己再写一遍就等着两边各自漂移 —— 一边说"目标在"、一边说"问不到"。
+  scanSwTargets: scanSwTargets };
 
 

@@ -6503,7 +6503,10 @@ function checkBridgeVerdictGrids() {
   var ENTRIES = [
     ['field-bridge', 'tools/field-bridge.js', { ban: ['--wake', '--selftest'] }],
     ['field-bridge:selftest', 'tools/field-bridge.js', { need: ['--selftest'], ban: ['--wake'] }],
-    ['field-logs:selftest', 'tools/field-logs.js', { need: ['--selftest'], ban: ['--wake'] }]
+    ['field-logs:selftest', 'tools/field-logs.js', { need: ['--selftest'], ban: ['--wake'] }],
+    // 批次 323 / 队列 #123：现场那份后台的尺也要有入口（dry 与 selftest 分开，别让人拿自证去连现场）
+    ['sw-rev', 'tools/sw-loaded-rev.js', { ban: ['--selftest'] }],
+    ['sw-rev:selftest', 'tools/sw-loaded-rev.js', { need: ['--selftest'] }]
   ];
   ENTRIES.forEach(function (e) {
     var key = e[0], src = e[1], rule = e[2] || {};
@@ -6652,6 +6655,64 @@ function checkBridgeVerdictGrids() {
       '就继续拿 `grep -c` 数散文（这一族的表现形式是"命中数差 1"，不是报错）');
   }
 
+  // ---- i. 现场那份后台到底是哪一份，有一把尺且真挂在链上（批次 323 / 队列 #123） ----
+  // 现场起因：AGENTS §7.7 旧那句「MV3 的 SW 每次唤醒都从注册目录重读字节」按现场实测作废 ——
+  // 那两发读数（sha 对上 + startedAt >= mtime）当时**都成立**，跑着的仍是缺 42 行考试族的旧那份。
+  // 新尺落进 tools/ 之后若没有任何东西跑它的 --selftest，就是批次 46 那一族：留在链外的套件无声腐烂。
+  var SWREV = 'tools/sw-loaded-rev.js';
+  var SWREV_FLOOR = 12;   // 只钉下限：加格不碍事，删格要响（口径同第 38 项 a 格）
+  if (!exists(SWREV)) {
+    bad.push('现场 SW 运行身份的真源不存在：' + SWREV + ' —— 读不出当失败，不许当通过');
+  } else {
+    var swr = spawnSync(process.execPath, [path.join(__dirname, path.basename(SWREV)), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    var swrOut = String(swr.stdout || '') + String(swr.stderr || '');
+    var swrM = swrOut.match(/自检：(\d+)\s*\/\s*(\d+)\s*格通过/);
+    if (swr.error) {
+      bad.push(SWREV + ' 的逐格对照没跑成：' + String(swr.error.code || swr.error) + ' —— 读不出当失败，不许当通过');
+    } else if (swr.status !== 0 || !swrM) {
+      bad.push(SWREV + ' --selftest 退出码 ' + swr.status + '，或那句「自检：N / M 格通过」根本没打印（末行=' +
+        JSON.stringify(swrOut.trim().split(/\r?\n/).pop()) + '）');
+    } else if (Number(swrM[1]) !== Number(swrM[2])) {
+      bad.push(SWREV + ' 自己报了 ' + swrM[1] + ' / ' + swrM[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(swrM[2]) < SWREV_FLOOR) {
+      bad.push(SWREV + ' 的对照格数从下限 ' + SWREV_FLOOR + ' 掉到 ' + swrM[2] +
+        ' —— 被删掉的那一格不会自己喊，"读不出"与"这份过期了"就是这样被压成一格的');
+    }
+    // §2 #23：「SW 目标进没进列表」那一手只许有一份定义。新尺自己再写一遍 dual-URL 探测，
+    // 两边迟早各自漂移 —— 一边说"目标在"、一边说"问不到"，而那正是这一族最难查的形状。
+    var swrCode = stripComments(read(SWREV));
+    if (swrCode.indexOf("require('./field-logs.js')") < 0 || swrCode.indexOf('scanSwTargets(') < 0) {
+      bad.push(SWREV + ' 不再复用 `field-logs.js` 的 `scanSwTargets()` —— 「SW 目标进没进列表」出现第二份口径，' +
+        '两份必然各自漂移（正解是复用真源，`--port=` 显式传）');
+    }
+    if (swrCode.indexOf('includeServiceWorkers') >= 0) {
+      bad.push(SWREV + ' 里自己写了 `includeServiceWorkers` —— 那是把 field-logs 那把探测又抄了一遍，' +
+        '上面那条复用判据被绕过去的形状');
+    }
+    if (logsCode.indexOf('scanSwTargets: scanSwTargets') < 0) {
+      bad.push('tools/field-logs.js 不再导出 `scanSwTargets` —— 复用那一支断了，第二个调用方只能重抄口径');
+    }
+    // 登记面：规矩与尺脱钩时，下一轮只会照旧那句猜话（口径同第 41／42／43 项 e 格）
+    var swrLines = agents.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('sw-loaded-rev.js') >= 0 && l.indexOf('sw-rev') >= 0;
+    });
+    if (swrLines.length === 0) {
+      bad.push('AGENTS.md 没有一处把「npm run sw-rev」与真源 `sw-loaded-rev.js` 写在一起 —— ' +
+        '只讲"读不出不许当过期"却不指尺，等于那条规矩没有出口');
+    }
+    var swrRow = (treadme.match(/^\|[ \t]*`sw-loaded-rev\.js`[^\n]*/m) || [''])[0];
+    if (!swrRow) {
+      bad.push('tools/README.md 的表里找不到 `sw-loaded-rev.js` 那一行 —— 下一轮接手的人找不到入口');
+    } else if (swrRow.indexOf('--selftest') < 0 || swrRow.indexOf('--json') < 0) {
+      bad.push('tools/README.md 的 sw-loaded-rev 那一行没登记 `--selftest` / `--json` —— ' +
+        '出口写在专节里而表上没有，现场的人只找得到散文那一个读数');
+    }
+    if (treadme.indexOf('真源 `tools/sw-loaded-rev.js`') < 0) {
+      bad.push('tools/README.md 的专节没把真源点名叫到 tools/sw-loaded-rev.js —— 文件名在别处出现过不算登记');
+    }
+  }
+
   if (bad.length) {
     fail('现场桥的判定没分成格（这族 bug 的表现是"整夜把没 F5 读成扩展坏了，日志环看着像死"）：\n      ' +
       bad.join('\n      '));
@@ -6660,6 +6721,7 @@ function checkBridgeVerdictGrids() {
   pass('现场"问不到后台"分成五格（桥判定 ' + cells.bridge + ' 格 + 读环 ' + cells.logs +
     ' 格 + 启动器 ' + cells.browser + ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
     '命中数有机器可读出口（--json 只交一行、不含 needle、读不出落 -1/null）；' +
+    '现场那份后台是哪一份有尺（sw-loaded-rev 逐格对照 + 目标探测只许一份定义）；' +
     '处置那句 F5 只有一份真源，AGENTS §3.3 第 3 步与 npm 入口同真源；默认路径仍只读）');
 }
 

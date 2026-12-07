@@ -35,6 +35,8 @@
     "field-logs:selftest": "node tools/field-logs.js --selftest",
     "field-bridge": "node tools/field-bridge.js",
     "field-bridge:selftest": "node tools/field-bridge.js --selftest",
+    "sw-rev": "node tools/sw-loaded-rev.js",
+    "sw-rev:selftest": "node tools/sw-loaded-rev.js --selftest",
     "concurrency": "node tools/check-concurrency.js",
     "theme": "node tools/audit-dark-theme.js",
     "theme:selftest": "node tools/audit-dark-theme.js --selftest",

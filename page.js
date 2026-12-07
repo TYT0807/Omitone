@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'b6e05d36fb';
+var OMITONE_CODE_REV = '454e220afc';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -11876,8 +11876,18 @@ var OMITONE_CODE_REV = 'b6e05d36fb';
      *
      * ⚠️ 本轮**只立尺不做仲裁**：这一族不碰 `_runTick` 的判定顺序（AGENTS §2 #8 高风险），
      *    也不由它停掉刷课。先把状态和一句日志落上盘，"要不要因此按住刷课"要拿现场读数裁。
+     *
+     * ⚠️ 队列 #123（现场量回来的）：这一族**只在「这一枚文档认得出自己属于哪门课」时才问才说**。
+     *    现场 36 分钟里 `same-course exam state unreadable` 说了 14 发（≈ 每 ~150 秒两发，读数见 CHANGELOG 批次 323）。
+     *    成因有两半：**①** 现场那份后台是旧的（meta 里 `why:"unknown_message"`，§7.7 那格已按实测作废重述，尺是 `npm run sw-rev`）—— 重装 + F5 少掉那一半；
+     *    **②** 学习页与用户中心 `space/index` 各按**自己那一份** 300 秒地板问与说（`SAME_EXAM_SAY_MS` 是按文档的账），两枚叠加就是双倍 —— 本门只管 ②。
+     *    来错页那一族本来就没有"这一门课"可判，那句话轮不归它说；它该留的地板声音是
+     *    `study idle declined`（每 120 秒、带当前地址，§2 #16c 点名保住的那一句），**一个字没少**，所以这不是"静音"。
+     *    身份只沿用已有那把尺 `_courseGuardId()`（§2 #23：同一件事只许一份定义）；
+     *    它交空串 = 认不出是哪门课，那一格**不记账、不问、不说**（§2 #12：读不出单独占一格）。
      */
     _syncSameCourseExam: function () {
+      if (!this._courseGuardId()) return;
       var now = Date.now();
       this._askSameCourseExam(now);
       this._saySameCourseExam(now);

@@ -42,6 +42,7 @@
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
+| `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。五格 `match`／`stale`／`no-target`／`no-script`／`unreadable`（出口 0／1／2／2／2，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
@@ -1153,6 +1154,31 @@ CLI 里 `task: argStr('task', '')` 恰一发）与四页登记（**一处都没�
 `Runtime.consoleAPICalled` 只能收 CDP 接上以后的新事件，连接前的历史控制台补不回来，所以 `not-observed` 不等于
 「没有告警」；`capture=unavailable` 是端口/附着失败，与桥判定也各占一格。要采一条只在重连时出现的诊断，
 先启动 `field-bridge --console-wait-ms=...`，在它采样期间重载扩展，别等告警已经过去再读。
+
+#### 现场那份后台是哪一份，从此有一把尺（真源 `tools/sw-loaded-rev.js`，批次 323 / 队列 #123）
+
+AGENTS §7.7 原先写「MV3 的 SW 每次唤醒都从注册目录重读字节」，于是那句「跑着的那份 == 磁盘」
+由两样已有读数闭合：① `sha256(服务到的 background.js) == sha256(磁盘那份)`、② `ping.startedAt >= mtime`。
+批次 323 现场把这两发都跑到了、逐条成立，**而跑着的那份仍是旧的**（缺 42 行考试族真代码，
+`why: unknown_message` 就是这么来的）—— ① 证的是「浏览器把哪个字节序列交给人取」，不是「V8 现在执行哪份」。
+所以这一族换了一把能直接问到的尺：附着 SW 的 CDP 会话，`Debugger.enable` 之后从
+`scriptParsed` 事件里挑出 `background.js` 那一枚，`Debugger.getScriptSource` 把**执行中的正文**取回来。
+
+| 读数 | verdict | EXIT | 这句**不**等于 |
+| --- | --- | --- | --- |
+| 归一换行后摘要相同 | `match` | 0 | 不等于「现场行为对」—— 只证那一份字节是这一份 |
+| 摘要不同 | `stale` | 1 | 差分只数**真代码行**，注释改动不进 `absent` |
+| 端口上问不到扩展 SW 目标 | `no-target` | 2 | 不等于「扩展坏了」—— MV3 约 30 秒空闲就回收，交给 `field-bridge` 分五格 |
+| 附着上了却没解析出那份脚本 | `no-script` | 2 | 不等于 `no-target`：各枚 SW 的解析份数一起印出来，别把「那枚是别的扩展」读成「我们这枚缺文件」 |
+| 磁盘读不出／端口连不上／附着报错 | `unreadable` | 2 | **永远不许读成 `stale`** —— 那会叫人去重装扩展（§2 #12） |
+
+三条口径：① **摘要比的是归一换行后的文本**，字节数与字符数**各印一格**（同一份 `background.js`
+现场读出 75834 字节 / 62192 字符，比长度必然得到一句「不一致」的假话，§7.7）；
+② **同长度不同内容照样 `stale`** —— 长度从不进判据；
+③ **默认路径全只读**：不发消息、不导航、不开标签，`Debugger.disable` 放在收尾且不抛。
+「SW 目标进没进列表」那一手的双 URL + 有界重试**只许有一份定义**，本工具
+`require('./field-logs.js')` 复用它的 `scanSwTargets(false, port)`（为此 `getJson` 加了显式端口参数，
+§2 #23），不在这里再写一遍第二把尺。处置仍是 §3.3 第 3 步：**重载扩展 + F5 那一枚页面**。
 
 `npm run field-shape` 就是上面那条命令换成 `--file=tools/field-shape.expr`。**什么时候跑它**：
 一条 e2e 断言在沙盒里绿、在真页面上却不生效（或反过来），第一件事不是改判据，
