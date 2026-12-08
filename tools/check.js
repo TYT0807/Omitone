@@ -6578,6 +6578,38 @@ function checkBridgeVerdictGrids() {
       ' 处（要恰好 1 处）—— 第二处一定没带那道守卫');
   }
 
+  // ---- d2. 读环之前先认牌：每道身份闸都得真接在读取路径上（批次 330 / 队列 #132） ----
+  // 工具自带的逐格对照只证 pickOurs 自己算得对；把调用点摘掉它照旧全绿 —— 同 b 段
+  // 「判定层挂着不叫，等于还是那句猜话」那一族。现场有两枚 SW 目标时读回来的可能是别家的环。
+  var IDCALLS = [
+    ['pickOurs(scan.sws)', 'SW 那一路上根本没问过身份'],
+    ['pickOurs(extensionPageTargets(await listAll()))', '扩展页面那一路上根本没问过身份'],
+    ['pickOurs(mine ? [mine] : [], { id: id })', '自己开的那一枚 popup 根本没问过身份'],
+    ['if (!hit) return null;', '没认到牌子还照样往下读环']
+  ];
+  IDCALLS.forEach(function (c) {
+    if (logsCode.indexOf(c[0]) < 0) {
+      bad.push('tools/field-logs.js 的读取路径里找不到 ' + c[0] + ' —— ' + c[1] +
+        '（名单第 1 枚不是身份：现场 Omitone 排第 4，前三枚是别家的 background.js）');
+    }
+  });
+  // 两条读取路各自都要把"是谁自报的"带回来；只数下限不数上限 —— 第三条路带同一个字段是好事，不是越界
+  var nameCarry = (logsCode.match(/swName: idpick\.hitName/g) || []).length;
+  if (nameCarry < 2) {
+    bad.push('swName: idpick.hitName 只数到 ' + nameCarry + ' 处（SW 路与扩展页面路各要 1 处）—— ' +
+      '读回来的那一轮没带"是谁自报的"，日志与 --json 里就分不开这一发连的是哪一枚');
+  }
+  if (logsCode.indexOf('sws[0]') >= 0) {
+    bad.push('tools/field-logs.js 里又直接取用 sws[0] —— 那是"连之前先认牌"这一族被改回去的标准形状（注释里提不算，logsCode 已剥注释）');
+  }
+  var swAskAt = logsCode.indexOf('pickOurs(scan.sws)');
+  var swDeclineAt = logsCode.indexOf('不去连第 1 枚');
+  if (!(swAskAt >= 0 && swDeclineAt > swAskAt)) {
+    bad.push('「没有一枚自报 Omitone，本次**不去连第 1 枚**」那句拒绝话没排在 pickOurs(scan.sws) 之后' +
+      '（问牌 @' + swAskAt + '，拒绝话 @' + swDeclineAt + '）—— 这句话现在可能只是装饰，' +
+      '下一次把它挪到别的路径上，SW 那一格就又变成静默连第 1 枚');
+  }
+
   // ---- e. 环像冻住那一格：阈值与"空环"各说各话 ----
   var logsMod = null;
   try { logsMod = require('./field-logs.js'); }
@@ -6826,6 +6858,7 @@ function checkBridgeVerdictGrids() {
     ' 格 + 启动器 ' + cells.browser + ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
     '命中数有机器可读出口（--json 只交一行、不含 needle、读不出落 -1/null）；' +
     '现场那份后台是哪一份有尺（sw-loaded-rev 逐格对照 + 目标探测只许一份定义）；' +
+    '读环前先认牌三处接线都有钉（没一枚自报 Omitone 就不连名单第 1 枚）；' +
     '处置那句 F5 只有一份真源，AGENTS §3.3 第 3 步与 npm 入口同真源；默认路径仍只读）');
 }
 

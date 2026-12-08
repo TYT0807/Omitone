@@ -164,6 +164,103 @@ var READ_EXPR = [
   '})()'
 ].join('\n');
 
+// —— 读环之前先问「这一枚是谁」：SW 目标的名字不是身份（批次 330 / 队列 #132）——
+// 现场那台（CDP 9334，Edg/158.0.4370.61）一次量到 4 枚 chrome-extension 的 SW 目标，
+// Omitone 排第 **4**；取证 .workbuddy/swid-132-1fd1c8df.md。原先拿 `sws[0]` 直接求值有两个死法：
+//   ① 轻的那张脸 —— 别家后台的上下文里 `chrome.storage` 形状不同，抛
+//      `TypeError: Cannot read properties of undefined (reading 'local')`；
+//   ② 贵的那张脸 —— 别家的存储里恰好有同名键，于是读回一个**自洽的空环**，
+//      还被标成 `via:'service-worker'`（看起来像"这台根本没在刷课"）。
+// `tools/sw-loaded-rev.js` 那句「逐个试：一枚 SW 答不出来不许把别枚也跳过」是同一族，
+// 但它只按文件名 `background.js` 认，而微软自带扩展的 SW 文件**也叫 background.js** —— 不够。
+var BRAND = 'omitone';
+var NAME_EXPR = [
+  '(function () {',
+  '  try {',
+  '    var m = chrome.runtime.getManifest();',
+  '    return { name: String((m && m.name) || ""), id: String(chrome.runtime.id || "") };',
+  '  } catch (e) { return { err: String((e && e.message) || e) }; }',
+  '})()'
+].join('\n');
+
+// 一枚目标的答题 → 一格读数。六型各占一格，谁也不许塌进谁（§2 第 12 条）：
+// ours / other / no-name / no-api / no-answer / attach-error。
+// 认牌只认**名字开头**是 omitone（`manifest.name` 现读是 `Omitone-1.3.3`，带版本号，故不比全等）；
+// 名字交不出来（no-name）与压根不是扩展上下文（no-api）与连不上（attach-error）是三种事，
+// 混成一格就把"这台没装我们"读成"问不到"。
+function identityCell(x) {
+  if (!x || x.attach) return 'attach-error';
+  if (x.err) return 'no-api';
+  if (!x.found) return 'no-answer';
+  var name = String(x.name || '').trim().toLowerCase();
+  if (!name) return 'no-name';
+  return name.indexOf(BRAND) === 0 ? 'ours' : 'other';
+}
+
+// 只读：问一枚目标「你的 manifest 叫什么」。任何失败都变成一格读数，**绝不抛** ——
+// 一枚问不出来不许把别枚也跳过（与 sw-loaded-rev 同一口径）。
+async function askIdentity(target) {
+  var ws = target && target.webSocketDebuggerUrl;
+  if (!ws) return { attach: '这一枚没有 webSocketDebuggerUrl' };
+  var r;
+  try {
+    r = await cdp(ws, 'Runtime.evaluate', { expression: NAME_EXPR, returnByValue: true });
+  } catch (e) {
+    return { attach: String((e && e.message) || e).slice(0, 90) };
+  }
+  if (r && r.exceptionDetails) {
+    var d = (r.exceptionDetails.exception && r.exceptionDetails.exception.description) ||
+      r.exceptionDetails.text || '求值抛错';
+    return { err: String(d).slice(0, 90) };
+  }
+  var v = r && r.result && r.result.value;
+  if (!v || typeof v !== 'object') return { found: false };
+  if (v.err) return { err: String(v.err).slice(0, 90) };
+  return { found: true, name: String(v.name || ''), id: String(v.id || '') };
+}
+
+// 逐枚问身份，取**第一枚自报 Omitone 的**；没有就把台账原样交回去。
+// 关键的一格：`hit` 为 null 时调用方**没有资格**连名单里任何一枚去读环 ——
+// "退去连第 1 枚"正是本条缺陷本身，而不是它的兜底。
+// opts.id 只往台账上多打一枚 `+id` 标记（把"我们认的那枚"和"它自己说的"并排交出来），
+// **永远不许把 other 升成 ours** —— 按 id 放行等于把 discoverExtId 认错家时的那一发假证据留下。
+// opts.ask 只给 --selftest 用（现场不能凭空造 4 枚 SW 目标）。
+async function pickOurs(targets, opts) {
+  var list = targets || [];
+  var o = opts || {};
+  var ask = o.ask || askIdentity;
+  var wantedId = o.id ? String(o.id) : '';
+  var ledger = [];
+  var census = {};
+  var hit = null;
+  var hitName = '';
+  for (var i = 0; i < list.length; i++) {
+    var x = null;
+    // 问这一枚本身不许把整轮打死：现场那台曾经有一枚目标连不上（attach 挂），
+    // 任一发抛出来就等于把后面那些**还没问的**一起跳过 —— 那正是本条缺陷的另一张脸。
+    try { x = await ask(list[i]); } catch (eAsk) { x = { attach: String((eAsk && eAsk.message) || eAsk).slice(0, 90) }; }
+    var cell = identityCell(x);
+    var row = {
+      n: i + 1, cell: cell, name: (x && x.name) || '',
+      idMatch: !!(wantedId && x && x.found && x.id === wantedId),
+      url: String((list[i] && list[i].url) || '').slice(0, 58)
+    };
+    census[cell] = (census[cell] || 0) + 1;
+    ledger.push(row);
+    if (cell === 'ours') { hit = list[i]; hitName = row.name; break; }
+  }
+  var parts = ledger.map(function (l) {
+    return l.n + '.' + l.cell + (l.name ? '(' + l.name.slice(0, 22) + ')' : '') + (l.idMatch ? '+id' : '');
+  });
+  var censusText = Object.keys(census).sort().map(function (k) { return k + ':' + census[k]; }).join(' ');
+  return {
+    hit: hit, hitName: hitName, asked: ledger.length, total: list.length,
+    ledger: ledger, census: census,
+    text: '扫了 ' + ledger.length + ' / ' + list.length + ' 枚' +
+      (censusText ? '（' + censusText + '）' : '') + '：' + (parts.join('  ') || '名单是空的')
+  };
+}
+
 // 问不到 SW 目标时的那一重试：每轮问两次地址（裸 /json/list 在 Edg/157 上不返回 service_worker），
 // 轮与轮之间等 6 秒 —— MV3 的后台约 30 秒空闲就被回收，回收后这条目标**整个从列表消失**，
 // 所以「问不到」的第一嫌疑人是后台在睡，不是扩展没装。
@@ -195,17 +292,24 @@ async function listAll() {
 }
 
 // 已经开着的扩展页面目标（popup / 设置页都算）——**不新建**，读到就用，读不到就回 null。
-function findExtensionPageTarget(list) {
+// ⚠️ 只当"名单第 1 枚"用是错的（队列 #132 同族）：这里只回答"有没有候选"，
+//    读环那一路要拿 extensionPageTargets + pickOurs 先认身份，别拿它的返回值直接连。
+function extensionPageTargets(list) {
   return (list || []).filter(function (t) {
     return /^chrome-extension:\/\//.test(String(t.url || '')) && t.type === 'page' && t.webSocketDebuggerUrl;
-  })[0] || null;
+  });
+}
+
+function findExtensionPageTarget(list) {
+  return extensionPageTargets(list)[0] || null;
 }
 
 // 环的真源是存储里那一个键，任何扩展页面都读得到它（popup.js 的 petDiagReadLogs 就是这么读的）。
 // 这一路是**桥断那一夜的唯一取证出口**（notes/field-159-logring-dead.md §4）：
 // 现场 SW 目标不在列表时，field-logs 与技能 sw-eval.js --in=sw 同时瞎，而这里读得回来。
 async function readRingViaExtensionPage(openIfMissing) {
-  var hit = findExtensionPageTarget(await listAll());
+  var idpick = await pickOurs(extensionPageTargets(await listAll()));
+  var hit = idpick.hit;
   var opened = null;
   if (!hit && openIfMissing) {
     var id = await discoverExtId();
@@ -217,9 +321,20 @@ async function readRingViaExtensionPage(openIfMissing) {
         url: 'chrome-extension://' + id + '/popup/popup.html', background: true
       });
       opened = created.targetId;
-      for (var i = 0; i < 12 && !hit; i++) {
+      var mine = null;
+      for (var i = 0; i < 12 && !mine; i++) {
         await new Promise(function (r) { setTimeout(r, 1000); });
-        hit = (await listAll()).filter(function (t) { return t.id === opened && t.webSocketDebuggerUrl; })[0] || null;
+        mine = (await listAll()).filter(function (t) { return t.id === opened && t.webSocketDebuggerUrl; })[0] || null;
+      }
+      // 自己刚开的那一枚也要问一句名字：discoverExtId 认错家时，这一发是唯一拦得住的闸。
+      // 目标冒出来了、名字却不含 brand → **当场死**（不是静默回 null），因为"这一枚是我们亲手开的"。
+      idpick = await pickOurs(mine ? [mine] : [], { id: id });
+      hit = idpick.hit;
+      if (mine && !hit) {
+        var selfRow = idpick.ledger[0] || {};
+        throw new Error('自己按 id ' + String(id).slice(0, 8) + '… 开的那一枚页面自报「' +
+          (selfRow.name || '(空)') + '」，名字不含 ' + BRAND + ' —— 本次不去读它的环。' +
+          '逐枚台账 ' + idpick.text);
       }
     } finally {
       if (opened) { try { await bw.send('Target.closeTarget', { targetId: opened }); } catch (e) {} }
@@ -236,8 +351,13 @@ async function readRingViaExtensionPage(openIfMissing) {
       ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || '').slice(0, 160));
   }
   var v = (r.result && r.result.value) || {};
+  // ⚠️ 这一句**从来不是**身份判据（`Array.isArray([])` 恒真）—— 身份由上面 pickOurs 问回来，
+  //    这里只管形状。让形状检查兼任认牌，就是"别家的空环被当成我们的没数据"那一路。
   if (!Array.isArray(v.logs)) return null;
-  return { logs: v.logs, via: 'extension-page:' + String(hit.url || '').replace(/^chrome-extension:\/\/[a-p]{32}\//, '') };
+  return {
+    logs: v.logs, swName: idpick.hitName, swScan: idpick.text,
+    via: 'extension-page:' + String(hit.url || '').replace(/^chrome-extension:\/\/[a-p]{32}\//, '')
+  };
 }
 
 // 扩展 ID 从学习页里那枚注入脚本的 src 读回来（真源，不猜）；一枚 chaoxing 页都没有就回 null。
@@ -280,11 +400,17 @@ function bridgeBrowserWs() {
 }
 
 // 取不到环时的出口：把「桥断 / 在睡 / 没装 / 来错页 / 读不出」交给判定层说，不许自己猜。
-async function whyNoSw(wakeResult) {
+// idpick 是**可选**的第六格：SW 目标在场却没有一枚自报 Omitone 时，"我们的 SW 不在列表"
+// 才是这一轮真正的答案 —— 那时只报桥的读数会把"装了别的扩展"读成"我们没装/在睡"。
+async function whyNoSw(wakeResult, idpick) {
   var v = wakeResult || await bridge.probe({ port: PORT, wake: WAKE });
   var lines = ['问不到扩展的 service_worker —— 这一格现在按**桥的读数**分开说：'];
   lines.push('  verdict=' + v.verdict + (v.via ? '（via=' + v.via + '）' : '') + (v.final === false ? '（嫌疑，未下终审）' : ''));
   lines.push('  ' + v.note);
+  if (idpick) {
+    lines.push('  SW 名单：' + idpick.text + ' —— **有目标，但没有一枚自报 Omitone**，' +
+      '所以本轮没去连名单第 1 枚（连了读回来的可能是别家的环）。');
+  }
   if (v.fix) lines.push('  处置：' + v.fix);
   lines.push('  读数：worker ' + v.raw.workerListed + ' 枚 / 扩展页面 ' + v.raw.extensionPageListed +
     ' 枚 / Omitone 世界 ' + v.raw.worldCount + ' 枚（function ' + v.raw.worldsHaveFn + '、id 非空 ' + v.raw.worldsHaveId + '）');
@@ -310,31 +436,45 @@ async function readLogs(quick) {
     wakeResult = await bridge.probe({ port: PORT, wake: true });
     scan = await scanSwTargets(true);
   }
+  var idpick = null;
   if (scan.sws.length) {
-    var r = await cdp(scan.sws[0].webSocketDebuggerUrl, 'Runtime.evaluate', {
-      expression: READ_EXPR, awaitPromise: true, returnByValue: true
-    });
-    if (r.exceptionDetails) {
-      throw new Error('SW 里求值抛错: ' + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || '').slice(0, 200));
+    idpick = await pickOurs(scan.sws);
+    if (idpick.hit) {
+      var r = await cdp(idpick.hit.webSocketDebuggerUrl, 'Runtime.evaluate', {
+        expression: READ_EXPR, awaitPromise: true, returnByValue: true
+      });
+      if (r.exceptionDetails) {
+        throw new Error('SW 里求值抛错（那一枚自报 ' + (idpick.hitName || '(空)') + '）: ' +
+          ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || '').slice(0, 200) +
+          ' —— 逐枚台账 ' + idpick.text);
+      }
+      var v = (r.result && r.result.value) || {};
+      if (!Array.isArray(v.logs)) throw new Error('回来的不是数组：' + JSON.stringify(v).slice(0, 120));
+      if (v.keys && v.keys.length !== 1) {
+        console.log('⚠️ 存储回来的键有 ' + v.keys.length + ' 个（预期 1 个 runtimeLogs）—— 本工具仍然只用其中那一个');
+      }
+      return {
+        logs: v.logs, swUrl: String(idpick.hit.url || '').slice(0, 60), swName: idpick.hitName,
+        swScan: idpick.text, via: 'service-worker', tries: scan.tries
+      };
     }
-    var v = (r.result && r.result.value) || {};
-    if (!Array.isArray(v.logs)) throw new Error('回来的不是数组：' + JSON.stringify(v).slice(0, 120));
-    if (v.keys && v.keys.length !== 1) {
-      console.log('⚠️ 存储回来的键有 ' + v.keys.length + ' 个（预期 1 个 runtimeLogs）—— 本工具仍然只用其中那一个');
-    }
-    return { logs: v.logs, swUrl: String(scan.sws[0].url || '').slice(0, 60), via: 'service-worker', tries: scan.tries };
+    // ✅ 这一格是本次修的那一处：名单里有 SW 目标，但没有一枚说自己是 Omitone。
+    //    旧代码在这里直接连 `sws[0]`，于是别的扩展在场时读回来的是**别家的环**（或一句 TypeError），
+    //    而它被打成 `via:'service-worker'` —— 看起来像"这台根本没在刷课"。
+    console.log('⚠️ SW 目标有 ' + scan.sws.length + ' 枚，逐枚问过身份：' + idpick.text +
+      ' —— 没有一枚自报 Omitone，本次**不去连第 1 枚**。');
   }
-  // SW 目标不在列表：先换那一条**读得到的路**，读到了就照常用，只是要把"从哪儿读的"说出口
+  // SW 目标不在列表（或没一枚是我们家的）：先换那一条**读得到的路**，读到了就照常用，只是要把"从哪儿读的"说出口
   var alt = await readRingViaExtensionPage(OPEN_POPUP);
   if (alt) {
-    alt.swUrl = '(SW 目标不在列表，本次从扩展页面目标读的)';
+    alt.swUrl = '(SW ' + (scan.sws.length ? scan.sws.length + ' 枚但没有一枚自报 Omitone' : '目标不在列表') + '，本次从扩展页面目标读的)';
     alt.tries = scan.tries;
-    console.log('⚠️ 问不到 SW 目标（重试 ' + scan.tries + ' 轮），本次改从 ' + alt.via +
-      ' 读同一个键 runtimeLogs —— 环的内容与 SW 那一路同源，但**这不证明后台醒着**（' +
-      '桥的判定见 node tools/field-bridge.js）。');
+    console.log('⚠️ ' + (scan.sws.length ? 'SW 目标没有一枚是我们家的' : '问不到 SW 目标（重试 ' + scan.tries + ' 轮）') +
+      '，本次改从 ' + alt.via + '（自报 ' + (alt.swName || '(空)') + '）读同一个键 runtimeLogs —— 环的内容与 SW 那一路同源，' +
+      '但**这不证明后台醒着**（桥的判定见 node tools/field-bridge.js）。');
     return alt;
   }
-  throw await whyNoSw(wakeResult);
+  throw await whyNoSw(wakeResult, idpick);
 }
 
 // 深度、行宽、数组封顶都由共用那份带着；这里只交进行宽这一把尺。
@@ -505,7 +645,9 @@ function emitCensus(allLogs, nowMs, extra) {
 function main() {
   return (async function () {
     var first = await readLogs();
-    say('SW: ' + first.swUrl);
+    // 名字与逐枚台账要一起打：只报 url 的话，下一轮接手的人仍然只能"信那一枚是我们家的"（队列 #132）
+    say('SW: ' + (first.swName || '(没自报名字)') + ' @ ' + first.swUrl +
+      (first.swScan ? '  [' + first.swScan + ']' : ''));
     say('日志环：共 ' + first.logs.length + ' 条（工具只读 runtimeLogs 这一个键，绝不碰同存储里的其它键）');
     if (!first.logs.length) {
       say('环是空的 —— 这**不是**"没有新日志"：要么刚清过，要么页面那条 `content bridge ready` 压根没送进来。');
@@ -513,7 +655,8 @@ function main() {
       var stEmpty = await reportStaleRing(0, true);
       emitCensus(first.logs, Date.now(), {
         ok: true, emptyRing: true,
-        stale: stEmpty.stale, bridgeVerdict: stEmpty.verdict
+        stale: stEmpty.stale, bridgeVerdict: stEmpty.verdict,
+        swName: first.swName || '', swScan: first.swScan || ''
       });
       say('下一步：node tools/debug-probe.js --port=' + PORT + ' --expr="return {rev:(typeof OMITONE_CODE_REV!==\'undefined\'?OMITONE_CODE_REV:\'(无)\'),app:typeof window._xxtApp}"');
       return;
@@ -525,7 +668,8 @@ function main() {
     var st = await reportStaleRing(newestAge);
     var picked = pick(first.logs);
     emitCensus(first.logs, nowMs, {
-      ok: true, newestAgeS: newestAge, stale: st.stale, bridgeVerdict: st.verdict
+      ok: true, newestAgeS: newestAge, stale: st.stale, bridgeVerdict: st.verdict,
+      swName: first.swName || '', swScan: first.swScan || ''
     });
     // ⚠️ `--json` 只交那一行：条目、空行、标题全闭嘴。混着打会让 `JSON.parse(stdout)` 当场死，
     //    而"取最后一行再 parse"是批次 297 记过的另一种死法（抓到的是收尾那个 `}`）。
@@ -573,7 +717,10 @@ function main() {
 // ---------------------------------------------------------------------------
 // 逐格对照（--selftest）：纯函数，不起浏览器、不碰现场。每格只在它自己身上红。
 // ---------------------------------------------------------------------------
-function selftest() {
+// ⚠️ 这一发是 async：身份那一族（pickOurs）本身是异步的，把它的对照塞进一个"顺手起的 async IIFE"
+//    等于让整批格子在总结行打印之后才落账 —— 于是盘上永远读不到那些格，红也红在没人看的地方
+//    （AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」的同族）。
+async function selftest() {
   var bad = [];
   var cells = 0;
   // ⚠️ 比的是 JSON 形状，不是引用：有两格交回的是数组（token/cookie 同族、阈值 0/负数），
@@ -611,6 +758,90 @@ function selftest() {
   eq('列表为空时不许抛（那是"没有这一枚页面"那一格）',
     findExtensionPageTarget([]), null);
   eq('列表读不出（undefined）同样回 null', findExtensionPageTarget(null), null);
+  // 2b. 扩展页面**名单**与"名单第 1 枚"是两件事（队列 #132 同族）：读环那一路要拿名单先认身份
+  eq('名单只收扩展页面目标（SW 与课程页都不进）',
+    extensionPageTargets(list).map(function (t) { return t.webSocketDebuggerUrl; }), ['ws://ext']);
+  eq('名单里两枚各留各的（只回第 1 枚就是旧缺陷的形状）',
+    extensionPageTargets(list.concat([{ type: 'page', url: 'chrome-extension://bbbb/popup/popup.html', webSocketDebuggerUrl: 'ws://ext2' }]))
+      .map(function (t) { return t.webSocketDebuggerUrl; }), ['ws://ext', 'ws://ext2']);
+
+  // 2c. 身份六型各占一格 —— 「没装我们」「不是扩展上下文」「连不上」「没答」是四种事
+  eq('名字以 omitone 开头算 ours', identityCell({ found: true, name: 'Omitone-1.3.3', id: 'x' }), 'ours');
+  eq('认牌不看大小写', identityCell({ found: true, name: 'OMITONE 测试版', id: 'x' }), 'ours');
+  eq('前后有空白仍认得回（交回来的串不是自己打的）', identityCell({ found: true, name: '  omitone  ', id: 'x' }), 'ours');
+  eq('边界钉两半：omitoneXyz 算 ours，xomitone 不算', [
+    identityCell({ found: true, name: 'omitoneXyz', id: 'x' }),
+    identityCell({ found: true, name: 'xomitone', id: 'x' })
+  ], ['ours', 'other']);
+  eq('名字交得出但是空串算 no-name（不许读成 ours）', identityCell({ found: true, name: '', id: 'x' }), 'no-name');
+  eq('压根不是扩展上下文算 no-api', identityCell({ err: 'getManifest is not defined' }), 'no-api');
+  eq('答回来不是对象算 no-answer', identityCell({ found: false }), 'no-answer');
+  eq('连不上算 attach-error', identityCell({ attach: 'socket hang up' }), 'attach-error');
+  eq('压根没有这一发读数（undefined/null）算 attach-error，不许塌进 no-answer',
+    [identityCell(null), identityCell(undefined)], ['attach-error', 'attach-error']);
+
+  // 2d. 逐枚问：现场那台 Omitone 排第 4，所以"找到就停"与"数到第几枚"都要读得回来
+  var t = function (n) { return { type: 'service_worker', url: 'chrome-extension://' + n + '/background.js', webSocketDebuggerUrl: 'ws://' + n }; };
+  var answer = function (map) {
+    return async function (tt) {
+      var v = map[String(tt.url)];
+      if (v === undefined) return { attach: '故意不答' };
+      if (v === 'throw') throw new Error('这一枚问的时候抛了');
+      return v;
+    };
+  };
+  var four = [t('aa'), t('bb'), t('cc'), t('dd')];
+  var r1 = await pickOurs(four, { ask: answer({
+    'chrome-extension://aa/background.js': { found: true, name: 'Microsoft Copilot', id: 'aa' },
+    'chrome-extension://bb/background.js': { err: 'no runtime' },
+    'chrome-extension://cc/background.js': { found: true, name: '', id: 'cc' },
+    'chrome-extension://dd/background.js': { found: true, name: 'Omitone-1.3.3', id: 'dd' }
+  }) });
+  eq('四枚里第 4 枚才是我们家的，连的就是那一枚', r1.hit, four[3]);
+  eq('自报名字要一起交回（只交 url 等于下一轮还得信人）', r1.hitName, 'Omitone-1.3.3');
+  eq('逐枚台账数到 4 枚', [r1.asked, r1.total], [4, 4]);
+  eq('一句话里要说清"扫了几枚 / 各是什么型"', r1.text,
+    '扫了 4 / 4 枚（no-api:1 no-name:1 other:1 ours:1）：1.other(Microsoft Copilot)  2.no-api  3.no-name  4.ours(Omitone-1.3.3)');
+  eq('每格的 url 都在台账里（事后能认出连过谁）', r1.ledger.map(function (l) { return l.url; }),
+    four.map(function (x) { return x.url; }));
+
+  var r2 = await pickOurs(four, { ask: answer({
+    'chrome-extension://aa/background.js': { found: true, name: 'Omitone-1.3.2', id: 'aa' },
+    'chrome-extension://bb/background.js': { found: true, name: 'Omitone-1.3.3', id: 'bb' }
+  }) });
+  eq('找到ours就停：只问 1 枚，第 2 枚不该被问（每枚都要联网）', [r2.asked, r2.hitName], [1, 'Omitone-1.3.2']);
+
+  var r3 = await pickOurs(four, { ask: answer({
+    'chrome-extension://aa/background.js': { found: true, name: 'Some Other Ext', id: 'aa' },
+    'chrome-extension://bb/background.js': { attach: '连不上' },
+    'chrome-extension://cc/background.js': { found: false },
+    'chrome-extension://dd/background.js': { found: true, name: 'Another', id: 'dd' }
+  }) });
+  eq('名单里没有我们家那一枚时 hit 必须是 null（调用方从此没资格连任何一枚）', r3.hit, null);
+  eq('没有ours时也要把每一枚说出口（旧代码在这里读的是"没 SW"）', r3.text,
+    '扫了 4 / 4 枚（attach-error:1 no-answer:1 other:2）：1.other(Some Other Ext)  2.attach-error  3.no-answer  4.other(Another)');
+
+  // 这一发钉的是「自己按 id 新开的那枚弹窗自报了别家的名字」那一格（现场唯一够得着的形状）：
+  // 名单只有 1 枚、id 恰好对上、名字不含 brand → hit 必须是 null 且台账要说得出「扫了 1 / 1 枚」。
+  var r4 = await pickOurs([t('dd')], { id: 'dd', ask: answer({
+    'chrome-extension://dd/background.js': { found: true, name: 'NotOurs', id: 'dd' }
+  }) });
+  eq('⚠️ id 对上了但名字不是我们家的，永远不许升成 ours（升了就留下假证据）',
+    [r4.hit, r4.ledger[0].cell, r4.ledger[0].idMatch], [null, 'other', true]);
+  eq('那一格仍要把"id 对上了"打出来（台账要能看出差在哪一维）', r4.text,
+    '扫了 1 / 1 枚（other:1）：1.other(NotOurs)+id');
+
+  var r5 = await pickOurs([], { ask: answer({}) });
+  eq('空名单：hit 为 null 且句子说得出原因（不许打"扫了 0 枚（）："这种半截话）',
+    [r5.hit, r5.asked, r5.text], [null, 0, '扫了 0 / 0 枚：名单是空的']);
+
+  var r6 = await pickOurs([t('aa'), t('bb')], { ask: answer({
+    'chrome-extension://aa/background.js': 'throw',
+    'chrome-extension://bb/background.js': { found: true, name: 'Omitone-1.3.3', id: 'bb' }
+  }) });
+  eq('一枚问的时候抛了记成 attach-error 并**继续问下一枚**（不许把别枚一起跳过）',
+    [r6.asked, r6.hitName], [2, 'Omitone-1.3.3']);
+
 
   // 3. 掩码：真源在 `libs/log-redact.js`，键名与**值形状**两把尺各占一格（队列 #210）
   eq('apiKey 这个键的值整个打掉', JSON.stringify(redact({ apiKey: 'sk-live-123', qid: '9' })),
@@ -626,7 +857,7 @@ function selftest() {
     /\?key=\(/.test(redact({ url: 'https://x/v1/models?key=AIzaSyDEADBEEF' }).url), true);
   eq('认不出的凭据参数名整段打掉（宁可少说，不可多说）',
     redact({ url: 'https://x/?authToken=zzz111222' }).url, LOG_REDACT.SUSPECT);
-  eq('认得出的连写名也掩得住，且留住形状（apiKey → api_key）',
+  eq('认得出的连写名也掩得住，且留住形状（apiKey 掩成 api_key）',
     redact({ url: 'https://x/?apiKey=zzz111222' }).url, 'https://x/?apiKey=' + LOG_REDACT.MASKED);
   eq('已掩过的形状不许被头一族改写成冒号（二段重打）',
     redact({ url: 'https://x/?x-api-key=zzz111222' }).url, 'https://x/?x-api-key=' + LOG_REDACT.MASKED);
@@ -724,7 +955,7 @@ function selftest() {
   //    真相是上一格的 needle 还挂着（§5「红 0 条的第一嫌疑人是根本没跑到」，这里是"红在错的因上"）。
   GREP = 'tick';
   var cNoTime = censusOf([{ level: 'info', message: 'tick x' }], NOW);
-  eq('命中在场但时间读不出 → newestHitAgeS 单独占 -1 这一格', cNoTime.newestHitAgeS, -1);
+  eq('命中在场但时间读不出时 newestHitAgeS 单独占 -1 这一格', cNoTime.newestHitAgeS, -1);
   eq('时间读不出那一格仍要说"命中几条"（不是整行作废）', cNoTime.hits, 1);
   eq('散文在时间读不出时说"距今 读不出"，不编一个秒数',
     (function () { LEVEL = '';
@@ -747,7 +978,7 @@ function selftest() {
   TAIL = keepTail; GREP = keepGrep; LEVEL = keepLevel; JSON_ONLY = keepJson;
 
   console.log('读环侧逐格对照：' + cells +
-    ' 格（退出码分家 / 兜底选目标 / 敏感键屏蔽 / 截断自证 / 阈值卫生 / 命中数两个出口同源）');
+    ' 格（退出码分家 / 兜底选目标 / 敏感键屏蔽 / 截断自证 / 阈值卫生 / 命中数两个出口同源 / 连之前先认牌）');
   console.log('对照格数: ' + cells);
   if (bad.length) {
     console.log('自检：' + (cells - bad.length) + ' / ' + cells + ' 格通过 —— 以下 ' + bad.length + ' 条：');
@@ -759,8 +990,19 @@ function selftest() {
 }
 
 if (require.main === module) {
-  if (process.argv.indexOf('--selftest') !== -1) process.exitCode = selftest();
-  else main();
+  if (process.argv.indexOf('--selftest') !== -1) {
+    // ⚠️ selftest 现在是 async（身份那一族的对照要 await 逐枚问），所以必须等它落账再交退出码。
+    //    直接把 Promise 交给 exitCode 那一发实测当场抛 `ERR_INVALID_ARG_TYPE: The "code" argument
+    //    must be of type number. Received an instance of Promise` —— 也就是**一条对照都不打印**、只留一屏栈，
+    //    而栈看着像"工具坏了"，不像"身份那一格没测"（AGENTS §2 #12「读不出」不许冒充任何一格）。
+    //    这一轮不接住 rejection，就等于把"自检跑不起来"读成"自检没红"。
+    Promise.resolve().then(function () { return selftest(); }).then(function (code) {
+      process.exitCode = code;
+    }, function (err) {
+      console.log('自检中途抛出（这一轮不算证过）: ' + String((err && err.stack) || err));
+      process.exitCode = 1;
+    });
+  } else main();
 }
 
 // ⚠️ censusOf / censusJson 现在**对外可见**（队列 #109）：`tools/check.js` 第 37 项要拿同一把尺
@@ -773,6 +1015,10 @@ module.exports = { exitForError: exitForError, EXIT_BY_VERDICT: EXIT_BY_VERDICT,
   // 批次 323 起 `scanSwTargets` 也对外可见：「SW 目标进没进列表」那一手的双 URL + 5 轮 × 6 秒
   // 重试口径**只许有一份定义**（AGENTS §2 #23）。新工具 `tools/sw-loaded-rev.js` 要问同一句，
   // 自己再写一遍就等着两边各自漂移 —— 一边说"目标在"、一边说"问不到"。
-  scanSwTargets: scanSwTargets };
+  scanSwTargets: scanSwTargets,
+  // 队列 #132 起这三样也对外可见：**「那一枚是不是我们家的」只能有一套问法**（AGENTS §2 #23 同一族）。
+  // 现场有两枚 SW 目标时，`sws[0]` 读回来的可能是别家的环，而它被打成 `via:'service-worker'` ——
+  // 任何要连现场目标的新工具都必须走 pickOurs，不许自己再写一份「取名单第 1 枚」。
+  pickOurs: pickOurs, identityCell: identityCell, extensionPageTargets: extensionPageTargets };
 
 

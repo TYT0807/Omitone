@@ -40,7 +40,7 @@
 | `debug-probe.js` | `node tools/debug-probe.js` | 连上面那个浏览器，在**真学习通页面**上跑插件的只读探针 `xxtAI.probe()`（`--expr=` 可换成任意表达式）。**排查真实问题的唯一入口** —— 见下方专节 |
 | `field-shape.expr` | `npm run field-shape` | 同一条 CDP 通道上的**形状测绘**表达式：逐文档打印任务盒 class、`#isFinished` 原值、讨论卡所在层级、投票覆盖层的出厂状态、`window.attachments` 与 `_kindFromAttachment` 的实跑结果。**用来定"夹具 vs 现场谁对"**（AGENTS §5）；只读，不点、不写、不读 `chrome.storage` |
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
-| `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
+| `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；**读环之前先认牌**（批次 330 / 队列 #132）—— 现场那台浏览器同时挂着好几枚扩展的 SW，而它们的 `url` **都以 `background.js` 结尾**（微软那枚也是），按文件名认等于猜：现在**逐枚**问 `chrome.runtime.getManifest().name`，只连自报 Omitone 的那一枚，**没认到牌子就不连名单第 1 枚**并把逐枚台账（`#序号 自报名=(空) → no-api/no-name/ours/other`）整份印出来；六格 `ours / other / no-name / no-api / no-answer / attach-error` 各占一格，**单枚问牌报错不许把整轮顶死**（记 `attach-error` 继续问下一枚）；`--json` 那一行与头部那句都带 `swName` / `swScan`，"这一发连的是哪一枚"从此是读回来的而不是推的；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
 | `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。五格 `match`／`stale`／`no-target`／`no-script`／`unreadable`（出口 0／1／2／2／2，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
@@ -1142,6 +1142,19 @@ CLI 里 `task: argStr('task', '')` 恰一发）与四页登记（**一处都没�
 拿判定层真跑一遍比出口码），处置那句 F5 **只有一份真源**（读取层再写一份就红），
 以及**默认路径仍然只读** —— `Target.createTarget` 只许待在 `--open-popup` 那一支里
 （新开一枚标签属于动现场，要先跟人确认），`worker` 那一格**单独永不**给出 `invalidated`。
+
+⚠️ **认牌那一层还有接线格**（批次 330 / 队列 #132）：`field-logs.js --selftest` 那 77 格只证
+`pickOurs()` 自己算得对 —— **把调用点摘掉它照旧全绿**，而现场 Omitone 排第 4，摘掉之后读回来的是别家的环
+（同上面 b 段「判定层挂着不叫，等于还是那句猜话」那一族）。所以第 37 项另外钉：三条读取路各自的
+`pickOurs(...)` 调用点、`if (!hit) return null;` 那一发早退、`swName: idpick.hitName` **两条路各 1 处**
+（只数下限不数上限 —— 第三条路带同一枚字段是好事，不是越界）、`sws[0]` 裸取**不许复活**（`logsCode` 已剥注释，
+注释里提不算），以及那句「不去连第 1 枚」的**坐标**（必须排在 SW 那一路问牌之后，否则它只是装饰）。
+七刀反向验证各红各的格（`.workbuddy/` 一次性脚本，跑完即删）：N1 摘 SW 路红 2 条、N2 摘扩展页面路红 1 条、
+N3 摘 popup 那枚的 `{ id: id }` 红 1 条、N4 把早退改成恒假红 1 条、N5 摘掉 `swName` 红 1 条、
+N6 把拒绝话改成中性 prose 红 1 条、N7 复活裸取红 3 条（接线没了 / 裸取回来了 / 拒绝话失去坐标 —— 合法邻居）。
+第一趟七刀全部**恰好翻倍**，越界 0 缺席 0 —— 那是采集器自己的锅：`fail()` 把多条 `bad` 条目 join 进
+**一个** `[FAIL]` 块，而我把同一批续行既收进 `head` 又收进 `body`，每条红数了两遍
+（**改的永远是预期怎么写，不是被验的那把尺**）。
 
 顺带两条 `field-logs.js` 同轮补的：SW 目标不在列表时它先**换一条读得到的路**
 （任一已开着的扩展页面读同一个键，只读；要它自己开一枚才加 `--open-popup`），
