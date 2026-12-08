@@ -42,7 +42,7 @@
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；**读环之前先认牌**（批次 330 / 队列 #132）—— 现场那台浏览器同时挂着好几枚扩展的 SW，而它们的 `url` **都以 `background.js` 结尾**（微软那枚也是），按文件名认等于猜：现在**逐枚**问 `chrome.runtime.getManifest().name`，只连自报 Omitone 的那一枚，**没认到牌子就不连名单第 1 枚**并把逐枚台账（`#序号 自报名=(空) → no-api/no-name/ours/other`）整份印出来；六格 `ours / other / no-name / no-api / no-answer / attach-error` 各占一格，**单枚问牌报错不许把整轮顶死**（记 `attach-error` 继续问下一枚）；`--json` 那一行与头部那句都带 `swName` / `swScan`，"这一发连的是哪一枚"从此是读回来的而不是推的；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
 | `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
-| `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。五格 `match`／`stale`／`no-target`／`no-script`／`unreadable`（出口 0／1／2／2／2，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
+| `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。八格 `match`／`stale`／`no-target`／`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2，**`background.js` 这个名字不是身份，认不到牌子就不比字节**，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
@@ -1183,6 +1183,9 @@ AGENTS §7.7 原先写「MV3 的 SW 每次唤醒都从注册目录重读字节�
 | 归一换行后摘要相同 | `match` | 0 | 不等于「现场行为对」—— 只证那一份字节是这一份 |
 | 摘要不同 | `stale` | 1 | 差分只数**真代码行**，注释改动不进 `absent` |
 | 端口上问不到扩展 SW 目标 | `no-target` | 2 | 不等于「扩展坏了」—— MV3 约 30 秒空闲就回收，交给 `field-bridge` 分五格 |
+| 名单里有 SW，但没有一枚自报品牌 | `not-ours` | 2 | 不等于「我们那枚坏了」—— **不附着、不比字节**，连的是别家的同名文件 |
+| 牌子问到了却不认得（自报名非空但对不上） | `id-unknown` | 2 | 不等于「没有差异」—— 那句 `idError` 要一起印出来 |
+| 本轮根本没问身份这一维 | `id-unasked` | 2 | 不等于「问过了且是我们的」——「没问」与「没问题」是两件事 |
 | 附着上了却没解析出那份脚本 | `no-script` | 2 | 不等于 `no-target`：各枚 SW 的解析份数一起印出来，别把「那枚是别的扩展」读成「我们这枚缺文件」 |
 | 磁盘读不出／端口连不上／附着报错 | `unreadable` | 2 | **永远不许读成 `stale`** —— 那会叫人去重装扩展（§2 #12） |
 
@@ -1193,6 +1196,18 @@ AGENTS §7.7 原先写「MV3 的 SW 每次唤醒都从注册目录重读字节�
 「SW 目标进没进列表」那一手的双 URL + 有界重试**只许有一份定义**，本工具
 `require('./field-logs.js')` 复用它的 `scanSwTargets(false, port)`（为此 `getJson` 加了显式端口参数，
 §2 #23），不在这里再写一遍第二把尺。处置仍是 §3.3 第 3 步：**重载扩展 + F5 那一枚页面**。
+
+**批次 331 补的那一维（身份先于字节，真源同上）**：`tools/sw-loaded-rev.js` 原先按文件名 `background.js`
+从 SW 名单里挑第 1 枚，而 #132 量到一台**只装了我们家扩展**的 Edge 158 上名单仍有 **4 枚**、ours 排**第 4**，
+微软自带两枚扩展的 SW 也叫 `background.js`（取证 `.workbuddy/swid-132-1fd1c8df.md`）。
+现在认牌**复用**批次 330 那一份（`pickOurs()`／`identityCell()`／`logs.BRAND`），本工具**不另写第二把尺**、也不再出现品牌字面量。
+`classify()` 的闸序即取证序：**磁盘 → 端口 → 有没有目标 → 是不是我们那枚 → 拿没拿到正文 → 才轮到比字节**
+（顺序倒了会把「连错了家」读成「没差异」或读成「缺文件」，两种都是放行）；`--json` 那六枚
+`identity`／`idAsked`／`idTotal`／`idName`／`idLedger`／`idError` **没问到的交 -1、台账交空数组**，永远不交 `0`／`false`（§2 #12）。
+⚠️ 顺带记一笔本轮撞到的**工具层**地雷（不是这把尺的锅）：`tools/check.js` 的 `stripComments()` 在认字符串字面量之前
+就把块注释开括号一路抹到文末 —— 被扫文件里任何一处**写在字符串里的块注释开括号**，会让那之后的所有文本针脚静默失明
+（本轮第 37 项有三格因此「注入红 0 条」，红的是采集器不是生产）。正解落在被扫那把尺自己身上
+（真源 `tools/sw-loaded-rev.js` 的 `isCodeLine()` 只数真代码行；这枚函数 12-07 `50db5f0` 就有，本轮去掉的是它体内字符串里那对两字符块注释开符、改成正则），**不是放宽针脚**；全仓同族候选已排进队列尾。
 
 `npm run field-shape` 就是上面那条命令换成 `--file=tools/field-shape.expr`。**什么时候跑它**：
 一条 e2e 断言在沙盒里绿、在真页面上却不生效（或反过来），第一件事不是改判据，

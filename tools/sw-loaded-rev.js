@@ -20,18 +20,32 @@
  * 直接交回**当前脚本的源码**（`Debugger.scriptParsed` 给清单 → `Debugger.getScriptSource` 给正文），
  * 那是"跑着的那一份"唯一读得回来的出口。
  *
- * ## 五格，不许压成"新/旧"两态（AGENTS §2 #12）
+ * ## 八格，不许压成"新/旧"两态（AGENTS §2 #12）
  *
  * | 那一格 | 说的是什么事 | 出口码 |
  * | --- | --- | --- |
- * | `match` | 归一换行后与磁盘逐字相同 | 0 |
+ * | `match` | **已认到我们那枚 SW**，且归一换行后与磁盘逐字相同 | 0 |
  * | `stale` | 不一样 —— 并且**当场说清差在哪个方向**：磁盘少了 N 行真代码 / 跑着的多了 M 行 | 1 |
  * | `no-target` | 端口通，但问不到扩展的 service_worker 目标 —— **不等于扩展坏了**（MV3 空闲约 30 秒就回收，那一格由判定层说） | 2 |
- * | `no-script` | 附着上了，可 `Debugger` 没解析出 `background.js`（SW 刚醒还没解析完 / 那是别的扩展的 SW） | 2 |
+ * | `not-ours` | 有 SW 目标，可名单里**没有一枚自报 Omitone**（全是别家扩展的后台）—— 不附着、不比对 | 2 |
+ * | `id-unknown` | 名单里有目标，但身份问不出（名字交不出来／压根不是扩展上下文／连不上）—— 同上，不比对 | 2 |
+ * | `id-unasked` | 这一轮**没问身份这一维**（调用方没交 `identity`）—— 没有身份就没资格比字节 | 2 |
+ * | `no-script` | 已认到家并附着上了，可 `Debugger` 没解析出 `background.js`（SW 刚醒还没解析完） | 2 |
  * | `unreadable` | 磁盘读不出、端口连不上、CDP 报错或超时 | 2 |
  *
- * ⚠️ `stale` 走 1（"要动手"：去 `edge://extensions` 重载扩展 + F5 学习页，AGENTS §3.3），
- * 后三格一律走 2（"别动手"，先问尺问对人没有）—— 把"读不出"压进 1 就是让人去重装扩展治一次网络抖动。
+ * ⚠️ 只有 `stale` 走 1（"要动手"：去 `edge://extensions` 重载扩展 + F5 学习页，AGENTS §3.3），
+ * 其余七格一律走 2（"别动手"，先问尺问对人没有）—— 把"读不出"压进 1 就是让人去重装扩展治一次网络抖动。
+ *
+ * ## 比之前先认家：文件名不是身份（批次 331 / 队列 #133）
+ *
+ * 上一版 `askLoaded()` 是「逐个试每一枚 SW，谁解析出 `background.js` 就拿谁」，而**微软自带扩展的
+ * 后台文件也叫 `background.js`** —— 现场那台（CDP 9334）一次量到 4 枚扩展 SW，Omitone 排第 4
+ * （取证 `.workbuddy/swid-132-1fd1c8df.json`，批次 330）。于是有两个死法，都跟"现场是旧的"长得一样：
+ * ① 拿别家的正文与磁盘比 → 必然 `stale`，还会把 `absent` 印成一屏"缺的修复"；
+ * ② 别家恰好也有一份同名字节相同的 `background.js` → 打印 `match`，而**我们那枚根本没被问过**。
+ * 正解与 `tools/field-logs.js` 同一把尺（§2 #23 只许一份定义）：**先 `pickOurs()` 读
+ * `chrome.runtime.getManifest().name`、大小写不敏感认 omitone 前缀**，认到了才附着、才比对；
+ * `pickBackground()` 那一手从此只在**已认家的 SW 内部**挑脚本，不再充当身份。
  *
  * ⚠️ **字节数与字符数永不互比**（§7.7 实测踩过：同一份 `background.js` 现场读出 **34819 字符**、
  * 磁盘 **41910 字节**，摘要逐字相同）。这里两个数各占一格打印，判据只看**归一换行后的摘要**。
@@ -79,11 +93,15 @@ function sha256(text) {
 
 // 「这一行算不算真代码」：剥掉空行与注释行。
 // 口径与 AGENTS §5「静态 grep 方法体时，注释也照样进证据」一致 —— 落进结论的只能是代码。
+// ⚠️ 判块注释开头**不许写那个两字符字面量**：`tools/check.js` 第 37 项拿 `stripComments()` 扫本文件，
+// 那个函数按「块注释开符 → 最近一个闭符」配对 —— 字面量里的假开符会把 100 到 166 行整段抹成空格，
+// 于是 `classify()` 里的身份闸门对尺变成「看不见」（批次 331 / 队列 #133 反向验证 K9 实测：
+// 把品牌串抄进本工具，check.js 红 0 条 —— 红 0 条的成因是根本没读到那一行，不是断言抓不住）。
 function isCodeLine(line) {
   var t = String(line).trim();
   if (!t) return false;
   if (t.indexOf('//') === 0) return false;
-  if (t.indexOf('/*') === 0) return false;
+  if (/^\/\*/.test(t)) return false;
   if (t.indexOf('*') === 0) return false;
   return true;
 }
@@ -110,6 +128,7 @@ function diffLines(diskText, loadedText) {
 }
 
 // 判据入口：把"读到什么"交成一格读数。**任何一格都不许塌进另一格**，所以缺什么就说缺什么。
+// 顺序即资格：磁盘 → 端口 → 有没有目标 → **是不是我们那枚** → 拿没拿到正文 → 才轮到比字节。
 function classify(facts) {
   if (!facts || facts.diskText === null || facts.diskText === undefined) {
     return { cell: 'unreadable', exit: 2, note: '磁盘那份 ' + TARGET_FILE + ' 读不出' };
@@ -120,10 +139,26 @@ function classify(facts) {
   if (!facts.swFound) {
     return { cell: 'no-target', exit: 2, note: '端口 ' + PORT + ' 上问不到扩展的 service_worker 目标' };
   }
+  // ⚠️ 这一道闸排在"拿没拿到正文"**之前**：拿的是别家 SW 里的 `background.js` 时，
+  //    正文越"齐全"越危险 —— 那会打印成一句自洽的 `stale`（甚至 `match`），而我们从没问过自己那枚。
+  if (facts.identity === 'not-ours') {
+    return { cell: 'not-ours', exit: 2,
+      note: '名单里 ' + (facts.idAsked === undefined ? '?' : facts.idAsked) + ' 枚 SW 没有一枚自报 ' + logs.BRAND +
+        '（全是别家扩展的后台）—— 不附着、不比对' };
+  }
+  if (facts.identity === 'unknown') {
+    return { cell: 'id-unknown', exit: 2,
+      note: '身份问不出（名字交不出来／不是扩展上下文／连不上）—— 没有身份就没资格比字节' +
+        (facts.idError ? '：' + facts.idError : '') };
+  }
+  if (facts.identity !== 'ours') {
+    return { cell: 'id-unasked', exit: 2,
+      note: '本轮没问身份这一维 —— 「没问」不等于「问过了且是我们的」，更不等于「没差异」' };
+  }
   if (!facts.source) {
     return { cell: facts.attachError ? 'unreadable' : 'no-script', exit: 2,
       note: facts.attachError ? '附着/取值失败：' + facts.attachError
-        : '附着成功，可 Debugger 没解析出 ' + TARGET_FILE };
+        : '已认到我们那枚 SW，可 Debugger 没解析出 ' + TARGET_FILE };
   }
   var same = sha256(normalize(facts.diskText)) === sha256(normalize(facts.source));
   if (same) return { cell: 'match', exit: 0, note: '跑着的那份与本工作树逐字相同（归一换行后比摘要）' };
@@ -206,6 +241,8 @@ function cdpSession(wsUrl, timeoutMs, body) {
   });
 }
 
+// ⚠️ 这一手**只在一枚已经认过家的 SW 内部**挑脚本，永远不充当身份判据。
+// 文件名 `background.js` 是名字不是身份：微软自带扩展的后台文件也叫这个名字（批次 331 / 队列 #133）。
 function pickBackground(scripts, wantUrlPart) {
   var hits = (scripts || []).filter(function (s) {
     var u = String((s && s.url) || '');
@@ -217,41 +254,56 @@ function pickBackground(scripts, wantUrlPart) {
 function askLoaded() {
   return logs.scanSwTargets(false, PORT).then(function (scan) {
     var sws = scan.sws || [];
-    if (!sws.length) return { swFound: false, swCount: 0 };
-    var out = { swFound: true, swCount: sws.length, scriptTotal: -1, swScriptTotals: [],
+    if (!sws.length) return { swFound: false, swCount: 0, identity: 'unasked' };
+    var out = { swFound: true, swCount: sws.length, scriptTotal: -1,
       swUrls: sws.map(function (t) { return String(t.url || '').slice(0, 90); }) };
-    // 逐个试：一枚 SW 答不出来不许把别枚也跳过（现场常有第二枚扩展挂着）。
-    var chain = Promise.resolve(null);
-    sws.forEach(function (t) {
-      chain = chain.then(function (got) {
-        if (got) return got;
-        return cdpSession(t.webSocketDebuggerUrl, 12000, function (api) {
-          var parsed = api.events.filter(function (e) { return e.method === 'Debugger.scriptParsed'; })
-            .map(function (e) { return e.params; });
-          var hits = pickBackground(parsed, 'chrome-extension://');
-          if (!hits.length) return { hit: null, scriptTotal: parsed.length };
-          return api.send('Debugger.getScriptSource', { scriptId: hits[0].scriptId }).then(function (r) {
-            return { hit: hits[0], source: (r && r.scriptSource) || '', scriptTotal: parsed.length };
-          });
-        }).then(function (val) {
-          if (val && typeof val.scriptTotal === 'number') out.swScriptTotals.push(val.scriptTotal);
-          return val && val.hit ? val : null;
-        }, function (e) {
-          return { attachError: String((e && e.message) || e) };
-        });
+    // 先认家：`pickOurs` 逐枚问 `chrome.runtime.getManifest().name`、大小写不敏感认 omitone 前缀，
+    // 取第一枚自报我们家的。规则只有一套定义（§2 #23），这里不重写。
+    // ⚠️ `hit` 为 null 时**没有资格**附着到名单里任何一枚 —— 「退去连第 1 枚」正是本条缺陷，不是兜底。
+    return logs.pickOurs(sws).then(function (idpick) {
+      out.idAsked = idpick.asked;
+      out.idTotal = idpick.total;
+      out.idText = idpick.text;
+      out.idName = idpick.hitName || '';
+      out.idLedger = idpick.ledger.map(function (l) {
+        return l.n + '.' + l.cell + (l.name ? '(' + l.name.slice(0, 22) + ')' : '');
       });
-    });
-    return chain.then(function (val) {
-      if (val && val.attachError) { out.attachError = val.attachError; return out; }
-      if (val && val.hit) {
-        out.source = val.source;
-        out.scriptId = String(val.hit.scriptId || '');
-        out.scriptUrl = String(val.hit.url || '');
-        return out;
+      if (idpick.hit) {
+        out.identity = 'ours';
+      } else if (idpick.ledger.some(function (l) { return l.cell === 'other'; })) {
+        // 问得出名字、只是没有一个是我们家的 —— 这是"现场没装这一份"那一格，不是"问不到"。
+        out.identity = 'not-ours';
+      } else {
+        // 全是 no-name／no-api／no-answer／attach-error：身份本身问不出，别替它宣布"不是我们"。
+        out.identity = 'unknown';
       }
-      // ⚠️ 各枚 SW 的解析份数要一起留着：现场常挂着第二枚扩展的 SW，只报最后一枚会把
-      //    「那枚是别人的 SW」读成「我们这枚 SW 里没有 background.js」（§2 #12 各占一格）。
-      out.scriptTotal = out.swScriptTotals.length ? out.swScriptTotals[out.swScriptTotals.length - 1] : -1;
+      if (!idpick.hit) return out;
+      return cdpSession(idpick.hit.webSocketDebuggerUrl, 12000, function (api) {
+        var parsed = api.events.filter(function (e) { return e.method === 'Debugger.scriptParsed'; })
+          .map(function (e) { return e.params; });
+        out.scriptTotal = parsed.length;
+        var hits = pickBackground(parsed, 'chrome-extension://');
+        if (!hits.length) return null;
+        return api.send('Debugger.getScriptSource', { scriptId: hits[0].scriptId }).then(function (r) {
+          return { hit: hits[0], source: (r && r.scriptSource) || '' };
+        });
+      }).then(function (val) {
+        if (val && val.hit) {
+          out.source = val.source;
+          out.scriptId = String(val.hit.scriptId || '');
+          out.scriptUrl = String(val.hit.url || '');
+        }
+        return out;
+      }, function (e) {
+        // 一枚答不出来只把这一格交出去，**不许**改口去连别枚（那等于把认家整一手白做）。
+        out.attachError = String((e && e.message) || e);
+        return out;
+      });
+    }, function (e) {
+      // pickOurs 理论上不抛（askIdentity 自带兜底），真抛了也只说明**身份这一维读不出** ——
+      // 单独占 `unknown` 一格，绝不许读成"名单里没有我们的"，更不许读成 `stale` 去叫人重装。
+      out.identity = 'unknown';
+      out.idError = String((e && e.message) || e);
       return out;
     });
   }, function (e) {
@@ -269,11 +321,15 @@ function report(res) {
   var v = classify(res);
   var lines = [];
   lines.push('跑着的 ' + TARGET_FILE + '：verdict=' + v.cell + '（exit=' + v.exit + '）');
+  // 身份那一行排在字节之前：先说清"这是不是我们家那枚"，再谈比不比得上（批次 331 / 队列 #133）。
+  lines.push('  身份：' + (res.identity || 'unasked') + (res.idName ? '（' + res.idName + '）' : '') +
+    (typeof res.idAsked === 'number' ? ' 问了 ' + res.idAsked + ' / ' + res.idTotal + ' 枚' : '') +
+    (res.idLedger && res.idLedger.length ? ' ｜ ' + res.idLedger.join('  ') : ''));
   lines.push('  磁盘  ' + path.join(ROOT, TARGET_FILE));
   lines.push('    字节 ' + fmtBytes(res.diskBytes) + ' / 字符 ' + (res.diskChars >= 0 ? res.diskChars : '读不出') +
     ' / mtime ' + (res.diskMtime || '读不出') + ' / sha ' + (res.diskSha || '读不出'));
   if (res.source) {
-    lines.push('  跑着的（CDP Debugger 读回）');
+    lines.push('  跑着的（CDP Debugger 读回' + (res.idName ? '自 ' + res.idName : '') + '）');
     lines.push('    字符 ' + res.sourceChars + ' / sha ' + res.sourceSha + ' / scriptId ' + (res.scriptId || '读不出'));
     lines.push('    url ' + (res.scriptUrl || '读不出'));
   } else {
@@ -291,13 +347,30 @@ function report(res) {
   if (v.cell === 'no-target') {
     lines.push('  这一格不等于"扩展坏了"：MV3 的后台约 30 秒空闲就被回收。要分「等 / F5 / 重装 / 来错页 / 读不出」→ npm run field-bridge。');
   }
+  if (v.cell === 'not-ours') {
+    lines.push('  这一格**不许**读成"现场是旧的"：名单里那些 `background.js` 属于别家扩展' +
+      '（微软自带扩展的后台文件同名），我们从没问过自己那枚，所以一个字节都没比过。');
+    lines.push('  下一步：先看上面那行身份台账是哪几家，再确认这一份扩展装没装／有没有在跑（edge://extensions）。');
+  }
+  if (v.cell === 'id-unknown') {
+    lines.push('  这一格**不等于**「现场没装我们」—— 那是 `not-ours`（问得出名字、只是别家）。身份问不出时，' +
+      '拿文件名挑到的正文可能是任何一家的，比对结果没有意义，所以这里拒绝比。');
+    lines.push('  下一步：重跑一次（SW 刚被回收时问不出很正常），仍读不出再 npm run field-bridge 分「等 / F5 / 重装 / 来错页 / 读不出」。');
+  }
+  if (v.cell === 'id-unasked') {
+    lines.push('  调用方没交 `identity` —— 「没问」不等于「问过了且是我们的」，更不等于「没差异」。这是用法问题，不是现场问题。');
+  }
+  if (v.cell === 'no-script') {
+    lines.push('  已认到家却没解析出 ' + TARGET_FILE + '：多半是后台刚醒、`Debugger` 还没把脚本推完。重跑一次即可，别去重装扩展。');
+  }
   if (res.swCount !== undefined) lines.push('  SW 目标数：' + res.swCount + (res.swUrls && res.swUrls.length ? '（' + res.swUrls.join(' | ') + '）' : ''));
-  if (!res.source && res.swScriptTotals && res.swScriptTotals.length) {
-    lines.push('  附着后各枚 SW 解析到 [' + res.swScriptTotals.join(', ') + '] 份脚本，里面都没有 ' + TARGET_FILE);
+  if (!res.source && typeof res.scriptTotal === 'number' && res.scriptTotal >= 0) {
+    lines.push('  已认家那枚 SW 解析到 ' + res.scriptTotal + ' 份脚本，里面没有 ' + TARGET_FILE);
   }
   if (res.diskError) lines.push('  磁盘读数报错：' + res.diskError);
   if (res.ioError) lines.push('  CDP 读数报错：' + res.ioError);
   if (res.attachError) lines.push('  附着/取值报错：' + res.attachError);
+  if (res.idError) lines.push('  身份那一发报错：' + res.idError);
   return { lines: lines, v: v };
 }
 
@@ -306,6 +379,12 @@ function jsonLine(res) {
   return JSON.stringify({
     cell: v.cell, exit: v.exit, port: PORT, file: TARGET_FILE,
     swCount: typeof res.swCount === 'number' ? res.swCount : -1,
+    // 身份四维：`identity` 是判定用的那一格（ours／not-ours／unknown／unasked），
+    // `idAsked`／`idTotal` 读不出时是 -1（§2 #12「不知道」单独占一格，不许塌进 0）。
+    identity: res.identity || 'unasked',
+    idAsked: typeof res.idAsked === 'number' ? res.idAsked : -1,
+    idTotal: typeof res.idTotal === 'number' ? res.idTotal : -1,
+    idName: res.idName || '', idLedger: res.idLedger || [], idText: res.idText || '',
     scriptId: res.scriptId || '', scriptUrl: res.scriptUrl || '',
     diskBytes: typeof res.diskBytes === 'number' ? res.diskBytes : -1,
     diskChars: typeof res.diskChars === 'number' ? res.diskChars : -1,
@@ -315,7 +394,8 @@ function jsonLine(res) {
     absentReal: v.absent ? v.absent.length : (v.cell === 'match' ? 0 : -1),
     extraOnly: v.extra ? v.extra.length : (v.cell === 'match' ? 0 : -1),
     note: v.note,
-    diskError: res.diskError || '', ioError: res.ioError || '', attachError: res.attachError || ''
+    diskError: res.diskError || '', ioError: res.ioError || '',
+    attachError: res.attachError || '', idError: res.idError || ''
   });
 }
 
@@ -379,14 +459,16 @@ function selftest() {
     '归一摘要不等');
 
   // 2) 逐字相同 → match / exit 0 / 差分两格都 0
-  var m = classify({ diskText: DISK, swFound: true, source: DISK });
+  //    ⚠️ 下面每一格比字节的都带 `identity: 'ours'` —— 批次 331 起「认到家」是比对的前置资格，
+  //    没有那一维，classify 交的是 `id-unasked`（见 ⑰），不是 match。
+  var m = classify({ diskText: DISK, swFound: true, identity: 'ours', source: DISK });
   say(m.cell === 'match' && m.exit === 0, '②跑着的与磁盘逐字相同 → match 且出口 0（差分恒 0 才算这格有内容）', JSON.stringify(m));
 
   // 3) 少一行真代码 → stale，且那行被点名
   var loaded3 = normalize(DISK).split('\n').filter(function (l) {
     return l.indexOf('same_course_exam = 1') < 0;
   }).join('\n');
-  var s3 = classify({ diskText: DISK, swFound: true, source: loaded3 });
+  var s3 = classify({ diskText: DISK, swFound: true, identity: 'ours', source: loaded3 });
   say(s3.cell === 'stale' && s3.exit === 1 && s3.absent.length === 1 &&
     s3.absent[0].indexOf('var same_course_exam = 1;') === 0, '③现场缺真代码那一行 → stale 且点名到行', JSON.stringify(s3));
 
@@ -394,17 +476,17 @@ function selftest() {
   var loaded4 = normalize(DISK).split('\n').filter(function (l) {
     return l.trim().indexOf('// 这句是注释') !== 0;
   }).join('\n');
-  var s4 = classify({ diskText: DISK, swFound: true, source: loaded4 });
+  var s4 = classify({ diskText: DISK, swFound: true, identity: 'ours', source: loaded4 });
   say(s4.cell === 'stale' && s4.absent.length === 0, '④只差注释时 absentReal 交 0 —— 没这格就分不清"少修复"与"换了注释"', JSON.stringify(s4));
 
   // 5) 方向要分得开：跑着的那份多一行磁盘没有的 → extra 单独计数（"现场那份来自别处"与"现场是旧的"不是一件事）
   var loaded5 = normalize(DISK) + '\nvar onlyOnField = 1;\n';
-  var s5 = classify({ diskText: DISK, swFound: true, source: loaded5 });
+  var s5 = classify({ diskText: DISK, swFound: true, identity: 'ours', source: loaded5 });
   say(s5.cell === 'stale' && s5.absent.length === 0 && s5.extra.length === 1, '⑤跑着的那份另有新行 → extra 那一格说话，不许并进 absent', JSON.stringify(s5));
 
   // 6) 长度相同而内容不同 → 仍然 stale（§7.7 那句"比长度必然得到一句不一致的假话"的反面：长度不能当判据）
   var same6 = normalize(DISK).replace('same_course_exam = 1;', 'same_course_exam = 2;');
-  var s6 = classify({ diskText: DISK, swFound: true, source: same6 });
+  var s6 = classify({ diskText: DISK, swFound: true, identity: 'ours', source: same6 });
   say(s6.cell === 'stale' && normalize(same6).length === normalize(DISK).length,
     '⑥同字符数不同内容 → stale 且长度那格不参与判据', JSON.stringify(s6));
 
@@ -421,11 +503,11 @@ function selftest() {
   say(n9.cell === 'no-target' && n9.exit === 2, '⑨问不到 SW 目标 → no-target/2（这一格不等于扩展坏了）', JSON.stringify(n9));
 
   // 10) 附着成功而没解析出那份脚本 → no-script/2
-  var n10 = classify({ diskText: DISK, swFound: true, swCount: 1, source: '', scriptTotal: 12 });
+  var n10 = classify({ diskText: DISK, swFound: true, identity: 'ours', source: '', scriptTotal: 12 });
   say(n10.cell === 'no-script' && n10.exit === 2, '⑩附着上却没读到脚本正文 → no-script/2，不与 no-target 同格', JSON.stringify(n10));
 
   // 11) 附着报错 → unreadable（读不出别冒充"跑的是旧的"）
-  var u11 = classify({ diskText: DISK, swFound: true, attachError: 'CDP 超时（12000ms）' });
+  var u11 = classify({ diskText: DISK, swFound: true, identity: 'ours', attachError: 'CDP 超时（12000ms）' });
   say(u11.cell === 'unreadable' && u11.exit === 2, '⑪附着/取值报错走 unreadable，不许读成 stale 去叫人重装扩展', JSON.stringify(u11));
 
   // 12) 注释剥得干净：块注释续行的 `*` 也不算证据
@@ -446,6 +528,64 @@ function selftest() {
   try { parsed = JSON.parse(line); } catch (e) {}
   say(!!parsed && parsed.cell === 'unreadable' && parsed.diskBytes === -1 && parsed.loadedChars === -1,
     '⑭--json 一行可直接 parse，且读不出交 -1（0 会被读成"确认是零字节"）', line.slice(0, 120));
+
+  // 15) 身份 = not-ours 时，**即使盘上已经拿到一份同名字节也不许进比对** —— 这一格就是批次 331 要拦的那件事：
+  //     微软自带扩展的后台文件也叫 `background.js`，旧口径把它挑出来一比，
+  //     要么打印成一句自洽的 `stale`（甚至 `match`），而我们从没问过自己那枚。
+  var s15 = classify({ diskText: DISK, swFound: true, swCount: 2, identity: 'not-ours',
+    idAsked: 2, idTotal: 2, source: DISK });
+  say(s15.cell === 'not-ours' && s15.exit === 2 && !s15.absent && s15.note.indexOf('2 枚') >= 0 &&
+    s15.note.indexOf(logs.BRAND) >= 0,
+    '⑮别家的 background.js 永不进比对（交的是 not-ours/2，差分一格都不许有）', JSON.stringify(s15));
+
+  // 16) 身份问不出 → id-unknown 单独一格，并把手上那句报错拼进 note（不许读成「现场没装我们」）
+  var s16 = classify({ diskText: DISK, swFound: true, identity: 'unknown', source: DISK, idError: '名字交不出来' });
+  say(s16.cell === 'id-unknown' && s16.exit === 2 && s16.note.indexOf('名字交不出来') >= 0,
+    '⑯身份问不出走 id-unknown/2 且带上报错原文 —— 与 not-ours（问得出、只是别家）分得开', JSON.stringify(s16));
+
+  // 17) 调用方压根没问身份这一维 → id-unasked（这条同时是②–⑥那几格的反向证人：没问就没有结论）
+  var s17 = classify({ diskText: DISK, swFound: true, source: DISK });
+  say(s17.cell === 'id-unasked' && s17.exit === 2,
+    '⑰没问身份这一维不许塌进 match —— 「没问」既不是「问过了且是我们的」，也不是「没差异」', JSON.stringify(s17));
+
+  // 18) 资格顺序：身份闸排在「拿没拿到正文」之前。别家那枚 + 正文为空时，
+  //     若先答 no-script，人就去做「等 SW 醒、重跑一次」，而真话是「这一份压根没认到家」。
+  var s18 = classify({ diskText: DISK, swFound: true, identity: 'not-ours', source: '', scriptTotal: 9 });
+  say(s18.cell === 'not-ours', '⑱正文为空也不许抢在身份闸前面说话（no-script 会把"认错家"洗成"再等一拍"）', JSON.stringify(s18));
+
+  // 19) 反面证人：`pickBackground` 只按文件名认，别家那份同名脚本它**照样挑得到** ——
+  //     所以「挑到脚本」永远不等于「认到家」，身份只能由 classify 那道闸单独回答（文件名从此不当身份）。
+  var f20 = pickBackground([{ scriptId: '9', url: 'chrome-extension://aaaa/beforeunload.js' },
+    { scriptId: '8', url: 'chrome-extension://bbbb/background.js' }], 'chrome-extension://');
+  say(f20.length === 1 && f20[0].scriptId === '8' && s15.cell === 'not-ours',
+    '⑲只按文件名挑脚本仍挑得到别家那一枚 → 证明"挑到"不是身份，身份闸必须另有一格', JSON.stringify(f20));
+
+  // 20) 机器出口要把身份那一维交出来；not-ours 时 loadedChars 仍是 -1（没比过就不能有任何读数）
+  var p21 = null;
+  try { p21 = JSON.parse(jsonLine({ diskText: DISK, swFound: true, swCount: 2, identity: 'not-ours',
+    idAsked: 2, idTotal: 2, idName: '', idLedger: ['1.other(edge viewer)', '2.other(microsoft)'] })); } catch (e) {}
+  say(!!p21 && p21.cell === 'not-ours' && p21.identity === 'not-ours' && p21.loadedChars === -1 &&
+    p21.absentReal === -1 && p21.idAsked === 2 && p21.idLedger.length === 2,
+    '⑳--json 交出身份四维，且没比对过时 loadedChars／absentReal 都是 -1（不是 0）', JSON.stringify(p21 && p21.cell));
+
+  // 21) 没问到 SW 时，身份那两枚计数同样是 -1（0 会被读成「确认名单是空的」）
+  var p22 = null;
+  try { p22 = JSON.parse(jsonLine({ diskText: DISK, swFound: false, swCount: 0 })); } catch (e) {}
+  say(!!p22 && p22.cell === 'no-target' && p22.identity === 'unasked' && p22.idAsked === -1 && p22.idTotal === -1,
+    '㉑--json 里「没问到」一律 -1 —— 与 ⑨ 那格同规矩，读出不许塌进 0', JSON.stringify(p22 && [p22.identity, p22.idAsked]));
+
+  // 22) 打印层的顺序也是判据：人先读到「这是不是我们家那枚」，才读到比没比上
+  var r23 = report({ diskText: DISK, swFound: true, swCount: 2, identity: 'not-ours',
+    idAsked: 2, idTotal: 2, idLedger: ['1.other(x)', '2.other(y)'] });
+  var iId = -1;
+  var iDisk = -1;
+  r23.lines.forEach(function (l, i) {
+    if (iId < 0 && l.indexOf('  身份：') === 0) iId = i;
+    if (iDisk < 0 && l.indexOf('  磁盘') === 0) iDisk = i;
+  });
+  say(iId >= 0 && iDisk >= 0 && iId < iDisk && r23.lines[iId].indexOf('not-ours') > 0 &&
+    r23.lines[iId].indexOf('1.other(x)') > 0,
+    '㉒报告里身份那一行排在磁盘读数之前，且把台账（问了 A/T 枚 + 逐格名单）印在同一行', JSON.stringify(r23.lines.slice(iId, iId + 1)));
 
   console.log('对照格数: ' + cells);
   if (bad.length) {

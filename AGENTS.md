@@ -2191,8 +2191,17 @@ README 的说明书链接指向的是**仓库文件**，不是 Release 附件，
 58231 字符（sha `9e9e22d9…`），磁盘那份归一换行后 62192 字符（同一文件 **75834 字节** —— 又是字节 vs 字符那一族）
 、sha `37d63660…`，**42 行考试族真代码在现场那份里根本没有**，`why: unknown_message` 就是这么来的。
 ① 证的是「浏览器把哪个字节序列交给人取」，**不证「V8 现在执行哪一份」** —— 两句从此分开说。
-尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读；五格 `match`／`stale`／`no-target`／
-`no-script`／`unreadable` 各占一格，**读不出永远不许读成 `stale`** 去叫人重装）。
+尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读；八格 `match`／`stale`／`no-target`／
+`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2），
+**读不出永远不许读成 `stale`** 去叫人重装）。
+⚠️ **`background.js` 这个名字不是身份**（批次 331 / 队列 #133，取证 `.workbuddy/swid-132-1fd1c8df.md`）：
+一台**只装了我们家扩展**的 Edge 158 上 `/json/list` 照旧交出 **4 枚** SW 目标，ours 排在**第 4**，
+而微软自带两枚扩展的 SW **字面上就叫 `background.js`** —— 按文件名挑第 1 枚等于猜。
+这一把尺现在**先问身份、再取正文**：认牌只有一份规则（`tools/field-logs.js` 的 `pickOurs()`／`identityCell()`，
+品牌串由 `logs.BRAND` 读回来），认不到牌子就落在 `not-ours`／`id-unknown`／`id-unasked` 三格之一并**不比字节** ——
+拿别家那枚同名 SW 算出来的 `stale` 甚至 `match` 是一句自洽的假话，它比「没结论」更容易被下一轮照抄进台账。
+**「本轮没问身份」不许读成「问过了且是我们的」**，所以那一格单独说话；`--json` 带
+`identity`／`idAsked`／`idTotal`／`idName`／`idLedger`／`idError` 六枚，没问到的交 **-1**、台账交**空数组**（§2 #12）。
 `background.js` **照旧不加戳**：不是因为它换不了，是因为现在有了一把直接问得到的尺，不必再往产物里塞字节。
 
 ### 7.8 沙盒／探针多开的 Edge 会把盘吃光 —— 清理前先分清「组件缓存」与「登录态」

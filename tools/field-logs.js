@@ -1019,6 +1019,10 @@ module.exports = { exitForError: exitForError, EXIT_BY_VERDICT: EXIT_BY_VERDICT,
   // 队列 #132 起这三样也对外可见：**「那一枚是不是我们家的」只能有一套问法**（AGENTS §2 #23 同一族）。
   // 现场有两枚 SW 目标时，`sws[0]` 读回来的可能是别家的环，而它被打成 `via:'service-worker'` ——
   // 任何要连现场目标的新工具都必须走 pickOurs，不许自己再写一份「取名单第 1 枚」。
-  pickOurs: pickOurs, identityCell: identityCell, extensionPageTargets: extensionPageTargets };
+  pickOurs: pickOurs, identityCell: identityCell, extensionPageTargets: extensionPageTargets,
+  // 品牌串也一起交出去：`tools/sw-loaded-rev.js` 要说「没有一枚自报 Omitone」这句话，
+  // 自己再抄一份 `omitone` 字面量 = 同一件事两种口径（§2 #23）。**认牌的规则仍在 identityCell 里**，
+  // 这里交出去只为了把那句话拼对，不许拿它自己再判一次 ours／other。
+  BRAND: BRAND };
 
 

@@ -6829,6 +6829,24 @@ function checkBridgeVerdictGrids() {
     if (logsCode.indexOf('scanSwTargets: scanSwTargets') < 0) {
       bad.push('tools/field-logs.js 不再导出 `scanSwTargets` —— 复用那一支断了，第二个调用方只能重抄口径');
     }
+    if (logsCode.indexOf('pickOurs: pickOurs') < 0) {
+      bad.push('tools/field-logs.js 不再导出 `pickOurs` —— 「这枚 SW 是不是我们的」出现第二份口径，' +
+        '而文件名那一份（`background.js`）在微软自带扩展上是成立的（批次 331 / 队列 #133）');
+    }
+    // 批次 331 / 队列 #133：身份必须问，不许拿文件名当身份。上面三条只证"复用了扫描"，
+    // 完全放得过"扫到 SW 就逐个试、挑到同名脚本就比字节"那一版 —— 那正是这一轮的成因。
+    if (swrCode.indexOf('pickOurs(') < 0) {
+      bad.push(SWREV + ' 不再复用 `field-logs.js` 的 `pickOurs()` —— 于是它只能按文件名 `background.js` 认目标，' +
+        '而现场那台一次量到 4 枚扩展 SW、别家的后台文件也叫这个名字：挑到别家那份会打印成一句自洽的 stale／match');
+    }
+    if (swrCode.indexOf('sws.forEach') >= 0) {
+      bad.push(SWREV + ' 里又出现了「逐个试每一枚 SW」—— 那一族的结构是"第一个交出正文的就拿去比"，' +
+        '认家整一手白做（正解：只附着 pickOurs 认到的那一枚，认不到就不比，`not-ours` 单独占一格）');
+    }
+    if (swrCode.indexOf('logs.BRAND') < 0 || /["']omitone/i.test(swrCode)) {
+      bad.push(SWREV + ' 自己抄了一份品牌串 —— 「叫什么算我们家的」出现两种口径（正解：只用 logs.BRAND 拼那句话，' +
+        '认牌的规则留在 field-logs.js 的 identityCell 里）');
+    }
     // 登记面：规矩与尺脱钩时，下一轮只会照旧那句猜话（口径同第 41／42／43 项 e 格）
     var swrLines = agents.split(/\r?\n/).filter(function (l) {
       return l.indexOf('sw-loaded-rev.js') >= 0 && l.indexOf('sw-rev') >= 0;
