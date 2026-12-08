@@ -20,7 +20,8 @@
   - ⚠️ **第一趟七刀全部"恰好翻倍"，越界 0 缺席 0** —— 红的是采集器自己：`check.js` 把同一条格的多枚 needle join 进**一个** `[FAIL]` 块，而我既收 `block.head.split('\n').slice(1)` 又收 `block.body`（同一批缩进续行），每条红数了两遍。正解是**优先用 `body`**、`body` 空才退回 head-split、并 dedupe，且 dedupe 真的折叠过东西时要打印一句（静默去重 = 下一次同样的错读成"注入越界"）。**改的永远是预期怎么写，不是被验的那把尺**（§5 批次 111 同规矩）。
 - **两本计数**：本轮没有新增集成层与真实浏览器断言 —— 新格全在 `tools/field-logs.js` 的自证（54 → **77**）与 `tools/check.js` 第 37 项的 `d2` 块里面。集成 **1126 / 1126**、worker **149**、验收 **46 例** 一字未动，全量端到端 **172 场景 / 1865 项**、工程自检 **44 项** 照旧（`npm test` 收口读数见「验收」）。改动规模按 `git diff --numstat` 现读：`tools/field-logs.js` **+280 / −34**、`tools/check.js` **+33 / −0**、`tools/README.md` **+14 / −1**。
 - **进包影响**：**0 处** —— `tools/build.js` 的 `INCLUDE` 不含 `tools/`，`tools/` 也不在源码指纹里。按口径（同批次 313 / 316 / 318 / 322 / 323 / 325 / 326 / 328）**本轮不发预览包**，只跑只读 `npm run release -- verify preview` 并把读数记进「验收」。
-- **发布线**：改动只在 `exp/1.3.3`；`main` 那页门面本轮没动（无用户可见变化），`v1.3.2` 照旧冻结。
+- **验收**：全量 `npm test` 见 `.workbuddy/test330b-1fd1c8df.log`（`EXIT=0` 与结论落在同一份日志里，`[FAIL]` **0 条**）；`tools/field-logs.js --selftest` **77 / 77 格**、`tools/check.js` 第 37 项的 `d2` 块照旧绿。只读核验线上通道：`npm run release -- verify preview`（`.workbuddy/verify330-1fd1c8df.log`，EXIT=0）**全绿** —— tag `preview` = `108c01c`、远端 `exp/1.3.3` = `ee0cc5a`（本轮提交），两者不同是因为 tag 之后落的这 2 发提交**逐份都标 [不影响]**，工具那句结论是「改动都不进包（文档 / 开发期文件），用户下载到的东西与 tag 一致」；两枚附件 `omitone-preview.zip` 2438.5 KB / `Omitone-manual-preview.pdf` 2284.4 KB 均 `state=uploaded`，线上说明与 `release-notes-preview.md` 逐字一致（6164 字），本地 `dist` 不早于任何进包源文件。反向验证 = 上面那两批（函数层八刀 + 接线层七刀，判据不符 **0 刀**）；落点全在 `tools/` 与台账，未动答题链路 / 抠题 / 媒体 / 任务点调度 ⇒ 按 §1.1 不跑全量端到端。
+- **发布线**：改动只在 `exp/1.3.3`；`main` 那页门面本轮没动（无用户可见变化），`v1.3.2` 照旧冻结。本轮提交 `ee0cc5a`（主题「读日志前先认出是不是自家后台」）已推 `exp/1.3.3` 并从远端读回逐字相同，工作树干净；板 `.workbuddy/partners/board.md` 那一行回写 `owner=none` + 已收口成批次 330。
 
 ### 批次 329 · 2026-12-08 · 队列 #131 收口：日志环从「最后一屏」变成「半小时前也还在」
 
