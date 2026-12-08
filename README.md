@@ -19,7 +19,7 @@
 🧪 **实验版（预览通道）也在继续更新** —— [**omitone-preview.zip**](https://github.com/TYT0807/Omitone/releases/download/preview/omitone-preview.zip) &nbsp;·&nbsp; [**实验版说明书 PDF**](https://github.com/TYT0807/Omitone/releases/download/preview/Omitone-manual-preview.pdf)
 
 <sub>这一份是作者自己日常在用的，新的修复最先落到这里，所以**可能把你正在刷的课弄坏** —— 求稳就装上面那个正式版。装法与正式版一样（解压覆盖 → 重新加载 → F5），两份互不影响，设置和密钥都沿用。</sub>
-🧪 **这一轮预览版（12-04）**：写作业时右下角面板不再被「等待任务识别」抢走，会接着说在问 AI 哪道题。视频一遍遍播到最后一秒还不记完成时，日志会说清这一支已经播到尾几遍了。
+🧪 **这一轮预览版（12-08）**：运行日志留得更久了，回头查「那一节为什么被跳过」时不再是只翻最后一屏。视频"卡住"时日志会说清是换了支还是真冻住。
 
 
 <details>
