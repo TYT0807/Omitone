@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '2b3a6dc619';
+var OMITONE_CODE_REV_BRIDGE = '84018400c4';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -228,7 +228,7 @@ var OMITONE_CODE_REV_BRIDGE = '2b3a6dc619';
   const quizSubmitPings = new Map();
   // 「前缀缓存全未命中」的日志节流。命中恒为 0 是**已知常态**（见 libs/prompt.js
   // 的 v3.1 实测记录：64 token 阈值不可信，公共前缀落不了盘）—— 每请求一条 warn
-  // 会把 200 条环形缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
+  // 会把环形日志缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
   let prefixMissLogAt = 0;
   let prefixMissSuppressed = 0;
   let runtimeLogWarningAt = 0;
@@ -4054,7 +4054,7 @@ var OMITONE_CODE_REV_BRIDGE = '2b3a6dc619';
    * （= 它活着、而且在答题），00:45:38 却冒出一条红色 `page script no response after tag
    * injection {reason:"startup", waitedMs:10000}` —— 用户看到的就是「插件坏了，去刷新」，
    * 而刷新恰恰把那 10 秒的真实进度全丢掉。日志流是**跨文档共享**的（刷新/软导航后新旧两份
-   * content.js 都往同一个 200 条缓冲里写），所以"这一份实例没见过日志"根本推不出
+   * content.js 都往同一个日志环里写），所以"这一份实例没见过日志"根本推不出
    * "这一页没有 page.js 在跑"。
    *
    * 三个条件都必须成立才继续判：本次注入仍是最新一次（`seq`）、**这份文档还挂在浏览器上**

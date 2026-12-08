@@ -829,7 +829,7 @@ xxtAI.reload()          // 重新从 storage 拉配置并显示面板
 | 选择器有命中但容器全被过滤 | `_collectQuestionContainers` 的可见性/文本过滤过严 | 看 `samples[].cls` 实际是什么 |
 | 容器找到了但 `_parseQuestionElement` 全返回 null | 题干与选项都没抠出来 | 补 `titleSelectors` / `_getOptionItems` |
 
-**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 200 条）；
+**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 1200 条）；
 页面右下角状态浮窗只有约 220 字符摘要，想让它显示新关键字要去 `content.js`
 的 `runtimeLogToStatus` 加映射，否则只进不显。
 
@@ -1443,14 +1443,14 @@ legacy/                 已停用代码，不会被加载（原因见 legacy/REA
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
 | `popup/`（100 张立绘 + 界面） | 约 1.86 MB (48.0%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
-| `page.js` | 1.29 MB (33.3%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
+| `page.js` | 1.29 MB (33.2%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
 | `libs/` | 226 KB (5.7%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
 | `content.js` | 241 KB (6.1%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
 | `resources/`（装的是 `table.bin`） | 123 KB (3.1%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
 | `icons/` | 28 KB (0.7%) | 三个尺寸的图标 |
 | `background.js` | 74 KB (1.9%) | service worker：跨域 fetch 代理 |
-| `runtime-log-store.js` + `popup-log-view.js` | 14 KB (0.3%) | 日志 Worker 工厂 + 前端日志视图 |
+| `runtime-log-store.js` + `popup-log-view.js` | 15 KB (0.4%) | 日志 Worker 工厂 + 前端日志视图 |
 | `manifest.json` | 2 KB (0.0%) | 扩展清单 |
 
 > **为什么这么大**：1.2.9 之前线上包只带进来 **5 张立绘**（`pet.png` + `pet-1..4`），

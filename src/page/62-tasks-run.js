@@ -732,7 +732,7 @@
       // 「study no runnable job」每 5 秒一条、连刷 14 分钟（见 _tryAdvanceIdleSection 的说明）。
       if (this._tryAdvanceIdleSection(attachments)) return true;
 
-      // 节流从 5 秒放宽到 20 秒：200 条环形缓冲经不起一条 warn 每 5 秒刷一次，
+      // 节流从 5 秒放宽到 20 秒：环形日志缓冲经不起一条 warn 每 5 秒刷一次，
       // 真错误会被冲走（这次日志里 40 条是同一句话）。
       if (!this._ocsLastNoJobLogAt || now - this._ocsLastNoJobLogAt > 20000) {
         this._ocsLastNoJobLogAt = now;

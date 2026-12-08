@@ -1841,7 +1841,7 @@
               // 目录又写着 1 个待完成，整节死锁（10 分钟没有前进）。
               // 放弃即按停并隔离这一枚播放器，让守护把节交出去。
               // 30 秒一次即可：搜索每秒都跑，站点重播时下个窗口会再按一次，
-              // 但别把 `clear media pending` 每秒刷进 200 条日志环。
+              // 但别把 `clear media pending` 每秒刷进日志环。
               var pauseKey = String(giveUpTaskKey || giveUpKey);
               var pauseNow = Date.now();
               var lastPause = (this._givenUpMediaPaused && this._givenUpMediaPaused[pauseKey]) || 0;
@@ -2158,7 +2158,7 @@
               // 现在只在下面**有推进证据**的那两格清零（任务点判完成 / 进度快照变了）。
               // 同一份任务点被**每秒**重复匹配时不再刷屏。
               // 实测（2026-10-17）：答题链路的"无进展"窗口是 60 秒，期间每秒都会重新匹配一次，
-              // 于是「study matched job」也每秒一条，把 200 条的日志缓冲刷满。
+              // 于是「study matched job」也每秒一条，把日志缓冲刷满。
               var matchedLogKey = String(job.jobid || job.name || '');
               var matchedLogNow = Date.now();
               if (matchedLogKey !== self._matchedJobLogKey || matchedLogNow - (self._matchedJobLogAt || 0) > 10000) {

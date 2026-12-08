@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '5204b30272';
+var OMITONE_CODE_REV = '437dfdea85';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -2840,7 +2840,7 @@ var OMITONE_CODE_REV = '5204b30272';
     // 与"压根没走到这一发"长得一模一样（AGENTS §2 #12 那一族：读不出不许塌成结论）。
     // 所以每一格出口按**媒体钥匙**记一笔账：跨拍累积、**不许被 `_resetRuntimeState` 抹掉**
     // （§2 #13 实测踩过同族），探针 `media-state.expr` 拿当前那一枚的钥匙读回来。
-    // 这里**不加日志** —— 这一发每 1500 毫秒就来一拍，说话会把 200 条的证据窗吃光（§2 #16(b)），
+    // 这里**不加日志** —— 这一发每 1500 毫秒就来一拍，说话会把证据窗吃光（§2 #16(b)），
     // 而"没试拖"本身不是异常；只有现场问一句才需要它。
     _noteSeekSkip: function (reason, media, key) {
       try {
@@ -4187,7 +4187,7 @@ var OMITONE_CODE_REV = '5204b30272';
     //   2) **样本不许被复位抹掉**：`_resetRuntimeState`（10-config-state.js）不清这几格 ——
     //      换章节那一拍正是回拨最像异常的时刻，抹掉样本等于替站点把话说圆（AGENTS §2 #13）。
     //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
-    //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉 200 条环形日志一格，
+    //      正常换支走 `other-clip` 且**不出日志** —— 否则每节换一次视频就吃掉环形日志一格，
     //      真证据反而被挤没（批次 51 那一族的成因）。
     //   4) 回拨那一发带的 `seekGate`（`_seekGateReadout`）同样**只读现成的账**：
     //      它读缓存、不爬文档、不动播放器、不写任何一本账 —— 「该不该重挂后再试拖」这一裁
@@ -4309,7 +4309,7 @@ var OMITONE_CODE_REV = '5204b30272';
     //   2) **认不出这一支就不记**：钥匙为空交 `no-key`、一个字都不写进账 —— 把"不知道是哪支"记一格，
     //      下一轮会被读成"那一支播过尾"（§2 #12）。
     //   3) **本函数一句话都不说**：出不出话由调用方按 `n` 判。首笔只记账，第 2 笔起才点名，
-    //      否则每节收尾都发一句会把 200 条环形日志里的真证据挤没（批次 51 那一族的成因）。
+    //      否则每节收尾都发一句会把环形日志里的真证据挤没（批次 51 那一族的成因）。
     // 返回的全是读回来的格子（`n` / `prevVia` / `prevAgeSec` / `ratio`），拿不到交 `-1` / `''`。
     _noteMediaPlayedOut: function (media, reason) {
       try {
@@ -4522,7 +4522,7 @@ var OMITONE_CODE_REV = '5204b30272';
      * 用户才知道该去开哪个（这一条的证据来自用户 2026-11-20 那句「用户可观看到界面不知道要成立」）。
      *
      * ⚠️ 判据取的是「除了拖拽证据，其余条件全都成立」，所以每 1500 毫秒进来一次的
-     *    巡检在"还没到 90%""平台没确认完成"那几拍**一句都不说** —— 200 条的证据窗不会被吃光（§2 #16(b)）。
+     *    巡检在"还没到 90%""平台没确认完成"那几拍**一句都不说** —— 证据窗不会被吃光（§2 #16(b)）。
      *    账本 `_ninetyHeldBackKeys` 与 `_seekSkipLedger` 同一族：**不许被 `_resetRuntimeState` 抹掉**（§2 #13）。
      */
     _noteNinetyHeldBack: function (video) {
@@ -5171,7 +5171,7 @@ var OMITONE_CODE_REV = '5204b30272';
 
         // ⚠️ 这条 warn 要节流（批次 20-H，实测冲掉过别的现场证据）：
         // 标签页在后台时站点自己会把视频暂停，于是它**每秒一条**，把 runtimeLogs
-        // 那个只有 200 条的缓冲区整个占满 —— 真正要看的「讨论为什么没发上」就被冲走了。
+        // 那个环形日志缓冲整个占满 —— 真正要看的「讨论为什么没发上」就被冲走了。
         var hiddenNow = !!(document.hidden || document.visibilityState === 'hidden');
         var now = Date.now();
         self._pauseResumeSuppressed = (self._pauseResumeSuppressed || 0) + 1;
@@ -8057,7 +8057,7 @@ var OMITONE_CODE_REV = '5204b30272';
               // 目录又写着 1 个待完成，整节死锁（10 分钟没有前进）。
               // 放弃即按停并隔离这一枚播放器，让守护把节交出去。
               // 30 秒一次即可：搜索每秒都跑，站点重播时下个窗口会再按一次，
-              // 但别把 `clear media pending` 每秒刷进 200 条日志环。
+              // 但别把 `clear media pending` 每秒刷进日志环。
               var pauseKey = String(giveUpTaskKey || giveUpKey);
               var pauseNow = Date.now();
               var lastPause = (this._givenUpMediaPaused && this._givenUpMediaPaused[pauseKey]) || 0;
@@ -8374,7 +8374,7 @@ var OMITONE_CODE_REV = '5204b30272';
               // 现在只在下面**有推进证据**的那两格清零（任务点判完成 / 进度快照变了）。
               // 同一份任务点被**每秒**重复匹配时不再刷屏。
               // 实测（2026-10-17）：答题链路的"无进展"窗口是 60 秒，期间每秒都会重新匹配一次，
-              // 于是「study matched job」也每秒一条，把 200 条的日志缓冲刷满。
+              // 于是「study matched job」也每秒一条，把日志缓冲刷满。
               var matchedLogKey = String(job.jobid || job.name || '');
               var matchedLogNow = Date.now();
               if (matchedLogKey !== self._matchedJobLogKey || matchedLogNow - (self._matchedJobLogAt || 0) > 10000) {
@@ -9560,7 +9560,7 @@ var OMITONE_CODE_REV = '5204b30272';
       // 「study no runnable job」每 5 秒一条、连刷 14 分钟（见 _tryAdvanceIdleSection 的说明）。
       if (this._tryAdvanceIdleSection(attachments)) return true;
 
-      // 节流从 5 秒放宽到 20 秒：200 条环形缓冲经不起一条 warn 每 5 秒刷一次，
+      // 节流从 5 秒放宽到 20 秒：环形日志缓冲经不起一条 warn 每 5 秒刷一次，
       // 真错误会被冲走（这次日志里 40 条是同一句话）。
       if (!this._ocsLastNoJobLogAt || now - this._ocsLastNoJobLogAt > 20000) {
         this._ocsLastNoJobLogAt = now;
@@ -13369,7 +13369,7 @@ var OMITONE_CODE_REV = '5204b30272';
      * ⚠️ 节流**按理由各记一笔**（与批次 37 同族）：原先只有一个槽位记「上一条的理由」，
      * 而一节里几个讨论模块的失败理由常常不一样（一个没 mid、一个章节页没回、一个平台已记完成），
      * `_tryDiscussionTask` 每 3 秒就把它们挨个再走一遍 —— 理由轮着换，槽位永远对不上，
-     * 于是每一条都被播出去，200 条的日志环几分钟就被同一件事刷满（实测：换个理由立刻又出一条）。
+     * 于是每一条都被播出去，日志环几分钟就被同一件事刷满（实测：换个理由立刻又出一条）。
      * 现在同一个理由 90 秒内只播一条，不同理由各自 90 秒；五分钟没人再提的理由顺手剪掉，
      * 免得这张表只增不减。
      */
@@ -14345,7 +14345,7 @@ var OMITONE_CODE_REV = '5204b30272';
     // 判据拒了也要留话 —— 否则"为什么这条讨论没发"和"页面不是讨论页"在日志里长得一样。
     // ⚠️ 节流从 30 秒放到 **120 秒**：这一支曾经每 tick 都会被 `study-page` 拒一次，
     //    30 秒等于一条都没挡住（现场实测约 31 秒一条，和 `media pending` 一起把
-    //    200 条日志环刷满，真正要看的「为什么跳过这一节」几条分钟后就查不到了）。
+    //    日志环刷满，真正要看的「为什么跳过这一节」几条分钟后就查不到了）。
     //    换了**别的**理由仍然立刻出日志 —— 节流只压同一条重复。
     //    批次 54-D 之后，刷课页那一支先被 `_studyDeclineAnnounced` 收成"一份页面只说一次"，
     //    这把 120 秒的尺主要管的是**还在反复重算的其它理由**（如非课程页的 `return-jump-expired`）。
@@ -16040,7 +16040,7 @@ var OMITONE_CODE_REV = '5204b30272';
               }
             }
             // 进环的时机：**发出去那一刻**正在等交卷结果，或它回来时还在等。
-            // 这样超时之后才回来的响应也留得下证据；平时的 AJAX 不占 200 条环。
+            // 这样超时之后才回来的响应也留得下证据；平时的 AJAX 不占日志环。
             if ((pendingAtSend || self._quizSubmitPending) && interesting.test(url)) {
               emitRuntimeLog('info', 'quiz submit network', {
                 kind: kind,
@@ -17042,7 +17042,7 @@ var OMITONE_CODE_REV = '5204b30272';
           }
           // ⚠️ 轮次按**时间窗**累加，绝不能按调用次数（真实现场 2026-11-10）：
           // 本函数被 OCS 循环**每秒**调一次，按次数累加时 3 秒就数满 3 轮，
-          // "跳过"比"乱码"发生得还快；而且每一秒一条 warn，200 条的日志缓冲
+          // "跳过"比"乱码"发生得还快；而且每一秒一条 warn，日志缓冲
           // 两个半分钟就被刷空，排查时连"发生过什么"都看不到。
           // 现在只有距上次计数 ≥10 秒才 +1，warn 也跟着只在计数时打（每 10 秒最多一条）。
           var garbledNow = Date.now();
@@ -17545,7 +17545,7 @@ var OMITONE_CODE_REV = '5204b30272';
     /**
      * 「不乱猜」闸拦下之后的那句话 —— 同一份卷子只说一次。
      * 不按 workKey 记账的话，学习循环每一拍都会撞进这条 hold，
-     * 200 条日志环会被它冲成复读机，现场再也翻不出别的证据。
+     * 日志环会被它冲成复读机，现场再也翻不出别的证据。
      */
     _noteNoGuessPaperHold: function (quizDoc, questions) {
       var key = '';
@@ -22526,7 +22526,7 @@ var OMITONE_CODE_REV = '5204b30272';
           emptyShell: null,
           // 批次 155：「站点已收下、放行」那条 info 同一道题只说一次 —— 弹窗一直挂着时
           // 静默期（8 秒）一过这一拍就会原样再进来一遍，账本（filled / siteRight）都在，
-          // 同一句话每 8 秒刷一条，把 200 条日志环刷空。只圈住说话那一发，
+          // 同一句话每 8 秒刷一条，把日志环刷空。只圈住说话那一发，
           // 放行动作（清冷却 / 开静默 / 点「继续」）照旧每拍都做。
           releaseSaid: Object.create(null)
         };

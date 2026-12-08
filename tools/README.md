@@ -32,7 +32,7 @@
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
 | `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当"不知道"（AGENTS §7.9b） |
 | `list-port-candidates.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-port-candidates.ps1` | 上面那把尺的探针：出 node / msedge / chrome 的 `{pid, ppid, name, created, cmd}` JSON 行。**读不到进程列表退出 2** —— 端口自收把"不知道"当"读不出"那一格单独说话，不当"没人在跑"（AGENTS §7.8 第 1 道闸同规矩） |
-| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（4 份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把两本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
+| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（`LOOSE_FILES` 那几份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把两本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
 | `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删）。**批次 322 起带 `-Full`**：每一行交 `pid`+制表符+档案目录+制表符+调试端口，`tools/field-browser.js` 只拆字段、**不再另写第二个 `--user-data-dir` 正则**（两份口径必然各自漂移，§7.9b「不另写第二份名单」）。⚠️ 已知粗糙：路径带空格时那个切法在空格处截断，只认回第一段 —— 板尾 **#126** 登记，本轮不修 |
 | `fix-bom.js` | `node tools/fix-bom.js --write` | 清除被编辑器写回的 UTF-8 BOM |
 | `ext-id.js` | `node tools/ext-id.js <目录> [已知ID]` | 反推未打包扩展的确定性 ID 编码 |
@@ -1007,7 +1007,7 @@ npm run field-bridge                                                            
 ```
 
 `npm run field-logs` 补的是这条路的一半盲区：`debug-probe.js` 量得到**页面**（DOM、`_xxtApp`、
-`xxtAI.probe()`），但插件"当场怎么判的"那 200 条日志存在**扩展的 service worker** 侧，
+`xxtAI.probe()`），但插件"当场怎么判的"那批日志存在**扩展的 service worker** 侧，
 原先只有弹窗里「查看日志 / 复制日志」两个出口 —— 于是 agent 在现场其实还是半蒙眼的。
 它连的是同一个 9334 端口，只是把 `Runtime.evaluate` 发到 `service_worker` 目标上，
 **只取 `runtimeLogs` 这一个键**（同一份存储里躺着 API Key，整份 dump 一次就是把密钥打进终端）。
@@ -1018,7 +1018,7 @@ npm run field-bridge                                                            
 ⚠️ `--grep=` 与 `--level=` 现在**同时管住两件事**：打印哪几条，以及报出的命中条数。
 这一格先前是坏的 —— 「最新一条距今 N 秒（过滤「X」）」那句里的 `N` 取自**未过滤**的环尾时间，
 于是四条互不相干的 needle 报出**同一个数**（实测 22 秒），而 0 条匹配时它照样给一句像结论的话。
-现在环尾与命中各自成行，命中 0 条会明说**这不等于「没发生过」**：环只留最后 200 条，
+现在环尾与命中各自成行，命中 0 条会明说**这不等于「没发生过」**：环只留最后那一截（条数与字节各一道上限），
 且 needle 必须是源码 `emitRuntimeLog` 里的原句（`--grep` 是子串不是正则，写 `a|b` 恒 0）—— 口径见仓库 `AGENTS.md` §2 #22。
 
 #### 起手先问两道：那张自报的条子只能证明"写过它的人在"（真源 `tools/check-concurrency.js`）

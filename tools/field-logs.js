@@ -46,7 +46,7 @@
  * - 正解不是把散文写得更啰嗦，是给**一个机器读得回来的出口**：`--json` 只交**一行** JSON
  *   （标题、空行、条目全闭嘴，于是 `JSON.parse(stdout)` 直接吃得下）：
  *   `{ringTotal, hits, echoed, tail, truncated, filtered, newestHitAgeS, ok, stale, bridgeVerdict}`
- *   - `hits` ＝ 环里真命中的条数；`ringTotal` ＝ 环内总条数（**都受"环只留最后 200 条"这个口径限制**，
+ *   - `hits` ＝ 环里真命中的条数；`ringTotal` ＝ 环内总条数（**都受"环只留最后那一截"这个口径限制**（条数与字节各一道上限，真源 `runtime-log-store.js`），
  *     所以 `hits` 是"环内命中"，不是"这一轮响过几次"）。
  *   - `echoed` ＝ 按 `--tail` 那一档限出来的条目行数；两个模式里是**同一个数**，
  *     追日志那一轮的本轮新增由 `fresh` 单独说（一个字段两种含义，必然有人在某一档读错）。
@@ -103,7 +103,7 @@ var OPEN_POPUP = process.argv.indexOf('--open-popup') >= 0;
 // 「环冻住」那一格的尺：最新一条超过这么多秒就单独说话（默认 180 = 地板句 120 秒的两拍）。
 // ⚠️ 阈值走 safeNum：`age > NaN` 恒 false，写成 --stale=abc 会把这一闸**静默取消**（§2 #2）。
 var STALE_S = safeNum(arg('stale', 180), 180);
-// 一条最多打这么多字的 meta（默认 240 = 环里 200 条还能一眼扫完）。
+// 一条最多打这么多字的 meta（默认 240 = 一屏还能扫得完）。
 // `--width=4000` 是用来**读某一条的完整取证**的，配合 `--grep=` 用。
 function safeNum(raw, dflt) {
   var n = Number(raw);

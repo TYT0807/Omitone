@@ -23,8 +23,9 @@ var crypto = require('crypto');
 var ROOT = path.join(__dirname, '..');
 
 // 参与指纹的文件：跑一次测试真正依赖的那批字节。
+// runtime-log-store.js 也在名单里 —— 集成层从它的原文读日志环的格数，改了它两本账就该判旧。
 // 顺序固定（对象键序在 V8 里按插入序），所以同一棵树两次算出来的指纹逐字相同。
-var LOOSE_FILES = ['manifest.json', 'background.js', 'content.js', 'page.js'];
+var LOOSE_FILES = ['manifest.json', 'background.js', 'content.js', 'page.js', 'runtime-log-store.js'];
 var LOOSE_DIRS = [
   { dir: 'src/page', ext: ['.js'] },
   { dir: 'libs', ext: ['.js'] },

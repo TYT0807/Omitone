@@ -865,7 +865,7 @@ let petWebSearchVal = null;
 // 这里只补界面需要的三件事：**把日志交出去、把结论解释成人话、把动作接回现有按钮**。
 // ⚠️ 全程只读 —— 不许在这里点任何东西、改任何配置；动作一律转交给弹窗里本来就有的入口。
 
-/** 读出这台电脑上的运行日志环（200 条，键 runtimeLogs，与日志视图同一份真源）。 */
+/** 读出这台电脑上的运行日志环（键 runtimeLogs，条数与字节上限见 runtime-log-store.js）。 */
 async function petDiagReadLogs() {
   try {
     const result = await chrome.storage.local.get(RUNTIME_LOGS_KEY);

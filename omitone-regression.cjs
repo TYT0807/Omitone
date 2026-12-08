@@ -284,7 +284,7 @@ function createWorld(tree, transform = source => source) {
     catch (error) { throw new HarnessError('Content tab setup: ' + cleanError(error)); }
   }
   const popupSender = { id: EXTENSION, frameId: 0, url: 'chrome-extension://' + EXTENSION + '/popup/popup.html' };
-  return { clock, browser, tab, failures,
+  return { clock, browser, tab, failures, read: file => tree.read(file),
     sendWorker(message, sender = popupSender) {
       return new Promise(resolve => workerListener(clone(message), sender, value => resolve(clone(value))));
     }, async dispose() {
@@ -299,9 +299,19 @@ function texts(roots) { return roots.map(root => root.textContent); }
 function messages(world) { return (world.browser.local.runtimeLogs || []).map(item => item.message); }
 // `content bridge ready` 是 content.js 每开一个授权页都要写的一条握手日志（批次 18 起，生产真实行为，
 // 夹具没有把它藏起来）。G01/G02/G03/G09/G10 钉的是「本例追加的日志按序不丢」，握手行不是它们的判据，
-// 所以这里显式把它滤掉；**容量那一族（G04）仍然按原始存储算** —— 存储里那 200 格确实被它占了一格。
+// 所以这里显式把它滤掉；**容量那一族（G04）仍然按原始存储算** —— 上限那么多格里它确实占了一格。
 function appended(world) { return messages(world).filter(m => m !== 'content bridge ready'); }
 async function drain(world) { await world.clock.advance(0); }
+// 容量的两格上限都从真源读回来比，不在测试里写死（批次 131 把 200 换成条数上限 + 字节预算两把尺，
+// 写死的那个数当场把「等区间」那一族顶成假话）。`w.read` 交的是未注入的那份原文 ——
+// 负控只改判据的分支、不改常数，所以读回来的上限在注入轮里仍然是真源的值。
+function ringBounds(source) {
+  const max = Number((source.match(/var RING_MAX = (\d+);/) || [])[1]);
+  const kib = Number((source.match(/var RING_BYTE_BUDGET = (\d+) \* 1024;/) || [])[1]);
+  assert.ok(Number.isSafeInteger(max) && max > 0, '条数上限从 runtime-log-store.js 读不回来 —— 换形状了就把这里一起改');
+  assert.ok(Number.isSafeInteger(kib) && kib > 0, '字节预算从 runtime-log-store.js 读不回来 —— 换形状了就把这里一起改');
+  return { max, bytes: kib * 1024 };
+}
 
 test('F01', 'font', '正常字体：文本、属性和明文混合内容正确转换', async w => {
   const t = w.tab(); const root = t.document.add('ASCII ' + ENCODED.join(''), { title: ENCODED[0] });
@@ -439,15 +449,20 @@ test('G03', 'logs', '三标签多轮突发写入不丢日志', async w => {
     const batch = tabs.map((t, i) => { const message = i + ':' + round; expected.push(message); return t.log(message); });
     await Promise.all(batch); await drain(w);
   }
-  assert.deepEqual(appended(w).sort(), expected.sort(), 'Every message below the 200-entry limit must survive');
+  assert.deepEqual(appended(w).sort(), expected.sort(), 'Every message below both ring bounds must survive');
 });
-test('G04', 'logs', '200 条容量边界保留最新日志', async w => {
-  w.browser.local.runtimeLogs = Array.from({ length: 200 }, (_, i) => ({ message: 'old-' + i }));
+test('G04', 'logs', '条数上限那一格满了保留最新日志（上限从真源读回来）', async w => {
+  const ring = ringBounds(w.read('runtime-log-store.js'));
+  const seed = Array.from({ length: ring.max }, (_, i) => ({ message: 'old-' + i }));
+  // 前提自证：这一发量的是「条数」那一格。种子要是先撞上字节预算，长度断言就成了替别人作证。
+  const seedBytes = JSON.stringify(seed).length;
+  assert.ok(seedBytes < ring.bytes, '夹具前提：种满 ' + ring.max + ' 格只占 ' + seedBytes + ' 字节，还没到字节预算 ' + ring.bytes);
+  w.browser.local.runtimeLogs = seed;
   const t = w.tab(); await t.log('new'); await drain(w);
-  assert.equal(messages(w).length, 200); assert.equal(messages(w).at(-1), 'new');
-  // 握手行也进同一条队列：200 格满了它照样挤掉最旧的。开一页 = 一条握手，
+  assert.equal(messages(w).length, ring.max); assert.equal(messages(w).at(-1), 'new');
+  // 握手行也进同一条队列：上限满了它照样挤掉最旧的。开一页 = 一条握手，
   // 于是 old-0、old-1 被挤出去，队头变成 old-2 —— 这里把它钉成事实，而不是当夹具噪声。
-  assert.ok(messages(w).includes('content bridge ready'), '夹具自证：握手行确实落进了 200 格容量');
+  assert.ok(messages(w).includes('content bridge ready'), '夹具自证：握手行确实落进了容量上限');
   assert.equal(messages(w)[0], 'old-2');
 });
 test('G05', 'logs', '普通外站不能写入运行日志', async w => {
@@ -521,6 +536,9 @@ async function selfTest(tree) {
   hanging.dispose(); ok('non-settling promise is a failure, not a skipped test');
   assert.throws(() => mutateOnce('a a', 'a', 'b')); assert.throws(() => mutateOnce('a', 'missing', 'b'));
   ok('missing or duplicate mutation anchors rejected');
+  // 上限从真源读回来当负控的预期数 —— 写死一个数的话，改环的人既要改这里又要改判据，
+  // 漏改哪一边都会得到一条「红得莫名其妙」或「恒不命中」的空守卫。
+  const ring = ringBounds(tree.read('runtime-log-store.js'));
   const controls = [
     ['F01', 'glyph mapping removed', 'content.js', 'const decoded = table.get(hash);', "const decoded = '';", 'ASCII 甲乙'],
     ['F02', 'new characters ignored', 'content.js', 'if (checked.has(char)) return;', 'if (checked.size) return;', '甲乙'],
@@ -532,7 +550,7 @@ async function selfTest(tree) {
     ['L06', 'resource timeout disabled', 'content.js', '}, contentScaledMs(DECRYPT_FETCH_TIMEOUT_MS));', '}, contentScaledMs(1000000));', true],
     ['G01', 'log append removed', 'runtime-log-store.js', 'logs.push(item);', 'void item;', ['one', 'two']],
     ['G02', 'global serialization removed', 'runtime-log-store.js', 'var task = logQueue.then(function () {', 'var task = Promise.resolve().then(function () {', ['tab-a', 'tab-b']],
-    ['G04', 'capacity bound removed', 'runtime-log-store.js', 'var nextLogs = logs.slice(-MAX_LOGS);', 'var nextLogs = logs;', 200]
+    ['G04', 'capacity bound removed', 'runtime-log-store.js', 'var kept = logs.length > RING_MAX ? logs.slice(-RING_MAX) : logs;', 'var kept = logs;', ring.max]
   ];
   for (const [id, name, file, anchor, replacement, expected] of controls) {
     const spec = CASES.find(item => item.id === id);

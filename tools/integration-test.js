@@ -31,6 +31,11 @@ function readProductConstant(src, name) {
   return parts.reduce(function (value, part) { return value * Number(part); }, 1);
 }
 
+// 日志环的格数只有一份真源：从模块原文读回来，测试台不许再抄一个数字（队列 #131）。
+var LOG_STORE_SOURCE = fs.readFileSync(path.join(ROOT, 'runtime-log-store.js'), 'utf8');
+var STORE_RING_MAX = readProductConstant(LOG_STORE_SOURCE, 'RING_MAX');
+if (!(STORE_RING_MAX > 0)) throw new Error('runtime-log-store.js 的 RING_MAX 读不回来，日志回执桩不许按默认格数继续');
+
 var failures = [];
 var checks = 0;
 
@@ -305,7 +310,7 @@ function createHarness(options) {
           // 本层只模拟日志回执；真正 Worker 并发/超时行为由 omitone-regression.cjs 验证。
           var logs = Array.isArray(store.runtimeLogs) ? store.runtimeLogs : [];
           logs.push(JSON.parse(JSON.stringify(message.payload)));
-          store.runtimeLogs = logs.slice(-200);
+          store.runtimeLogs = logs.slice(-STORE_RING_MAX);
           return respond({ success: true });
         }
         if (message.type === 'get_config') {
