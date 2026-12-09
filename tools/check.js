@@ -1855,9 +1855,17 @@ function checkEncodingDamage(jsFiles) {
  *
  * 必要：注释里天然会提到方法名（比如"这里原本调用 _foo()"），
  * 不剥注释就会把这些说明当成真实调用，产生误报。
- * 行注释那一步要求 `//` 前面不是冒号，避免把 `https://…` 截断。
+ *
+ * 真源是 `tools/strip-comments.js`（批次 332 / 队列 #134）—— 本仓库原先有 9 份互不相同的实现，
+ * 这一把是最松的那份：`[^:]` 守卫只挡得住网址，挡不住正则字面量里的 `\/` 紧挨 `/`，
+ * `page.js` 有四行**真代码**被它抹平（取证 `.workbuddy/pagejs332-1fd1c8df.log`）。
+ * 真源取不到时退回旧口径**并把这一格说出去**（第 45 项拿它判红，不许静默脱检）。
  */
+var commentStrip = (function () { try { return require('./strip-comments.js'); } catch (e) { return null; } })();
+var commentStripFallback = false;
 function stripComments(source) {
+  if (commentStrip) return commentStrip.strip(source);
+  commentStripFallback = true;
   var out = String(source).replace(/\/\*[\s\S]*?\*\//g, function (m) {
     return m.replace(/[^\n]/g, ' ');
   });
@@ -8546,6 +8554,244 @@ function checkTokenPolicy() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 45 项 —— 剥注释只有一把尺（批次 332，队列 #134）
+//
+// 起因不是推的：本仓库原先散着 **9 份互不相同**的剥注释实现（普查见
+// `tools/strip-comments.js` 头部，那批数都是量回来的）。§5「静态 grep 方法体时，
+// 注释也照样进证据」与批次 148/151/157 那一族「掩码函数只许有一份」讲的是同一件事：
+// **同一件事有两把尺时，红的是其中一把，另一把照样打印通过** ——
+// 而两把尺的差别在真实语料上是 **92 份文件 / 17097 行**（js 与 css 两档口径互换的实测差）。
+// 真源是 `tools/strip-comments.js`，消费点只许薄委托。
+//
+// 六格各独立承重，少任何一格都留一条"静默脱检"的路：
+//   a 真源自己的逐格自证当场真跑，且 **js / css 两档口径都要在场** ——
+//     只剩一档时，「两口径不可互换」这句话就没有证人；
+//   b 这把尺自己的逐格对照当场真跑（按「编号 + 那一格自己的话」成对钉，格数够不等于各格都在），
+//     格数从它自己打印那一行读回来（不许手抄，同批次 142/151）；c 真盘对账必须交出普查数
+//     （`defs > 0`、`corpus >= 10`、委托数对得上消费表）—— **扫不到所以绿不算过**；
+//   d check.js 自己那一手有没有真接上真源、走没走兜底 —— **旗标要有人读**（读的是本进程活值），没人读的旗标是一条恒绿的空尺（§2 #12）；
+//   e 接线（定义 + 执行段顶格那一发 + 真源 `require`）；f 登记面（AGENTS §5 那句规矩指到出口 + tools/README 三个 token）。
+// ⚠️ 删除型注入产不出标记，⑧ 那一格的证人是"调用已不在且定义仍在"（口径同第 44 项 c 格）。
+// ---------------------------------------------------------------------------
+function checkCommentStripper() {
+  var TOOL = 'audit-comment-stripper.js';
+  var SRC = 'strip-comments.js';
+  var SRC_PATH = path.join(__dirname, SRC);
+  var bad = [];
+
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
+    return;
+  }
+
+  // 只有"起不来"值得重试（口径同第 44 项 a 格）
+  function runTool(args) {
+    var err = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var rr = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 120000 });
+      err = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {
+        return { out: String(rr.stdout || ''), status: rr.status, err: err };
+      }
+    }
+    return { out: '', status: null, err: err };
+  }
+
+  // ---- a. 真源自己的逐格自证（18 格下限），并要求 js / css 两档口径都在场 ----
+  var jsCells = 0;
+  var cssCells = 0;
+  var srcOut = runTool([SRC_PATH, '--selftest']);
+  if (srcOut.err || srcOut.status !== 0) {
+    fail('剥注释真源的逐格自证没跑成或本身是红的：' +
+      String(srcOut.err || ('退出码 ' + srcOut.status + '，末行=' +
+        JSON.stringify(srcOut.out.trim().split(/\r?\n/).pop()))) +
+      '\n      读不出当失败 —— 全部偏移换算都踩在这份字节上，它坏了后面每一条都不可信');
+    return;
+  }
+  var srcJson = runTool([SRC_PATH, '--json']);
+  var parsed = null;
+  if (!srcJson.err && srcJson.status === 0) {
+    var s = srcJson.out.indexOf('{'), e2 = srcJson.out.lastIndexOf('}');
+    if (s >= 0 && e2 > s) { try { parsed = JSON.parse(srcJson.out.slice(s, e2 + 1)); } catch (e) { parsed = null; } }
+  }
+  if (!parsed || !Array.isArray(parsed.rows)) {
+    bad.push('真源的 --json 那一格读不出（' + String(srcJson.err || '没交出 rows') + '）—— 两档口径在不在场量不到，单独说话');
+  } else {
+    if (parsed.bad) bad.push('真源自证的 rows 里坏 ' + parsed.bad + ' 格（退出码那一发却报好）—— 两个读数不一致，先信差的那个');
+    parsed.rows.forEach(function (r) {
+      if (r.mode === 'js') jsCells++;
+      else if (r.mode === 'css') cssCells++;
+    });
+    if (parsed.cells < 18) {
+      bad.push('真源只报了 ' + parsed.cells + ' 格自证（下限 18）—— 有格被删掉时，"全绿"这两个字就没有内容');
+    }
+    if (jsCells === 0 || cssCells === 0) {
+      bad.push('真源自证里缺了' + (jsCells === 0 ? ' js' : ' css') + ' 那一档口径（js ' + jsCells + ' 格 / css ' + cssCells +
+        ' 格）—— 只剩一档时「两口径不可互换」永远没有证人，把 css 面改成 js 面不会红');
+    }
+  }
+
+  // ---- b. 尺自己的逐格对照当场真跑，格数从它打印那一行读回来 ----
+  var cells = null;
+  var selfOut = '';
+  var selfErr = null;
+  var r45 = runTool([path.join(__dirname, TOOL), '--selftest']);
+  if (r45.err) {
+    selfErr = r45.err;
+  } else {
+    selfOut = r45.out;
+    if (r45.status !== 0) {
+      selfErr = new Error('退出码 ' + r45.status + '，末行=' +
+        JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = selfOut.match(/自检：(\d+) \/ (\d+) 格通过/);
+      if (!mc) selfErr = new Error('没打印那句「自检：N / M 格通过」，末行=' +
+        JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      else if (Number(mc[1]) !== Number(mc[2])) selfErr = new Error('自报 ' + mc[1] + ' / ' + mc[2] + ' 格通过，却有格是红的');
+      else cells = Number(mc[2]);
+    }
+  }
+  if (selfErr) {
+    fail('剥注释对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      '\n      读不出当失败 —— 「副本普查真能抓住一份新副本」这句话不能靠上一轮的绿灯续着');
+    return;
+  }
+  if (cells < 21) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 21）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数够不等于各格都在（批次 328 量到的那一格，同第 44 项 a 格）：
+  //    把「⑨ 一个候选都没扫到」「⑪ git ls-files 答不出」「⑬ 等长那一格没真跑」任一整格删掉，
+  //    都还剩 20 格、下限不红。
+  //    对照方式按**格子编号 + 那一格自己那句标题**成对钉（不是拿整份输出比短语）：
+  //    短语落在别的格上不算证 —— 这一批 needle 第一版就是照台账里的旧措辞抄的，
+  //    当场红 13 条「自测里少了那一格」，而那 13 格**全都在跑**（错的是 needle，不是尺）。
+  var selfLines = selfOut.split(/\r?\n/).map(function (l) { return l.trim(); });
+  [['①', '干净夹具'], ['②', '没登记的剥注释实现'], ['③', 'basename 必须真是 strip-comments.js'],
+    ['④', '理由写成空串'], ['④b', '既进消费表又进豁免名单'], ['⑤', '豁免对象已改走真源'],
+    ['⑤b', '没挡住任何真实现'], ['⑥', '两口径不可互换'], ['⑦', 'mode 与调用一致'],
+    ['⑧', '在盘上找不到'], ['⑨', '一个候选都没扫到'], ['⑩', '读不回来'],
+    ['⑪', 'git ls-files 答不出'], ['⑫', '等长破了'], ['⑬', '等长那一格没真跑'],
+    ['⑭', '旗标全文没人读'], ['⑮', '没登记 fallback'], ['⑯', '别名转手指向'],
+    ['⑰', '没同时导出'], ['⑱', '不被当成副本'], ['⑲', '排除本尺自己']
+  ].forEach(function (pair) {
+    var tag = '[ok] ' + pair[0] + ' ';
+    var hit = selfLines.some(function (l) { return l.indexOf(tag) === 0 && l.indexOf(pair[1]) >= 0; });
+    if (!hit) {
+      bad.push('自测第 ' + pair[0] + ' 格没在原位说出「' + pair[1] + '」—— 该格被删或标题被改写后，' +
+        '"新副本过关／表与盘脱钩／扫描面瞎了／没人读的旗标"这一族不会再有人证');
+    }
+  });
+
+  // ---- c. 真盘对账（不许只信工具退出码：这一格要拿到普查数，防"扫不到所以绿"）----
+  var res = null;
+  try {
+    res = mod.auditCommentStripper();
+  } catch (e) {
+    bad.push('真盘对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  }
+  if (res) {
+    if (res.reds.length) {
+      bad.push('盘上剥注释口径有 ' + res.reds.length + ' 条不成：\n      ' +
+        res.reds.join('\n      ') +
+        '\n      改法是把那一手改走真源（或进名单并写清为什么不承诺等长），不是放宽那两张表 —— ' +
+        '放宽表等于给下一份真副本发通行证');
+    }
+    if (!(res.stats.defs > 0)) {
+      bad.push('真盘普查到 0 处候选定义（语料 ' + res.stats.corpus + ' 份）—— 一个候选都没扫到时要的是"没扫到"这句话，不是通过');
+    }
+    if (!(res.stats.corpus >= 10)) {
+      bad.push('真盘语料只有 ' + res.stats.corpus + ' 份 —— 扫描面缩了（git 名单读不出／路径改写），少扫几页不等于扫过了');
+    }
+    if (res.stats.delegators < mod.CONSUMERS.length) {
+      bad.push('登记了 ' + mod.CONSUMERS.length + ' 处消费点，盘上只认出 ' + res.stats.delegators +
+        ' 处薄委托 —— 表与盘各说一半时谁都不知道该信谁');
+    }
+    res.notes.forEach(function (n) { warn('剥注释口径（只告警不红）：' + n); });
+  }
+
+  // ---- d. check.js 自己那一手：真源接上了没有，走了兜底有没有出声 ----
+  // ⚠️ 这一格读的是**本进程的活值**，不是源码文本 —— 文本里有那个名字不等于旗标被读过。
+  //    真源 require 不回来时上面那些"剥掉注释再比"的判据全部拿的是旧那份正则，而它们一条都不会红。
+  if (!commentStrip) {
+    bad.push('check.js 里那枚 commentStrip 是 null —— 真源 ' + SRC + ' 在本进程没接上，' +
+      '本文件所有"剥注释再比"的判据现在拿的是旧那份正则口径（静默换尺）');
+  }
+  if (commentStripFallback) {
+    bad.push('兜底旗标 commentStripFallback 已置位 —— 本进程真走过旧那份正则口径一次。' +
+      '第 45 项立的规矩是"走了旧口径要出声"，现在出声了就要按它办：修真源，不是把旗标改回 false');
+  }
+
+  // ---- e. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt45 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt45 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      if (!/^function checkCommentStripper\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkCommentStripper` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 45 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt45).indexOf('\ncheckCommentStripper();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkCommentStripper();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+    // 委托那一手要留在 check.js 里（真源没了要说话，不是悄悄换尺）
+    if (!/require\(\s*['"]\.\/strip-comments\.js['"]\s*\)/.test(selfSrc)) {
+      bad.push('check.js 里没有一句 require 拿到 ./strip-comments.js —— 本文件的剥注释判据到底走的哪一份字节读不出来');
+    }
+  }
+
+  // ---- f. 登记面：AGENTS 把规矩指到尺，tools/README 登记第 45 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var stripLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('剥注释') >= 0 || l.indexOf('strip-comments') >= 0;
+    });
+    if (!stripLines.length) bad.push('AGENTS.md 没有一处写「剥注释」—— 只立尺不讲规矩，下一轮照样各写一份实现');
+    else if (!stripLines.some(function (l) {
+      return l.indexOf('strip-comments.js') >= 0 || l.indexOf('第 45 项') >= 0;
+    })) {
+      bad.push('AGENTS.md 那句剥注释规矩没指到出口（`strip-comments.js` 或「第 45 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else {
+    if (toolsReadme.indexOf(SRC) < 0) bad.push('tools/README.md 没登记 `' + SRC + '` 这份真源');
+    if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+    if (toolsReadme.indexOf('第 45 项') < 0) bad.push('tools/README.md 没把「第 45 项」与剥注释对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+  }
+
+  if (bad.length) {
+    fail('剥注释只有一把尺 不成立（症状：某处又长出一份自己的实现，或真源断了却没人说话）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份实现（改成薄委托真源）或那一页的话，不是放宽消费表与豁免名单');
+    return;
+  }
+
+  pass('剥注释只有一把尺（真源 ' + (parsed ? parsed.cells : '?') + ' 格自证：js ' + jsCells + ' / css ' + cssCells +
+    '；对账 ' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真盘 候选 ' + (res ? res.stats.defs : '读不出') + ' / 委托 ' + (res ? res.stats.delegators : '?') +
+    ' / 别名 ' + (res ? res.stats.aliases : '?') + ' / 未登记副本 ' + (res ? res.stats.impls : '?') +
+    ' / 豁免 ' + (res ? res.stats.exempted : '?') + ' / 语料 ' + (res ? res.stats.corpus : '?') + ' 份；' +
+    '本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -8594,6 +8840,7 @@ checkReleaseLineClaims();
 checkReleaseRetryBackoff();
 checkLivePointers();
 checkTokenPolicy();
+checkCommentStripper();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });

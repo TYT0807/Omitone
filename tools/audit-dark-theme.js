@@ -52,24 +52,23 @@ var INK = ['--fg', '--fg-2', '--muted'];
 
 function read(f) { return fs.readFileSync(f, 'utf8'); }
 
-/** 注释剥成等长空格 —— 位置不动，否则后面的偏移换算整体错位（AGENTS §5）。 */
+/**
+ * 注释剥成等长空格 —— 位置不动，否则后面的偏移换算整体错位（AGENTS §5）。
+ * 真源是 `tools/strip-comments.js`（批次 332 / 队列 #134），本文件不许自己再造一把。
+ * 两个口径**不可互换**，这里原来的那一把只走块注释与 `//`，不认字符串：
+ * CSS 里 `url(//cdn/x.css)`、`<script src="//cdn/x.js">` 会被它整段吃掉（那是协议相对网址，不是注释）。
+ * 所以 CSS/HTML 那一面走 `stripCssComments`，`runtimeTokens()` 读 `popup/*.js` 那一面走 `stripComments`。
+ */
+var commentStrip = (function () { try { return require('./strip-comments.js'); } catch (e) { return null; } })();
 function stripComments(s) {
-  var out = s.split('');
-  var i = 0;
-  while (i < out.length) {
-    if (out[i] === '/' && out[i + 1] === '*') {
-      var j = s.indexOf('*/', i + 2);
-      if (j < 0) j = out.length; else j += 2;
-      for (var k = i; k < j; k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
-      i = j;
-    } else if (out[i] === '/' && out[i + 1] === '/') {
-      var e = s.indexOf('\n', i);
-      if (e < 0) e = out.length;
-      for (var k2 = i; k2 < e; k2++) out[k2] = ' ';
-      i = e;
-    } else i++;
-  }
-  return out.join('');
+  var str = String(s == null ? '' : s);
+  if (!commentStrip) throw new Error('剥注释真源 tools/strip-comments.js 取不到 —— 不许拿没剥的文本继续判（批次 332 / 队列 #134）');
+  return commentStrip.strip(str);
+}
+function stripCssComments(s) {
+  var str = String(s == null ? '' : s);
+  if (!commentStrip) throw new Error('剥注释真源 tools/strip-comments.js 取不到 —— 不许拿没剥的 CSS 继续判（批次 332 / 队列 #134）');
+  return commentStrip.stripCss(str);
 }
 
 /** `@media (prefers-color-scheme:dark)` 的**花括号区间**（可能有多段，全部收进来）。 */
@@ -196,7 +195,7 @@ function ratio(a, b) {
   var la = lum(a), lb = lum(b);
   return +(((Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)).toFixed(2));
 }
-function css(text) { return stripComments(String(text || '')).replace(/<style[^>]*>/gi, '').replace(/<\/style>/gi, ''); }
+function css(text) { return stripCssComments(String(text || '')).replace(/<style[^>]*>/gi, '').replace(/<\/style>/gi, ''); }
 
 /** 合成"文字实际落底的颜色"：半透明 token 逐层压到页面底上。 */
 function flat(tokenValue, baseColor) {
@@ -398,7 +397,7 @@ function dump() {
 //    看着像抓到了，其实测的是另一件事（AGENTS §5「注入没生效时，反向验证会给出假绿」）。
 //    这里按**在不在 `@media (prefers-color-scheme:dark)` 区间内**选靶，并断言"这一发真动掉了"。
 function findRule(cssText, selRe, wantDark) {
-  var stripped = stripComments(cssText);
+  var stripped = stripCssComments(cssText);
   var ranges = darkRanges(stripped);
   var re = /([^{}]+)\{([^{}]*)\}/g, m;
   var hit = null;
@@ -429,8 +428,8 @@ function selftest() {
   var base = evaluate(html, pcss, runtimeTokens());
   var baseOk = base.cells.every(function (c) { return c.ok; });
   // 先自证选靶打得中：浅／暗各一条，两条不能是同一处
-  var tDark = findRule(stripComments(pcss), SEL_SUMMER, true);
-  var tLight = findRule(stripComments(pcss), SEL_SUMMER, false);
+  var tDark = findRule(stripCssComments(pcss), SEL_SUMMER, true);
+  var tLight = findRule(stripCssComments(pcss), SEL_SUMMER, false);
   var targetOk = !!(tDark && tLight && tDark.start !== tLight.start);
 
   var cSummerDark = cutRule(pcss, SEL_SUMMER, true);

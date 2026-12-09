@@ -23,6 +23,21 @@ var vm = require('vm'), sourceFp = require('./source-fingerprint.js');   // 批�
 
 var ROOT = path.join(__dirname, '..');
 
+// 剥注释只有一把尺（批次 332 / 队列 #134）：真源是 tools/strip-comments.js。
+// 本文件原先躺着六份副本（五份 `+2` 正则 + 一份字符版），它们在两条纪律上各有缺口：
+//   ① 块注释配对必须先过字符串／模板串／正则字面量（`url(//cdn`、`'a//*b'` 那一族）；
+//   ② 逐行剥成等长、位置不动（AGENTS §5「静态 grep 方法体时，注释也照样进证据」要的正是这两条）。
+// 真源取不到就停下来，不许退回另一把尺 —— 那等于静态判据悄悄换了口径（同本文件 STORE_RING_MAX 读不回就抛那一格）。
+var commentStrip = (function () {
+  try { return require('./strip-comments.js'); } catch (e) { return null; }
+})();
+
+function stripComments(src) {
+  var s = String(src == null ? '' : src);
+  if (!commentStrip) throw new Error('剥注释真源 tools/strip-comments.js 取不到 —— 静态判据不许拿另一把尺继续（批次 332 / 队列 #134）');
+  return commentStrip.strip(s);
+}
+
 function readProductConstant(src, name) {
   var hit = src.match(new RegExp('\\b' + name + '\\s*=\\s*([\\d\\s*]+)\\s*;'));
   if (!hit) return NaN;
@@ -6426,12 +6441,6 @@ async function testCanonicalMultipleAnswerOrEmpty() {
   //    `letterBound` 于是读出两种字母类（F/H）→ 按「一个体里两种上界＝读不出」判成 0 →
   //    ① 当场红并触发整段提前 return，②-⑦ 一条都没执行 —— 而「没执行」在报告里和「通过」长得一样。
   //    注释是给人看的，不许进断言的证据；剥成等长空格、位置不动，`buildFrom` 仍拿原文拼函数。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var codeOf = function (body) { return stripComments(body); };
   // 字母上界不写死成 'F' / 'H'：那两处字面量改了而测试还按旧的跑，就是一条假绿。
   // 一个方法体里出现两种上界也当读不出处理（宁可没有结论，也不要一个错位的结论）。
@@ -6619,12 +6628,6 @@ async function testPopupQuizLocalComboGroup() {
   };
   // 静态判据一律先剥注释（同一族坑第二次）：本批那两句注释里**原样抄了**真源的正则与形状，
   // 拿原文数 `[A-F]` 会把注释也算成一处上界。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var codeOf = function (body) { return stripComments(body); };
   var letterBound = function (body) {
     var re = /\[A-([A-Z])/g, seen = {}, m;
@@ -6798,12 +6801,7 @@ async function testCourseHomeProbeSignals() {
     var m = src.match(new RegExp('var ' + name + ' = ([^;\\n]+);'));
     return m ? evalNum(m[1]) : null;
   };
-  var codeOf = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
+  var codeOf = function (src) { return stripComments(src); };
 
   // ---- 后台判据那一族：常量 + 四个顶层函数原样搬进一个闭包里跑 ----
   var varsAt = bg.indexOf('var COURSE_HOME_BASE');
@@ -10187,27 +10185,6 @@ async function testWebSearchGate() {
   };
   // 剥注释必须**等长**、而且**不许把字符串里的 `//`（https://）当注释**（AGENTS §5：
   // 剥完行数不变、几句真代码仍在原处，才算"剥"这一手自己在承重）。
-  var stripComments = function (src) {
-    var s = String(src || ''), out = '', i = 0;
-    while (i < s.length) {
-      var c = s.charAt(i), d = s.charAt(i + 1);
-      if (c === '/' && d === '/') {
-        while (i < s.length && s.charAt(i) !== '\n') { out += ' '; i++; }
-      } else if (c === '/' && d === '*') {
-        out += '  '; i += 2;
-        while (i < s.length && !(s.charAt(i) === '*' && s.charAt(i + 1) === '/')) { out += s.charAt(i) === '\n' ? '\n' : ' '; i++; }
-        out += '  '; i += 2;
-      } else if (c === '"' || c === "'" || c === '`') {
-        out += c; i++;
-        while (i < s.length && s.charAt(i) !== c) {
-          if (s.charAt(i) === '\\') { out += s.charAt(i); i++; }
-          out += s.charAt(i); i++;
-        }
-        if (i < s.length) { out += s.charAt(i); i++; }
-      } else { out += c; i++; }
-    }
-    return out;
-  };
   var topFn = function (src, name) {
     var at = String(src || '').indexOf('function ' + name + '(');
     if (at < 0) return null;
@@ -15713,12 +15690,6 @@ async function testAutoplayMuteSingleDoor() {
   // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
   // 这一族的文档块里真有「全 src/page/ 里写 `元素.muted` 的地方只有本文件这一处」那句话，
   // 不剥就把教学文字数成一次真静音。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   // 定义按 `\n    名字: ` 找，再往后找 `function` —— 不能按 `: function` 找：
   // `_playChaoxingMediaJob: async function` 那种写法会 0 命中，整段尺就成了恒绿的空尺。
   var bounds = function (src, name) {
@@ -15918,12 +15889,6 @@ async function testCardSwitchHeldSpeaking() {
   var stateSrc = readSlice('10-config-state.js');
   // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
   // 本轮两处改动的旁边就躺着解释性注释，不剥会把「以前一个字都不说」那句数成一次真沉默。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var bounds = function (src, name) {
     var at = src.indexOf('\n    ' + name + ': ');
     var start = at >= 0 ? src.indexOf('function', at) : -1;
@@ -16144,12 +16109,6 @@ async function testRateEpochAbandon() {
   };
   // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
   // 本轮写入点那一行旁边就躺着解释性注释，不剥会把注释里提到的写法数成一次真赋值。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var bounds = function (src, name) {
     var at = src.indexOf('\n    ' + name + ': ');
     var start = at >= 0 ? src.indexOf('function', at) : -1;
