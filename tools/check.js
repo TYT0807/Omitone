@@ -6011,6 +6011,176 @@ function checkChannelGate() {
       ' 节）—— 0 命中不是通过：是那一页的行形状被整体改写，这把尺从此扫不到任何东西（口径同 h）');
   }
 
+  // ---- i3. 条目归属表那一行不许同时读出两种意思（批次 340 / 队列 #132）----
+  //     为什么要有：#132 在批次 330 就修完推上去了，可盘上那一行的「一句话」仍以
+  //     「owner 那一格写着这一家的会话号 …… 新排（队尾）：」开头，收口事实只躺在行尾括号里 ——
+  //     下一轮起手读板会把它当成"新排的、还没做"再领一次。这一族不是"读不懂"，是**同一行读得出两种
+  //     相反的意思，而没有任何东西钉住**（`npm test` 全绿，代价是重复劳动与「这条到底修没修」各说一遍）。
+  //     更贵的第二张脸本轮现场撞上：`node tools/check-concurrency.js --task=#132` 把 #132 读成
+  //     「钉住了 2 个不同 owner（none / 1fd1c8df）」→ conflict → 挡线，而成因是我自己在**收口段落里
+  //     抄了一遍旧行的 `owner=` 字面**。`ownerCensus` 扫的是整份 board.md，不只扫那张表
+  //     （AGENTS §1.06 那句「归属只认「条目归属」那张表」按实测比尺窄），所以散文行只要同时带着
+  //     单枚条目号与 `owner=`，就能给一枚已经交回的条目凭空钉上第二个主人。
+  //     判据因此走**同一把尺**：D0 不问"散文里有没有 owner="，而是拿表里那些号逐枚去问 `ownerCensus`
+  //     「门读出来几个主人」—— 门与表对不上就是被别的行劫持了（词表不抄第二份，口径同 §4 第 30 项
+  //     「掩码只许有一份」）；D2／D6 同样**只问门，不问格子里那串字**，理由本轮现场量到（13 条假红）：
+  //     第一版 D2 拿 `cleanOwner(格子)` 去比 `TASK_RELEASED`，而盘上那一格写的是字面 `owner=none` ——
+  //     `cleanOwner` 只剥 markdown 强调符、**不剥 `owner=` 这枚标签**，于是 13 行已交回的正常条目
+  //     全被读成"还钉着主人"。把它改成"把那一行整行喂给 `ownerCensus`"之后，标签怎么剥、哪些值算交回、
+  //     一行点几枚号算钉不住，全部只有一把尺在回答（**而不是在闸门里抄第二份解析**）。
+  //     D6 是同一发探针顺手量到的真缺陷：`ownerCensus` 遇到「一行点了多枚号」时把 owner **整个丢掉**
+  //     （只数 `ambiguous`，不进 `owners`），所以那样的一行**归属读不出来** —— 下一轮拿 `--task=` 起手
+  //     会读到 ambiguous 而不是 mine／other，别人照样能领走。板头那句
+  //     「一句话（这一格不许再写别的条目号）」以前只是一句提醒，现在有格子了。
+  //     ⚠️ 立尺前量过的假红面（只读探针 `.workbuddy/probe132g-1fd1c8df.js` + `probe132e-1fd1c8df.js`，
+  //     表 28 行 / 13 枚已收口，12-09 18:5x 量）：修板之前 D2 假红 **13** 条（就是上面那处标签错）、
+  //     `rows-multiset=2`（#138 引了 #139；#139 引了 #138 与 §2 的 `#12`/`#22` —— 门分不清"条目号"与
+  //     "AGENTS 条款号"，这一族**只能靠板侧不写**，不改门的词表）、`gate-unfilled=0`、`held=0`、
+  //     `FILE-vs-ROW extra=0`、D5 曾 1 枚真阳性（#138 那句裸竖线，按 §2 #9 已补转义）。
+  //     板按 §1.06 改成「一行一号」之后六维全部归零（`rows-multiset=0 / gate-ambiguous=0 /
+  //     gate-unfilled=0 / held=0 / no-owner-token=0 / D5=0`）才上线，**不许先上线再拿红名改判据**。
+  //     ⛔ D4（"未领"与"已收口"并存）不做：#132 那句「新排（队尾）：」躺在**故意保留的历史**里，量出来全是假红。
+  //     ⛔ board.md 读不出时 i2 已经warn过一维，这一格跟着不跑、不许再红一遍（§2 #12：那是"没跑"）。
+  var ccGate = null;
+  try { ccGate = require('./check-concurrency.js'); } catch (eGate) { ccGate = null; }
+  var ownRow = { rows: 0, closed: 0, head: 0, d0: [], d1: [], d2: [], d3: [], d5: [], d6: [] };
+  if (!ccGate && boardText !== null) {
+    warn('条目归属那一格少跑了三维：`tools/check-concurrency.js` 取不到 —— D0「门与表对不上」、 ' +
+      'D2「已收口却还钉着主人」与 D6「一行点了多枚号，归属读不出」本轮一个字没问（D1／D3／D5 照跑）。这是"没跑"，不是"板上没有归属问题"（§2 #12）');
+  }
+  if (boardText !== null) {
+    var ovLines = String(boardText).split(/\r?\n/);
+    var ovHead = -1;
+    for (var ovk = 0; ovk < ovLines.length; ovk++) {
+      if (/^\|\s*条目\s*\|/.test(ovLines[ovk])) { ovHead = ovk; break; }
+    }
+    var ovLast = ovHead;
+    if (ovHead >= 0) {
+      for (var ovz = ovHead + 1; ovz < ovLines.length && /^\s*\|/.test(ovLines[ovz]); ovz++) ovLast = ovz;
+    }
+    // 转义竖线不算分格 —— 与第 25 项（tools/audit-md-tables.js）同一口径：格子里的 `||` 必须写成 `\|\|`
+    function ownCells(line) {
+      var s = String(line).trim();
+      var out = [];
+      var buf = '';
+      for (var ci = 0; ci < s.length; ci++) {
+        if (s.charAt(ci) === '\\' && s.charAt(ci + 1) === '|') { buf += '|'; ci++; continue; }
+        if (s.charAt(ci) === '|') { out.push(buf); buf = ''; continue; }
+        buf += s.charAt(ci);
+      }
+      out.push(buf);
+      if (out.length && out[0].trim() === '') out.shift();
+      if (out.length && out[out.length - 1].trim() === '') out.pop();
+      return out;
+    }
+    function ownClean(v) { return ccGate && ccGate.cleanOwner ? ccGate.cleanOwner(v) : String(v == null ? '' : v).trim(); }
+    var ovNums = [];
+    for (var ovi = ovHead + 1; ovi <= ovLast; ovi++) {
+      var ovl = ovLines[ovi];
+      if (/^\s*\|[\s:|-]*\|\s*$/.test(ovl)) continue;      // 分隔行不算条目
+      var ovc = ownCells(ovl);
+      if (ovc.length !== 3) {
+        ownRow.d5.push('行 ' + (ovi + 1) + '：读出 ' + ovc.length + ' 格（应 3 格），首格「' +
+          String(ovc[0] || '').trim().slice(0, 16) + '」');
+        continue;                                          // 格子都数错了，别的维度在这行没有意义
+      }
+      ownRow.rows++;
+      var ovn = (String(ovc[0]).match(/#(\d{1,4})(?!\d)/) || [])[1];
+      if (ovn) ovNums.push({ n: Number(ovn), owner: ownClean(ovc[1]), line: ovi + 1 });
+      // D6：一行点了别枚条目号 → 门把 owner 整枚丢掉，归属从此读不出来（未收口的行同样要问）
+      if (ovn && ccGate && typeof ccGate.ownerCensus === 'function') {
+        var csRow = ccGate.ownerCensus(ovl, Number(ovn));
+        if (csRow.ambiguous) {
+          var alsoIds = {}, extra = [];
+          String(ovl).replace(/#(\d+)/g, function (all, d) {
+            var k = String(Number(d));
+            if (k !== String(Number(ovn)) && !alsoIds[k]) { alsoIds[k] = 1; extra.push('#' + k); }
+            return all;
+          });
+          ownRow.d6.push('#' + ovn + '（行 ' + (ovi + 1) + '）：这一行还点了 ' + extra.join(' / ') +
+            ' —— 门遇到「一行几枚号」会把 owner 整枚丢掉（只数 ambiguous），于是 `--task=#' + ovn +
+            '` 读出来是 ambiguous 而不是 mine／other，别人照样能领走这一枚');
+        }
+      }
+      var ovt = String(ovc[2]).trim();
+      var ovclo = /收口成批次\s*(\d+)/.exec(ovt);
+      if (!ovclo) continue;
+      ownRow.closed++;
+      if (!/^[*_~`\s]*已?收口成批次\s*\d/.test(ovt)) {
+        ownRow.d1.push('#' + (ovn || '?') + '（行 ' + (ovi + 1) + '）：那句写成了「' + ovt.slice(0, 20) +
+          '……」，收口不在行首');
+        continue;
+      }
+      ownRow.head++;
+      // D2 只问门，不问格子里那串字（见本节头：`cleanOwner` 不剥 `owner=` 标签，比字面会造 13 条假红）
+      if (ovn && ccGate && typeof ccGate.ownerCensus === 'function') {
+        var csSelf = ccGate.ownerCensus(ovl, Number(ovn));
+        var heldOwn = (csSelf.owners || []).filter(function (o) { return !ccGate.TASK_RELEASED[o]; });
+        if (heldOwn.length) {
+          ownRow.d2.push('#' + ovn + '（行 ' + (ovi + 1) + '）：一句话已写「已收口成批次 ' + ovclo[1] +
+            '」，门却从这一行读出主人「' + heldOwn.join(' / ') + '」—— 收口了没交回，下一轮起手仍归这一家');
+        } else if (csSelf.unfilled) {
+          ownRow.d2.push('#' + ovn + '（行 ' + (ovi + 1) + '）：一句话已写「已收口成批次 ' + ovclo[1] +
+            '」，owner 那一格却写了 `owner=` 没填值 —— 「写了没填」不等于无主可领（§1.06），交回要写 `owner=none`');
+        }
+      }
+      var ovb = Number(ovclo[1]);
+      if (ovb >= FACADE_FROM && !gapHave[ovb]) {
+        ownRow.d3.push('#' + (ovn || '?') + '（行 ' + (ovi + 1) + '）：行首那句指着批次 ' + ovb +
+          '，CHANGELOG 里没有 `### 批次 ' + ovb + '` 那一节');
+      }
+    }
+    if (ccGate && typeof ccGate.ownerCensus === 'function') {
+      ovNums.forEach(function (r) {
+        var csRead = ccGate.ownerCensus(boardText, r.n);
+        if (csRead && csRead.owners && csRead.owners.length > 1) {
+          ownRow.d0.push('#' + r.n + '（表在行 ' + r.line + ' 写 ' + r.owner + '）：门把整份 board.md 读成 ' +
+            csRead.owners.length + ' 个主人（' + csRead.owners.join(' / ') + '）');
+        }
+      });
+    }
+    if (!ownRow.rows) {
+      bad.push('条目归属表一行都没扫到（表头' + (ovHead >= 0 ? '在第 ' + (ovHead + 1) + ' 行、往下到第 ' + (ovLast + 1) +
+        ' 行' : '本身没找到"｜ 条目 ｜"那一行') + '）—— 0 命中不是通过：那张表的行形状被整体改写，这把尺扫不到东西（口径同 i2）');
+    } else if (ownRow.closed === 0) {
+      bad.push('条目归属表里「已收口」那一族一枚都没扫到（表有 ' + ownRow.rows + ' 行）—— 0 命中不是通过：' +
+        '那句「已收口成批次 N」被整体改写成了别的说法，这把尺从此看不见收口（口径同 i2／h）');
+    }
+    if (ownRow.d5.length) {
+      bad.push('条目归属表有 ' + ownRow.d5.length + ' 行的格子数不是 3：' + ownRow.d5.join('；') + ' —— ' +
+        '按 §2 #9，格子里那枚竖线必须写成转义那一族，否则 GitHub 把这一行向右溢成多余的列，而这张表正是' +
+        '`--task=#NN` 读归属的地方。第 25 项管不到 board.md（它在 gitignore 区），只有这一格管（批次 340 现场补）');
+    }
+    if (ownRow.d1.length) {
+      bad.push('条目归属表有 ' + ownRow.d1.length + ' 行把「已收口」写在句子中间而不是行首：' + ownRow.d1.join('；') +
+        ' —— 同族规矩见「一句话」那一格：收口要写成 `已收口成批次 N（…证据…）` 开头。写成行中一句，' +
+        '下一轮起手扫表会把它读成"还没做"再领一次（批次 340 的 #132 就是这个形状，它在 330 早修完了）');
+    }
+    if (ownRow.d2.length) {
+      bad.push('条目归属表有 ' + ownRow.d2.length + ' 行已经收口却还钉着主人：' + ownRow.d2.join('；') +
+        ' —— 收口那一行要把 owner 交回无主那一族（`none` 等，取值由 `tools/check-concurrency.js` 的 ' +
+        'TASK_RELEASED 读回来，不在这里抄第二份），否则「领条目先问归属」那一手永远读到别家在做');
+    }
+    if (ownRow.d3.length) {
+      bad.push('条目归属表有 ' + ownRow.d3.length + ' 行指向 CHANGELOG 里不存在的批次：' + ownRow.d3.join('；') +
+        ' —— 那是台账断档的另一张脸（i2 只扫板上的 `## … 收口` 标题，扫不到表格行里的引用）：' +
+        '补节按史实补，**不许把板上那句改成别的批次号来读绿这一格**');
+    }
+    if (ownRow.d0.length) {
+      bad.push('条目归属与门读出的主人对不上，共 ' + ownRow.d0.length + ' 枚：' + ownRow.d0.join('；') +
+        ' —— 成因是 board.md 里**别的行**（多半是收口段落抄了一遍旧行的 `owner=` 字面）把同一枚条目号钉了第二个主人：' +
+        '`ownerCensus` 扫整份文件，那种行读出来是 conflict，`--task=#NN` 当场挡线（AGENTS §1.06 那句「归属只认那张表」' +
+        '按实测比尺窄）。**改的是那句散文，别改表、更别放宽门**（§1.05「要修的永远是尺的落点，不是把门拆了」）');
+    }
+    if (ownRow.d6.length) {
+      bad.push('条目归属表有 ' + ownRow.d6.length + ' 行在一行里点了多枚条目号：' + ownRow.d6.join('；') +
+        ' —— 板头那句「一句话（这一格不许再写别的条目号）」以前只是提醒，现在这一格是尺：门遇到「一行几枚号」' +
+        '把 owner **整枚丢掉**（`ownerCensus` 只数 `ambiguous`、不进 `owners`），于是那一枚的归属**读不出来**，' +
+        '别人起手 `--task=#NN` 拿到 ambiguous 照样能领走。要提别的条目就写它的中文名（别写 `#数字`）—— ' +
+        'AGENTS §1.06 那句「一行只写一枚条目号」在批次 340 现场量到 2 行真踩中（#138／#139）');
+    }
+  }
+
   // ---- j. verify 的期望必须**按通道**取（#203）----
   //     这一族的形状与 c 格刚好配对：c 管"不许把只读核验挡死"，j 管"核验问的话得问在对的通道上"。
   //     批次 149–153 实测：`verify preview` 拿**正式通道**的期望问预览那一发
