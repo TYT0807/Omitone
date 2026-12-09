@@ -26,7 +26,7 @@
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；四条离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`）见下方专节 |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；五条离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`）见下方专节 |
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
@@ -1345,6 +1345,7 @@ npm run release -- replace-asset <tag>           # 附件过期时按同名替�
 npm run release -- check-msg <提交信息文件>      # 只校验提交信息形状，不联网、不需要令牌
 npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
 npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
+npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
 ```
 
 **为什么会有 `replace-asset`**：tag 打完之后，main 上仍可能落**会影响安装包**的改动
@@ -1429,6 +1430,32 @@ node tools/github-release.js preview-selftest   # 逐格对照，不联网、不
 再静态问 `cmdPreview()` 真的调那三个函数、不再留裸的 `if (remoteHead !== localHead)`、
 按 `fatal` 那半截挡线、把**本地头**与那一格的判定都印进日志、回读失败留下原因、
 挡线那句仍点名"工具不替你 push"。摘掉任意一格都要红。
+
+### `swap-selftest`（换附件的先后，批次 335 / 队列 #136）
+
+现场起因（批次 334 收口那一发）：`npm run release -- preview` 第一次跑就退出码 1 ——
+它先把旧附件 `DELETE` 掉，再把新字节传上去，而**传字节那一发是裸 fetch**（`api()` 的退避重试管不到它，
+§7.3 也禁止把已发出的 POST 重发），那一发撞上 `fetch failed` 之后，下载口空了约 **25 秒**。
+用户点 README 那条永久直链看到的就是 404，而工具那边只留下一句"上传失败"。
+
+判据是**先后**，不是"有没有报错"——顺序摆对了，任何一次中断都只剩"一枚暂存件躺在服务器上"，
+旧附件照旧在位、下载口不断；顺序倒了既不报错也不留日志，只在窗口里让所有人下不到包。
+所以换附件走一条固定链路：**传成 `<原名>` + `.omitone-pending` 暂存名 → 等它 `state` 转 `uploaded`
+（问线上名单，不靠上传响应）→ 证到位才 `DELETE` 原名的旧附件 → `PATCH` 把暂存件改名顶上 → 再从线上读回来比一次**。
+等不到 uploaded 就收手并说「旧附件照旧在位」，把暂存件留在原地；下一轮按**摘要**认出它就是本轮那发，接着改名顶上，
+中断因此可续，不必整发重来。
+
+```bash
+node tools/github-release.js swap-selftest      # 逐格对照，不联网、不读令牌、纯内存打桩
+```
+
+接线同样由 `npm run check` **第 42 项**守着（不新开项号，口径同批次 148 / 151 / 157 / 168 / 184 / 273 / 298）：
+它当场真跑上面那条、**格数从工具自己打印的那一行读回来**（文档里不抄数），
+再按源码顺序钉住「传新字节 → 删旧附件 → 改名顶上」三者的先后、等待那一圈真读
+`STAGE_READY_TRIES` / `STAGE_READY_MS` 两枚常数（改成写死的数字等于以后调预算没人知道）、
+失败路径仍说「旧附件照旧在位」，并钉住**只有一条路**：两个 helper 之外不许再出现删附件、
+全文件只许一处传字节 POST 与一处"附件上传失败"出口、三个落点（`release` / `replace-asset` / `preview`）
+都得真调 `swapAsset()`。摘掉任意一格都要红。
 
 **首选 `git push`，不是这里的 `push` 子命令**（2026-09-21 更正过）：原先写的是"这台机器
 `git push` 能连上却永远不返回"，实测真正的报错是 **缺凭据** ——

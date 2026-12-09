@@ -8414,12 +8414,122 @@ function checkReleaseRetryBackoff() {
     if (agentsText && agentsText.indexOf('preview-selftest') < 0) {
       bad.push('AGENTS.md 没指到预览落点那一族的出口（`preview-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
     }
+
+    // ---- g. 换附件的先后（批次 335，队列 #136）：先传新、证到位了才删旧 ----
+    // 现场起因：批次 334 收口时 `npm run release -- preview` 第一发 EXIT=1 —— 老顺序先把旧附件 DELETE 掉，
+    // 再把新字节传上去，而传字节那一发是裸 fetch（§7.3「写请求永不重发已经发出去的那一发」管的就是它），
+    // 撞上 fetch failed 时下载口空了约 25 秒，用户点下载看到的是 404。
+    // 这一格钉的是**先后**，不是「有没有报错」—— 顺序摆对了，任何一次中断都只剩「暂存件躺在服务器上」，
+    // 旧附件照旧在位；顺序倒了既不报错也不留日志，只在那一段窗口里让所有人下不到包。
+    var swAt = src.indexOf('async function swapAsset(relId, w, data, label) {');
+    var swBody = '';
+    if (swAt < 0) {
+      bad.push('切不出 `swapAsset()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var swAfter = src.slice(swAt);
+      // 同样按「顶格收口」切，且先归一换行（这份文件是 CRLF，拿字面换行加花括号去切永远切不到）
+      var swEnd = swAfter.search(/\r?\n\}\r?\n/);
+      if (swEnd < 0) bad.push('`swapAsset()` 的函数体收不了口 —— 切不出来就当读不出，不许当成通过');
+      else swBody = swAfter.slice(0, swEnd);
+    }
+    if (swBody) {
+      var iUp = swBody.indexOf('uploadAssetBytes(');
+      var iDel = swBody.indexOf("api('DELETE', base + '/releases/assets/' + old.id)");
+      var iRen = swBody.indexOf("api('PATCH', base + '/releases/assets/' + staged.id, { name: w.name })");
+      if (iUp < 0 || iDel < 0 || iRen < 0) {
+        bad.push('`swapAsset()` 里三个落点读不齐（传新字节=' + iUp + '、删旧附件=' + iDel + '、改名顶上=' + iRen +
+          '）—— 「先传新再删旧」这句话此刻在盘上读不出来，顺序判据没有证人');
+      } else if (!(iUp < iDel && iDel < iRen)) {
+        bad.push('换附件的顺序倒了：传新字节=' + iUp + '、删旧附件=' + iDel + '、改名顶上=' + iRen +
+          ' —— 必须先传新、由线上名单证到位了才删旧的那一发（#136 的成因就是删排在传前面，那一发 fetch failed 把下载口腾空约 25 秒）');
+      }
+      // 等暂存件转 uploaded 的那一圈要真读常数 —— 「改表等于没改」是这一族最便宜的失效（口径同 b 格）。
+      if (!/for\s*\(\s*var\s+\w+\s*=\s*0\s*;\s*\w+\s*<\s*STAGE_READY_TRIES/.test(swBody)) {
+        bad.push('`swapAsset()` 等 uploaded 的那一圈不再拿 `STAGE_READY_TRIES` 当上限 —— 常数被改成写死的数字之后，' +
+          '以后调这一族的时间预算等于没调');
+      }
+      if (swBody.indexOf('await sleep(STAGE_READY_MS)') < 0) {
+        bad.push('`swapAsset()` 的等待不再 sleep `STAGE_READY_MS` —— 间隔脱离常数之后，那一格数只是装饰');
+      }
+      // 等不到证据时那句「旧附件还在」是这一族唯一的"用户没受影响"凭据，不许被顺手删掉。
+      if (swBody.indexOf('旧附件照旧在位') < 0) {
+        bad.push('`swapAsset()` 不再说「旧附件照旧在位」—— 挡下的那一发到底有没有把下载口腾空，只剩人自己猜（§2 #12）');
+      }
+      // 只许有一条路：三个落点都走 helper，helper 之外不许再出现「删附件」，也不许有第二处传字节。
+      var dgAt = src.indexOf('async function dropAssetQuietly(');
+      var dgBody = '';
+      if (dgAt < 0) {
+        bad.push('切不出 `dropAssetQuietly()` —— 它是 helper 家族里唯一合法的「静默清暂存件」出口，读不到就当没有尺');
+      } else {
+        var dgAfter = src.slice(dgAt);
+        var dgEnd = dgAfter.search(/\r?\n\}\r?\n/);
+        if (dgEnd < 0) bad.push('`dropAssetQuietly()` 的函数体收不了口 —— 切不出来就当读不出');
+        else dgBody = dgAfter.slice(0, dgEnd);
+      }
+      if (dgBody) {
+        // 把两个 helper 的正文从全文里摘掉，剩下的就是「命令层」—— 那里出现删附件就等于从后门绕回旧顺序。
+        var swRest = src.replace(swBody, '').replace(dgBody, '');
+        var strayDel = (swRest.match(/api\(\s*'DELETE'\s*,\s*base\s*\+\s*'\/releases\/assets\//g) || []).length;
+        if (strayDel > 0) {
+          bad.push('两个 helper 之外还有 ' + strayDel + ' 处「删附件」调用 —— 三个落点只要有一处退回自己删，' +
+            '「先删后传」就能绕开这一族，而它不报错');
+        }
+      }
+      var upPosts = (src.match(/\/assets\?name=/g) || []).length;
+      if (upPosts !== 1) {
+        bad.push('全文件传字节的 POST 有 ' + upPosts + ' 处（应为 1）—— 第二处上传等于第二把尺：' +
+          '「证到位才删旧」只装在其中一处时，另一条路照样是裸的');
+      }
+      var throwOnce = (src.match(/throw new Error\('附件上传失败/g) || []).length;
+      if (throwOnce !== 1) {
+        bad.push('「附件上传失败」那一句出口有 ' + throwOnce + ' 处（应为 1）—— 上传的失败出口一分叉，' +
+          '每一支各自决定要不要动旧附件，#136 那 25 秒就会从另一支漏出来');
+      }
+      var swapCalls = (src.match(/await swapAsset\(rel\.id, w, data, /g) || []).length;
+      if (swapCalls !== 3) {
+        bad.push('三个落点里只有 ' + swapCalls + ' 处真调 `swapAsset()`（应为 3：release / replace-asset / preview）—— ' +
+          '少一处就是那一条命令还走在旧顺序上，而它一个字都不报错');
+      }
+    }
+    // 逐格对照当场真跑（不联网、不读令牌）；格数从它自己打印那一行读回来，不在文档里手抄（口径同 a/f 格）。
+    var swCells = null;
+    var swErr = null;
+    for (var swAttempt = 0; swAttempt < 2; swAttempt++) {
+      var wr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'swap-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      swErr = wr.error || null;
+      if (!wr.error || wr.error.code === 'ETIMEDOUT') {
+        if (wr.status !== 0) {
+          swErr = new Error('退出码 ' + wr.status + '，末行=' +
+            JSON.stringify(String(wr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var wmc = String(wr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!wmc) swErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(String(wr.stdout || '').trim().split(/\r?\n/).pop()));
+          else swCells = Number(wmc[1]);
+        }
+        break;
+      }
+    }
+    if (swErr) {
+      bad.push('附件替换先后的逐格对照没跑成或本身是红的：' + String(swErr) +
+        '\n      读不出当失败 —— 「已经改成先传新了」这句话不能靠上一轮的绿灯续着');
+    } else if (swCells < 25) {
+      bad.push('附件替换只报了 ' + swCells + ' 格（下限 25）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+        '「传失败不许动旧附件」「摘要不符清掉重传」「等不到 uploaded 就收手」三族尤其承重');
+    }
+    if (toolsReadme && toolsReadme.indexOf('swap-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `swap-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比发版日志');
+    }
+    if (agentsText && agentsText.indexOf('swap-selftest') < 0) {
+      bad.push('AGENTS.md 没指到换附件先后那一族的出口（`swap-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
+    }
   }
 
   if (bad.length) {
-    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、只读闸被"顺手放宽"，或 preview 的日志读不出 tag 落在哪，而它照样打印成功）：\n      ' +
+    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、只读闸被"顺手放宽"、preview 的日志读不出 tag 落在哪，或换附件又退回先删旧（下载口会腾空一段），而它照样打印成功）：\n      ' +
       bad.join('\n      ') +
-      '\n      改法：修 `tools/github-release.js` 的判据与接线，别改这一项的期望；抖动只重"没答上"，写类永不重发已发出的那一发');
+      '\n      改法：修 `tools/github-release.js` 的判据与接线，别改这一项的期望；抖动只重"没答上"，写类永不重发已发出的那一发，换附件先传新再删旧');
     return;
   }
 
@@ -8427,6 +8537,7 @@ function checkReleaseRetryBackoff() {
     '判据接在 `api()` 两处、发数取自表长、幂等表 ' +
     ((src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/) || ['', ''])[1].replace(/['"\s]/g, '')) +
     '（POST 不在其中）；预览 tag 落点 ' + pvCells + ' 格同样当场真跑，且四态判据接在 `cmdPreview()` 身上；' +
+    '换附件先后 ' + swCells + ' 格当场真跑，且「传新 → 证到位 → 删旧 → 改名」的次序与三个落点只走 `swapAsset()` 都由源码顺序钉住；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 

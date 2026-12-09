@@ -26,6 +26,15 @@
  *   check-msg <文件>                          只校验提交信息，不联网
  *   verify-expect                             只核对 verify 的**通道期望表**，不联网（#203）
  *   retry-selftest                            只核对**传输层退避重试**那张表，不联网也不读令牌（#104）
+ *   swap-selftest                             只核对**附件替换的先后**那张表，不联网也不读令牌（#136）
+ *
+ * ⚠️ **换附件一律走 `swapAsset()`：先把新字节传到暂存名，证到位了才删旧的、再改名顶上。**
+ *   现场那一次（批次 334 收口）`npm run release -- preview` 第一发 EXIT=1：老顺序是先
+ *   `DELETE` 旧附件再传新字节，而传字节那一发是**裸 fetch**（§7.3 规定写请求不许自动重发），
+ *   它撞上 `fetch failed` 时下载口已经空了约 25 秒 —— 用户点下载看到的是 404。
+ *   判据：`swapAsset()` 里三个落点的先后由**线上名单**回读，不许靠"我记得传完了"；
+ *   任何一格断在半路都单独说话，且**旧附件在证到新字节在场之前一个字都不动**。
+ *   逐格对照跑 `swap-selftest`，接线由 `npm run check` 第 42 项守着。
  *
  * ⚠️ **`api()` 只对「没答上」这一族重试，永远不重发可能已落库的写。** 现场那一次连红三发
  *   「远端没有分支 exp/1.3.3（fetch failed）」，而同一时刻 `git ls-remote` 读回的是提交号 ——
@@ -504,6 +513,178 @@ async function cmdPush(files, messageFile, deletions) {
 }
 
 // ---------------------------------------------------------------------------
+// swapAsset：把新字节接进某个 Release，全程**不让下载口空着**（批次 335，队列 #136）
+//
+// 旧写法是「先删同名旧附件 → 再传新的」。删那一发是幂等的、传这一发是 POST
+// （§7.3：写请求永不重发已经发出去的那一发），所以「传失败」时线上那个名字**已经没了**：
+// 用户点下载看到的是 404，日志里只留下一句「附件上传失败」。现场真撞过一次
+// （批次 334 收口那一发 preview：DELETE 落库之后 fetch failed，下载口空了约 25 秒）。
+//
+// 新顺序把「顶上」拆成五步，任何一步失败时旧附件都还在位：
+//   ① 用 `<名字>.omitone-pending` 这个暂存名把新字节传上去（同名只可能来自上一轮没收尾）；
+//   ② 等它 `state === 'uploaded'`（还是 `uploading` 就改名等于把半成品顶上）；
+//   ③ 删真名旧附件；④ 把暂存件 PATCH 成真名；⑤ 从线上读回来，证明名字与字节都对。
+// ②–④ 之间断了，盘上留下的是「暂存件还在」—— 重跑同一发命令按**摘要**认回它、不重复写第二份字节。
+// 要的是**可续**，不是自动重试（口径同 §7.3；GitHub 拒绝同名附件，所以必须靠暂存名而不是重传）。
+// ---------------------------------------------------------------------------
+var STAGE_SUFFIX = '.omitone-pending';
+var STAGE_READY_TRIES = 20;
+var STAGE_READY_MS = 1500;
+
+/** 线上附件的 sha256。接口没给摘要时交空串 —— 不许被读成「一致」（§2 #12）。 */
+function assetSha(a) {
+  return String((a && a.digest) || '').replace(/^sha256:/, '');
+}
+
+/**
+ * 真上传那一发：POST 到 uploads.github.com。
+ * **不套退避重试** —— 写请求重发等于凭空多一枚附件（§7.3）。
+ * 交回响应体里那枚附件（拿不到 id 时交 null，由调用方重新列一遍）。
+ */
+async function uploadAssetBytes(relId, name, data) {
+  var res = await fetch('https://uploads.github.com' + base + '/releases/' + relId +
+    '/assets?name=' + encodeURIComponent(name), {
+    method: 'POST',
+    headers: Object.assign({}, headers(), { 'Content-Type': 'application/octet-stream' }),
+    body: data
+  });
+  var text = await res.text();
+  if (!res.ok) throw new Error('附件上传失败 ' + res.status + ' ' + text.slice(0, 300));
+  var json = null;
+  try { json = JSON.parse(text); } catch (eParse) { json = null; }
+  return (json && json.id) ? json : null;
+}
+
+/** 按名字取线上那枚附件；没有就交 null（「没有」与「读不出」由上游的 api 抛区分）。 */
+async function findAssetByName(relId, name) {
+  var list = await api('GET', base + '/releases/' + relId + '/assets');
+  return list.filter(function (a) { return a.name === name; })[0] || null;
+}
+
+/** 摘掉一枚附件；清不掉只出一句，不许把主结论顶掉。 */
+async function dropAssetQuietly(relId, assetId, tag, name) {
+  try {
+    await api('DELETE', base + '/releases/assets/' + assetId);
+    return true;
+  } catch (eDrop) {
+    console.log('  ' + tag + ' ' + name + '：残留的暂存件（id ' + assetId + '）没清掉 —— ' +
+      String(eDrop.message || '').slice(0, 120) + '。不影响下载口，下一轮按摘要认回或重传。');
+    return false;
+  }
+}
+
+/**
+ * 把 `data` 这份新字节接进 `relId` 这个 Release，让 `w.name` 从头到尾都有东西可下。
+ * 成功交回「顶上之后从线上读回来的那一份附件」；任何一步失败都抛，抛的时候旧附件照旧在位。
+ */
+async function swapAsset(relId, w, data, label) {
+  var tag = label || '附件';
+  var localSha = crypto.createHash('sha256').update(data).digest('hex');
+  var stageName = w.name + STAGE_SUFFIX;
+  var assets = await api('GET', base + '/releases/' + relId + '/assets');
+  var old = assets.filter(function (a) { return a.name === w.name; })[0] || null;
+  var staged = assets.filter(function (a) { return a.name === stageName; })[0] || null;
+
+  // ① 暂存件只按**摘要**认回。digest 读不回来（刚传完那一阵接口常给 null）
+  //    就是「证不了是这一份字节」，宁可删掉重传，也不许拿「等大小区间」当许可。
+  if (staged && assetSha(staged) === localSha) {
+    console.log('  ' + tag + ' ' + w.name + '：续用已在的暂存件（sha256 ' + localSha.slice(0, 12) + '…）');
+  } else if (staged) {
+    console.log('  ' + tag + ' ' + w.name + '：暂存件与这一份字节不符（' +
+      (assetSha(staged) ? '线上 ' + assetSha(staged).slice(0, 12) + '…' : '接口未给摘要，证不了') +
+      '）—— 清掉重传');
+    await api('DELETE', base + '/releases/assets/' + staged.id);
+    staged = null;
+  }
+  if (!staged) {
+    // 传失败也要说清「旧附件还在」—— 这一发是 POST，按 §7.3 不许自动重发，
+    // 但它是整条链上**唯一没动过真名**的一步，失败了下载口原封不动。
+    try {
+      staged = await uploadAssetBytes(relId, stageName, data);
+    } catch (eUp) {
+      throw new Error(tag + ' ' + w.name + ' 传新字节这一步没成 —— ' +
+        String(eUp.message || eUp).slice(0, 160) + '。旧附件一个字没动，下载口没断，重跑同一发即可。');
+    }
+    console.log('  ' + tag + ' ' + w.name + '：新字节先落到暂存名 ' + stageName + '（' +
+      (data.length / 1024).toFixed(1) + ' KB，sha256 ' + localSha.slice(0, 12) + '…）—— 旧附件此刻还在位');
+    if (!staged) staged = await findAssetByName(relId, stageName);
+    if (!staged) {
+      throw new Error(tag + ' ' + w.name + ' 这次没换：暂存件传完了但从线上读不回来' +
+        '（接口没给 id 也没列出 ' + stageName + '）。旧附件照旧在位，先用只读命令查远端再决定重跑。');
+    }
+  }
+
+  // ② 等它传完。等不到就把暂存件摘掉并说「这次没换」—— 不许拿半成品去顶真名。
+  var ready = false;
+  var lastState = '(没问到)';
+  for (var t = 0; t < STAGE_READY_TRIES; t++) {
+    try {
+      var one = await api('GET', base + '/releases/assets/' + staged.id);
+      lastState = String((one && one.state) || '');
+    } catch (eState) {
+      lastState = '读不出（' + String(eState.message || eState).slice(0, 80) + '）';
+    }
+    if (lastState === 'uploaded') { ready = true; break; }
+    if (t < STAGE_READY_TRIES - 1) await sleep(STAGE_READY_MS);
+  }
+  if (!ready) {
+    var gone = await dropAssetQuietly(relId, staged.id, tag, w.name);
+    throw new Error(tag + ' ' + w.name + ' 这次没换：暂存件停在 state=' + lastState +
+      '（问 ' + STAGE_READY_TRIES + ' 发仍未 uploaded）。旧附件照旧在位，下载口没断。' +
+      (gone ? '已清掉暂存件，重跑同一发命令即可。' : ''));
+  }
+
+  // ③ 旧附件这一刻才被删 —— 新字节已经躺在服务器上了。
+  if (old) {
+    try {
+      await api('DELETE', base + '/releases/assets/' + old.id);
+      console.log('  ' + tag + ' ' + w.name + '：删掉旧附件（' + (old.size / 1024).toFixed(1) + ' KB）');
+    } catch (eDel) {
+      throw new Error(tag + ' ' + w.name + ' 这次没换：删旧附件失败 —— ' +
+        String(eDel.message || eDel).slice(0, 120) + '。暂存件（id ' + staged.id + '）已带这一份字节留在 Release 上，' +
+        '旧附件照旧在位，重跑同一发命令即可续。');
+    }
+  } else {
+    console.log('  ' + tag + ' ' + w.name + '：线上原本没有这个名字，直接顶上');
+  }
+
+  // ④ 改名顶上。
+  try {
+    await api('PATCH', base + '/releases/assets/' + staged.id, { name: w.name });
+  } catch (eRename) {
+    throw new Error(tag + ' ' + w.name + ' 卡在改名这一步 —— ' +
+      String(eRename.message || eRename).slice(0, 120) + '。字节已在服务器上（暂存件 id ' + staged.id +
+      '，仍叫 ' + stageName + '）；重跑同一发命令会按摘要认回那一枚再改一次名。');
+  }
+
+  // ⑤ 从线上读回来：真名带的是这一份字节，暂存名不再占位。
+  var after = await api('GET', base + '/releases/' + relId + '/assets');
+  var landed = after.filter(function (a) { return a.name === w.name; })[0] || null;
+  var leftover = after.filter(function (a) { return a.name === stageName; })[0] || null;
+  if (!landed) {
+    throw new Error(tag + ' ' + w.name + ' 改名之后从线上读不回这个名字（暂存件' +
+      (leftover ? '还挂在 ' + stageName + '（id ' + leftover.id + '）' : '也不在') +
+      '）—— 下载口可能是空的，先跑只读核验（`node tools/github-release.js verify <tag>`）再决定重跑。');
+  }
+  var remoteSha = assetSha(landed);
+  var proof = '';
+  if (remoteSha && remoteSha !== localSha) {
+    throw new Error(tag + ' ' + w.name + ' 顶上的是别一份字节：线上 sha256 ' + remoteSha.slice(0, 12) +
+      '… ≠ 本地 ' + localSha.slice(0, 12) + '…（附件 id ' + landed.id + '）—— 下载口现在给的是错包，立刻人工复核。');
+  }
+  if (landed.size !== data.length) {
+    throw new Error(tag + ' ' + w.name + ' 顶上之后字节数对不上：线上 ' + landed.size + ' ≠ 本地 ' +
+      data.length + '（附件 id ' + landed.id + '）—— 立刻人工复核。');
+  }
+  proof = remoteSha ? '（sha256 ' + localSha.slice(0, 12) + '…）' : '（接口未给摘要，只比了字节数）';
+  if (leftover) {
+    await dropAssetQuietly(relId, leftover.id, tag, w.name);
+  }
+  console.log('  ' + tag + ' ' + w.name + ' 已顶上（' + (data.length / 1024).toFixed(1) + ' KB' + proof + '）');
+  return landed;
+}
+
+// ---------------------------------------------------------------------------
 // release：打 tag + 建 Release + 传附件
 // ---------------------------------------------------------------------------
 async function cmdRelease(tag, notesFile) {
@@ -561,24 +742,10 @@ async function cmdRelease(tag, notesFile) {
     }
   });
 
-  var current = await api('GET', base + '/releases/' + rel.id + '/assets');
   for (var i = 0; i < wanted.length; i++) {
     var w = wanted[i];
-    var old = current.filter(function (a) { return a.name === w.name; })[0];
-    if (old) {
-      await api('DELETE', base + '/releases/assets/' + old.id);
-      console.log('  删除同名旧附件 ' + w.name);
-    }
     var data = fs.readFileSync(path.join(ROOT, w.file));
-    var res = await fetch('https://uploads.github.com' + base + '/releases/' + rel.id +
-      '/assets?name=' + encodeURIComponent(w.name), {
-      method: 'POST',
-      headers: Object.assign({}, headers(), { 'Content-Type': 'application/octet-stream' }),
-      body: data
-    });
-    var text = await res.text();
-    if (!res.ok) throw new Error('附件上传失败 ' + res.status + ' ' + text.slice(0, 300));
-    console.log('  附件 ' + w.name + ' (' + (data.length / 1024).toFixed(1) + ' KB)');
+    await swapAsset(rel.id, w, data, '附件');
   }
 
   console.log('\n下一步必须核验：node tools/github-release.js verify ' + tag);
@@ -652,8 +819,11 @@ async function cmdReplaceAsset(tag) {
   for (var i = 0; i < wanted.length; i++) {
     var w = wanted[i];
     var localPath = path.join(ROOT, w.file);
-    var localSize = fs.statSync(localPath).size;
-    var localSha = crypto.createHash('sha256').update(fs.readFileSync(localPath)).digest('hex');
+    // 一次读回来同时算大小与摘要 —— 原先读两遍，两遍之间若重跑过 build，
+    // 判据用的是上一遍的字节、传的是下一遍的字节。
+    var data = fs.readFileSync(localPath);
+    var localSize = data.length;
+    var localSha = crypto.createHash('sha256').update(data).digest('hex');
     var old = current.filter(function (a) { return a.name === w.name; })[0];
 
     // ⚠️ 判重按 **sha256 摘要**，与 `verify` 同一把尺（`verify` 那段注释已经写明：
@@ -663,34 +833,21 @@ async function cmdReplaceAsset(tag) {
     // 同一件事两个命令互相打脸。**跳过判据比核验判据松，就等于每次都靠 verify 兜底。**
     // 接口没给摘要（附件刚上传完 digest 可能为 null）时才退回比大小，并把这条明说出来。
     if (old && old.digest) {
-      if (String(old.digest).replace(/^sha256:/, '') === localSha) {
+      if (assetSha(old) === localSha) {
         console.log('  ' + w.name + ' 已是最新（sha256 ' + localSha.slice(0, 12) + '…）—— 跳过');
         continue;
       }
       console.log('  ' + w.name + ' 摘要不一致（本地 ' + localSha.slice(0, 12) + '… ≠ 线上 ' +
-        String(old.digest).replace(/^sha256:/, '').slice(0, 12) + '…）—— 替换');
+        assetSha(old).slice(0, 12) + '…）—— 替换');
     } else if (old && old.size === localSize) {
       console.log('  ' + w.name + ' 已是最新（' + (localSize / 1024).toFixed(1) +
         ' KB，接口未给摘要，只比了字节数）—— 跳过');
       continue;
     }
-    if (old) {
-      await api('DELETE', base + '/releases/assets/' + old.id);
-      console.log('  删除旧附件 ' + w.name + '（' + (old.size / 1024).toFixed(1) + ' KB）');
-    } else {
-      console.log('  线上没有 ' + w.name + '，新增');
-    }
-
-    var data = fs.readFileSync(path.join(ROOT, w.file));
-    var res = await fetch('https://uploads.github.com' + base + '/releases/' + rel.id +
-      '/assets?name=' + encodeURIComponent(w.name), {
-      method: 'POST',
-      headers: Object.assign({}, headers(), { 'Content-Type': 'application/octet-stream' }),
-      body: data
-    });
-    var text = await res.text();
-    if (!res.ok) throw new Error('附件上传失败 ' + res.status + ' ' + text.slice(0, 300));
-    console.log('  上传 ' + w.name + ' (' + (data.length / 1024).toFixed(1) + ' KB)');
+    // 顺序改成「先把新字节传到暂存名 → 删旧 → 改名顶上」（见 swapAsset 那段注释）。
+    // 旧写法先删再传，而传这一发是 POST、按 §7.3 不许自动重发 —— 传失败时名字已经没了，
+    // 用户点下载看到 404。批次 334 收口那一发 preview 现场撞过一次（下载口空了约 25 秒）。
+    await swapAsset(rel.id, w, data, '附件');
     changed++;
   }
 
@@ -922,23 +1079,13 @@ async function cmdPreview() {
     var localSha = crypto.createHash('sha256').update(data).digest('hex');
     var current = await api('GET', base + '/releases/' + rel.id + '/assets');
     var old = current.filter(function (a) { return a.name === w.name; })[0];
-    if (old && old.digest && String(old.digest).replace(/^sha256:/, '') === localSha) {
+    if (old && old.digest && assetSha(old) === localSha) {
       console.log('  ' + w.name + ' 已是最新（sha256 ' + localSha.slice(0, 12) + '…）—— 跳过');
       continue;
     }
-    if (old) {
-      await api('DELETE', base + '/releases/assets/' + old.id);
-      console.log('  删除旧预览附件 ' + w.name + '（' + (old.size / 1024).toFixed(1) + ' KB）');
-    }
-    var res = await fetch('https://uploads.github.com' + base + '/releases/' + rel.id +
-      '/assets?name=' + encodeURIComponent(w.name), {
-      method: 'POST',
-      headers: Object.assign({}, headers(), { 'Content-Type': 'application/octet-stream' }),
-      body: data
-    });
-    var text = await res.text();
-    if (!res.ok) throw new Error('附件上传失败 ' + res.status + ' ' + text.slice(0, 300));
-    console.log('  上传 ' + w.name + ' (' + (data.length / 1024).toFixed(1) + ' KB) sha256 ' + localSha.slice(0, 12) + '…');
+    // 同 replace-asset：先传暂存名再删旧（批次 335 / 队列 #136）。
+    // 预览这一发最容易撞，因为它的字节大（zip 约 3 MB）且现场网络抖过（批次 334 收口那一发）。
+    await swapAsset(rel.id, w, data, '预览附件');
   }
 
   // ---- 发布后自证：稳定通道那一条直链没有被这一发顶掉 ----
@@ -1481,6 +1628,338 @@ function cmdPreviewSelftest() {
   console.log('自测通过（共 ' + cells.length + ' 格）—— 预览 tag 落点四态不联网即可核对');
 }
 
+// ---------------------------------------------------------------------------
+// swap-selftest：把「先把新字节传到暂存名 → 再删旧 → 再改名顶上」那一族逐格钉住
+// （批次 335 / 队列 #136；起因是批次 334 收口那一发 preview 真把下载口空了约 25 秒）
+// 不联网、不读令牌、不真睡 —— 假服务器只在内存里挪附件名单，跑的是**真 swapAsset**。
+// ⚠️ 注入的失败状态码一律用 422，不许用 500：5xx 会让 api() 走退避重试（DELETE／PATCH 都是幂等），
+//    自测就成了真等 65 秒，且"删旧失败"那一格会被重试读成"删成了"。
+// ---------------------------------------------------------------------------
+async function cmdSwapSelftest() {
+  var NAME = 'omitone.zip';
+  var STAGE = NAME + STAGE_SUFFIX;   // 暂存名从常数拼，不在自测里再抄一遍字面量
+  var W = { name: NAME, file: 'dist/omitone-selftest.bin' };
+  var DATA = Buffer.alloc(120, 97);
+  var LOCAL_SHA = crypto.createHash('sha256').update(DATA).digest('hex');
+  var OTHER_SHA = 'f'.repeat(64);
+  var LIST_PATH = base + '/releases/1/assets';
+  var ASSET_RE = /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/;
+
+  var cells = [];
+  function cell(name, ok, detail) { cells.push({ name: name, ok: !!ok, detail: String(detail) }); }
+  function has(text, needle) { return String(text).indexOf(needle) >= 0; }
+  function need(srv, id) { return 'DELETE api /repos/' + OWNER + '/' + REPO + '/releases/assets/' + id; }
+
+  var allServers = [];
+  function mkSrv(initial, o) {
+    o = o || {};
+    var s = {
+      opt: o, calls: [], created: [], at: { deleteCalls: [], upload: null }, stateTries: 0,
+      failRename: !!o.failRename, flipAfter: (o.flipAfter === undefined ? null : o.flipAfter),
+      deleteFailsFor: (o.deleteFails === undefined ? null : o.deleteFails),
+      uploadStatus: o.uploadStatus || 0, uploadThrow: !!o.uploadThrow, stateThrow: !!o.stateThrow,
+      dropOnRename: !!o.dropOnRename, renameDigest: o.renameDigest || null,
+      renameSize: (typeof o.renameSize === 'number' ? o.renameSize : null),
+      dropIdFromCreate: !!o.dropIdFromCreate, hideFromList: !!o.hideFromList
+    };
+    // 初始名单里的 id 按位置给：第 1 枚 = 10（真名旧附件），第 2 枚 = 11（暂存件），第 3 枚 = 12
+    s.assets = (initial || []).map(function (a, i) {
+      return Object.assign({ id: 10 + i, size: 11, digest: null, state: 'uploaded' }, a);
+    });
+    var nextId = 90;
+    s.find = function (id) { return s.assets.filter(function (a) { return a.id === id; })[0] || null; };
+    s.byName = function (n) { return s.assets.filter(function (a) { return a.name === n; })[0] || null; };
+    s.idx = function (needle) {
+      for (var i = 0; i < s.calls.length; i++) { if (has(s.calls[i], needle)) return i; }
+      return -1;
+    };
+    s.count = function (needle) { return s.calls.filter(function (d) { return has(d, needle); }).length; };
+    s.reply = function (status, obj) {
+      var text = obj === undefined ? '' : JSON.stringify(obj);
+      return { ok: status >= 200 && status < 300, status: status, text: async function () { return text; } };
+    };
+    allServers.push(s);
+    s.handle = async function (url, init) {
+      var u = new URL(url);
+      var m = String((init && init.method) || 'GET').toUpperCase();
+      var host = u.host === 'uploads.github.com' ? 'uploads' : 'api';
+      var disp = m + ' ' + host + ' ' + u.pathname + (u.search || '');
+      s.calls.push(disp);
+      if (host === 'uploads') {
+        var nm = decodeURIComponent(u.searchParams.get('name') || '');
+        var body = init.body;
+        var sha = crypto.createHash('sha256').update(body).digest('hex');
+        s.created.push({ name: nm, size: body.length, sha: sha });
+        s.at.upload = { realNameStill: !!s.byName(NAME), stageThere: !!s.byName(STAGE), name: nm };
+        if (s.uploadThrow) throw new Error('fetch failed');
+        if (s.uploadStatus) return s.reply(s.uploadStatus, { message: 'Fail Fast' });
+        if (s.byName(nm)) return s.reply(422, { message: 'Already Exists' });   // GitHub 拒绝同名附件
+        var a = { id: nextId++, name: nm, size: body.length, digest: sha, state: 'uploaded' };
+        if (o.stagedDigest !== undefined) a.digest = o.stagedDigest;
+        if (o.stagedState) a.state = o.stagedState;
+        if (!s.hideFromList) s.assets.push(a);
+        var out = { name: a.name, state: a.state, size: a.size };
+        if (!s.dropIdFromCreate) out.id = a.id;
+        return s.reply(201, out);
+      }
+      if (u.pathname === LIST_PATH && m === 'GET') return s.reply(200, s.assets);
+      var one = ASSET_RE.exec(u.pathname);
+      if (one) {
+        var id = Number(one[1]);
+        var a2 = s.find(id);
+        if (m === 'GET') {
+          if (!a2) return s.reply(404, { message: 'Not Found' });
+          s.stateTries++;
+          if (s.stateThrow) return s.reply(403, { message: 'nope' });
+          var st = a2.state;
+          if (s.flipAfter !== null && a2.name === STAGE && s.stateTries <= s.flipAfter) st = 'uploading';
+          return s.reply(200, { id: a2.id, state: st });
+        }
+        if (m === 'DELETE') {
+          s.at.deleteCalls.push({
+            id: id, name: a2 ? a2.name : '(已不在)',
+            realStill: !!s.byName(NAME), stageStill: !!s.byName(STAGE)
+          });
+          if (s.deleteFailsFor === id) return s.reply(422, { message: 'Fail Fast' });
+          if (!a2) return s.reply(404, { message: 'Not Found' });
+          s.assets = s.assets.filter(function (x) { return x.id !== id; });
+          return s.reply(204);
+        }
+        if (m === 'PATCH') {
+          if (s.failRename) return s.reply(422, { message: 'Fail Fast' });
+          if (!a2) return s.reply(404, { message: 'Not Found' });
+          if (s.dropOnRename) { s.assets = s.assets.filter(function (x) { return x.id !== id; }); return s.reply(200, { id: id }); }
+          var patch = {};
+          try { patch = JSON.parse((init && init.body) || '{}'); } catch (ePatch) { patch = {}; }
+          if (patch.name) a2.name = String(patch.name);
+          if (s.renameDigest) a2.digest = s.renameDigest;
+          if (s.renameSize !== null) a2.size = s.renameSize;
+          return s.reply(200, a2);
+        }
+      }
+      return s.reply(499, { message: 'UNROUTED ' + m + ' ' + u.pathname });
+    };
+    return s;
+  }
+
+  var realFetch = globalThis.fetch;
+  var realSleep = sleep;
+  var realHeaders = _headers;
+  var realToken = token;
+  var realLog = console.log;
+  var sleepMs = [];
+  var tokenCalls = 0;
+  var printed = [];
+  var srvNow = null;
+
+  async function go(s, keepPrint) {
+    srvNow = s;
+    if (!keepPrint) printed.length = 0;
+    var before = sleepMs.length;
+    var out = { ok: false, err: '', val: null, printed: '' };
+    try {
+      out.val = await swapAsset(1, W, DATA, '附件');
+      out.ok = true;
+    } catch (e) {
+      out.err = String((e && e.message) || e);
+    }
+    out.sleeps = sleepMs.slice(before);
+    out.printed = printed.join('\n');
+    return out;
+  }
+
+  try {
+    globalThis.fetch = function (url, init) { return srvNow.handle(url, init); };
+    sleep = function (ms) { sleepMs.push(ms); return Promise.resolve(); };
+    token = function () { tokenCalls++; return 'selftest-stub'; };
+    _headers = { 'Authorization': 'Bearer selftest-stub' };
+    console.log = function () { printed.push(Array.prototype.slice.call(arguments).join(' ')); };
+
+    // ---- ① 顺利那一趟：顺序 + 两个「此刻还在位」的快照 ----
+    var s1 = mkSrv([{ name: NAME, size: 11, digest: 'a'.repeat(64) }]);
+    var r1 = await go(s1);
+    var iUp = s1.idx('POST uploads'), iDel = s1.idx(need(s1, 10)), iPat = s1.idx('PATCH');
+    cell('①先传新再删旧再改名，三个落点的先后由请求日志钉住',
+      r1.ok && iUp >= 0 && iDel > iUp && iPat > iDel,
+      'ok=' + r1.ok + ' 上传@' + iUp + ' 删旧@' + iDel + ' 改名@' + iPat + ' 共' + s1.calls.length + '发 err=' + r1.err.slice(0, 60));
+    cell('②上传那一发落地时旧附件还挂在真名上（下载口此刻有东西可下）',
+      !!s1.at.upload && s1.at.upload.realNameStill === true && s1.at.upload.stageThere === false,
+      '快照=' + JSON.stringify(s1.at.upload));
+    cell('③删真名那一发此刻暂存件已在名单里（字节已经躺在服务器上）',
+      s1.at.deleteCalls.length === 1 && s1.at.deleteCalls[0].name === NAME &&
+      s1.at.deleteCalls[0].stageStill === true,
+      '删的=' + JSON.stringify(s1.at.deleteCalls[0]));
+    cell('④传上去用的是暂存名，真名从头到尾没被同名占用',
+      s1.at.upload && s1.at.upload.name === STAGE && s1.byName(STAGE) === null && !!s1.byName(NAME),
+      '上传名=' + (s1.at.upload && s1.at.upload.name) + ' 收尾名单=' + s1.assets.map(function (a) { return a.name; }).join(','));
+
+    // ---- ⑤ 续用摘要相符的暂存件 ----
+    var s2 = mkSrv([{ name: NAME, size: 11 }, { name: STAGE, size: 120, digest: LOCAL_SHA }]);
+    var r2 = await go(s2);
+    cell('⑤摘要对得上的暂存件直接续用，一个字节都不重传',
+      r2.ok && s2.created.length === 0 && has(r2.printed, '续用已在的暂存件'),
+      '上传次数=' + s2.created.length + ' ok=' + r2.ok + ' err=' + r2.err.slice(0, 60));
+
+    // ---- ⑥⑦ 暂存件字节不符 / 摘要读不回 ----
+    var s3 = mkSrv([{ name: NAME, size: 11 }, { name: STAGE, size: 7, digest: OTHER_SHA }]);
+    var r3 = await go(s3);
+    cell('⑥暂存件摘要与这一份不符就清掉重传（不许拿它当已经传好）',
+      r3.ok && s3.idx(need(s3, 11)) >= 0 && s3.idx(need(s3, 11)) < s3.idx('POST uploads') && s3.created.length === 1,
+      '删旧暂存@' + s3.idx(need(s3, 11)) + ' 上传@' + s3.idx('POST uploads') + ' 次数=' + s3.created.length);
+    var s4 = mkSrv([{ name: NAME, size: 11 }, { name: STAGE, size: 120, digest: LOCAL_SHA }], { stagedDigest: null });
+    s4.assets[1].digest = null;
+    var r4 = await go(s4);
+    cell('⑦接口没给摘要时不许读成「字节已经一样」，要说证不了并清掉重传（§2 #12）',
+      r4.ok && has(r4.printed, '接口未给摘要，证不了') && has(r4.printed, '清掉重传') && s4.created.length === 1,
+      'ok=' + r4.ok + ' 上传次数=' + s4.created.length + ' 话=' + r4.printed.replace(/\n/g, '｜').slice(0, 120));
+
+    // ---- ⑧⑨ 上传那一发失败 ----
+    var s5 = mkSrv([{ name: NAME, size: 11, digest: 'a'.repeat(64) }], { uploadStatus: 422 });
+    var r5 = await go(s5);
+    cell('⑧上传失败要说出旧附件没动、下载口没断，且一发 DELETE 都不许有',
+      !r5.ok && has(r5.err, '传新字节这一步没成') && has(r5.err, '下载口没断') &&
+      s5.count('DELETE') === 0 && s5.find(10) !== null && has(s5.find(10).digest, 'aaaa'),
+      'ok=' + r5.ok + ' 删次数=' + s5.count('DELETE') + ' err=' + r5.err.slice(0, 90));
+    var s6 = mkSrv([{ name: NAME, size: 11 }], { uploadThrow: true });
+    var r6 = await go(s6);
+    cell('⑨上传那一发是 POST，抖断时只问一发不重发（§7.3），真名照旧在位',
+      !r6.ok && s6.count('POST uploads') === 1 && s6.count('DELETE') === 0 && !!s6.byName(NAME) &&
+      has(r6.err, 'fetch failed'),
+      '上传次数=' + s6.count('POST uploads') + ' 删次数=' + s6.count('DELETE') + ' err=' + r6.err.slice(0, 90));
+
+    // ---- ⑩ 上传响应没 id，但线上列得出来 → 认回 ----
+    var s7 = mkSrv([{ name: NAME, size: 11 }], { dropIdFromCreate: true });
+    var r7 = await go(s7);
+    cell('⑩上传响应没给 id 时改按名单认回那一枚，不许当成没传上去',
+      r7.ok && has(r7.printed, '已顶上'), 'ok=' + r7.ok + ' err=' + r7.err.slice(0, 90));
+
+    // ---- ⑪ 传完了但线上根本读不回 ----
+    var s8 = mkSrv([{ name: NAME, size: 11 }], { dropIdFromCreate: true, hideFromList: true });
+    var r8 = await go(s8);
+    cell('⑪暂存件传完却从线上读不回要单独说话，并留下旧附件',
+      !r8.ok && has(r8.err, '暂存件传完了但从线上读不回来') && has(r8.err, '旧附件照旧在位') &&
+      s8.count('DELETE') === 0 && !!s8.byName(NAME),
+      'ok=' + r8.ok + ' 删次数=' + s8.count('DELETE') + ' err=' + r8.err.slice(0, 90));
+
+    // ---- ⑫⑬⑭ 等 state ----
+    // ⑫ 只拧 flipAfter，**不要**再配 stagedState：那一枚是把 state 永久钉成 uploading，
+    //    那样 flipAfter 永远翻不动（这不是"晚点变好"，是"永远不会变好"＝⑬ 的场景）。
+    var s9 = mkSrv([{ name: NAME, size: 11 }], { flipAfter: 2 });
+    var r9 = await go(s9);
+    cell('⑫暂存件只报 uploading 时要等，等够了照样顶上（不是当场下结论）',
+      r9.ok && s9.stateTries === 3 && r9.sleeps.length === 2 &&
+      r9.sleeps.every(function (ms) { return ms === STAGE_READY_MS; }),
+      'ok=' + r9.ok + ' 问了几发=' + s9.stateTries + ' 等了几次=' + r9.sleeps.length);
+    var s10 = mkSrv([{ name: NAME, size: 11 }], { stagedState: 'uploading' });
+    var r10 = await go(s10);
+    cell('⑬等不到 uploaded 就收手：问满 STAGE_READY_TRIES 发、旧附件不动、暂存件摘掉',
+      !r10.ok && s10.stateTries === STAGE_READY_TRIES && has(r10.err, '问 ' + STAGE_READY_TRIES + ' 发') &&
+      has(r10.err, '下载口没断') && r10.sleeps.length === STAGE_READY_TRIES - 1 &&
+      !!s10.byName(NAME) && s10.byName(STAGE) === null,
+      'ok=' + r10.ok + ' 问了几发=' + s10.stateTries + ' 等了几次=' + r10.sleeps.length +
+      ' 真名还在=' + !!s10.byName(NAME) + ' err=' + r10.err.slice(0, 90));
+    var s11 = mkSrv([{ name: NAME, size: 11 }], { stateThrow: true });
+    var r11 = await go(s11);
+    cell('⑭单枚附件读不出要说出「停在 state=读不出」，不许塌进 uploaded',
+      !r11.ok && has(r11.err, '停在 state=读不出') && has(r11.err, '旧附件照旧在位') && !!s11.byName(NAME),
+      'ok=' + r11.ok + ' err=' + r11.err.slice(0, 110));
+
+    // ---- ⑮ 删旧失败 ----
+    var s12 = mkSrv([{ name: NAME, size: 11 }], { deleteFails: 10 });
+    var r12 = await go(s12);
+    cell('⑮删旧附件失败要说「重跑同一发即可续」，且改名一步都不许走',
+      !r12.ok && has(r12.err, '删旧附件失败') && has(r12.err, '重跑同一发命令即可续') &&
+      s12.idx('PATCH') === -1 && !!s12.byName(NAME) && !!s12.byName(STAGE),
+      'ok=' + r12.ok + ' 改名@' + s12.idx('PATCH') + ' 真名=' + !!s12.byName(NAME) + ' err=' + r12.err.slice(0, 90));
+
+    // ---- ⑯ 改名失败后能续 ----
+    var s13 = mkSrv([{ name: NAME, size: 11 }], { failRename: true });
+    var r13a = await go(s13);
+    s13.failRename = false;
+    var r13b = await go(s13);
+    cell('⑯改名那一步断了，重跑同一发按摘要认回暂存件（不再传第二份字节）并顶上',
+      !r13a.ok && has(r13a.err, '卡在改名这一步') && r13b.ok &&
+      s13.created.length === 1 && !!s13.byName(NAME) && s13.byName(STAGE) === null &&
+      has(r13b.printed, '续用已在的暂存件'),
+      '第一趟=' + r13a.err.slice(0, 60) + ' 第二趟ok=' + r13b.ok + ' 上传次数=' + s13.created.length +
+      ' 名单=' + s13.assets.map(function (a) { return a.name; }).join(','));
+
+    // ---- ⑰ 改名后线上读不回真名 ----
+    var s14 = mkSrv([{ name: NAME, size: 11 }], { dropOnRename: true });
+    var r14 = await go(s14);
+    cell('⑰改名后读不回真名要说「下载口可能是空的」并点名只读核验命令',
+      !r14.ok && has(r14.err, '改名之后从线上读不回这个名字') && has(r14.err, '下载口可能是空的') &&
+      has(r14.err, 'verify'),
+      'ok=' + r14.ok + ' err=' + r14.err.slice(0, 110));
+
+    // ---- ⑱⑲ 顶上之后字节对不上 ----
+    var s15 = mkSrv([{ name: NAME, size: 11 }], { renameDigest: OTHER_SHA });
+    var r15 = await go(s15);
+    cell('⑱顶上的是别一份字节要当场红并说这是错包（宁可人来复核也不静默发出去）',
+      !r15.ok && has(r15.err, '顶上的是别一份字节') && has(r15.err, '错包'),
+      'ok=' + r15.ok + ' err=' + r15.err.slice(0, 110));
+    var s16 = mkSrv([{ name: NAME, size: 11 }], { renameSize: DATA.length + 7 });
+    var r16 = await go(s16);
+    cell('⑲线上字节数与本地不等要带两个数点名（不许只说不一致）',
+      !r16.ok && has(r16.err, '字节数对不上') && has(r16.err, String(DATA.length + 7)) && has(r16.err, String(DATA.length)),
+      'ok=' + r16.ok + ' err=' + r16.err.slice(0, 110));
+
+    // ---- ⑳ 接口未给摘要时成功那句怎么说 ----
+    var s17 = mkSrv([{ name: NAME, size: 11 }], { stagedDigest: null });
+    var r17 = await go(s17);
+    cell('⑳摘要读不回来时只比字节数，成功那句要说出这个口径',
+      r17.ok && has(r17.printed, '接口未给摘要，只比了字节数'),
+      'ok=' + r17.ok + ' 话=' + (r17.printed.split('\n').pop() || '').slice(0, 110));
+
+    // ---- ㉑ 线上原本没有这个名字 ----
+    var s18 = mkSrv([]);
+    var r18 = await go(s18);
+    cell('㉑线上原本没这个名字时直接顶上，一发 DELETE 都不许有',
+      r18.ok && s18.count('DELETE') === 0 && has(r18.printed, '线上原本没有这个名字'),
+      'ok=' + r18.ok + ' 删次数=' + s18.count('DELETE') + ' err=' + r18.err.slice(0, 90));
+
+    // ---- ㉒㉓ 残留暂存件的清理 ----
+    var s19 = mkSrv([{ name: NAME, size: 11 }, { name: STAGE, size: 120, digest: LOCAL_SHA },
+      { name: STAGE, size: 7, digest: OTHER_SHA }]);
+    var r19 = await go(s19);
+    cell('㉒顶上之后残留的第二枚暂存件要被清掉（下载口不靠它占位）',
+      r19.ok && s19.idx(need(s19, 12)) > s19.idx('PATCH') && s19.byName(STAGE) === null,
+      'ok=' + r19.ok + ' 清残留@' + s19.idx(need(s19, 12)) + ' 改名@' + s19.idx('PATCH') +
+      ' 名单=' + s19.assets.map(function (a) { return a.name; }).join(','));
+    var s20 = mkSrv([{ name: NAME, size: 11 }, { name: STAGE, size: 120, digest: LOCAL_SHA },
+      { name: STAGE, size: 7, digest: OTHER_SHA }], { deleteFails: 12 });
+    var r20 = await go(s20);
+    cell('㉓残留清不掉只出一句「不影响下载口」，主结论不许因此变红（§2 #2 挂起比报错贵）',
+      r20.ok && has(r20.printed, '不影响下载口') && has(r20.printed, '已顶上'),
+      'ok=' + r20.ok + ' err=' + r20.err.slice(0, 90) + ' 话=' + r20.printed.replace(/\n/g, '｜').slice(0, 120));
+
+    // ---- 卫生格 ----
+    var routed = allServers.filter(function (s) { return s.idx('499') >= 0; });
+    cell('㉔假服务器每一发都路由得到（499 说明自测自己的尺歪了，不是生产坏了）',
+      routed.length === 0, '落到 499 的服务器=' + routed.length + ' 共扫' + allServers.length + ' 个场景');
+    cell('㉕整轮自测一次都没读用户的令牌文件（§7.5：令牌值不进任何输出）',
+      tokenCalls === 0, 'token 被调=' + tokenCalls);
+
+    // 结论必须打在**交回真 console.log 之后**：被 stub 着打印，"未通过"那句只进 printed 数组，
+    // stdout 一个字没有 —— 第 42 项只会读到"没交出总账"，比读到红更难查。
+    console.log = realLog;
+    var fails = cells.filter(function (c) { return !c.ok; });
+    fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+    if (fails.length) {
+      console.log('\n附件替换先后自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+      process.exitCode = 1;
+      return;
+    }
+    console.log('自测通过（共 ' + cells.length + ' 格）—— 先传新再删旧的五个落点不联网即可核对');
+  } finally {
+    globalThis.fetch = realFetch;
+    sleep = realSleep;
+    _headers = realHeaders;
+    token = realToken;
+    console.log = realLog;
+  }
+}
+
 async function cmdVerify(tag) {
   if (!tag) throw new Error('verify 需要 tag');
 
@@ -1673,7 +2152,7 @@ async function cmdVerify(tag) {
           continue;
         }
         var localSha = sha256(comparePath);
-        var remoteSha = String(asset.digest || '').replace(/^sha256:/, '');
+        var remoteSha = assetSha(asset);
         if (remoteSha) {
           if (localSha !== remoteSha) {
             stale.push(assetName + '（内容不一致：本地 ' + localSha.slice(0, 12) +
@@ -1795,6 +2274,7 @@ async function cmdVerify(tag) {
   else if (cmd === 'verify-expect') cmdVerifyExpect();
   else if (cmd === 'retry-selftest') await cmdRetrySelftest();
   else if (cmd === 'preview-selftest') cmdPreviewSelftest();
+  else if (cmd === 'swap-selftest') await cmdSwapSelftest();
   else {
     console.log('用法:');
     console.log('  node tools/github-release.js push --message-file <文件> [--delete a,b] <文件...>');
@@ -1807,6 +2287,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js verify-expect      # 只核对 verify 的通道期望表（不联网、不要令牌，#203）');
     console.log('  node tools/github-release.js retry-selftest      # 只核对退避重试那张表（不联网、不读令牌，#104）');
     console.log('  node tools/github-release.js preview-selftest    # 只核对预览 tag 落点四态（不联网、不读令牌，#106）');
+    console.log('  node tools/github-release.js swap-selftest       # 只核对附件「先传新再删旧」的先后（不联网、不读令牌，#136）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }
