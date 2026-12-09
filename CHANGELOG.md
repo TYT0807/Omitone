@@ -8,6 +8,17 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 334 · 2026-12-09 · 队列 #68 收口：端口自收的尺自己一直没把表读完
+
+- **门面**：不用补（tools-only 轮 —— `tools/build.js` 的打包白名单不含 `tools/` 与 `package.json`，进包影响 0 处，用户下载到的字节没变）
+- **起因（两件，第二件才是根因）**：① 队列 #68 原来的那句「9222 被上一轮遗留的 e2e profile 占着，交回人」已由 `--apply` 那一路收掉，但 `npm run field-bridge` / `tools/debug-probe.js` 用的是**命名 profile**（`.workbuddy/real-edge-profile` 等），不在临时目录三族前缀里 —— `--apply` **天生管不到它们**，「哪一台还占着端口」只能靠 §7.8 那张表人肉读。判断栏 12-09 裁的是**「只加只读识别 + dry 名单」**，不是加杀。② 本轮真去跑才发现整把尺是哑的：`tools/clear-e2e-ports.js` 自批次 273 起**每一发**都打印「端口归属读不出（netstat 起不来（spawnSync netstat ENOBUFS）)」然后拒绝动手。
+- **⚠️ 根因不在判据，在读取预算**：Node 的 `spawnSync` 默认只收 **1 MiB**，超了给的不是截断半张表，而是 `error=ENOBUFS` + **空 stdout**。`netstat -ano` 在本机**常态就超**：13:3x 量到 46,506 行 / 3,580,676 字节，14:0x 复量 21,981 行 / 1,692,335 字节（**表随连接数涨跌，两个数都不是常数，引用要带时刻；但两次都大于 `1048576`**）。于是这条**一条测试都不红** —— 症状只是那句"交回人"一直收不掉，而 `npm test` / `npm run e2e` 全绿。修法只有一处：`var READ_BUF = 64 * 1024 * 1024;`（真源那枚常数号现读 `grep -n READ_BUF tools/clear-e2e-ports.js`），**只装在三发大输出读取上**（`netstat -ano` 两发 + PowerShell 进程名单一发）；**不许**全局调 `maxBuffer` 当"顺手加固"，那等于把这族读数本来该有界这一事实抹掉。判据已进 AGENTS §7.9b：**任何"没有遗留"的句子，先问尺自己有没有把表读完**（§2 #12 —— "空 stdout"与"读不出"不是一格）。
+- **落了什么（`--named`，全部只读）**：`npm run e2e:unblock:named` 把「哪一台还占着端口、占的是哪枚口」从盘上读回来 —— 按 `--user-data-dir` 归 `field-live / named-idle / temp-e2e` 三格，现场那台（CDP 9334、带学习通登录态）单列并打 ⛔「永远不许动」，盘上有目录却没监听的补 `disk-idle`。三条硬边界：**一个进程都不碰**（没有 `killTree` / `taskkill` / `waitPortsFree` / `sweepProfiles`，机器可读那行 `NAMED-PORTS … killed=0` 里的 0 是**常数**）；误带 `--apply` 只打印一句「被忽略」；**三种"读不出"各占一格且都不许读成「没有遗留」**（`blocked` 现场那台路径读不出→名单整份不跑、`diskBlocked` 磁盘名单读不出→端口那一族照旧交只作废盘那一栏、`no-cmd`／`no-dir` 单独计数不并入 `not-ours`）。现场那台的目录**只从 `tools/field-browser.js` 的 `profileDir` 读回来**（§2 #23 单一真源，抄第二份的漂移方向就是把带登录态那台读成可以动）。"一个都不杀"这一件**不按"跑一遍没杀"验收**（`selfTest` 里注入 `spawnSync` 会先被那条纯内存判据逮住，注入式验法在这一族走不通），改按**源码顺序**静态钉：那道「现场那台读不出就不跑」的闸必须排在 `cp.spawnSync` **之前**、`--named` 必须早退在 `clearE2ePorts(` **之前**。
+- **证人两层，各承重**（§5「一处注入只对应一条断言」）：工具自证 **37 / 37 格**（`.workbuddy/npmtest-334l-1fd1c8df.log` 一侧另有 `自检通过（2 项告警）`）—— ㊱ 合成 26,000 行大表、我们的口排在**尾巴**，剪到默认预算内就认不到（证"预算在场才读得到尾部"）；㊲ `READ_BUF` 是正整数且比默认宽出一个量级（证常数没被写歪）。闸门那一半是 `npm run check` 第 33 项的端口块，`PORT_CELLS_MIN = 37` 是**下限不是等号**。
+- **反向验证**：静态层九刀 `.workbuddy/rev334r-1fd1c8df.log` —— 干净树先跑一趟 **0 块红 / EXIT=0**，R1–R8 各**红恰好 1 块**（三处 spawn 丢 `maxBuffer`、预算改窄、预算形状读不出、变量派发的 netstat 把 `bigReads` 压到 3 以下、两枚自证针各摘一处），R9 是"合法多一格对照"的正控 **红 0 块**；收尾 `RESTORED: 盘上已回到基线（逐字节比过）`、`标记残留：跟踪文件 0 处`，出口 `REV334R-RESULT cuts=9 pass=9 fail=0`。工具层两刀（`.workbuddy/rev334k-1fd1c8df.js`，在**副本**上动手）：`READ_BUF` 改回 1 MiB → 恰好 ㊲ 红、循环上界 26000 改 200 → 恰好 ㊱ 红，各印 `自检：36 / 37 格通过`，出口 `REV334K-PASS cuts=2 pass=2 probe-left=false`。
+- **两本计数**：本轮没有新集成断言、也没有新开检查项号，四本账一条没动 —— 全量 `npm test` EXIT=0（`.workbuddy/npmtest-334l-1fd1c8df.log`）读数：集成 **1126 / 1126 项**、`场景数与代码一致: 172 个`（并排承诺 13 处逐个与代码同数）、`自检通过（2 项告警）`、`ACCEPTANCE_TEST_REPORT {"passed":true,"cases":46,"writes":"owned-temp-cleaned","sourceUnchanged":true}`。
+- **进包影响**：**0 处** —— 改动全在 `tools/`（`clear-e2e-ports.js` +325/−4、`check.js` +189/−1、`field-browser.js` +4/−1、`tools/README.md`）+ `AGENTS.md` + `package.json`，`tools/build.js` 的 `INCLUDE` 一个都不含。**照批次 333 的裁定仍发预览包**：`build` → `release -- preview` → `release -- verify preview`，三发各把 `EXIT=` 追进同一份日志。
+
 ### 批次 333 · 2026-12-09 · 队列 #135 裁定落地：预览包照旧每轮都发
 
 - **门面**：不用补（裁的是工程侧的收口动作，用户看得见的功能与下载物一个字没变 —— 本轮只动 `HANDOVER.md` / `CHANGELOG.md` 与 gitignore 区的板，打包白名单不含任何 `.md`）

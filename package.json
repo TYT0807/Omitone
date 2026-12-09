@@ -25,6 +25,7 @@
     "e2e:unblock": "node tools/clear-e2e-ports.js --apply",
     "e2e:unblock:dry": "node tools/clear-e2e-ports.js",
     "e2e:unblock:selftest": "node tools/clear-e2e-ports.js --selftest",
+    "e2e:unblock:named": "node tools/clear-e2e-ports.js --named",
     "clean:profiles": "node tools/clean-e2e-profiles.js --apply",
     "clean:profiles:dry": "node tools/clean-e2e-profiles.js",
     "clean:profiles:selftest": "node tools/clean-e2e-profiles.js --selftest",

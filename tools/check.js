@@ -5033,7 +5033,11 @@ function checkProfileSweep() {
   // 批次 273（队列 #68）把「开局端口自收」并进这一项而不新开项号（口径同批次 148/151/157/168/184）：
   //   项数是 tools/README.md 与台账里手抄的数，多一项要动一串文档。两把尺共用的还是同一条纪律 ——
   //   **认人靠命令行，不靠端口**（AGENTS §7.8 表：现场那台 CDP 9334 带学习通登录态，杀不起）。
-  var PORT_CELLS_MIN = 21;   // 实测 21 格，钉到实际值：删任何一格对照都当场红
+  // 批次 334（队列 #68 剩下的那半件）把「命名 profile 只读点名」并进这一项，同一轮又并「机器级读数的预算」
+  // （netstat 表 3,580,676 字节 vs 取子进程默认 1 MiB），都仍不新开项号（同一口径）。
+  // 21 → 35 → 37 这些数是**从工具自己打印那一行读回来的**（`node tools/clear-e2e-ports.js --selftest` 交
+  // 「自检：N / N 格通过」），不是手抄（手抄格数正是批次 142 那一族）。
+  var PORT_CELLS_MIN = 37;   // 实测 37 格，钉到实际值：删任何一格对照都当场红
   var portCells = null;
   // 名单真源（tools/list-edge-user-data-dirs.ps1）的对照格下限（批次 325 / 队列 #126 起有尺）。
   // 为什么这一族以前一条尺都没有：**没有任何东西跑过那份自证** —— 16 格对照只活在人想起来手跑的那一次，
@@ -5377,6 +5381,190 @@ function checkProfileSweep() {
   }
   if (agents.indexOf('e2e:unblock') === -1) {
     bad.push('AGENTS.md 没写手工入口 npm run e2e:unblock —— 规矩要能一条命令执行，不然还是没人跑');
+  }
+
+  // ---- j. 命名 profile 的只读点名（批次 334 / 队列 #68 剩下的那半件）----
+  // 判断栏裁的是「只加只读识别 + dry 名单」，所以这一支的尺**不数得准，只钉它伸不伸手**：
+  // 现场那台（CDP 9334，带学习通登录态）杀不起 —— 误判一格的代价是人肉重登（§7.8 表最贵的那一格）。
+  // 三条纪律各占一格，都不许塌进"看着没问题"：① 那四个函数体里不许有杀进程的形状；
+  // ② 闸问在 spawn 之前（同第 42 项「问在联网之前」的写法：按源码顺序静态钉，不靠 monkeypatch ——
+  //    selfTest 函数体里出现 spawnSync 会被 e 格那条纯内存判据当场逮住，注入式验法在这族走不通）；
+  // ③ 现场那台的路径只有一个真源（tools/field-browser.js 的 PROFILE），抄第二份必然漂移。
+  var namedSrc = stripComments(read('tools/clear-e2e-ports.js'));
+  var KILL_SHAPE = /\b(killTree|waitPortsFree|sweepProfiles|process\.kill|execSync|execFile)\s*\(|['"]taskkill['"]/;
+  var SPAWN_SHAPE = /\bspawn(Sync)?\s*\(/;
+  // namedCensus 真读 netstat 与进程表，所以只禁"伸手的形状"；另外三个必须纯（连 spawn 都不许有）。
+  [['namedCensus', false], ['planNamed', true], ['classifyNamed', true], ['readNamedDirs', true]]
+    .forEach(function (pair) {
+      var body = fnBodyAt(namedSrc, pair[0]);
+      if (!body) {
+        bad.push(pair[0] + ' 的函数体从 tools/clear-e2e-ports.js 里取不出来（锚点被整段改写或名字换了）—— ' +
+          '这一格是"没能问"，不是"那一支已经收口"');
+        return;
+      }
+      var hit = body.match(KILL_SHAPE);
+      if (hit) {
+        bad.push(pair[0] + ' 的函数体里出现了伸手的形状 ' + JSON.stringify(hit[0]) +
+          ' —— 命名 profile 这一路判断栏裁的是「永不杀」，只读点名不能变成第二把刀');
+      }
+      if (pair[1]) {
+        var sp = body.match(SPAWN_SHAPE);
+        if (sp) {
+          bad.push(pair[0] + ' 里出现了 ' + JSON.stringify(sp[0]) + ' —— 这一支该是纯函数（进程表由调用方喂进来），' +
+            '自己 spawn 等于把只读点名接回真世界，e 格那条纯内存自证也就守不住了');
+        }
+      }
+    });
+  // 只读承诺要在**纯函数**里钉住，不许只是打印那一句好看
+  var planNamedBody = fnBodyAt(namedSrc, 'planNamed');
+  if (planNamedBody && !/killed:\s*0/.test(planNamedBody)) {
+    bad.push('planNamed 不再把 killed 写成常数 0 —— 机器可读那行的 killed= 就成了自由变量，' +
+      '"一枚进程都没动"这句话没有内容');
+  }
+  var namedLineAt = namedSrc.indexOf("'NAMED-PORTS");
+  if (namedLineAt === -1) {
+    bad.push('tools/clear-e2e-ports.js 里没有那行机器可读的 NAMED-PORTS —— 台账只能抄散文（§2 #12 的机器可读出口）');
+  } else {
+    // 那一发是真机读回来的**一条语句**（跨五行拼接），所以按语句切，不按行切 ——
+    // 按行切的话 killed= 躺在续行上，这一格会在好代码上恒红（口径同 §5「needle 只落在断言名那一截」）。
+    var namedTail = namedSrc.slice(namedLineAt, namedSrc.indexOf(');', namedLineAt) + 1);
+    if (namedTail.indexOf('killed=') === -1) {
+      bad.push('NAMED-PORTS 那一行不带 killed= —— 读数里读不出"动没动进程"，只读那一半就只剩人信');
+    }
+    if (namedTail.indexOf('groups=') === -1) {
+      bad.push('NAMED-PORTS 那一行不带 groups= —— 现场那台有 12 枚进程却只有 1 组目录，' +
+        '只交按进程数的那几格会被读成「12 台现场那台」（两种口径必须一起说话）');
+    }
+  }
+  // ② 闸问在动手之前（顺序判据，两个位置各要能读回来，读不出单独说话）
+  var censusBody = fnBodyAt(namedSrc, 'namedCensus');
+  if (censusBody) {
+    var guardAt = censusBody.search(/if\s*\(\s*!\s*ref\.fieldDir\s*\|\|\s*!\s*ref\.namedRoot\s*\)/);
+    var spawnAt = censusBody.search(/cp\.spawnSync\s*\(/);
+    if (guardAt === -1) {
+      bad.push('namedCensus 里那道「现场那台读不出就不跑」的闸形状读不出来（被改写或删掉了）—— ' +
+        '顺序没法判，这一格不等于"闸还在前面"');
+    } else if (spawnAt === -1) {
+      bad.push('namedCensus 里找不到 netstat 那一发 spawn —— 名单压根没问端口，那行 NAMED-PORTS 是凭空产的');
+    } else if (guardAt > spawnAt) {
+      bad.push('namedCensus 的闸挪到了 spawn **之后**（闸在第 ' + guardAt + ' 字符、spawn 在第 ' + spawnAt +
+        ' 字符）—— 现场那台读不出时仍会去问端口，把"不知道路径"混进"数到的名单"');
+    }
+  }
+  // ③ 路径真源只有一份
+  if (!/require\(['"]\.\/field-browser\.js['"]\)/.test(namedSrc)) {
+    bad.push('tools/clear-e2e-ports.js 没引 tools/field-browser.js —— 现场那台的路径八成被抄了第二份，' +
+      '漂移的方向是把带登录态的那台读成"可以动"');
+  }
+  if (namedSrc.indexOf('fieldBrowser.profileDir') === -1) {
+    bad.push('tools/clear-e2e-ports.js 没从 fieldBrowser.profileDir 读现场那台 —— 同上，路径真源必须只有一份');
+  }
+  ['main', 'namedCensus'].forEach(function (fn) {
+    var body = fnBodyAt(namedSrc, fn);
+    if (!body) { bad.push(fn + ' 的函数体取不出来 —— 这一格没能问路径有没有被抄进真源'); return; }
+    if (body.indexOf('real-edge-profile') !== -1) {
+      bad.push(fn + ' 里出现了 real-edge-profile 字面 —— 那是抄第二份路径（真源是 field-browser.js 的 PROFILE）。' +
+        'selfTest 的夹具是假路径，合法留在那儿');
+    }
+  });
+  var fbSrc = read('tools/field-browser.js');
+  if (!/module\.exports\s*=[^;]*profileDir:\s*PROFILE/.test(fbSrc)) {
+    bad.push('tools/field-browser.js 不再导出 profileDir —— 清端口那一支只能回去抄路径，' +
+      '「现场那台是哪一枚」就又是两份口径（§2 #23）');
+  }
+  if (!/module\.exports\s*=[^;]*fieldPort:\s*PORT/.test(fbSrc)) {
+    bad.push('tools/field-browser.js 不再导出 fieldPort —— 9334 那一枚口没人交出来，点名行里的端口归属会漂');
+  }
+  // ④ 入口：npm run e2e:unblock:named 必须存在、指向真源、带 --named，且**不带 --apply**
+  var namedScript = String(sc['e2e:unblock:named'] || '');
+  if (!namedScript) {
+    bad.push('package.json 少了脚本 e2e:unblock:named —— 判断栏裁的"只读识别 + dry 名单"没有可执行入口，' +
+      '下一轮又会退回手敲 netstat');
+  } else {
+    if (namedScript.indexOf('clear-e2e-ports.js') === -1) {
+      bad.push('e2e:unblock:named 没指向真源 tools/clear-e2e-ports.js（写的是 ' + namedScript + '）');
+    }
+    if (namedScript.indexOf('--named') === -1) {
+      bad.push('e2e:unblock:named 不带 --named —— 名字说"点名"，跑的是那一族真收端口的默认路径');
+    }
+    if (namedScript.indexOf('--apply') !== -1) {
+      bad.push('e2e:unblock:named 带着 --apply —— 这一路裁的是永不杀，名字与行为错边就是把现场端掉');
+    }
+  }
+  // --named 那一支必须在 main 里早退，走不到真收端口的那一发
+  var mainBody = fnBodyAt(namedSrc, 'main');
+  if (!mainBody) {
+    bad.push('main 的函数体取不出来 —— --named 早退这一格没能问');
+  } else {
+    var namedAt = mainBody.indexOf("'--named'");
+    var reapAt = mainBody.indexOf('clearE2ePorts(');
+    if (namedAt === -1) {
+      bad.push('main 里没有 --named 这一支 —— 工具自己答不出"命名 profile 的遗留归谁点名"');
+    } else if (reapAt === -1) {
+      bad.push('main 里找不到 clearE2ePorts 那一发 —— 顺序没法判，这一格不等于"只读那支已经早退"');
+    } else if (namedAt > reapAt) {
+      bad.push('main 里 --named 排在了真收端口那一发**之后** —— 带 --named 的命令行会先把进程杀了再点名');
+    }
+  }
+  // ⑤ 登记面：工具表那一行与 AGENTS 的手工入口（文件名在别处出现过不算登记，口径同 i 格）
+  var treadmeRow = treadmePort.match(/^\|\s*`?clear-e2e-ports\.js`?\s*\|[^\n]*/m);
+  if (!treadmeRow) {
+    bad.push('tools/README.md 里那行 `clear-e2e-ports.js` 的行形状变了 —— --named 这一格没法对它比');
+  } else if (treadmeRow[0].indexOf('--named') === -1) {
+    bad.push('tools/README.md 那一行没登记 --named —— 只读点名这一支在工具索引里不存在，下一轮只会照旧句子手敲 netstat');
+  }
+  if (agents.indexOf('e2e:unblock:named') === -1) {
+    bad.push('AGENTS.md 没写 npm run e2e:unblock:named —— 命名 profile 的只读点名没有规矩落点，' +
+      'HANDOVER §0.85 那句「仍欠一件」就还欠着');
+  }
+
+  // ⑥（批次 334 现场补）机器级读数的预算：`netstat -ano` 与那份进程名单交回的是**整台机器**的表
+  //    （本机实测 46,506 行 / 3,580,676 字节），而取子进程默认只留 1 MiB。超预算**不是截断半张表**，
+  //    是「error=ENOBUFS + stdout 交回空串」，工具于是打印「端口归属读不出」并拒绝动手（方向安全）——
+  //    可批次 273 那条端口自收在这台机器上**一次真名单都没交出过**，而一条测试都不红（见 CHANGELOG 批次 334）。
+  //    射程只圈「输出是机器级大表」那三发：killTree / sweepProfiles 交回的是几行短句，
+  //    把它们一起圈进来就是一条会误报的尺（AGENTS §5「会误报的守卫和没有守卫一样害人」）。
+  if (portCode) {
+    var readBuf = portCode.match(/var READ_BUF\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024\s*;/);
+    if (!readBuf) {
+      bad.push('tools/clear-e2e-ports.js 里那枚读数预算读不出形状（要找 `var READ_BUF = N * 1024 * 1024;`）—— ' +
+        '这不等于「预算够宽」，只等于「这一格没量到」（§2 #12）');
+    } else if (Number(readBuf[1]) < 32) {
+      bad.push('读数预算只有 ' + readBuf[1] + ' MiB —— 本机实测那张 netstat 表 3,580,676 字节，窄一档' +
+        '端口自收就在这台机器上静默失明（表现不是崩，是"读不出"还被当成没遗留）');
+    }
+    var bigReads = 0;
+    var scanAt = 0;
+    for (;;) {
+      var spawnAt = portCode.indexOf('cp.spawnSync(', scanAt);
+      if (spawnAt === -1) break;
+      // 窗按**语句边界**切，不按定长字符切：下一行那句 `reason: 'netstat 起不来（'` 在 300 字符窗里，
+      // 定长窗会把「已经改用变量发命令」的那一发也算成机器级读数（AGENTS §5「取证窗按边界切」同族）。
+      var stmtEnd = portCode.indexOf('});', spawnAt);
+      var win = (stmtEnd === -1 || stmtEnd - spawnAt > 400)
+        ? portCode.slice(spawnAt, spawnAt + 400)
+        : portCode.slice(spawnAt, stmtEnd + 3);
+      if (/'netstat'/.test(win) || /'powershell\.exe'/.test(win)) {
+        bigReads++;
+        if (win.indexOf('maxBuffer: READ_BUF') === -1) {
+          bad.push('机器级读数那一发没带 maxBuffer: READ_BUF（' + win.split(/\r?\n/)[0].trim().slice(0, 56) +
+            '…）—— 超预算时交回的是空表，工具只会说「读不出」，而那句听起来像「没人在听」');
+        }
+      }
+      scanAt = spawnAt + 13;
+    }
+    if (bigReads < 3) {
+      bad.push('机器级读数只数到 ' + bigReads + ' 发（要 ≥3：readListeners / readCandidates / namedCensus 各一发）—— ' +
+        '少一发就是有人在别处另起了一份 netstat／名单调用，预算没跟着带过去');
+    }
+    // 两格自证的针各钉一枚：格数下限会拦"整格删掉"，这里拦"格子还在但量的不再是表有多大"
+    if (stBody && stBody.indexOf('DEFAULT_BUF') === -1) {
+      bad.push('selfTest 里那格「表宽过读数预算」的针（DEFAULT_BUF）不见了 —— 大表这一格没有证人，' +
+        '只剩"解析器认识自己的夹具"那种自证式假绿');
+    }
+    if (stBody && stBody.indexOf('Number.isInteger(READ_BUF)') === -1) {
+      bad.push('selfTest 里没有对着 READ_BUF 的那一格 —— 预算被改窄时只剩静态那把尺，运行时那一格不会响');
+    }
   }
 
   if (bad.length) {

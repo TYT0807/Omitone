@@ -273,4 +273,7 @@ function selftest() {
 }
 
 if (require.main === module) main();
-module.exports = { pickStartUrl: pickStartUrl, normDir: normDir, censusRows: censusRows, classifyCensus: classifyCensus, sayVerdict: sayVerdict };
+// profileDir / fieldPort 是「现场那台是哪一枚」的唯一出口（批次 334 / 队列 #68 剩下的那半件）：
+// tools/clear-e2e-ports.js --named 靠它认 field-live 那一格，自己不再抄一遍路径 ——
+// 两份口径必然漂移，而漂移的方向是把带学习通登录态的那台读成"可以动"（§7.8 表最贵的那一格）。
+module.exports = { pickStartUrl: pickStartUrl, normDir: normDir, censusRows: censusRows, classifyCensus: classifyCensus, sayVerdict: sayVerdict, profileDir: PROFILE, fieldPort: PORT };
