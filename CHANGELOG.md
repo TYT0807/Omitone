@@ -22,6 +22,7 @@
   带反引号的中文行一律走 Edit 工具，别塞进 `node -e` 的双引号串里。
 - **两本计数**：集成 **1237 项**（账面 1230 → 1237，本轮 +7 格；`node tools/integration-test.js` 1237 / 1237，`.workbuddy/itest-344-1fd1c8df.log`）；回填三处 `AGENTS.md:35`、`README.md:1291`、`HANDOVER.md:1461`（行号现读，本轮那条引述行把它顶下去一格）。
 - **进包影响**：`content.js` 是进包件 ⇒ 预览包要重出；`src/page/` 一个片段都没动（`npm run concat` 只重写了 `content.js` 首行那枚桥戳 `fa8fa843f9` → `02ceaee046`）。正式通道 `v1.3.2` 一个字不动。
+- **发版读数（六件套第 ⑥ 件）**：提交 `2dd3051` 已推 `exp/1.3.3` 并从远端读回逐字相同（`ls-remote` 与本地头都是那一发）；`build` → `release -- preview` → `verify preview` 三发 EXIT 全 0，tag 落点判 `match` 且回读 ✓ 同一发，两附件 `state=uploaded`，zip 2446.7 KB（sha256 前缀 `9bd98672b3c1`，与本地 `dist/omitone-1.3.3.zip` 对上），线上说明与 `release-notes-preview.md` 逐字一致 6374 字；`/releases/latest` 照旧 `v1.3.2`。⚠️ 推的第一发报 `Authentication failed`，隔十几秒拿同一枚令牌 URL 重问就 EXIT=0 —— 那是**间歇性**，不是令牌权限，按 §7.3「先重试，别急着改用 API」那一格读。
 - **队尾另登记一条（本轮不做）**：`_paperTierFromTitle()` 的档位在刷课页上**结构性读不到卷面名** —— `_getCurrentTitle()` 优先读 `.prev_title`（那是章节名），只有它缺席才回落到 `<title>` 的四词门；现场那一趟帧是 `/ananas/modules/work/index.html`（作业模块）却读成 `quiz`。放宽档位会同时改**扣题**与**付费思考档**，不是面板一格的代价，等用户裁「测试档要不要也吃考试档的思考预算」再动。
 
 ### 批次 343 · 2026-12-10 · 队列 #139 收口：视频被反复判失败而隔离时，本地体检会点名说这一条
