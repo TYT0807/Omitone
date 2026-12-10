@@ -221,291 +221,156 @@ npm run e2e       # 真实 Edge 功能交叉检验（173 个场景 / 1879 项）
 
 ## 2. 改代码时的硬性约束
 
-这几条违反会出事，展开说明见 README §5 / §6：
+末尾 `(why §2)` → [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 同条号事故叙述；展开见 README §5 / §6。
 
-1. **跨域 iframe 永远不要裸读 `.document`** —— 走 `_safeDocOf()` / `_safeWinDoc()`。裸读抛出的 `SecurityError` 会静默打断整个 tick 循环，是**最难查的一类 bug**。（README §6 #2）
-   机检是 `npm run check` 第 24 项（真源 `tools/audit-safedoc.js`）：按**字符位置**判这处裸读当下是否在 try 体内，`catch` / `finally` 体不算受保护。改这个审计先跑 `node tools/audit-safedoc.js` 看九格自检；check.js 自带一份按 `pin` 逐格复算的期望表，改 `expect` 蒙不过去。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+1. **跨域 iframe 永远不要裸读 `.document`** —— 只走 `_safeDocOf()` / `_safeWinDoc()`（裸读抛的 `SecurityError` 会静默打断 tick)。机检 `npm run check` 第 24 项（真源 `tools/audit-safedoc.js`：按字符位置判裸读是否在 try 体内，`catch` / `finally` 不算受保护）；改审计先跑 `node tools/audit-safedoc.js` 看九格自检，`tools/check.js` 那份按 `pin` 复算的期望表改 `expect` 蒙不过去。(README §6 #2)(why §2)
 
-2. **新增 `await` 必须可超时** —— `try/catch` 拦不住"挂起"，只有超时能。`fetch` / 读响应体（`.text()` `.json()` `.arrayBuffer()`）/ 媒体 `.play()` 都可能永远不 resolve，一律包 `this._withTimeout(p, ms)`；`npm run check` 第 16 项拦这个。
-   超时交回的是 `resolve(undefined)`，下面必须有一个 `undefined` 分支，它**不许被算术/布尔转成合法读数** —— 否则"问不到"被记成"确认没有"。
-   判据：每个数先过"答案可用"那一格（`ok ? Number(x) : NaN`），拿不到写 `-1`，"数不清"单独占一格且不许导航（§2 #15、§2 #12）。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+2. **新增 `await` 必须可超时** —— `fetch` / 响应体 `.text()` `.json()` `.arrayBuffer()` / 媒体 `.play()` 一律包 `this._withTimeout(p, ms)`(`npm run check` 第 16 项）；交回的 `resolve(undefined)` 必须有 `undefined` 分支，不许被算术/布尔转成合法读数。判据：每个数先过「答案可用」格（`ok ? Number(x) : NaN`)，拿不到写 `-1`,「数不清」单独一格且不许导航（§2 #15、#12)。(why §2)
 
-3. **删方法前 grep 全部调用点** —— 删了函数留着调用点时，4 处里 3 处没有 try/catch，整条功能静默失灵。（README §6 #9）
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+3. **删方法前 grep 全部调用点** —— 不许留裸调用点（多数没有 `try/catch`)。(README §6 #9)(why §2)
 
-4. **提示词与 API 地址构造都不许内联** —— 唯一真源是 `libs/prompt.js` 与 `libs/api-url.js`。`page.js` 同理**不许直接编辑** —— 它是 `src/page/*.js` 的拼接产物（见 §0）。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+4. **提示词与 API 地址构造都不许内联** —— 真源 `libs/prompt.js` 与 `libs/api-url.js`;`page.js` 同理不许直接编辑（是 `src/page/*.js` 拼接产物，见 §0)。(why §2)
 
-5. **`_getAttachmentWorkType` 的判断顺序不能动** —— `isPassed` → `job:true` → `job:false` → 模块名推断。（README §5.7）
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+5. **`_getAttachmentWorkType` 的判断顺序不能动** —— `isPassed` → `job:true` → `job:false` → 模块名推断。(README §5.7)(why §2)
 
-6. **`_isJobCompleted` 拿不准时必须返回 `true`** —— 它喂给"放弃"计数，误判成"没完成"会把必做任务点跳过。（README §5.8）
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+6. **`_isJobCompleted` 拿不准时必须返回 `true`**（它喂「放弃」计数）。(README §5.8)(why §2)
 
-7. **跳过用户的任务点必须留日志 + 可恢复** —— 静默永久跳过不可接受。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+7. **跳过用户的任务点必须留日志 + 可恢复** —— 不许静默永久跳过。(why §2)
 
-8. **改 `_runTick` 的判定顺序 = 高风险操作** —— 那顺序就是仲裁顺序。（README §5.1）它 `finally` 里那个 `_tickEpoch` 代号判断也别删：看门狗在挂起 150 秒后强制放锁，旧 tick 醒来若无条件复位会清掉新 tick 的锁 → 两个 tick 并行。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+8. **改 `_runTick` 的判定顺序 = 高风险操作** —— 顺序即仲裁（README §5.1);`finally` 里那个 `_tickEpoch` 代号判断别删（看门狗挂起 150 秒强制放锁）。(why §2)
 
-9. **公开文档表格里，代码片段中的竖线必须写成 `\|`** —— GitHub 在代码片段之内照样把 `|` 当列分隔符，那一行向右溢成多余的列。这一族不会让任何测试变红，只有用户在 GitHub 那一页看得见，所以**改完公开文档必须跑 `node tools/audit-md-tables.js`**（`npm run check` 第 25 项），别用眼睛数。
-    - 往表格行末尾追加时，句子与标记都要落在收尾竖线之内；"数竖线根数"的口径对这种行恒绿，要按 GFM 数格子。
-    - 缺行首竖线的那一行让 GFM 当场收表，它连同后面整段不再是表。
-    - 围栏符到文末没关上 = 把后面整篇变成一坨代码。第 25 项复用跳表格那台围栏状态机，两侧"开/闭"口径要逐字相同。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+9. **公开文档表格的代码片段里，竖线 `|` 必须写成 `\|`** —— GitHub 把片段内的 `|` 当列分隔符，改完公开文档必须跑 `node tools/audit-md-tables.js`(`npm run check` 第 25 项），别用眼睛数。追加的句子与标记都要落在收尾竖线之内、按 GFM 数格子；缺行首竖线 → GFM 当场收表，围栏没关上 → 整篇变代码。第 25 项与它复用同一台围栏状态机（「开/闭」口径逐字相同）。(why §2)
 
-10. **"让这一门开始刷"的动作，落点必须是顶层帧，而且地址只许照抄站点自己的那一串** —— `content_scripts` 没有 `all_frames`，`page.js` / `content.js` 只在顶层帧跑；课程首页的顶层文档目录叶子恒为 0，落在那里只会说一句像"这门课不支持"的话 —— 真相是来错页，不是页面特殊。
-    - 验收只认一条：跳完之后顶层帧 href 落在 `mooc1.chaoxing.com/mycourse/studentstudy?…&enc=…`。日志没报错不算数。
-    - 地址从站点自己渲染的 `toOld()` 末尾那一行复原（`transfer?…&refer=<signed studentstudy>`）。少 `enc` 直接 404；`mooc1Domain` 从 `window.ServerHost` 读，不要正则 `ServerHost.js` 源码。
-    - 首页只负责进门，选节交给学习页的 `_catalogCourseScan` + 下一节链路。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+10. **「让这一门开始刷」的落点必须是顶层帧，地址只许照抄站点那一串** —— `content_scripts` 没有 `all_frames`,`page.js` / `content.js` 只在顶层帧跑。验收只认：跳完顶层帧 href 落在 `mooc1.chaoxing.com/mycourse/studentstudy?…&enc=…`（日志没报错不算数）。
+    地址从站点 `toOld()` 末行复原（`transfer?…&refer=<signed studentstudy>`)，少 `enc` 直接 404;`mooc1Domain` 读 `window.ServerHost`，不要正则 `ServerHost.js`。首页只进门，选节交给学习页 `_catalogCourseScan` + 下一节链路。(why §2)
 
-11. **同源 iframe 读不到，不等于内容拿不到** —— 站点把父页 `document.domain` 放宽成 `chaoxing.com`、子帧保持完整主机名，`contentDocument` 裸读必抛 `SecurityError`（§2 #1 那一族）。正解是别读 DOM，`fetch(iframe.src, {credentials:'include'})` 拿同一份服务端 HTML。扩展 SW 里没有 `DOMParser`，那一支只能正则原始 HTML。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+11. **同源 iframe 读不到 ≠ 内容拿不到** —— 父页 `document.domain` 放宽成 `chaoxing.com` 时裸读 `contentDocument` 仍抛 `SecurityError`(§2 #1)；别读 DOM，走 `fetch(iframe.src, {credentials:'include'})` 拿同一份服务端 HTML。SW 里没有 `DOMParser`，只能正则原始 HTML。(why §2)
 
-12. **「这一门进不去 / 不用刷」是四态判定，不许压成两态** —— 一律分 `还要刷 / 已完成 / 读不出 / 进不去` 四格报数，**"读不出"单独占一格**。压成两态时数据源不齐必然被误划成"已完成"，误判一条日志都不留。
-    - 第三格可以升格，但要拿证据，别在合并两态时默默吞掉。兜底顺序：`X/Y` → `catalog_points_yi` → `catalog_jindu>0` 判"还要刷" → `icon_yiwanc===toOld 且 catalog_jindu===0` 判"已完成" → 四者都没有才落"读不出"；插在中间就把待完成读成 0（§2 #5）。判据只能是 class，中文字样恒 0 次；升格后必须再跑一次全表才算结论。
-    - 403 多半是自己参数配错：`courseid` / `clazzid` / `cpi` 必须成对来自同一张课程卡片。先自查再谈权限。
-    - 「暂无章节内容」是合法状态；`len` 不是这一格的判据，定性只许用站点原话 + `emptyCatalog` 那一格。
-    - 找"可点目录节点"要用带引号参数的严格式：宽松式 `toOld(` 恒有 1 次命中（函数定义本身），会把"目录为空"读成"有 1 节"。
-    - 自己种进 URL 的参数（`omitonePick` 那一族）站点中转后会改写大小写 —— 写死小写、读时两侧都认。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+12. 「这一门进不去 / 不用刷」是四态判定，不许压成两态 —— 分 `还要刷 / 已完成 / 读不出 / 进不去` 四格报数，**「读不出」单独一格**；升格要拿证据。兜底顺序：`X/Y` → `catalog_points_yi` → `catalog_jindu>0`→「还要刷」 → `icon_yiwanc===toOld 且 catalog_jindu===0`→「已完成」 → 都没有才「读不出」，插中间归错格（§2 #5)；判据只认 class（中文字样恒 0 次），升格后再跑全表才算结论。
+    403 先自查 `courseid` / `clazzid` / `cpi` 是否成对来自同一张课程卡片；「暂无章节内容」合法，`len` 不是判据，定性只许站点原话 + `emptyCatalog`。「可点目录节点」用带引号参数的严格式（宽松式 `toOld(` 恒 1 次命中 = 函数定义本身）；自种的 URL 参数（`omitonePick`）站点会改写大小写：写死小写、读时两侧都认。(why §2)
 
-13. **跨轮的"防空转"记账，不许被同一轮动作清零** —— `_nextUnitNoop*` / `_courseSwitchBudget` 是跨拍累积才生效的，一起抹掉就永远数不到阈值，而日志看起来"扩展很勤地在跑"。
-    判据：(a) 只在"事情真的前进了"的证据下清零；(b) 每轮自增那条路径不经过会重置它的入口；(c) 现场能一次读回 `_courseSwitchAt` / `_nextUnitNoopStuck` / `sessionStorage['omitone:course-switch']`；(d) 补一条"连续 N 轮无进展应当换课/放手"的 e2e。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+13. **跨轮的「防空转」记账不许被同一轮动作清零** —— `_nextUnitNoop*` / `_courseSwitchBudget` 靠跨拍累积。判据：(a) 只在「事情真前进」的证据下清零；(b) 每轮自增的路径不经过会重置它的入口；(c) 现场一次读回 `_courseSwitchAt` / `_nextUnitNoopStuck` / `sessionStorage['omitone:course-switch']`;(d) 补一条「连续 N 轮无进展应当换课/放手」的 e2e。(why §2)
 
-14. **「放弃换课」与「收尾复位」这类判据，不许停在"决定不做"** —— 收尾动作本身也要做一次：日志点名是谁判的错，并把页面交到它说得出地址的地方去，而不是原地空转。这一族只在现场多门课时暴露，改完用技能 `omitone-chaoxing-field-triage` 去现场量一轮，别拿沙盒绿当现场对。
-    「还不知道」不许实现成"这一拍什么都不说"，还顺手认领走这一拍。新增分格说话时，老那句地板日志要留在「还没问到」与「读不出」这两格上；改"谁先说话"的顺序，定向跑只覆盖新格。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+14. **「放弃换课」与「收尾复位」不许停在「决定不做」** —— 收尾动作本身也要做一次：日志点名是谁判的错、把页面交到它说得出地址的地方；改完用技能 `omitone-chaoxing-field-triage` 去现场量一轮，别拿沙盒绿当现场对。「还不知道」不许实现成「这一拍什么都不说」；新增分格时老那句地板日志留在「还没问到」与「读不出」两格；改「谁先说话」的顺序，定向跑只覆盖新格。(why §2)
 
-15. **同一账号一次只许有一枚学习页 —— 并发开第二门会把前一门顶下线** —— 换课必须是同一枚标签页内导航（站点那句 `top.location.href = transfer`），`window.open` 式方案天生不成立；"落实下一门"只能串行。
-    要把被顶走那一枚自己送回去，账只能落在后台：`sessionStorage` 按 origin × 标签页隔离，跨站导航带不过去。靶地址与计数按 `tabId` 记在 SW 里、页面走只读桥 `study_tab_state` 问（两头各自带超时），不许为它加 `tabs` 权限。
-    判据五格分开，谁都不许被压成老那句「这一页认不出课程结构」（那是唯一会把活儿交回人的出口）：能回去 / 别处占着不能抢 / 回去过两次就收手 / 这页根本不是插件带来的 / 问不出。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+15. **同一账号一次只许有一枚学习页** —— 换课必须是同一枚标签页内导航（`top.location.href = transfer`),`window.open` 式不成立；「落实下一门」只能串行。送回被顶走那枚的账落后台（`sessionStorage` 按 origin × 标签页隔离）：靶地址与计数按 `tabId` 记在 SW，页面走只读桥 `study_tab_state` 问（两头各带超时），不许加 `tabs` 权限。
+    判据五格分开，都不许压成「这一页认不出课程结构」：能回去 / 别处占着不能抢 / 回去过两次就收手 / 这页不是插件带来的 / 问不出。(why §2)
 
-16. **"这一页没资格说这句话"不等于"这话不该存在"** —— 给日志加静音闸时三条都要管住：(a) 判据要两半，`_pageCouldHoldTaskList()` = 形状 或 网址；(b) 静音不等于忘记，跨拍记账（`_searchEmptySince` 那一族）照旧要拨，闸只圈住 `emitRuntimeLog` 那一发；(c) 同页该留的声音要点名保住 —— `study idle declined`（每 120 秒、带当前地址）是"被站点顶下线"时现场仅剩的证据，降噪轮不许顺手关掉。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+16. **「这一页没资格说这句话」≠「这话不该存在」** —— 静音闸管住三条：(a) 判据两半，`_pageCouldHoldTaskList()` = 形状 或 网址；(b) 静音≠忘记，跨拍记账（`_searchEmptySince`）照旧要拨，闸只圈 `emitRuntimeLog`;(c) `study idle declined`（每 120 秒、带当前地址）不许被降噪轮顺手关掉。(why §2)
 
-17. **"这一支拖不动"要先等区间长出来，不许当场下结论** —— 把 `currentTime` 写到 `TimeRanges.seekable` 之外是静默忽略，"读回还是原位"同时长得像"区间没盖住尾部"和"站点把进度条拽回去"；**区间 ≠ 缓冲**，拿 `buffered` 当上限会一直等。
-    判据：`_seekableCovers()` 报 `not yet` / `empty` 时先等，到点照旧真拖一次，由那一次写入去拿结论。等待路径上不许登记 `_seekTriedKeys`，更不许由闸门自己写 `_seekRevertedKeys`（那等于替站点宣布"防拖拽"）。判错就会整支视频按 1x 白播。**"等不到证据"永远不许实现成"当场下结论"，也不许实现成"这一拍什么都不说"**（§2 #14）。
-    - 更该先问的是卡片上那句标语（`span.task-condition-text`）—— 它按**这一支**视频现拼，所以「在场但没有那三个字」是合法状态；照抄成禁令就是把"少动手"变成"永不试拖"它也不许被读成倍速或阈值的证据。
-    - `_readSiteSeekCondition()` 从播放器往上爬 ≤4 层文档（`contains()` 不跨文档，每上一层换成 iframe）；五格 `forbidden / silent / ambiguous / absent / unreadable` 各占一格，**只有 `forbidden` 算证据，而它只许减少动手**（§2 #12）。挡下那一发不登记试拖键、不写回退键，每支媒体只问一次，出一句 info 照抄站点原话、`reason` 留空。
-    - 课程那一格落在 `sessionStorage['omitone:course-guard']`；三枚 `_COURSE_GUARD_*` 常数挂在 app 上是真源，断言从页面读回来比，不许写死。三条边界一条都不许松：只许减少动手、不许当许可（别支说过推不出这支说过）、不许伪造读数（倍速那一问命中交 `0`，谁挡的由 `_rateLockedBy` 的 `'' / menu / course` 三格说话）。认不出是哪门课（`courseid` 与 `clazzid` 都空）单独占一格 —— 数不清就不许免动手。
-    - `_seekNoDragSource()` 按「行为证据 → 声明证据 → 课程策略」回 `'reverted' / 'banner' / 'course' / ''`，顺序倒了会把最硬的盖掉，课程格永远排最后。撤销只有两种反证：真拖成功、菜单量到高于 1x 的档。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+17. **「这一支拖不动」要先等区间长出来，不许当场下结论** —— `currentTime` 写到 `TimeRanges.seekable` 外是静默忽略；区间 ≠ 缓冲，别拿 `buffered` 当上限。`_seekableCovers()` 报 `not yet` / `empty` 先等，到点真拖一次；等待路径不许登记 `_seekTriedKeys`，闸门也不许自己写 `_seekRevertedKeys`;「等不到证据」不许实现成「这一拍什么都不说」(§2 #14)。
+    先问卡片标语 `span.task-condition-text`（按这一支现拼，「在场但没那三个字」也合法），不许读成倍速或阈值的证据。`_readSiteSeekCondition()` 上爬 ≤4 层文档（`contains()` 不跨文档）；五格 `forbidden / silent / ambiguous / absent / unreadable` 各占一格，只 `forbidden` 算证据、只许减少动手（§2 #12)：挡下时不登记试拖键／回退键，每支媒体只问一次，一句 info 抄站点原话、`reason` 留空。
+    课程格落 `sessionStorage['omitone:course-guard']`；三枚 `_COURSE_GUARD_*` 挂 app 上是真源，断言从页面读回比，不许写死。三条边界不许松：只许减少动手、不许当许可、不许伪造读数（倍速命中交 `0`，挡者由 `_rateLockedBy` 的 `'' / menu / course` 三格说）;`courseid` 与 `clazzid` 都空单占一格，数不清不许免动手。`_seekNoDragSource()` 按「行为证据 → 声明证据 → 课程策略」回 `'reverted' / 'banner' / 'course' / ''`，课程格最后；反证只有真拖成功、菜单量到高于 1x 的档。(why §2)
 
-18. **同一件事有三个来源，比较之前必须先收敛成一种写法** —— 站点按目录顺序、模型按它自己想到的顺序、点选项前还要按点击顺序再排一次。这三份原样字符串互相比对**永远不相等**，它喂的是两道保护闸门，断掉时不报错、表现成"同一道多选题反复花钱"。
-    - 规范形必须是全序的（大写、去空白、去重、排序、连接）；**认不出来就交空串，绝不猜** —— 拆成单字母会凭空多出几个选项，比"没有结论"危险得多。
-    - 写入口与读出口两侧都要过同一把尺；只改读侧，症状与改之前一模一样。
-    - 闸门按"类型清单"串起来时，新增一型必须同步进那份清单 —— **声明覆盖的范围与实际走的分支之间的差，不会自己喊出来**。
-    - 「认不出来交空串」要每一把尺都装，不许只装新那把；往文档里写反例前先拿那几个输入真跑一次。
-    - 「认得到第几枚字母」这个上界要从产出组合那一族读，别拿点击路径的正则字符类当上界；断言里别写死字母，把数从源码读回来再比。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+18. **同一件事有三个来源，比较前必须先收敛成一种写法** —— 规范形必须全序（大写、去空白、去重、排序、连接）；认不出来就交空串、绝不猜，且每一把尺都装；写入口与读出口两侧过同一把尺。闸门按「类型清单」串起来时，新增一型必须同步进那份清单；写反例进文档前先拿那几个输入真跑一次。「认得到第几枚字母」的上界从产出组合那一族读，别拿点击路径的正则字符类当上界；断言别写死字母，把数从源码读回再比。(why §2)
 
-19. **拿「盘外档案」（浏览器浏览历史 / 系统日志）做时间线取证时，先证这条记录属于这一行** —— `visits` 的外键是 `visits.url → urls.id`，不是 `v.id`。写成 `ON u.id = v.id` 不报错也不出空表，产出的是**自洽但每条都假**的时间线。
-    - 落任何历史结论前先加一条「错 JOIN 不可能通过」的自证：每枚 url 的 `max(visit_time)` 等于 `urls.last_visit_time`。时间戳超过 JS 安全整数，要 `CAST(… AS TEXT)` + `BigInt` 换算。
-    - 先证「这一份档案属于这一台浏览器」；档案一直在长，任何"今天几行"都要带量回来的时刻。
-    - `visit_time` 是 1601 起算的 UTC 微秒，**本地 = 原生值 + 8 小时**。打印侧与定界侧各自都可能写反，而同向偏移会让两者逐字对得上 —— 先拿一个独立已知的本地时刻当标定物，**两侧各标定一次**。
-    - **「档案里没有」不等于「没发生」**，也不许换成任何一个新 needle 继续当尺：`transition` 那一列只有数字没有名字。刷新唯一读得回来的来源仍是日志环（`content bridge ready` 带 `href` + `doc = {at, id}`，读不出交 `-1`），只回答"哪一次执行"，**不回答"是谁按的刷新"**。"那一窗没有刷新的行"读出来是**读不出**，不是"没刷"（§2 #12）。
-    - `visited_links` 没有任何时间列，这一族不许出窗口的话。**跨口径的读数不许比大小**（卡片 / 首页 / 学习页三个进度数天然不等）—— 唯一合法的尺是同一表达式跑出来的两份 json 做字段级差分。
-    - 判「站点改判」与「回滚到旧快照」分开的尺是两格计数对不对冲（`icon_yiwanc` −20 配 `catalog_jindu` +20）；机制只引站点自己写在页面上的完成条件原话，不要自己发明。
-    - 长跑是这一族唯一能挂上事故窗口的自有行为，纪律落成两条：有界轮次、每轮同口径复账。`hidden:true` 时视频**认**，但只按 1x 认；没证最小化／整机休眠。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+19. **拿「盘外档案」（浏览器历史 / 系统日志）做时间线取证，先证这条记录属于这一行** —— `visits` 外键是 `visits.url → urls.id`，不是 `v.id`；写成 `ON u.id = v.id` 不报错也不空表。落历史结论前先加「错 JOIN 不可能通过」的自证：每枚 url 的 `max(visit_time)` = `urls.last_visit_time`；时间戳超 JS 安全整数要 `CAST(… AS TEXT)` + `BigInt`。先证「档案属于这台浏览器」,「今天几行」要带量回的时刻。`visit_time` 是 1601 起算的 UTC 微秒、**本地 = 原生值 + 8 小时** → 拿独立已知的本地时刻标定，**两侧各一次**。
+    「档案里没有 ≠ 没发生」，也不许换新 needle 当尺（`transition` 只有数字）；刷新唯一来源仍是日志环（`content bridge ready` 带 `href` + `doc = {at, id}`，读不出交 `-1`)，只答「哪一次执行」、不答「是谁按的刷新」,「那一窗没有刷新的行」是**读不出**(§2 #12)。`visited_links` 没有时间列、不许出窗口；跨口径读数不许比大小，只比同一表达式跑出的两份 json 的字段级差分。
+    「站点改判」与「回滚旧快照」看两格计数对冲（`icon_yiwanc` −20 配 `catalog_jindu` +20)，机制只引站点页面上的完成条件原话，不要自己发明。长跑：有界轮次、每轮同口径复账；`hidden:true` 视频认，但只按 1x 认，未证最小化/整机休眠。(why §2)
 
-20. **「0 条日志」有两种成因，症状一模一样，而修复方向完全相反 —— 先数轮次，再谈判据** —— 换课那几条名字一条都没出，第一反应是"判据坏了"，真相多半是那一步还没轮到被触发：`next-noop` 要先攒满 3 轮同一进度键（真源 `src/page/60-tasks-detect.js` 的 `noop.rounds`），任务点逐个做完的课每发都换一格。
-    - (a) 先排时间戳：收尾日志到"页面被端走 / 我读日志"之间攒没攒满 3 轮同键，够不够决定这是"等"还是"改代码"。(b) 现场读回 `memo`（`{key, rounds, notified}`）：`rounds:0` + 键在变 = 正常前进，`rounds:0` + 键恒定 才是"被自己清零"的死形 —— 两个 `rounds:0` 含义相反，单格读数不能定性（§2 #12）。
-    - 排除"现场跑的是旧构建"必须两份产物各自证明：`page.js` 认 `OMITONE_CODE_REV`、`background.js` 只能比 SHA-256（§7.7）。同一份文件的字符数与字节数天生不等，比长度必然得到一句"不一致"的假话。
-    - 缺席的证据不能当证据 —— 现场没有任何东西替你数轮次。详见技能 R22。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+20. **"0 条日志「有两种成因、方向相反 —— 先数轮次，再谈判据** —— `next-noop` 要先攒满 3 轮同一进度键（真源 `src/page/60-tasks-detect.js` 的 `noop.rounds`)。(a) 排时间戳：收尾日志到读日志之间攒没攒满 3 轮同键。(b) 现场读回 `memo`(`{key, rounds, notified}`):`rounds:0` + 键在变 = 正常前进，`rounds:0` + 键恒定才是」被自己清零「的死形；单格读数不能定性（§2 #12)。
+    排除「旧构建」要两份产物各自证明：`page.js` 认 `OMITONE_CODE_REV`、`background.js` 只能比 SHA-256(§7.7)。缺席的证据不能当证据，详见技能 R22。(why §2)
 
-21. **成对写给用户的那两个数字，拿其中一个当"这句话是不是在说现在"的判据** —— 别把整族放宽：放宽新增的命中里绝大多数根本不是承诺。**会误报的守卫和没有守卫一样害人**（§5）。
-    - 判据：同一处写的 `M 项` 等于账本当前读数，才认定这句在承诺现行基线，于是要求 `N` 等于代码里数出来的那个数。历史句天然出界，不用给每句历史话贴「历史计数」豁免标记。
-    - 再加一格卫生检查：整套文档若一对这样的并排承诺都扫不到就**报红**，别打印通过 —— 措辞被整体改写时扫描会静默变成 0 命中，。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+21. **成对写给用户的那两个数字，拿其中一个当「这句是不是在说现在」的判据** —— 别把整族放宽（§5)。同一处写的 `M 项` 等于账本当前读数才认定它承诺现行基线，于是要求 `N` 等于代码数出来的数（历史句天然出界）。卫生检查那格：一对并排承诺都扫不到就**报红**，别打印通过。(why §2)
 
-22. **数"某句话在现场说了几次"之前，先从源码把那句话的英文真名 grep 回来；grep 命中行数 ≠ 调用次数** —— 按中文语义猜词表去数，四格全 0 条；真名是 grep `emitRuntimeLog(` 才拿到的。这与 #20 是两种 0 条：#20 要等，本条要改探针
-    - needle 写错有三个独立成因：① 名字是猜的；② `tools/field-logs.js --grep=` 是纯子串匹配，写成 `a|b` 永不命中 —— 要按词表筛就自己二次过滤，或一词一发；③ 把枚举值当位标记 —— 位测之前先把取值域数一遍，值域是连续小整数就是枚举，恒 0 的位测会产出一句自洽的否定结论。
-    - 命中数读错另有两种：把工具自己的回显数进命中里（恒多 1）；拿印出的行数当命中数。判据：拿 `--json` 那一行的 `hits` / `ringTotal` / `echoed`，读不到环时是 `-1` 与 `null` —— "不知道"不许读成 0 命中。留在散文口径就只读「命中 N 条」那句，并说清是环内口径。
-    - 「这个方法有 15 处调用」可能只是命中 15 行，多数是注释 —— 要逐处看它是不是代码。**日志名对上 ≠ 成因对上**：名字只回答"哪一句在响"，定性必须把那一发的 meta 整份读回来；没观察到的那一格是未观察，不许写成已证否。
-    - 自制脚本里 `toISOString().slice(11,19)` 印出来的是 UTC 当本地。台账引任何时刻，先问"这一列是哪台钟"。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+22. **数「某句话现场说了几次」前，先从源码 grep 回英文真名；命中行数 ≠ 调用次数** —— 真名靠 grep `emitRuntimeLog(`；与 #20 是两种 0 条（#20 要等，本条要改探针）。needle 写错三成因：① 名字是猜的；② `tools/field-logs.js --grep=` 是纯子串匹配，写成 `a|b` 永不命中（按词表筛就二次过滤，或一词一发）;③ 把枚举值当位标记（位测先数取值域）。命中数读错另两种：数进工具自己的回显（恒多 1)、拿印出行数当命中数；判据取 `--json` 的 `hits` / `ringTotal` / `echoed`，读不到环是 `-1` 与 `null`,「不知道」不许读成 0 命中；散文口径只读「命中 N 条」并说清是环内。
+    「命中 15 行」≠"15 处调用「（多数是注释）;**日志名对上 ≠ 成因对上**，定性要把那一发的 meta 整份读回，未观察不许写成已证否。`toISOString().slice(11,19)` 印的是 UTC 当本地，引任何时刻先问」哪台钟「。(why §2)
 
-23. **「同一份配置的指纹」三处必须用同一个基准 —— 谁补了默认值，谁就永远对不上** —— 后台与内容脚本指纹的是原始存档快照，弹窗若算 `{ ...DEFAULTS, ...存储 }`，新用户两边恒不等 → 竞争闸一律回 `stale_config` → 点「检测连接」永远没有结果，这条不报错、不留日志。
-    - 凡是"按指纹做竞争保护"的两侧，基准必须是同一份字节；写入口有 `DEFAULTS` 参与时，读回来的那份快照要单独存一格，`load()` 与 `patchConfig` 两条成功路径都要写。
-    - 反向的那半更要紧：不许为了让测试绿而放宽后台的竞争闸 —— "算不出来就跳过比较"不是把尺对齐。
-    - 这一族必须有"新用户那一格"，否则夹具里那些键一直被前一个场景写着，看不见这个 bug。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+23. **「同一份配置的指纹」三处必须同一基准 —— 谁补了默认值谁就永远对不上** —— 后台与内容脚本指纹原始存档快照，弹窗若算 `{ ...DEFAULTS, ...存储 }` 则新用户两边恒不等 → 竞争闸一律回 `stale_config`。两侧基准必须是同一份字节；写入口有 `DEFAULTS` 参与时读回的快照单独存一格，`load()` 与 `patchConfig` 两条成功路径都要写。不许为了测试绿放宽后台竞争闸；这一族必须有「新用户那一格」。(why §2)
 
-24. **测试台的残留要跑完就清，「可手动删除」这句话不算交付** ——
-    - 正解三层，缺一层就回到"没人删"：**跑完自动清**（runner 收尾 `sweepE2eProfiles()`）、
-      **手工入口**（`npm run clean:profiles`）、**闸**（`npm run check` 第 33 项 +
-      工具自带的 `--selftest` 逐闸对照）。真源 `tools/clean-e2e-profiles.js`，判据见 §7.9。
-    - 清理不许把验收结论顶掉：它在 `finally` 里被调用，任何情况下都不抛、自带超时，失败只变成一句话（§2 #2 同一族 —— 挂起比报错贵）。
-    - 写"删除"类判据时，"跳过"与"没删"必须分开报：干跑、在跑、带登录态三种"没动"各占一格并印数量，否则一次判据写歪会读成"清理正常工作"。四道闸口径见 §7.8 / §7.9。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+24. **测试台的残留要跑完就清，「可手动删除」不算交付** —— 三层：跑完自动清（runner 收尾 `sweepE2eProfiles()`)、手工入口（`npm run clean:profiles`)、闸（`npm run check` 第 33 号闸 + `--selftest` 逐闸对照）；真源 `tools/clean-e2e-profiles.js`。清理不许顶掉验收结论：`finally` 里调用，任何情况都不抛、自带超时（§2 #2)。「跳过」与「没删」必须分开报：干跑、在跑、带登录态三种「没动」各占一格并印数量；四道闸口径见 §7.8 / §7.9。(why §2)
 
-25. **「内存里那本账」活不过一次 service worker 回收 —— 跨事件的账要落 `chrome.storage.session`，而且落笔前先补账** —— SW 空闲约 30 秒就被回收，纯内存的「刚才在刷 / 回去过几次」每次都从 0 数，收手闸结构上永远到不了。
-    - 三条口径：账落 `session`（`local` 是用户存档与 API Key，不该被事务性记账写脏）；写之前先把盘上那份读回来合并（不补账就整份盖 = 拿内存空账删盘上旧账）；合并按时间新者胜 + 条数上限照旧生效。
-    - 读不回账不许塌进「这一页压根没刷过课」那一格：单独一格 `memory-unreadable`，页面那侧落到安全的 `unknown` —— 不导航（§2 #15），地板日志照旧留话。同一格在写侧的表现是"干脆不写"，不是"写一份空的"。
-    - 补账必须排在落盘之前，而不是并进收尾。判据要能读出"这一发到底写没写"（`storageSet` 次数的增量），
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+25. **「内存里那本账」活不过一次 service worker 回收 —— 跨事件的账要落 `chrome.storage.session`，落笔前先补账** —— SW 空闲约 30 秒就回收。账落 `session`(`local` 是用户存档与 API Key，不该被事务记账写脏）；写之前先把盘上那份读回合并（时间新者胜 + 条数上限照旧生效）。
+    读不回账不许塌进「这一页压根没刷过课」：单独一格 `memory-unreadable`，页面那侧落 `unknown`，不导航（§2 #15)、地板日志照旧留话；写侧那格是「干脆不写」。补账排在落盘之前，判据要能读出这一发写没写（`storageSet` 次数增量）。(why §2)
 
-26. **「这条修复该装在哪一格」要由现场读数选，不许由方法名的直觉选** —— 装进一个上游必定先 `return` 的格子，测试全绿而现场那一行一次都没执行过；根因是认领先后。
-    - 落点要写成"哪一格在现场真被走到"的证据：现场读回 `loopId` / `note` / `_checkInterval` / `tickEpoch` 能分开是谁认领这一拍。
-    - 两种页形各要一处（`60-tasks-detect.js` 的 `ocs-runner-active-job` 与 `62-tasks-run.js` 的 `ocs-style-active-job`），别写成两份逻辑。
-    - "补句柄"的助手必须自带"已经有句柄就不动"那道门：无条件调它等于每拍把"没进展"的账抹平（§2 #13 同一族）。摘掉那道门时红的不是"没挂回来"，而是"挂回来的巡检真在跑" —— 那是补了假句柄。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+26. **「这条修复该装在哪一格」要由现场读数选，不许由方法名的直觉选** —— 别装进上游必先 `return` 的格子。落点写成「哪一格现场真被走到」的证据：读回 `loopId` / `note` / `_checkInterval` / `tickEpoch` 分开谁认领这一拍。两种页形各要一处（`60-tasks-detect.js` 的 `ocs-runner-active-job` 与 `62-tasks-run.js` 的 `ocs-style-active-job`)，别写成两份逻辑。补句柄的助手自带「已经有句柄就不动」那道门（§2 #13)。(why §2)
 
-27. **讨论任务点不能用新标签页发帖；`window.name` 在 groupweb 上会被站点覆盖** —— 平台拒绝多网页同时发帖，而 `window.name` 会被站点自己写成一段函数源码，插件写进去的前缀读不回来。
-    - 讨论页必须当前标签页打开（发完 `history.back()` 或回程网址回到学习页），不许再优先 `window.open`。
-    - 跨页回执走网址参数（打开带 `omitoneKey` / `omitoneReturn`，回来带 `omitoneDisc=ok|failed`），`window.name` 只当兜底。
-    - 重试次数只能在实际打开话题页时记：扫描只判"该不该开"，次数写在 `_tryDiscussionTask` 真正导航前；失败收口只读计数、不再自增。
-    - 兜底入口 `_findDiscussionEntry` 必须拒绝 `topicList` / `topiclist` / `topic_list` —— 那条「讨论」是话题列表，不是任务话题。
-    - 平台 `isFinished` 仍为 `false` 而回复**真在话题页落地**时，记 `ok|` 账并补发 `{opType:"completeTopic"}`。平台没回 true 只说明它没记，不许当成"没发出去"而永久按住。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
+27. **讨论任务点不能用新标签页发帖；`window.name` 在 groupweb 上会被站点覆盖** —— 讨论页必须当前标签页打开（发完 `history.back()` 或回程网址回学习页），不许再优先 `window.open`。跨页回执走网址参数：打开带 `omitoneKey` / `omitoneReturn`，回来带 `omitoneDisc=ok|failed`;`window.name` 只兜底。重试次数只在实际打开话题页时记（`_tryDiscussionTask` 真正导航前），失败收口只读计数、不自增。
+    兜底入口 `_findDiscussionEntry` 必须拒绝 `topicList` / `topiclist` / `topic_list`;`isFinished` 仍 `false` 而回复真在话题页落地时记 `ok|` 并补发 `{opType:"completeTopic"}`（站点没回 `true` 只说明没记，不许当成「没发出去」永久按住）。(why §2)
 
-28. **平台的「下一节」会整组跳过小节，nextUnit 必须先按目录找最前面那条未完成** —— 现场量到一整组小节都写「1个待完成任务点」且有未完成视频，平台自己的「下一节」直接跳过整组；父级写「已关闭」，子节却是可看的。
-    - 判据：点 `#prevNextFocusNext` 之前先扫目录 `.posCatalog_select`，取第一条 `input.jobUnfinishCount > 0` 且没有 `.icon_Completed` 的小节，点它自己的 `.posCatalog_name[onclick*="getTeacherAjax"]`；找不到才回落到平台 next。
-    - 必须从目录最前面找，不是从当前节往后找 —— 只往后找时，手动点到靠后小节后，前面的未完成小节会被永远留在后面。
-    - 只认 `jobUnfinishCount > 0`；已关闭／锁住的小节没有这个计数，不能当目标。
-    （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §2 那一节）
-
-
+28. **平台的「下一节」会整组跳过小节，nextUnit 必须先按目录找最前面那条未完成** —— 点 `#prevNextFocusNext` 前先扫目录 `.posCatalog_select`，取第一条 `input.jobUnfinishCount > 0` 且没有 `.icon_Completed` 的小节，点它自己的 `.posCatalog_name[onclick*="getTeacherAjax"]`；找不到才回落到平台 next。必须从目录最前面找、不是从当前节往后；只认 `jobUnfinishCount > 0`（已关闭/锁住的小节没有这个计数，不能当目标）。(why §2)
 
 ## 3. 改完的固定动作
 
-1. **`npm test` 全绿** —— 自检 + 提示词基准 + 集成测试 + worker 单测 + 根目录那批秒级独立套件，
-   必须全绿；动了答题链路 / 抠题 / 媒体 / 任务点调度再跑 `npm run e2e`。
-   **新增的秒级套件必须挂进 `npm test`**（留在链外的套件会无声腐烂；`npm run check` 有一条
-   「独立套件挂载」按目录里实际存在哪些套件来要求）。
-   **改了 `src/page/` 里的片段，先跑 `npm run concat`** —— 根目录的 `page.js` 才是浏览器加载的那一份；
-   只改片段不拼接等于什么都没改（`npm run check` 有一条 `page.js 与 src/page/ 一致` 拦这个漂移）。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
-2. **同步版本号五处** —— `manifest.json`、`popup/popup.html`、`content.js` 状态面板品牌位、
-   `package.json`、`README.md` 顶部的「版本」徽章。漏一处 `npm run check` 直接报错。
+1. **`npm test` 全绿**（清单见 §1）；动了答题链路 / 抠题 / 媒体 / 任务点调度再跑 `npm run e2e`。
+   **新增的秒级套件必须挂进 `npm test`**（尺名「独立套件挂载」）。
+   **改了 `src/page/` 的片段先跑 `npm run concat`** —— 根目录 `page.js` 才是浏览器加载那份
+   （尺：`page.js 与 src/page/ 一致`）。
+2. **同步版本号五处** —— `manifest.json`、`popup/popup.html`、`content.js` 状态面板品牌位、`package.json`、
+   `README.md` 顶部「版本」徽章；漏一处 `npm run check` 直接报错。
 3. `edge://extensions` 重新加载 + **刷新学习通页面（F5）**。
-   只重载扩展不刷新页面，旧 content script 与扩展断连，症状是"功能全停、日志不动"
-   - 这一步现在**量得到**，不用靠人自觉：`npm run field-bridge`（只读，一条消息都不发）把
-     **等 / F5 / 重装 / 来错页 / 读不出**五格分开说；`verdict=invalidated` 就是"只重载了扩展、
-     页面没 F5"那一格。要把嫌疑定成事实才加 `--wake`（多发**一条** ping，仍然不写配置、不导航）。
-     ⚠️ **`worker 目标不在列表` 这一格单独永不等于桥断** —— MV3 约 30 秒空闲就把 SW 回收掉；
-     **"读不出"不许塌进任何一格**。
-     （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
-4. `git diff` 通读一遍 —— **本项目有过外部编辑器用旧快照覆盖文件的历史**，
-   而且**并行编辑同一个文件会互相覆盖**（工具都报成功，只有最后一个生效）。
-   改同一文件的多个位置必须**串行**，每次改完 grep 回读确认落盘。
-   **用一次性脚本批量改文件时，下面这几条坑都会让工具"报成功、结果不对"**：
-   - **锚点里的 `\n` 匹配不到 CRLF 文件** → `split/join` 静默空操作。判 LF/CRLF 用
-     `fs.readFileSync(f,'utf8').indexOf('\r\n') !== -1`，拿不准用 `\r?\n`。
-   - **内层数组忘了 `.join('\n')`** → JS 用**逗号**拼成一行；那行以 `//` 开头时**整行变注释**，
-     代码静默失效。
-   - **中文一律用 `「」`**：中文注释里用 `"` 会提前结束字符串。**别用 `node -e '...'` 内联大段中文**
-     （三层引号互相截断）→ **改成用 Write 写一次性补丁脚本**，跑完 `rm` 掉。
-   - **heredoc / 内联补丁同样会吃掉反斜杠转义** → 这类脚本用 Write 整份重写，脚本内不写转义序列
-     （换行用 `String.fromCharCode(10/13)` 拼），写完先 `node --check`。
-   - **内联 `node -e "…"` 后面紧跟一个 `$变量`，那个变量就成了 shell 的输出重定向** ——
-     目标文件当场变 0 字节，而 `node` 一条错误都不报。判据三条：① 任何"读一批文件"的一次性命令
-     **落成脚本文件再跑**（拼路径交给 `path.join`）；② **动手前先 `git status --porcelain`
-     干净 + 已提交**；③ **改完先量字节数再看测试结果** —— `git diff --numstat` 里一份文件
-     显示成 `0 N` 就是这一族的标准形状。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
-5. **提交信息只写一行主题，不要写正文** —— 主题 **≤ 30 字**，**不加 `chore:` / `docs:` 这类英文前缀**。
-   "为什么这么做"写进 `CHANGELOG.md`，别在这里重复一遍。⚠️ **主题要写成"陌生人一读就知道改了什么事"的
-   句子**：用"用户能看见的症状"当主语（「日志不再把讨论任务点说成不支持」），别用"我这一轮动了哪几个
-   文件"当主语 —— 这一列只放得下 30~40 字，超了截断成"…"，悬停还会弹出整段正文。
-   `tools/github-release.js` 的 `push` 子命令从 `--message-file` 读信息，写一行就够。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
-6. **Release 说明（GitHub 上那一页）写给「用户」，不写「过程」** —— 用户只想知道三件事：
-   **这版修了什么 · 有没有影响我 · 怎么升级**。正式版那一页 **600~800 字足够**。
+   - 这一步**量得到**：`npm run field-bridge`（只读，一条消息都不发）把 **等 / F5 / 重装 / 来错页 / 读不出**
+     五格分开说，`verdict=invalidated` = 只重载扩展没 F5；坐实才加 `--wake`（多发**一条** ping）。
+     ⚠️ **`worker 目标不在列表` 单独永不等于桥断**（MV3 约 30 秒回收 SW）；**「读不出」不许塌进任何一格**。
+4. `git diff` 通读一遍；改同一文件的多个位置必须**串行**，每次改完 grep 回读确认落盘。用一次性脚本批量改
+   文件会「报成功、结果不对」，坑逐条实测在 `docs/AGENTS-why.md` §3（CRLF 锚点、`.join('\n')`、中文引号、
+   内联补丁吃转义、`node -e "…"` 后跟 `$变量`）。判据三条：① 命令**落成脚本文件再跑**（路径交给
+   `path.join`）；② 动手前 `git status --porcelain` 干净 + 已提交；③ 改完先量字节数（`git diff --numstat`
+   里 `0 N`）。
+5. **提交信息只写一行主题，不要写正文** —— 主题 **≤ 30 字**、不加 `chore:` / `docs:` 前缀；「为什么这么做」
+   写进 `CHANGELOG.md`。主题用「用户能看见的症状」当主语。`tools/github-release.js` 的 `push` 从
+   `--message-file` 读信息，写一行就够。
+6. **Release 说明写给「用户」，不写「过程」** —— 写清 **这版修了什么 · 有没有影响我 · 怎么升级**；
+   正式版那一页 **600~800 字足够**。
 
    | | |
    | --- | --- |
    | ✅ 写 | 用户看得见的**症状** · **影响范围** · **升级方式**（解压覆盖 → 重新加载 → F5） |
-   | ❌ 不写 | 内部函数名 / 字段名 · 代码与 diff · **调试过程** · **测试数字** · 与某次对话有关的措辞 · **自我更正 / 踩坑叙事** |
+   | ❌ 不写 | 内部函数名 / 字段名 · 代码与 diff · **调试过程** · **测试数字** · 对话相关措辞 · **自我更正 / 踩坑叙事** |
 
-   **"为什么这么做、怎么查出来的"写进 `CHANGELOG.md`** —— 两者分工别混。
-   ⚠️ **预览版那一页不走这个体量**：`release-notes-preview.md` 里**每一条就一行**，一句话说清
-   "修了什么 / 新增了什么" —— 不加粗、不写转折长句、不写取证数字。
-   ⚠️ **旧条目不顺手重写**：第 34 项 i 格拿预览说明当门面比对面，压缩旧条目会让那些轮次的登记同时变红。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
-7. **不要为每一个小修复都发一个新版本** —— 修完一处 bug 先**并进当前版本的说明**：README 顶部
-   「本版新增」写成**一段合并后的说明**（同一轮修复写在一起，别一个版本一行）；Release 页同样
-   **合并成一条** —— **改 `release-notes-<版本>.md` 这份源文件**，再 `npm run release -- notes vX.Y.Z`
-   把源文件推上去（**不要**临时 curl 直接 `PATCH` 线上）；然后跑 `npm run check` + `npm test`
-   （动了浏览器行为再跑 `npm run e2e`）。**硬标准：一次只修了不到五条 bug，不升版本号。**
-   ⚠️ **合并说明 ≠ 可以忘了附件**：改动影响用户下载到的东西时，必须 `npm run build`（改了说明书就先
-   `npm run manual`）再 `npm run release -- replace-asset vX.Y.Z` 把附件换掉。
+   ⚠️ 预览版那一页不走这个体量：`release-notes-preview.md` 里**每一条就一行**，不加粗、不写转折长句、
+   不写取证数字。⚠️ 旧条目不顺手重写（第 34 项 i 格拿预览说明当门面比对面）。
+7. **不要为每一个小修复都发新版本** —— 修完 bug 先**并进当前版本的说明**：README「本版新增」写成一段合并
+   说明、Release 页合并成一条 —— 改 `release-notes-<版本>.md` 源文件再 `npm run release -- notes vX.Y.Z`
+   推上去（**不要**临时 curl `PATCH` 线上），然后跑 `npm run check` + `npm test`。**硬标准：一次只修了
+   不到五条 bug，不升版本号。** 合并说明 ≠ 忘了附件：改动影响用户下载到的东西时必须 `npm run build`
+   （改过说明书先 `npm run manual`）再 `npm run release -- replace-asset vX.Y.Z`。
    ⚠️ **两个附件是两个东西**：`page.js` / `content.js` / `libs/` / `resources/` 打进 **`omitone.zip`**；
-   `使用说明.pdf`（上传名 `Omitone-manual.pdf`）是**独立附件**，**不在 zip 里**。
-   ⚠️ `replace-asset` 的判重按 sha256（与 `verify` 同一把尺），不要退回比字节数。
-   ⚠️ **`npm run build` 不能被跳过，也不能指望 `verify` 替你发现** —— `verify` 按 mtime 问一句
-   「dist 打包之后进包的那批文件有没有再动过」，动过就报红；**看到那条红就重跑 `npm run build` +
-   `replace-asset`，别改判据**。发版流程里 **`verify` 不是可选项**。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
+   `使用说明.pdf`（上传名 `Omitone-manual.pdf`）是独立附件、**不在 zip 里**；判重按 sha256（同 `verify`）。
+   ⚠️ `npm run build` 不许跳过，也别指望 `verify` 替你发现；看到那条红就重跑 `npm run build` +
+   `replace-asset`，**别改判据**；**`verify` 不是可选项**。
 8. **发布线：稳定版在 `main`（当前 1.3.2）已冻结；实验支线 `exp/1.3.3` 继续维护，预览通道在发** ——
    **已经转正的那一版不再追加改动** —— 不再往 `v1.3.2` 并修复，也不再换它的 `omitone.zip` 与说明书附件；
-   每轮收口的改动只进支线与预览包，要对外生效等用户点单转正、那时另起版本号发 Release。
-   旧那句「后续所有改动直接进正式版」= 并进 1.3.2 并换附件，**已被用户按实测叫停**：
+   每轮收口的改动只进支线与预览包。
    **但实验版不许被孤立**：每轮把 `main` 合进 `exp/1.3.3`，并把 `version` / `version_name` 保持在实验支线自己的版本
-   稳定版的 experimental（当前 **1.3.3 experimental**（不另升号））—— 本机实验版必须先吃到正式版的全部修复。
-   预览包**每轮收口都发**（就是 §1.1 六件套第 ⑥ 件）：`build` → `release -- preview` → `release -- verify preview`。
-   稳定批次（用户点单转正那一次）照常 `npm test` + 全量 e2e 后推 `main`；实验支线同一批也要跑至少定向套件并 `npm run build`。
-   **实验版支线是草稿本，门面在 `main` —— 发布口只有一条转正出口**（旧名 `exp/1.3.1` / `exp/1.3.2` 留为归档）。
-   `manifest.json` 的 `version_name` 带上 `experimental`（`tools/build.js` 拼构建戳时**会保留**它），
-   `version` 仍写纯三段号 —— 版本一致性与门面那几处都跟 `version` 走。
-   - **给人看的那一页（README / 说明书 / Release 说明）写在 `main` 上，而且只写那一份** ——
-     门面固定三行：**默认进来看到的是稳定版那两条链接**，旁边**一小条 🧪 预览入口**
-     （指向 `releases/download/preview/omitone-preview.zip`，与永久直链**互不顶替**），
-     外加一句「实验版可能把你正在刷的课弄坏」。
-     **支线工作树那份 README 顶部是一句指针，不是第二份门面**；这条线上**别润人类向措辞**
-     （要润色去 `main` 的门面润），并回时 README 顶部那一段**取 `main` 侧**，只并技术章节。
-     第 34 项按通道**取对文本**：**支线上再抄一遍门面就红**。
+   稳定版的 experimental（当前 **1.3.3 experimental**，不另升号）。预览包**每轮收口都发**（§1.1 六件套
+   第 ⑥ 件）：`build` → `release -- preview` → `release -- verify preview`。
+   稳定批次（转正那一次）照常 `npm test` + 全量 e2e 后推 `main`；实验支线同一批也要跑至少定向套件并 `npm run build`。
+   `manifest.json` 的 `version_name` 带 `experimental`（`tools/build.js` 拼构建戳**会保留**它），`version`
+   仍写纯三段号 —— 版本一致性与门面都跟 `version` 走。
+   - **给人看的那一页（README / 说明书 / Release 说明）写在 `main` 上、只写那一份**：门面三行 = 稳定版那
+     两条链接 + 一小条 🧪 预览入口（`releases/download/preview/omitone-preview.zip`，与永久直链**互不顶替**）
+     + 一句「实验版可能把你正在刷的课弄坏」。**支线那份 README 顶部是一句指针，不是第二份门面**；这条线上
+     别润人类向措辞，并回时顶部那段**取 `main` 侧**、只并技术章节；第 34 项按通道取对文本：**支线上再抄
+     一遍门面就红**。
    - **这条线上跑 `npm run release -- release` / `replace-asset` 会被当场挡下** —— 真源
-     [`tools/channel-gate.js`](tools/channel-gate.js)（发版工具在**联网之前**问它一次，
-     `version_name` 带 `experimental` 就打印出口并退出非 0）。`verify`（§3.7 要求必跑的只读核验）、
-     `notes`、`push` 不受影响，`preview` 反过来**只在支线上打得开**；也不许"合回 `main` 就算发了"。
-   - ⚠️ **职责边界：发预览包归我、转正归他**。
-     - **发预览包 = 每轮收口的固定动作，不许问、不许攒**：§1.1 收口六件套全绿之后**同一轮内**就
-       `npm run build` →（改过说明书先 `npm run manual`）→ `npm run release -- preview` →
-       `npm run release -- verify preview`，并把「verify 跑过、附件摘要与磁盘对上」写进 CHANGELOG。
-     - **转正**（去 `version_name` 里的 `experimental`、把支线草稿并回 `main` 的门面、发正式版、
-       换 `omitone.zip` 与说明书那两个附件）**只在用户明确说了之后做** —— 不许催、不许替他判断
-       "够不够行"。唯一出口是**现场串行刷完剩下的课 + 用同一口径复账一轮进度没有被事后收回**。
-   - 机检是 `npm run check` 第 34 项：闸自带 20 格逐格对照（含「发布线不许被挡」那两格反向对照）、
-     三条命令真问了闸且问在联网之前、`verify` 没被误圈、预览附件名与 `prerelease` 与发布后回读三格齐、
-     门面按通道分边取文本、**预览通道口径跨页一致**（k 格：真源 = §1.1 那一格，反着说的每一处点名到
-     文件:行号）、**门面逐轮登记**，各格独立承重。
-     ⚠️ **改闸加格时顺手把 `AGENTS.md` / `HANDOVER.md` / `tools/README.md` 三处那句手抄的格数一起改**。
-   - ⚠️ 支线版本号一升，`docs/manual.html` 里那几处**界面字样**会跟着变，而线上那份 PDF 还是旧的 ——
-     这是有意的：`npm run manual` 重出的**只留在工作区**，不许单独上传（第 7 条「两个附件是两个东西」）。
-   - **推送口径（用户 2026-11-20 改了规矩，撤回「每次推之前要问一次」）**：这一轮该跑的都绿了、
-     断言与文档计数也回填了，就**直接推**，两条分支都这样 —— 支线推 `exp/1.3.3`，门面推 `main`。
-     ⚠️ 上面那个支线号是**手抄的**，从批次 279 起有尺对着它（`npm run check` 第 41 项，真源
-     `tools/audit-release-line-claims.js`）：它把 `main` 与工作树各自的 `manifest.json`、当前分支名、
-     门面那两枚版本徽章一起从 git 读回来比，**切支线没改这里就会当场红**。
-     ⚠️ **同一项还扫「身份句」与「冻结口径」两面**：把大于 `main` 那一版的版本号写成正式版，或别处与
-     本节口径反着说，都点名到 `文件:行号`（带「按史实／当时／已作废／原话」的引述句只登记不判）。
-     ⚠️ 冻结口径的真源是 §3.8 开头那一节的**形状**，
-     从盘上读回、不写死布尔 —— 锚点「发布线：稳定版在」往下 8 行数两样形状：**只有**「不再追加改动」
-     那一族 ⇒ 判已冻结；**两样都有 = 真源自己反着说**、**锚点被整段改写 = 读不出** ——
-     各自单独红，不许读成"发布线口径没问题"（§2 #12）。
-     - **`main` 只动 `README.md`，代码文件一个都不改** —— 每轮在门面那一页补**一两句预览版更新**，
-       这一页会被反复改，它**不算**「门面大改」。**预览版完成一轮就推一轮**，别攒着。
-     - **只有转正那一次才动门面的其余部分**：README 全量重写、`docs/manual.html` 与重出的
-       `使用说明.pdf`、版本号五处、tag 与那两个正式附件 —— 照第 6、7 条走，别混着做。
+     [`tools/channel-gate.js`](tools/channel-gate.js)（**联网之前**问一次：`version_name` 带 `experimental`
+     就打印出口并退出非 0）；`verify`（§3.7 必跑的只读核验）、`notes`、`push` 不受影响，`preview` 反过来
+     **只在支线上打得开**；也不许「合回 `main` 就算发了」。
+   - ⚠️ **职责边界：发预览包归我、转正归他** —— 发预览包**不许问、不许攒**，六件套全绿后同一轮内发，并把
+     「verify 跑过、附件摘要与磁盘对上」写进 CHANGELOG。转正（去 `version_name` 的 `experimental`、草稿并回
+     `main` 门面、发正式版、换 `omitone.zip` 与说明书两个附件）**只在用户明确说了之后做**，唯一出口是
+     **现场串行刷完剩下的课 + 用同一口径复账一轮进度没有被事后收回**。
+   - 机检是 `npm run check` 第 34 项：**闸自带 20 格**逐格对照、各格独立承重（含「发布线不许被挡」两格
+     反向对照、`prerelease`、门面按通道取文本、k 格口径跨页一致、门面逐轮登记）。⚠️ 改闸加格时把
+     `AGENTS.md` / `HANDOVER.md` / `tools/README.md` 三处手抄的格数一起改。
+   - ⚠️ 支线版本号一升，`docs/manual.html` 的界面字样跟着变而线上 PDF 是旧的：`npm run manual` 重出的
+     **只留在工作区**，不许单独上传（第 7 条「两个附件是两个东西」）。
+   - **推送口径**：这轮该跑的都绿了、断言与文档计数也回填了，就**直接推** —— 支线推 `exp/1.3.3`，门面推 `main`。
+     ⚠️ 那个号是手抄的，有尺对着（`npm run check` 第 41 项，真源 `tools/audit-release-line-claims.js`）：
+     切支线没改这里就当场红；同一项还扫身份句（大于 `main` 那一版写成正式版）与冻结口径（与本节反着说）
+     两面，都点名到 `文件:行号`，引述句只登记不判；冻结口径没有布尔开关，尺读 §3.8 开头那节的**形状**，
+     两种读不出各自单独红（§2 #12）。
+     - **`main` 只动 `README.md`，代码文件一个都不改**；每轮在门面补**一两句预览版更新**（反复改那一页
+       不算「门面大改」）；**预览版完成一轮就推一轮**，别攒着。
+     - **只有转正那一次才动门面其余部分**：README 全量重写、`docs/manual.html` 与重出的 `使用说明.pdf`、
+       版本号五处、tag 与那两个正式附件 —— 照第 6、7 条走，别混着做。
      ⚠️ 切分支推之前先看 `git status --porcelain`；有未提交的改动就别切（§1.0）。
-    ⚠️ **「这一轮到底补没补门面」是一行要写的账，不是自觉**（第 34 项 i 格）：每轮在 `CHANGELOG.md`
-    **自己那一节**标题下写一行 `- **门面**：`，要么用反引号包住**门面那一页真取得到的一句原话**
-    （短到谁都凑得上的不算证据），要么写 `不用补（一句理由）`；门面取不回来却有片段要比分两种，
-    不许塌进「不用补」（§2 #12）。
-    ✅ **台账断档也是一行要数的账**（同一项 i2 格）：**别的页写了这一轮，`CHANGELOG.md` 就得有
-    `### 批次 N` 那一节**；⛔ **不拿连续整数硬推** —— 批次号本来就允许跳。
-     ⚠️ 推完要**从远端读回来比一次**（`git ls-remote origin <分支>` 与本地 sha 逐字相同），
-     只看命令退出码不算 —— 历史上这条链上过不去的成因是缺凭据，不是网络（§7.3）。
-   （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3 那一节）
+     ⚠️ **门面逐轮是一行要写的账，不是自觉**（第 34 项 i 格）：每轮在 `CHANGELOG.md` 自己那一节标题下写
+     `- **门面**：`，反引号包住门面那一页**真取得到的一句原话**（短到谁都凑得上的不算），或写
+     `不用补（一句理由）`；取不回来 vs 有片段要分开，不许塌进「不用补」（§2 #12）。同一项 i2 格数
+     **台账断档**：别的页写了这一轮，`CHANGELOG.md` 就得有 `### 批次 N`，⛔ 不拿连续整数硬推。
+     ⚠️ 推完**从远端读回来比一次**（`git ls-remote origin <分支>` 与本地 sha 逐字相同），只看退出码不算（§7.3）。
 
 ---
 
@@ -513,363 +378,116 @@ npm run e2e       # 真实 Edge 功能交叉检验（173 个场景 / 1879 项）
 
 - [ ] `npm test` 全绿
 - [ ] 动了真实浏览器行为 → `npm run e2e` 全绿
-- [ ] 改了 `src/page/` 里的片段 → **跑过 `npm run concat`**，且 `npm run concat:check` 通过
-- [ ] **把方法搬去别的片段 / 改名时，同步那个片段的头部注释**（序号 + 「本段的方法」清单）——
-      头部就是模块地图的底稿，第 15 项会核对它。**有错地图比没地图更糟**。
-      `src/page/README.md` 里那行「*N 行 / M 方法*」是手抄头部的，必然过期 ——
-      第 26 项（真源 `tools/audit-slice-stats.js`）拿实际片段逐段核它和合计句。**要改文档，不许改判据**
-- [ ] **改过界面字样（面板徽标 / 弹窗顶部 / 任务种类词 / 弹窗里任何一枚开关的名字 / 白名单里那枚按钮的
-      名字）→ 说明书必须跟着改** —— 第 27 项（真源 `tools/audit-manual-ui-labels.js`）的取值**从代码读表**，
-      逐个要求它出现在 `docs/manual.html` 可见正文里（注释与 `script` 里的不算）。三条按键对账：
-      新增要教的按钮 → id 写进 `TAUGHT_BUTTON_IDS` 白名单（白名单里的 id 读不出字当场报红，
-      也不许把所有按钮都列进去）；新增任务种类 → `jobKindLabel` 必须有中文取值；
-      新增弹窗开关 → 说明书必须教它的名字（审计枚数与 `role="switch"` 根数**逐枚相等**）。
-      （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §4 那一节）
-- [ ] **新增了「面板会发的、名字里带中文」的日志名 → 说明书 §7 那张表必须教它** ——
-      尺在**第 32 项的反向那一格**（真源 `tools/audit-manual-log-names.js` 的 `reverseAudit()`）：
-      正向只核「手册教的字样代码里发得出来」，**删掉手册一整行它一个字都不红**。
-      写进 `<code>` 才算教过（省略号「头 … 尾」算）；改完 `docs/manual.html` 要走下面那一格。
-- [ ] **改过 `docs/manual.html` → 当场 `npm run manual` 重出 pdf，再看 `README.md` 那句页数要不要同步** ——
-      "html 与 pdf 不是同一版"两条尺都量不到，只有照 pdf 装机的人看得见；重出改了页数，
-      `README.md` 那一处会被用户入口守卫当场点名，照它改数、别改判据。
-      ⚠️ pdf 是**独立附件**（`Omitone-manual.pdf`），**不在 `omitone.zip` 里**，两个附件别混（§3.7）。
-- [ ] **改过"对用户承诺的数字"（换课上限 / 封顶次数 / 冷却时长）→ 用户看得见的每一页都要跟着改，而且要有闸** ——
-      第 30 项（真源 `tools/audit-switch-budget.js`）从代码读真源数，逐个核 README / HANDOVER /
-      说明书 / Release 说明那一族句子。**行为改了而文档没改，是这一族唯一的失败形状**；
-      历史旧数别照抄进这几页，`CHANGELOG.md` 里的数**按史实不回改**。同一项还带倍速问价、
-      弹题问价（**天生两档数**）、e2e 夹具页数几把尺，各钉自己的真源，**改哪族别动另一族**。
-      三条通用规矩：**掩码函数只许有一份**（几把尺 `require` 同一个 `maskInvisible` 引用）；
-      **口径只认本族**（跨族各留一枚阴性对照）；**格数由第 30 项当场真跑读回来，不在文档里手抄**。
-      再立新的数字承诺照这条手法办，**别新开项号**。（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §4 那一节）
-- [ ] 版本号五处已同步（`npm run check` 会替你确认）
+- [ ] 改了 `src/page/` 的片段 → **跑过 `npm run concat`**，且 `npm run concat:check` 通过
+- [ ] **方法搬片段 / 改名 → 同步那个片段的头部注释**（序号 + 「本段的方法」清单，第 15 项核对）；
+      `src/page/README.md` 那行「*N 行 / M 方法*」必然过期，第 26 项（真源 `tools/audit-slice-stats.js`）
+      逐段核它和合计句 —— **要改文档，不许改判据**
+- [ ] **改过界面字样（面板徽标 / 弹窗顶部 / 任务种类词 / 弹窗开关名 / 白名单按钮名）→ 说明书必须跟着改**：
+      第 27 项（真源 `tools/audit-manual-ui-labels.js`）要求每个字样出现在 `docs/manual.html` 可见正文里；
+      新按钮 id 写进 `TAUGHT_BUTTON_IDS`（读不出字当场报红，不许全列）；新任务种类 → `jobKindLabel`
+      要有中文取值；
+      新弹窗开关 → 说明书必须教它的名字（审计枚数与 `role="switch"` 根数**逐枚相等**）
+- [ ] **新增「面板会发的、名字带中文」的日志名 → 说明书 §7 那张表必须教它**：尺在第 32 项**反向那一格**
+      （真源 `tools/audit-manual-log-names.js` 的 `reverseAudit()`）；写进 `<code>` 才算教过；改完
+      `docs/manual.html` 要走下面那一格
+- [ ] **改过 `docs/manual.html` → 当场 `npm run manual` 重出 pdf，再看 `README.md` 那句页数要不要同步**
+      （改页数会被用户入口守卫点名，照它改数、别改判据）；pdf 是独立附件（`Omitone-manual.pdf`）、
+      **不在 `omitone.zip` 里**，两个附件别混（§3.7）
+- [ ] **改过「对用户承诺的数字」（换课上限 / 封顶次数 / 冷却时长）→ 用户看得见的每一页都要改，而且要有闸**：
+      第 30 项（真源 `tools/audit-switch-budget.js`）从代码读真源数，逐个核 README / HANDOVER / 说明书 /
+      Release 说明；旧数别照抄进这几页，`CHANGELOG.md` 的数按史实不回改。同一族还有倍速问价、弹题问价
+      （**天生两档数**）、e2e 夹具页数几把尺，各钉自己的真源、改哪族别动另一族；通用规矩：掩码函数只许
+      一份（同一个 `maskInvisible`）、口径只认本族（跨族各留一枚阴性对照）、格数由那一号闸当场真跑
+      读回来；再立数字承诺照这手法，**别新开项号**
+- [ ] 版本号五处已同步（§3.2）
 - [ ] 改动涉及的页面路径手动跑过（视频 / 答题 / 验证码 / 讨论）
-- [ ] **新增的断言做过反向验证**：临时制造一个已知错误，确认它能被抓住。不会失败的检查等于没有检查
-- [ ] **发版时**：README 顶部的「本版新增」已更新到当前版本，且**用户向**（见 §3.6）；
-      Release 说明按 §3.6 写（症状 / 影响 / 升级方式，600~800 字，不写调试过程）
-- [ ] **README 里的体积 / 行数声明与实际对得上** —— 体积那一族由 `npm run check` 第 5 项
-      「用户入口守卫」核（真源 `tools/audit-readme-size.js`），对着 `npm run build` 那份
-      `dist/omitone-<版本>.zip` 的**中央目录逐条目解压字节**重算（不是磁盘目录、不是 `du`），
-      按通道把门面那一页一起量；行数与方法数仍对 `wc -l page.js` 与实际方法数（片段侧由第 15/26 项看住）。
-      尺的判据是**形状**；新增打包件要在账本加行，没有 zip / 量不出 / 门面读不到 / 一行都没扫到
-      各占一格，不许压成通过（§2 #12）。
-      （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §4 那一节）
-- [ ] **跑过 `npm run e2e` / 沙盒 / 探针之后，临时 profile 已经收了** —— runner 收尾会自动清（§7.9），
-      那一发若打印"没跑成"或"超时"就手工补 `npm run clean:profiles`；不确定盘上还有几枚，
-      先跑 `npm run clean:profiles:dry` 看名单与体积。⚠️ 这把尺**不碰** `.workbuddy/` 那三台命名
-      profile，现场那台（CDP 9334）更不许动 —— 那里有学习通登录态，删了只能人肉重登（§7.8 表）
+- [ ] **新增的断言做过反向验证**（临时造一个已知错误，确认抓得住）
+- [ ] **发版时**：README「本版新增」已更新到当前版本且**用户向**，Release 说明按 §3.6 写（症状 / 影响 /
+      升级方式，600~800 字，不写调试过程）
+- [ ] **README 的体积 / 行数声明与实际对得上**：体积由第 5 项「用户入口守卫」核（真源
+      `tools/audit-readme-size.js`），对 `npm run build` 那份 `dist/omitone-<版本>.zip` 的**中央目录逐条目
+      解压字节**重算（不是磁盘目录、不是 `du`），按通道把门面一起量；行数/方法数仍对 `wc -l page.js`
+      （片段侧由第 15/26 项看住）。新增打包件要在账本加行；没有 zip / 量不出 / 门面读不到 / 一行都没扫到
+      各占一格，不许压成通过（§2 #12）
+- [ ] **跑过 `npm run e2e` / 沙盒 / 探针之后，临时 profile 已经收了**：收尾自动清（§7.9），「没跑成」或
+      「超时」就手工补 `npm run clean:profiles`，不确定还有几枚先 `npm run clean:profiles:dry`；这把尺
+      **不碰** `.workbuddy/` 那三台命名 profile，现场那台（CDP 9334）更不许动（§7.8 表）
 - [ ] 没有留下临时文件、探测脚本、调试 `console.log` 洪水
 
 只改提示词：至少跑 `npm run bench` 确认 token 没反弹、题干选项没被压掉。
-改了 `content.js` 答题链路：必须跑 `npm run itest` —— 分批 index 回填这个 bug
-只在"只发部分题"的场景暴露，人工测试覆盖不到。
-
----
-
+改了 `content.js` 答题链路：必须跑 `npm run itest`。
+（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §3、§4 那一节）
 
 ## 5. 加测试时的自问
 
-- 这个断言**失败时会不会误报**？先临时塞一个已知错误，验证它抓得到。
-- 断言的是**行为**还是**实现细节**？断实现细节会把你绑死，也会因理解错而失败。
-- 失败信息**够不够定位**？宁可多打几行细节，别只交一个 `false`。
-- 端到端发现的问题，**回归尽量下沉到集成层**（快、稳、无外部依赖）。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
+搬走的叙述与论证按原行号逐字存档在 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5，复原按行号回读。
 
-- ⚠️ **反向验证前先想清楚：这条断言是不是还有别的保护在替它兜底。**
-  注入一处已知错误、断言照样通过，常是另一层同时接住了 —— 于是这条只验了一层。
-  **一处注入最好只对应一条断言**；"改坏了却没人报警"先怀疑覆盖不全，别急着说没有回归。
-  要验两层各承重，补一条把第一层排除掉的场景。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **反向验证的"已还原"必须覆盖『被加载的那一份』，不只是被注入的那一份。**
-  基线要在**注入之前**捕获（含构建产物），否则"一致"这两个字没有内容。
-  动过构建输入的轮次，收尾三件事：再 concat 一次、构建产物与注入前基线逐字节比、跑完取证再 grep 一次注入标记。
-  更便宜的兜底：脚本开头就断言构建产物里没有注入标记。
-  "跑完注入又整套复跑"这句验收拿 mtime 判覆盖到哪一轮 —— 日志必须晚于最后一次写入输入。
-  自述"标记 0 处"的那句话自己就带着那个 needle：**把排除写进命令**（`git grep -l REV97 -- ':!CHANGELOG.md'`），或让 needle 只可能出现在代码里。
-  `restore()` 每次调用都真写真读回比，不许带一次性开关；`inject()` 动手前先断言盘上没 marker；"通过"那行必须在还原被证明之后才打印。
-  但还原不许只写在 `finally` 里 —— `process.exit()` 不跑 `finally`，报错出口里就地还原。
-  包法 `cmd > log 2>&1; echo EXIT=$?` 的退出码是 `echo` 的，且那句 `echo` 要追进同一份日志：EXIT 与结论落在同一个文件里，读一趟就能定成败。
-  通知说"完成"时子进程可能还在跑；脚本自己占锁（锁里写 pid，pid 活着就拒启），一次只起一轮。
-  还原以盘上基线为准，内存只兜底；错误出口里的判据不许递归回到同一个 `fail()`。
-  备份落点与被备份文件撞名等于每轮还原都在往真文件写清单：备份用编号名、清单写到备份目录之外、捕获时大小写不敏感查重落点，还原前先验基线自己的形状。
-  拿 `git show HEAD:<文件>` 当"盘没被别人改过"那把尺，必须先归一换行再比（正解 `replace(/\r\n/g,'\n')` 或 `tr -d '\r'` 后比 sha256；`split('\r').join('\n')` 是错的）；换行的事实当场量，别抄台账名单；还原权威仍是捕获时那份。
-  看到 `账本比源码旧` 先跑 `git ls-files --eol <文件>`，`i/lf w/crlf` 就是这一族；不许靠放宽指纹尺压绿。
-  写台账前"这一轮做过几刀"要去 `.workbuddy/` 数日志：否定性结论落笔前先 `ls .workbuddy/*<批次号>*`，数出来的与原话对不上就改原话，错判那句留着不回改、旁边补一句更正。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **跑测试那一层自己也在写共享文件 —— 注入轮会把"全套计数账"写脏。**
-  会被中途 `process.exit` 或少跑断言的 runner，它写下的账也算共享状态：注入脚本要把那本账一起捕获、每轮还原，收尾把账里的数与文档承诺比一次。
-  被闸门挡住的断言是"没执行"不是"通过" —— 单独放 `absent` 栏，混进 `keepGreen` 就是一次自证式假绿。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入没生效时，反向验证会给出"假绿"。** 锚点写成 `\n` 而目标是 CRLF，替换就是空操作。
-  判据：注入后先确认它真的落盘（grep 那处改动或看 `git diff`），再解读断言结果 —— **"断言通过了"本身就是线索**。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **`&&` 链会在第一步失败时静默断掉，让"根本没跑"看起来像"跑了"。**
-  判据：反向验证前先确认前置条件成立，并看输出里有没有注入那一步的日志。取 EXIT 不许接在 `&&` 或管道后面。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **`omitone-sandbox.cjs --filter` 会先跑完整批基线套件，任何一条非 0 就直接 reject → 浏览器场景一条都不跑。**
-  判据：解析输出末尾的 `SANDBOX_REPORT`，断言 `report.scenarios.length > 0` 且 `report.assertions > 0`。
-  "跑了但红了"不等于"没跑"，别用 `!report.error` 分它们 —— 那个字段有两个来源，"没跑"只能由 `scenarios.length === 0` 给出。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入脚本的 `from` 与 `to` 必须互不包含**，否则"已落盘"判定必然失败，那一轮根本没跑却报"没达到预期"。
-  判据：落盘检查用 `indexOf(to) >= 0`，并事先断言 `from` / `to` 互不为子串。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **`background-test.js` 是 fail-fast 的**（第一条红就抛、整个文件停），所以一次注入永远只能抓到第一条。
-  判据：**一个注入只破一个行为**；要验两条就做两处注入，第二处只改要验的那一点。
-  `integration-test.js` 的 `check()` 不抛，能一次报多条 —— 两种 runner 的失败名解析本来就要分开写。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **"两层保护各独立承重"不许靠"两层一起摘"来验** —— 那一轮的结果由随机种子决定，不是一张对照表。
-  判据：一次只摘一层，另一层保留并由它把被污染的状态钉成一个确定值。
-  凡是注入后"预期红的没红"，先问：被注入那条路径上还有哪个输入是随机的？
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **断言"绿"有两种：走到了、和根本没走到那一层。** 注入后一条都不红，先怀疑后者。
-  判据：报"红 0 条"时先在断言里打印中间量，证明它走到了；补一条真会走到那一层的形状才算覆盖。
-  同族形状：闸门坏掉时整段"少跑几格"而套件照样打印通过 —— 症状是总条数掉下来，不像失败。
-  注入清单收尾问一句：有没有哪一格只测了"拿到之后算错"、没测"根本没拿到"。
-  反向验证除 `mustRed` / `keepGreen` 还要有第三栏 `absent`，点名要求该被闸门挡住的那些没执行。
-  让套件少跑几格的不一定是被验的闸门，也可以是测试台自己那发会抛的 guardrail：这种刀的预期写 `abortWith` + 抛之后的格子全进 `mustAbortAfter`；"预期红的没红"之前先问总账交没交；邻居格子合法地不出现在红名清单里。
-  绕过真源那一发若先撞死在别的格子上，被验那一格就永远没有证人 —— 单开一刀只顶它自己。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **几道闸串在一个判据上时，只读"事情没发生"= 谁挡的都分不清。**
-  判据：让"为什么没做"本身变成读得回来的值（四道闸各返回一个名字、写进宿主 dataset），断言按名字点名是哪一道；等待用页面登记的截止时刻，别猜毫秒。
-  反向验证单独破一次归因通道本身，它应当红。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **e2e 里断言日志，必须等一拍再读缓冲。** `emitRuntimeLog` 走 `postMessage` 异步送达。
-  写法：`Promise.resolve(...).then(() => setTimeout(read, 300))`，断言里带上 `seen:got.length`，一眼分得开"没发"与"没等到"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **夹具必须自己钉住它依赖的共享状态。** 扩展 storage 与 sessionStorage 整轮共用，前一场景的残留会让后一场景在生产判据之前就短路。
-  判据：前提按"哪个动作被调了几次"归因，不按"本来没有"归因；每个场景自己 `writeConfig(...)` + 赋 `app.configs` + 清相关计数。
-  `xxtRunning` 尤其毒：跑过 `run()` 就为真，之后每页加载都自动续跑 —— 动手前先把自启那一支的循环按掉。
-  清理要成套（循环 + 定时器 + 那本账的每个键），并把"这一页只有本场景在动"写成一条读回来的前提断言；只清不钉，清理本身坏了也没人响。
-  定向跑绿、全量跑红 = 先怀疑共享状态，再怀疑生产。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **生产新增一条"读某个字段"的判据 = 一次全夹具审计，不是只给新场景写断言。**
-  那个字段在各旧场景里没人钉过，测试想要什么形状它拿到的都是现场真值。
-  判据：新旧场景都按现场值主动钉住该字段，并在夹具自证里把它量回来，再把"摘掉打桩"当一次反向验证。
-  这类红先问"这个字段在夹具里是谁钉的"，再决定动生产还是动夹具。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **夹具要长得像现场，不像实现** —— 否则测的是"代码和自己一致"。
-  判据：e2e 发现问题先回头量夹具形状，修复要在夹具上造现场那种形状，并加一条夹具自证。
-  "现场"= 用户那台调试浏览器（CDP 9334），不是记忆里的样子；有分歧跑 `npm run field-shape` 量一遍。量不出来的形状就是无效沙盒 —— 改夹具，别改断言迁就它。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **弹窗类场景要等 `readyState==="complete"`，不是等 `getElementById` 拿到元素。**
-  判据："元素存在"不等于"应用已经接管这个元素"；跨 `reload()` 的轮询一律带上 readyState，断言里把"点击有没有走进应用"记成中间量。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **采样窗口必须大于你正在测的那个超时**，否则"没等到结果"和"结果从来没产生过"同形。
-  判据：写探针前先说出被测的那个数（超时／等待上限），再让窗口至少是它的 1.5 倍。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **第四类假绿：用被测字段筛出条目，再断该字段**（自筛自证）。
-  判据：取证按**名字**指向那一格，逐格钉，并补一条"这一支真的走到了"的前置。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **删"重叠"检测要有判据，别按方法名集合的真子集删场景。**
-  名字像／方法像不算，必须同时满足**同一生产分支 + 同一层 + 同一夹具形状**。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **把弱断言收紧成实值之前，先跑一次量实际值。**
-  "我以为夹具长这样"不等于量过；收紧断言的同一轮就要跑，别等收尾。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **浏览器自己维护的状态没法在页面世界打桩给内容脚本**（world 隔离）。同理 `:hover`、真焦点。
-  判据：这类条件只能造真场景并断前提，再配一条不切后台的对照。
-  `document.hidden` 判的是"这一页是它所在那扇窗口的活动标签且那扇窗口可见" —— 跨窗口激活无效，两窗叠放会随机变 hidden。可行做法与三道自证：核对候选标签与这一页 `windowId` 相同 → 激活 → 轮询到 `hidden===true` → 收尾轮询回 false；抖动用"整趟重来（带上限）"吸收，别把断言改松。
-  沙盒／自起 Edge 端不动标签可见性，根因在启动参数 `--disable-features=CalculateNativeWinOcclusion`；开关写进 `omitone-sandbox.cjs` 的 `launchEdge` 与 `tools/browser-e2e.js` 的 spawn —— **两处成对，别只改一处**。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入必须改到「真实状态」，只改自报的布尔等于没注入。**
-  判据：写注入前先说出它破坏的是哪个动作／状态（少调哪个 API、少写哪个字段），而不是"让哪个返回值变一改"；红 0 条先怀疑注入无效，再怀疑断言无效。
-  两种"看着改了其实没改到生效那一支"：改兜底默认值（夹具已显式设值时那枚默认值从不生效）、把补救插在同函数里更早的一句 `return` 之前。
-  便宜兜底：注入脚本自己断言"至少动掉一行真代码"（去掉注释行后 from/to 逐行比对）。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **桩要打在「动作」上，别把整句生产方法换成计数器** —— 那样真分支从来没跑到过。
-  判据：桩的下界是那个会把页面带走的 API，不是含它的那句方法；断言不许依赖 runner 的导航深度／窗口位置／profile，那些数一律从页面里读回来再比。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **同一条表达不许同时出现在 if 的两个分支里** —— 它会让"两个分支"塌成一个，断言结构上不可能红。
-  判据：写完复合谓词把括号补齐再读一遍；`a && b || a && !b` 这种对立项并存就是恒真的形状。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **两个测试台之间有"字面耦合"时，改一侧的尾部必须让另一侧量得到。**
-  往被切片／被 `require`／被 `eval` 的文件里加代码时，在另一侧补一条静态自证（扫边界本身：锚点顶格唯一、前缀无裸 `process.argv`、分支以 `process.exit(` 收尾），并挂进 `npm run check`，别指望"跑一遍就知道"。
-  那条分支若不以任何方式收口就会掉进启动器；守卫的 spawn 一律带 `timeout`，并把"起不来"（EBUSY）与"挂住"（ETIMEDOUT）分开报。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **会误报的守卫和没有守卫一样害人** —— 阴性对照必须包含"不许误报"那一格。
-  假红的代价是人开始忽略这条守卫，等它真红了也拦不住。
-  判据：写负向判据时先摘掉注释与字符串体再匹配，并固定加一支"只在注释里提及、必须 0 条"的对照注入。
-  接线类判据的锚点要紧到会红：`indexOf('scanFixture(')` 会被函数定义本身命中，改成带完整实参那一串才真测到调用点。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **"按行"算结构（括号深度、是否在某个块里）一定会在同行闭合的形状上出错。**
-  判据：深度要在命中点当下那一列上算（逐字符走，命中点在处理该字符之前判定）。
-  同族两条：`catch` / `finally` 体不是保护（栈上的帧要带 kind，只有 try 体算）；剥注释/字符串时每行必须剥成等长，否则偏移换算整体错位。
-  加一道对位自证：每处命中回原文核对那一列，不过就把结论作废（退出码 2）—— 宁可没有结论，也不要错位的结论。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **反向验证脚本判"红没红"要按块采，不能只挑带 `[FAIL]` 的那一行。**
-  判据：从 `[FAIL]` 行起把后续缩进续行收进同一条再 needle；needle 同时含"标题串 + 位置串"，只 needle 标题分不清红在哪个注入点。
-  块边界五环（每一环都会把一次合法的红读成失败）：① 下一个红头处断开；② 按**缩进深度**判头，不按字样 —— 头 = 与红头等深的那一行，续行 = 严格更深的那些；③ 收进块的行要让游标跨过（`i = j - 1`），否则同一块被切六遍；④ 经"子运行器整表红"传上来的那一刀，`mustRed` 只能写闸门 echoed 的"第 N 格"，具体哪几格交给 `expectCells`，两栏各管一头不许合并；⑤ `--json` 是多行漂亮 JSON，从第一个 `{` 取到最后一个 `}` 整段 parse，parse 不出就明说"探针读不出"，不许塌进"注入没生效"。
-  定性靠一次性只读探针逐块打印，不靠改预期迁就它。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **needle 分"该红的"和"不该红的"两种用途时，只能落在断言名那一截，不能拿整块（含取证 JSON）去比。**
-  判据：`block.split(' → ')[0]` 之后再 needle；同时写了 `mustRed` 与 `mustGreen` 的脚本，第一次跑就拿"条数"和"越界判定"互查 —— 条数 1 却说越界红了 2 条，一定比错了地方。
-  同一条闸有两种红头时，"这条红属不属于被测那一条"用**任一命中**去认：`ownItem`（认红头，任一命中）与 `mustRed`（认具体断言名）分两栏写，再补一条整轮条数上限兜住越界。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **断言名里不许出现 ` → `** —— 反向验证按 `split(' → ')[0]` 取名字那一截，名字自带箭头就被从中间截断，写在箭头后面的 needle 永远不命中。
-  判据：名字用中文逗号／顿号写清单，箭头只留给"名字 → 取证"这一层分隔。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **「静态数到几个 `check(`」与「计数账涨了几条」本来就允许不等 —— 但差额要能点名到那一句。**
-  两种合法成因：调用点坐在循环／多页里被执行多次；多一场就多用一次公共自证。
-  判据：差额按名字对回全量日志，数得拢就把机制写进台账，数不拢才按 §2 #12 单独占一格；两种写法都不许把差额压进任何一边。拿静态数去钉运行时账（或反之）等于新立一条会误报的尺。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **断言里出现的每一个数，都要说得出它是从页面／存储读回来的。**
-  同一个数在同一个场景里既当夹具常量又当断言实参就是危险信号，改成读生产字段／页面状态再比。
-  但**不要**为了消除重复把生产用的窗口灌给断言 —— e2e 是在页面里造形状，那份常量本来就该各写一份。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **反向验证里"预期红几条"那个数也不许是拍的 —— 把预期写成语义判据。**
-  条数对不上先怀疑预期，而不是怀疑被验的尺。
-  判据：预期写成红的归属（"红的必须全是某一族"），条数只留下限；实测与预期不符时先问"我这个数是哪儿来的"，说得出从盘上量回来才许改预期 —— 改的永远是预期怎么写，不是被验的那把尺。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **放宽一把尺（正则、词表、口径）之前，先用只读探针把"放宽后新增哪些命中、其中几条当场会红"量出来。**
-  量过才知道该换判据（§2 #21），而不是把尺调松。探针脚本落 `.workbuddy/` 跑完可删，但那两个数要抄进 CHANGELOG —— 那是下一轮决定要不要再放宽的唯一依据。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **用"整行替换"改一条多行 bullet，旧续行会留在原地，拼出一句重复的话。**
-  判据：改多行段落把续行一起纳入锚点（起点终点各按内容断言唯一，整段 splice），改完把整段读回来打印，别只看"替换成功"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **给"文档数字对账"这类尺写说明时，那句说明自己就在被扫的文档里。**
-  ① 反例照抄进正文 = 新增一条断言：说明要用它教的那个写法来写，改完文档里任何数字表述一律重跑闸。
-  ② 叙述句会被承诺尺抓走：承诺尺必须排掉叙述形状，且排掉之后要自证不越界。
-  ③ "扫到 N 处"这类读数是自指的：这种数只印不钉 —— 要钉就钉"逐处同数"+"一处都扫不到就红"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **对端／子代理交回的「文件:行号 + 函数名」，落进任何判据之前自己复量一遍。**
-  判据：行号用带磁盘行号的 Read／`grep -n` 坐实，函数名用 `grep -rn` 坐实，再决定信哪一半 —— 引用写得越具体越要量。
-  另一半："我也量过、也是这个数"不能当复核，要交出处（命令 + 文件:行号）。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **台账里写死的「文件:行号」指针是一枚会烂的引用** —— 从批次 313 起这一族有机器尺了：`npm run check` 第 43 项（真源 `tools/audit-live-pointers.js`）。
-  `--selftest` 逐格对照，格数由它自己打印那一行读回来，文档不抄。
-  口径按实测收窄成**只判代码文件的裸行号**：那一类指针上面只要插进一行就漂，而漂了没有任何东西会红
-  （批次 308 就把台账里那一枚 CHANGELOG 的号顶错过一整轮，报出来像"那行写着别的事"）。
-  判据两句：**要么指出口**（写「号现读 `grep -n <真名> <文件>`」或「号不写死」），**要么写成历史句**
-  （带「当时」「按史实」「已作废」那一族掩码）；文档之间互指的号**不判** —— 立尺前先用只读探针量过两轮：
-  引句回读当场假红 **740 / 1153（64%）**，"引用目标里找得到那句话" **22 / 33（67%）**，
-  **会误报的守卫和没有守卫一样害人**（上面那条「行号用 `grep -n` 坐实」是这条纪律的动手版，第 43 项是它的机器版）。
-
-- ⚠️ **静态 grep 方法体时，注释也照样进证据 —— 落进断言的只能是代码。**
-  判据：扫之前先剥注释（剥成等长空格、位置不动；拼函数那一路仍拿原文，别把代码一起剥了），再给"剥"这一手补一条自证（剥完行数不变、几句真代码仍在原处、上界仍读得出），反向验证就摘掉"剥"这一步。
-  同族更便宜的一条：注释里别把别处的字面量原样抄进来，要指出处就指到"哪个文件的哪一句"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-- ⚠️ **剥注释只有一把尺 —— 真源是 `tools/strip-comments.js`，尺是 `npm run check` 第 45 项。**
-  这一族的代价不是崩溃，是**静默脱检**：在剥歪的文本上跑对账，任何一格都不会红。
-  两档口径不可互换：`strip`（JS，认正则字面量）与 `stripCss`（CSS / HTML，不认 `//`）。
-  新队长一份副本只有两条出路：**薄委托真源**，或进第 45 项的 `EXEMPT`（按"文件 + 名字 + 理由"逐条留名，不靠行号 —— 口径同第 43 项）。
-  退旧口径要出声：取不到真源时要说话或直接抛，**静默换一把尺比抛出来贵**（§2 #12 同一族）。
-  （现状普查见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **断言名字里的清单要和谓词一一对应。**
-  名字承诺五个条件、`&&` 里只写三个，剩下两个永远不会红，报告里还看不出破绽。
-  判据：加半句名字就得补半句谓词；删谓词时把名字一起删干净。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **在 e2e 里手动驱动 `_runTick()`，必须先补 `run()` 开头那一发 `_resetRuntimeState()`。**
-  版本闸拿 `_runtimeVersion` 当退出条件，绕过 `run()` 直接拍 tick 时它是 `undefined` → 一步活不干、一条日志不留。
-  配套三条：取证读数不许用 `Number(x || 0)` 把"未初始化"洗成合法值（拿不到就写一个明显非法的哨兵值）；时间戳钉不住时先 burn 一次识别再钉；摘掉上游那一格捡回时，受影响的邻居前提合法地跟着红，预期表要把这类邻居一起列进 `mustRed`。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **拼给字符串、再交给页面执行的那一类脚本，有静态解析闸管着**（`npm run check` 第 28 条，真源 `tools/e2e-expr-guard.js`）。
-  这一族错在字符串的内容：JS 源码本身永远合法，要跑到真实浏览器才报 SyntaxError 且不报行号。
-  判据：新增或改动这类串，先单独跑一次那个守卫（秒级、不起浏览器），再跑全量。
-  它只折纯字面串，含变量的一律计入 `skipped` —— 别把"0 条问题"读成"全都干净"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **反向验证要跑真实浏览器那一族，不许走 `omitone-sandbox.cjs --filter`。**
-  正解：`OMITONE_E2E_FILTER=<场景子串> node tools/browser-e2e.js` —— 它不写全套计数账，且非 fail-fast、一次能报多条红。
-  判据：注入只挂集成层的就不起浏览器；起了就必须断言筛选场景数 `N > 0`，并单独认出"测试异常终止"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入要按「只破那一格」写，预期表要按「谁在读这一栏」写。**
-  ① 越界注入会把邻居顶红、还会把 runner 弄死在半路：一处注入只动一个比较符；驱动脚本要求 runner 自己交出总账（没有就说"没跑到"，别拿红条数当结论）；测试台里裸读 `arr[i].x` 的那几处补上"这一发真存在"的断言 —— 测试台把"生产坏了"实现成崩溃而不是红，等于替生产删掉一条断言。
-  ② 预期表漏填合法受影响的邻居 = 误判成注入越界：写预期表前先 `grep -n "<那道闸的真名>" tools/integration-test.js`，命中几格就预期几格红；红的条数必须等于这一轮声明的邻居数，而不是历史里写死的那个数。
-  ③ 加断言那一轮要把旧注入轮的预期表整张重算，别只给新断言补一行。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入删掉的那个字面量，可能正是另一格拿来当判据的读数 —— 动手前先问「断言层从源码读了哪些数」。**
-  判据：写注入前把同一轮断言从生产源码读回来的那些字面量（预算／上限／毫秒数）列一遍，要摘的那半截必须落在它们旁边而不是身上；摘完回读一次 `git diff`，看动的是判据的分支还是判据的常数。
-  另一半：改对之后预期表也要跟着重算 —— 仍然成立的句子留在表里就是一次假"注入越界"。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **"红 0 条"的第一嫌疑人是"根本没跑到"，而不是"断言抓不住"。**
-  常见路径：注入把句子改断（语法断裂照样落盘）、注入顺手多写一句赋值、注入写了 node 里没有的全局（碰 DOM／浏览器 API 就带 `typeof document !== 'undefined'` 那一层前缀）。
-  判据三条：`concat()` 之后立刻 `node --check page.js`（语法不过就当轮作废）；读结果前先确认套件自己交了账；一处注入只改一个行为，并把它不该碰的断言名写进 `keepGreen` 要求照旧绿。
-  红得比预期多时先读日志找 `ReferenceError`，别改预期表迁就它 —— 那一层根本没跑到，红名清单没有内容。
-  想验两条护栏各承重就分别摘，验出"摘掉一半、另一半照旧绿"才算两条都独立在跑。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **取证用的那个字符串，不许同时是被 needle 比对的那个字符串。**
-  判据：在页面里就把"完整原话含不含 needle"算成一个布尔读回来，截断的那份只用来打印取证。
-  凡是把证据先加工再比对，被加工掉的那一截就是断言的盲区。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **反向验证表里的 `mustRed` 与 `mustNot`，每一支 needle 都要先 `grep -cF` 回真源数到 ≥1 —— 写一条盘上不存在的短语，是一条恒不命中的空守卫。**
-  needle 太短会命中 FAIL 头，把一次合法的红读成"注入越界"；随手编的长短语全仓 0 处，那条"不许出现"永远成立。
-  判据：改 `mustNot` 之后当场把新短语 `grep -cF` 一遍（数到 0 就是写错了），并挑只在别的格子里出现的长短语。
-  同族：按行替换前先数锚点命中行数 —— 全局替换天生歧义；正解是先定位唯一的外层函数签名再进函数体找那一行，判据写成"命中那行等于新行 + 标记数恰为 1"，而不是要求旧行必须消失。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **「判据自指 = 永远绿的空尺」这一族量完误报面后决定不立机器尺，改成动手规程**（批次 315 / 队列 #118）。
-  这一族**不许做成 presence 尺**（按 needle 在盘上出现几次推空尺）。两条纪律：
-  - **立新尺时自带「一处都没扫到就单独说话」那一格**，写成新闸的默认纪律，而不是事后补。
-  - **要判某把现有尺是不是空尺，按名字问它「0 命中时说什么」** —— 负向断言的 0 命中是正确状态。两维都读不硬时，那把尺不许参与红绿（§2 #12）。
-  - 本轮真正贵的那一件在测试台自己：`.workbuddy/` 的一次性取证件会被并发改名／删掉，而 §1.05 腿 2 对 gitignore 区结构性失明 —— 规程见 §7.11。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **「文里引到的路径在不在盘上」这一族量完假红面后决定不立尺**（批次 316 / 队列 #119）。
-  同一枚斜杠在文档里至少背 4 种含义，按斜杠切 token 就是把散文当文件系统。
-  判据：**不许把这一族做成横切 presence 尺**；要证某条引用是死的就按名字手工核那一条 —— `ls <路径>` 问现在，`git log --all --name-only` 问历史上有没有过。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **给文档立尺时，取证窗要按「节标题」切，不按「短语第一次命中 + 定长字符窗」。**
-  定长窗有四张脸：假红（页首提到那四个字就跳走）、假绿（页首那句本来就带着工具名）、抄写骗锚（台账原样抄一遍节标题就命中页首）、数字前缀（`### 1.0` 命中 `### 1.05`）。
-  判据六条：锚点收成唯一一枚节标题常数；命中必须在行首；标题串后面紧跟的不是数字；窗 = 该标题到下一枚同级标题；同一项多处读同一节时共用同一份切片；"那一节取不到"单独占一格，不许塌进"那一节里没写东西"（§2 #12）。
-  反向验证每道闸各配"摘掉它"那一刀 + "红来自那个成因"那一刀对照；摘守卫前先把诱饵改成转述／先改名，红 0 条才证明上一刀的红来自成因而不是守卫自己坏了。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **「注入落盘了」与「注入生效了」是两件事 —— 判据要跑被注入的那条命令本身。**
-  判据两条：标记写在自己的注释行上（别拼在被验内容那一行尾部；`.gitignore` 一行里的 `#` 不是注释，详见 §7.10），并且注入后立刻跑被注入的那条命令证明行为变了 —— 跑不回预期行为就当"注入没生效"作废这一刀，不许拿红 0 条当断言失效的结论。
-  同族最贵的一张脸：marker 写成裸表达式 = 测试台自杀，报出来是"没交出总账"而不是"注入没生效" —— 注入标记一律挂行尾注释。
-  另三条同轮补进驱动脚本：基线落盘、干净树先跑一趟（交出总账且 0 条红才许开始注入）、越界红按"干净树没有的红"判。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
-- ⚠️ **注入轮里"顺手改文档"会污染那一轮自己的读数。**
-  被闸门扫的文件（`CHANGELOG.md` / `release-notes-*.md` / `tools/README.md` / 门面那一页）都是共享状态。
-  判据：跑注入期间一个字都不改被扫的文件；红名里出现与本轮注入无关的闸门，先问"我这一趟跑的时候谁动过盘"，再决定要不要改预期表 —— 别把一次污染读成一次覆盖不全，也别改判据去迁就它。复跑一趟才算证据，错的那趟日志留着当史实。
-  （现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §5 那一节）
-
+- 断言**失败会不会误报**？先塞一个已知错误验证它抓得到；断**行为**、别断实现细节。
+- 失败信息**够不够定位**？宁可多打细节、别只交一个 `false`；端到端发现的问题，**回归尽量下沉到集成层**。
+- ⚠️ **反向验证先想这条断言还有没有别的保护在兜底**：**一处注入只对应一条断言**，「改坏没人报警」先怀疑覆盖不全；**两层各独立承重不许两层一起摘**：一次只摘一层、另一层保留并把它污染的状态钉成确定值，另补一条把第一层排除掉的场景；「预期红的没红」先问那条路径上哪个输入还是随机的。
+- ⚠️ **「已还原」必须覆盖『被加载的那一份』、不只被注入的那一份**；基线在**注入之前**捕获（含构建产物）。
+  动过构建输入 → 再 concat + 产物与注入前基线逐字节比 + 收尾 grep 注入标记（最省：脚本开头就断言产物无注入标记）；「整套复跑」用 mtime 判覆盖到哪轮：日志必须晚于最后一次写输入。
+  needle 自己出现在「标记 0 处」那句自述里 → **把排除写进命令**（`git grep -l REV97 -- ':!CHANGELOG.md'`）或让 needle 只出现在代码里。
+  `inject()` 前先断言盘上无 marker；`restore()` 每次都真写并读回比对、不许一次性开关；「通过」只能在还原被证明后打印；还原不许只写在 `finally`（`process.exit()` 不跑 `finally` → 报错出口里就地还原），错误出口判据不许递归回同一个 `fail()`；还原以盘上基线为准、内存只兜底。
+  `cmd > log 2>&1; echo EXIT=$?` 的退出码是 `echo` 的 → 那句 `echo` 要追进同一份日志；通知「完成」时子进程可能还在跑 → 脚本自己占锁（锁写 pid、pid 活着就拒启），一次只起一轮。
+  备份用编号名、清单写到备份目录之外、捕获时大小写不敏感查重落点；还原前先验基线自己的形状。
+  拿 `git show HEAD:<文件>` 当尺必须先归一换行再比（正解 `replace(/\r\n/g,'\n')` 或 `tr -d '\r'` 后比 sha256；`split('\r').join('\n')` 错）；换行当场量，还原权威是捕获那份。
+  读到 `账本比源码旧` 先跑 `git ls-files --eol <文件>`（`i/lf w/crlf` 即这一族）、不许放宽指纹尺压绿。
+  否定性结论落笔前先 `ls .workbuddy/*<批次号>*` 数本轮做过几刀；错判那句留着、旁边补一句更正。
+- ⚠️ **跑测试那层自己也在写共享文件**：中途 `process.exit`／少跑断言的 runner 写下的账也算共享状态 → 那本账一起捕获、每轮还原，收尾拿账里的数与文档承诺比一次；被闸门挡住的断言是「没执行」不是「通过」 → 单独放 `absent` 栏、不许混进 `keepGreen`。
+- ⚠️ **「注入落盘」≠「注入生效」：判据要跑被注入的那条命令本身**（锚点写成 `\n` 而目标是 CRLF → 替换是空操作）：注入后先 grep 那处改动或 `git diff` 确认真下落盘再解读；注入标记一律挂在自己的注释行尾（别拼在被验内容行尾；`.gitignore` 一行里的 `#` 不是注释，详见 §7.10），裸表达式 = 测试台自杀；跑不回预期行为就当「注入没生效」作废这一刀；同轮补进驱动脚本：基线落盘、干净树先跑一趟（交出总账且 0 条红才许注入）、越界红按「干净树没有的红」判。
+- ⚠️ **`&&` 链／管道在第一步失败时静默断掉、让「根本没跑」像「跑了」**：反向验证前先确认前置条件成立、输出里有注入那一步的日志（取 EXIT 那格见 §1.05）。
+- ⚠️ **`omitone-sandbox.cjs --filter` 先跑完整批基线、任一条非 0 就 reject → 浏览器场景一条不跑**：解析末尾 `SANDBOX_REPORT`，断 `report.scenarios.length > 0` 且 `report.assertions > 0`；「没跑」只能由 `scenarios.length === 0` 给出、别用 `!report.error` 分它。
+- ⚠️ **注入脚本的写法**：`from` 与 `to` 必须互不包含（事先断言互不为子串、落盘检查用 `indexOf(to) >= 0`）；`background-test.js` fail-fast（第一条红就抛）→ 验两条就做两处注入、第二处只改那一点，`integration-test.js` 的 `check()` 不抛能一次报多条 → 两种 runner 的失败名解析分开写。
+- ⚠️ **断言「绿」有两种：走到了、根本没走到那一层：「红 0 条」第一嫌疑人是没跑到**（写了 node 里没有的全局 → 碰 DOM／浏览器 API 带 `typeof document !== 'undefined'` 前缀）：先在断言里打印中间量证明走到了，再补一条真会走到那一层的形状才算覆盖。
+  `concat()` 后立刻 `node --check page.js`（语法不过当轮作废）；红得比预期多先读日志找 `ReferenceError`。
+  注入清单收尾问一句：有没有哪格只测了「拿到之后算错」、没测「根本没拿到」。
+  测试台自己那发会抛的 guardrail 也能让套件少跑几格 → 预期写 `abortWith` + 抛后的格子全进 `mustAbortAfter`，并先问总账交没交；绕过真源那一发若先撞死在别的格子上、被验那格就没有证人 → 单开一刀只顶它自己。
+- ⚠️ **几道闸串在一个判据上：只读「事情没发生」分不清谁挡的** → 让「为什么没做」变成读得回来的值（四道闸各返回一个名字、写进宿主 dataset）、断言按名字点名哪一道；等待用页面登记的截止时刻、别猜毫秒；单独破归因通道那一刀应当红。
+- ⚠️ **e2e 里断言日志必须等一拍再读缓冲**（`emitRuntimeLog` 走 `postMessage` 异步）：`Promise.resolve(...).then(() => setTimeout(read, 300))`，断言带 `seen:got.length` 才分得开「没发」与「没等到」。
+- ⚠️ **夹具必须自己钉住依赖的共享状态**（扩展 storage 与 sessionStorage 整轮共用）：前提按「哪个动作被调了几次」归因、不按「本来没有」归因；每场景自己 `writeConfig(...)` + 赋 `app.configs` + 清相关计数。
+  `xxtRunning` 跑过 `run()` 就为真、每页加载自动续跑 → 动手前先把自启那一支的循环按掉；清理要成套（循环 + 定时器 + 那本账每个键）并写成「这一页只有本场景在动」的前提断言；定向跑绿、全量跑红 = 先怀疑共享状态。
+- ⚠️ **生产新增一条「读某个字段」的判据 = 一次全夹具审计**：新旧场景都按现场值钉住该字段并在夹具自证里量回来，再把「摘掉打桩」当一次反向验证；这类红先问「这字段在夹具里是谁钉的」再决定动生产还是动夹具。
+- ⚠️ **夹具要像现场、不像实现**：e2e 发现问题先回头量夹具形状，修复要在夹具上造出现场那种形状并加一条夹具自证；「现场」= 用户那台调试浏览器（CDP 9334），有分歧跑 `npm run field-shape` 量一遍；量不出的形状就是无效沙盒 → 改夹具、别改断言迁就它。
+- ⚠️ **弹窗类场景等 `readyState==="complete"`、不是 `getElementById` 拿到元素**：跨 `reload()` 的轮询一律带 readyState，断言里把「点击有没有走进应用」记成中间量。
+- ⚠️ **量测类断言**：采样窗口必须大于被测的那个超时（写探针前先说出被测数：超时／等待上限，窗口至少 1.5 倍）；弱断言收紧成实值前先跑一次量实际值、同一轮就要跑、别等收尾。
+- ⚠️ **场景取舍**：用被测字段筛出条目再断该字段是第四类假绿 → 取证按**名字**指向那一格、逐格钉，并补一条「这一支真走到了」的前置；删「重叠」检测要有判据、别按方法名集合的真子集删场景 —— 须同时满足**同一生产分支 + 同一层 + 同一夹具形状**。
+- ⚠️ **浏览器自己维护的状态在页面世界打不了桩给内容脚本**（world 隔离；同理 `:hover`、真焦点）→ 只能造真场景并断前提，再配一条不切后台的对照。
+  `document.hidden` 跨窗口激活无效 → 三道自证：核对候选标签与这一页 `windowId` 相同 → 激活 → 轮询到 `hidden===true` → 收尾轮询回 false；抖动靠「整趟重来（带上限）」吸收、别把断言改松。
+  根因是启动参数 `--disable-features=CalculateNativeWinOcclusion`；开关写进 `omitone-sandbox.cjs` 的 `launchEdge` 与 `tools/browser-e2e.js` 的 spawn：**两处成对、别只改一处**。
+- ⚠️ **注入必须改到「真实状态」**：写注入前说出它破坏哪个动作／状态（少调哪个 API、少写哪个字段）；避开两种空转 —— 改兜底默认值（夹具已显式设值时从不生效）、把补救插在同函数更早的 `return` 之前；兜底用脚本自断「至少动掉一行真代码」（去注释行后 from/to 逐行比对）。
+- ⚠️ **桩打在「动作」上、别把整句生产方法换成计数器**：下界是那个会把页面带走的 API、不是含它的那句方法；断言不许依赖 runner 的导航深度／窗口位置／profile，那些数一律从页面读回来再比。
+- ⚠️ **同一条表达不许同时出现在 if 的两个分支里**：写完复合谓词把括号补齐再读一遍，`a && b || a && !b` 就是恒真、分支塌成一个后断言结构上不可能红。
+- ⚠️ **两个测试台有「字面耦合」时，改一侧尾部必须让另一侧量得到**：往被切片／`require`／`eval` 的文件加代码 → 另一侧补一条静态自证（锚点顶格唯一、前缀无裸 `process.argv`、分支以 `process.exit(` 收尾）并挂进 `npm run check`；守卫的 spawn 一律带 `timeout`，EBUSY（起不来）与 ETIMEDOUT（挂住）分开报。
+- ⚠️ **阴性对照必须含「不许误报」那一格**：负向判据先摘掉注释与字符串体再匹配，并固定加一支「只在注释里提及、必须 0 条」的对照注入；接线类锚点要紧到会红（`indexOf('scanFixture(')` 被函数定义本身命中 → 改成带完整实参那一串才测到调用点）。
+- ⚠️ **「按行」算结构（括号深度、是否在某个块里）一定在同行闭合的形状上出错** → 深度在命中点当下那一列算（逐字符走、在处理该字符之前判定）；同族：`catch` / `finally` 体不是保护（栈上帧要带 kind、只有 try 体算）、剥注释/字符串每行必须剥成等长、每处命中回原文核对那一列，不过就作废（退出码 2）。
+- ⚠️ **反向验证判「红没红」要按块采、不能只挑带 `[FAIL]` 的那行**：从 `[FAIL]` 行起把后续缩进续行收进同一条再 needle，needle 同时含「标题串 + 位置串」。
+  块边界五环：① 下一个红头处断开；② 按**缩进深度**判头（头 = 与红头等深、续行 = 严格更深）；③ 收进块的行要让游标跨过（`i = j - 1`）；④ 整表红传上来那一刀，`mustRed` 只写闸门 echoed 的「第 N 格」、格数交给 `expectCells`、两栏不许合并；⑤ `--json` 从第一个 `{` 取到最后一个 `}` 整段 parse，parse 不出就明说「探针读不出」、不许塌进「注入没生效」；定性靠一次性只读探针逐块打印。
+- ⚠️ **needle 分「该红的」与「不该红的」只能落在断言名那一截、不能拿整块（含取证 JSON）比**：`block.split(' → ')[0]` 之后再 needle；同写 `mustRed` 与 `mustGreen` 首跑就拿「条数」与「越界判定」互查；一条闸有两种红头时归属用**任一命中**认：`ownItem`（认红头）与 `mustRed`（认断言名）分两栏，再补一条整轮条数上限兜住越界。
+- ⚠️ **断言名里不许出现 ` → `**（反向验证按 `split(' → ')[0]` 截名、箭头后的 needle 永不命中）：清单用中文逗号／顿号写，箭头只留给「名字 → 取证」。
+- ⚠️ **计数与预期都不许是拍的**：「静态数到几个 `check(`」与「计数账涨了几条」可不等，但差额要点名到那一句（合法成因只有循环／多页跑多次、多一场共用一次公共自证）→ 按名字对回全量日志，数得拢就把机制写进台账，数不拢按 §2 #12 单独占一格、不许把差额压进任何一边；「预期红几条」写成语义判据（「红的必须全是某一族」）、条数只留下限，说得出从盘上量回来才许改预期。
+- ⚠️ **断言里每个数都要说得出它从页面／存储读回来**；同一个数既当夹具常量又当断言实参就是危险信号，但**不要**为消除重复把生产用的窗口灌给断言。
+- ⚠️ **放宽一把尺（正则、词表、口径）前先用只读探针量出「放宽后新增哪些命中、其中几条当场会红」**：量过才知该换判据（§2 #21）、不是把尺调松；探针脚本落 `.workbuddy/` 跑完可删，那两个数要抄进 CHANGELOG。
+- ⚠️ **「整行替换」改一条多行 bullet 会把旧续行留在原地** → 把续行一起纳入锚点（起点终点各按内容断言唯一、整段 splice），改完把整段读回来打印、别只看「替换成功」。
+- ⚠️ **给「文档数字对账」这类尺写说明时，那句说明自己就在被扫的文档里**：① 反例照抄进正文 = 新增一条断言 → 说明要用它教的写法写，改完任何数字表述一律重跑闸；② 承诺尺必须排掉叙述形状、排掉后要自证不越界；③ 「扫到 N 处」这类自指读数只印不钉，要钉就钉「逐处同数」+「一处都扫不到就红」。
+- ⚠️ **对端／子代理交回的「文件：行号 + 函数名」，落进任何判据前自己复量一遍**：行号用带磁盘行号的 Read／`grep -n` 坐实、函数名用 `grep -rn` 坐实；「我也量过、也是这个数」不能当复核，要交出处（命令 + 文件：行号）。
+- ⚠️ **台账写死的「文件：行号」指针会烂**（从批次 313 起有机器尺：`npm run check` 第 43 项、真源 `tools/audit-live-pointers.js`）：`--selftest` 逐格对照、格数从它打印那行读回（文档不抄）；只判代码文件的裸行号、文档互指的号不判；写指针**要么指出口**（「号现读 `grep -n <真名> <文件>`」「号不写死」）、**要么写成历史句**（带「当时」「按史实」「已作废」等掩码）。
+- ⚠️ **静态 grep 方法体时注释照样进证据：落进断言的只能是代码**：拼函数那一路仍拿原文、别把代码一起剥了；给「剥」补一条自证（剥完行数不变、几句真代码仍在原处、上界仍读得出），反向验证就摘掉「剥」这一步；注释里别原样抄别处字面量，要指出处就指「哪个文件的哪一句」。
+- ⚠️ **剥注释只有一把尺：真源 `tools/strip-comments.js`、尺是 `npm run check` 第 45 项**。两档口径不可互换：`strip`（JS，认正则字面量）与 `stripCss`（CSS / HTML，不认 `//`）；新写副本只有两条出路：**薄委托真源**，或进第 45 项 `EXEMPT`（按「文件 + 名字 + 理由」逐条留名、不靠行号，口径同第 43 项）；取不到真源时要说话或直接抛，**静默换一把尺比抛出来贵**（§2 #12）。（现状普查见 `docs/AGENTS-why.md` §5）
+- ⚠️ **断言名字里的清单要和谓词一一对应**：加半句名字就得补半句谓词，删谓词时把名字一起删干净。
+- ⚠️ **e2e 里手动驱动 `_runTick()` 必须先补 `run()` 开头那发 `_resetRuntimeState()`**：版本闸拿 `_runtimeVersion` 当退出条件，绕过它拍 tick 时它是 `undefined` → 一步活不干、一条日志不留。
+  取证读数不许用 `Number(x || 0)` 把「未初始化」洗成合法值（拿不到写明显非法的哨兵值）；时间戳钉不住时先 burn 一次识别再钉；摘掉上游那格时受影响的邻居合法地跟着红 → 预期表要把这类邻居列进 `mustRed`。
+- ⚠️ **拼给字符串再交给页面执行的那类脚本有静态解析闸**（`npm run check` 第 28 条、真源 `tools/e2e-expr-guard.js`）：新增或改动先单独跑一次那个守卫（秒级、不起浏览器）再跑全量；它只折纯字面串、含变量的一律计入 `skipped` → 别把「0 条问题」读成「全都干净」。
+- ⚠️ **要跑真实浏览器的反向验证不许走 `omitone-sandbox.cjs --filter`；正解 `OMITONE_E2E_FILTER=<场景子串> node tools/browser-e2e.js`**（不写全套计数账、非 fail-fast）：注入只挂集成层的就不起浏览器；起了就必须断言筛选场景数 `N > 0`，并单独认出「测试异常终止」。
+- ⚠️ **注入按「只破那一格」写、预期表按「谁在读这一栏」写**：① 一处注入只动一个比较符，把它不该碰的断言名写进 `keepGreen` 要求照旧绿；驱动脚本要 runner 自己交出总账（没有就说「没跑到」、别拿红条数当结论）；裸读 `arr[i].x` 的那几处补上「这一发真存在」的断言。
+  ② 写预期表前先 `grep -n "<那道闸的真名>" tools/integration-test.js`，命中几格就预期几格红、条数必须等于本轮声明的邻居数（漏填合法受影响的邻居 = 误判成注入越界）；③ 加断言那一轮要把旧注入轮的预期表整张重算。
+- ⚠️ **注入删掉的那个字面量可能正是另一格当判据用的读数：动手前先问「断言层从源码读了哪些数」** —— 把同轮断言从生产源码读回的字面量（预算／上限／毫秒数）列一遍，要摘的那半截只许落在它们旁边而不是身上；摘完回读 `git diff` 看动的是判据分支还是常数。
+- ⚠️ **取证串与 needle 表**：取证用的那个字符串不许同时是被 needle 比对的那个 → 在页面里把「完整原话含不含 needle」算成一个布尔读回来、截断那份只用来打印取证；`mustRed` 与 `mustNot` 每一支 needle 都要先 `grep -cF` 回真源数到 ≥1（盘上不存在的短语是条恒不命中的空守卫）：改 `mustNot` 后当场 `grep -cF` 新短语（数到 0 就是写错）、并挑只在别的格子里出现的长短语；needle 太短会命中 FAIL 头、把一次合法的红读成「注入越界」。
+  按行替换前先数锚点命中行数 → 先定位唯一的外层函数签名再进函数体找那行，判据写成「命中那行等于新行 + 标记数恰为 1"、而不是要求旧行必须消失。
+- ⚠️ **两族量完误报／假红面后决定不立机器尺、改走动手规程**：「判据自指 = 永远绿的空尺」（批次 315 / 队列 #118）**不许做成 presence 尺**（按 needle 出现几次推空尺）、**立新尺自带「一处都没扫到就单独说话」那格**并写成新闸的默认纪律、**判空尺按名字问它「0 命中时说什么」**，两维都读不硬就不许参与红绿（§2 #12），`.workbuddy/` 取证件会被并发改名／删掉而 §1.05 腿 2 对 gitignore 区失明 → 规程见 §7.11；「文里引到的路径在不在盘上」（批次 316 / 队列 #119）**不许做成横切 presence 尺**，证某条引用是死的就按名字手工核那一条：`ls <路径>` 问现在、`git log --all --name-only` 问历史。
+- ⚠️ **给文档立尺时取证窗按「节标题」切、不按「短语第一次命中 + 定长字符窗」**（定长窗四张脸：假红、假绿、抄写骗锚、数字前缀 `### 1.0` 命中 `### 1.05`）；判据六条：锚点收成唯一一枚节标题常数、命中必须在行首、标题串后紧跟的不是数字、窗 = 该标题到下一枚同级标题、同一项多处读同一节共用同一份切片、「那一节取不到」单独占一格、不许塌进「那一节里没写东西」（§2 #12）。
+  每道闸各配「摘掉它」+「红来自成因」两刀对照：摘守卫前先把诱饵改转述／改名，红 0 条才证明上一刀的红来自成因而非守卫坏了。
+- ⚠️ **注入轮「顺手改文档」会污染本轮自己的读数**：被闸门扫的文件（`CHANGELOG.md` / `release-notes-*.md` / `tools/README.md` / 门面那一页）都是共享状态，注入期间一个字都不改；红名出现与本轮注入无关的闸门，先问「这一趟跑的时候谁动过盘」，复跑一趟才算证据、错的那趟日志留着当史实。
 
 ## 6. 关于 `legacy/`
 
@@ -885,200 +503,129 @@ npm run e2e       # 真实 Edge 功能交叉检验（173 个场景 / 1879 项）
 
 ## 7. 环境地雷（本仓库真实踩过，代价很高）
 
+（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7）
+
 ### 7.1 **不要用 `git stash`**
 
-执行过一次 `git stash push`：`D:\Omite\.git` **整个目录消失**，历史、分支、stash 全没，只剩工作区源码。
-
-- 要比基线用 `git diff` 读，或 `git worktree` / 复制目录
+- 比基线用 `git diff` 读，或 `git worktree`/复制目录
 - 多发改动前先**提交**或整目录备份（`robocopy`），再动手
 - 恢复只剩 `git init` + 重提当前快照 —— **勤提交是唯一兜底**
 
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
-
 ### 7.2 换 shell 会让 `npm run e2e` 全线失败 —— 但错不在扩展
 
-打包扩展 ID = `SHA256(目录绝对路径, UTF-16LE)`，**大小写敏感**：`D:\Omite` → `hdlemlcmf…`（真实），`d:\Omite` → `locncobd…`（错）。从 Git Bash 风格 cwd（`/d/Omite`）起 node，`__dirname` 盘符变小写，哈希整个错开。
-
-症状是**所有场景都报「page.js 在真实 Edge 中加载成功：失败」、页面里一条异常都没有**，看着像扩展坏了。判据：跑 `npm run e2e` **先看 `扩展 ID:` 那一行**再怀疑代码；带「⚠️ 路径哈希给出的是 …」说明已自动纠正。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+打包扩展 ID = `SHA256(目录绝对路径, UTF-16LE)`，大小写敏感（Git Bash cwd 下 `__dirname` 盘符变小写 → 哈希错开）。判据：跑 `npm run e2e` 先看 `扩展 ID:` 那一行再怀疑代码。
 
 ### 7.3 `git push` 用不了 —— 但**不是网络问题，是缺凭据**
 
-**push 能用，把令牌放进 URL 即可** —— 比走 REST API 好得多（API 那条路会把多个提交压成一个）：
+**push 能用，把令牌放进 URL 即可**:
 
 ```bash
 TOKEN=$(cat ~/.omitone-release.ghtoken | tr -d '\r\n')
 git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT0807/Omitone.git" main
 ```
 
-- 输出可能带令牌，需要时打码；⛔ 裸跑 `git push origin <分支>` **会把用户的登录框弹出来**，取消后报 `User cancelled dialog.`、退出码 **128** —— 那是没问到凭据，不是没权限、不是网络不通。
-- 判据：要联网的那几发（`push` / `ls-remote`）一律带 `-c credential.helper=` 与令牌 URL，从不裸跑；`status` / `log` / `add` / `commit` 不联网，照旧裸跑。
-- **"连不上"是另一回事**：先隔 20 秒重问几发；探活用真实端点，别用根路径（`uploads.github.com` 根路径 HEAD 会失败但它其实是通的）。只有**持续**不可达且明确接受压掉历史才走 REST —— 细节在用户级技能 `github-publish-via-api` 里有一份更全的。
-- ⛔ 别 `git push ... | sed ...` 再看管道退出码 —— 那是 `sed` 的码，**推送失败也显示"成功"**（§5「管道吞退出码」同一族）。
+- ⛔ 绝不裸跑 `git push origin <分支>`（弹用户登录框，取消后报 `User cancelled dialog.`、退出码 128)；联网的 `push`/`ls-remote` 一律带 `-c credential.helper=` 与令牌 URL,`status`/`log`/`add`/`commit` 照旧裸跑；输出可能带令牌，需要就打码。
+- 「连不上」是另一回事：先隔 20 秒重问几发，探活用真实端点；持续不可达且接受压掉历史才走 REST（用户级技能 `github-publish-via-api`)。
+- ⛔ 别 `git push ... | sed ...` 再看管道退出码：那是 `sed` 的码，推送失败也显示「成功」(§5 管道吞退出码）。
 
 #### ⚠️ 「先重试」这一手现在由发版脚本自己做
 
-`api()` 现在对 `api.github.com` 的**传输层抖动**（`fetch failed` / `socket hang up` / TLS 握手之前就断了）自己做**退避重试**：隔 20 秒、再 45 秒各重问一发，一共三发；逐格对照不联网即可跑 `node tools/github-release.js retry-selftest`（28 格，接线由 `npm run check` **第 42 项**守着）。三条边界一条都不许松：
-
-- 只有「没答上」那一族重问：`404`/`403`/`401` 一个字都不重试。
-- **写请求（POST）永不重发已经发出去的那一发**；只有「TLS 握手之前就没连上」才重发，用尽后抛的消息要点名"可能已在服务端生效，先只读查远端再决定重跑"。
-- 每一发都要说话：静默重试等于让人以为工具坏了。**要修的永远是网络，不是尺。**
+`api()` 对 `api.github.com` 的传输层抖动（`fetch failed`/`socket hang up`/TLS 握手之前就断）自己做退避重试：隔 20 秒、再 45 秒各一发（共三发）；逐格对照 `node tools/github-release.js retry-selftest`（接线在 `npm run check` 第 42 项）。边界：`404`/`403`/`401` 一个字都不重试；POST 永不重发已经发出去的那一发（只有「TLS 握手之前就没连上」才重发），用尽后抛的消息要点名「可能已在服务端生效，先只读查远端」；每一发都要说话。
 
 #### ⚠️ 预览那一发的 tag 落在哪，要靠日志读回来，不是靠人脑补
 
-`npm run release -- preview` 要同时印「本地 HEAD」与「远端分支头」两枚号，按**四态**给结论：`match` / `reflow`（号不同树相同 = REST 提交被重新签名，合法）/ `behind` / `unreadable`。**后两态一律挡线**，出口只有一句「先 push 再重跑 preview（本工具不会替你 push）」—— ⛔ 不许自动替人 push。移动 tag 后还要**从线上再读一次**，回读报错单独占一格。
-
-- ⚠️ `behind` 是唯一要多问一发 API 的格；两态判据（`remoteHead !== localHead`）会把 `reflow` 读成"本轮没推"。
-- 逐格对照不联网、不读令牌即可跑 `node tools/github-release.js preview-selftest`
-  （接线由**第 42 项 f 格**守着）。
+`npm run release -- preview` 同时印「本地 HEAD」与「远端分支头」 → 四态 `match`/`reflow`（号不同树相同 = REST 提交被重新签名，合法）/`behind`/`unreadable`；后两态一律挡线，出口只有一句「先 push 再重跑 preview（本工具不会替你 push)",⛔ 不许自动替人 push。移动 tag 后要从线上再读一次，回读报错单独占一格。逐格对照 `node tools/github-release.js preview-selftest`（第 42 号闸的 f 格）。
 
 #### ⚠️ 换附件必须**先传新、证到位了才删旧** —— 顺序倒了既不报错也不留日志
 
-判据是**先后**，不是"有没有报错"。三个落点（`release`/`replace-asset`/`preview`）一律走同一枚 `swapAsset()`：传成 `<原名>` + `.omitone-pending` → 等线上 `state` 转 `uploaded`（不靠上传响应）→ 才 `DELETE` 旧附件 → `PATCH` 改名顶上 → 从线上读回来比一次。等不到 uploaded 就收手并说「旧附件照旧在位」，下一轮按**摘要**认出暂存件续上。⛔ 不许退回先删后传，也不许在 `swapAsset()` 之外另写一处删附件。
-- 逐格对照不联网、不读令牌即可跑 `node tools/github-release.js swap-selftest`
-（接线由**第 42 项 g 格**守着；这一族**不新开项号**，摘掉任意一格都要红。）
+三个落点（`release`/`replace-asset`/`preview`）走同一枚 `swapAsset()`：传 `<原名>` + `.omitone-pending` → 等线上 `state` 转 `uploaded`（不靠上传响应）→ `DELETE` 旧附件 → `PATCH` 改名顶上 → 线上读回比一次；等不到 `uploaded` 就收手并说「旧附件照旧在位」，下一轮按摘要认暂存件续上。⛔ 不许先删后传，不许在 `swapAsset()` 之外另写一处删附件。逐格对照 `node tools/github-release.js swap-selftest`（第 42 号闸的 g 格；这一族不新开项号）。
 
 #### 发版脚本 `tools/github-release.js`（`npm run release -- <子命令>`）
 
-子命令：`push --message-file <文件> <文件...>` 提交到 main 并自动 fetch + reset 对齐；`release <tag> --notes-file <文件>` 打 tag + 建 Release + 传两个附件；`notes <tag>` **只改那一页的说明**，正文只从 `release-notes-<版本>.md` 读；`verify <tag>` **发完必须跑**（tag 指向、附件 state、下载直链、sha256、dist 有没有比源码旧、线上说明与源文件是否逐字一致）；`replace-asset <tag>` **按同名替换**，跑前先 `npm run build`，附件名绝不能改（§7.6）。令牌 = **`~/.omitone-release.ghtoken`**，刻意放在**仓库之外**（HANDOVER §0.5）；`GITHUB_TOKEN` 仍优先但**在本机不可靠**（§7.4）。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+`push --message-file <文件> <文件...>`;`release <tag> --notes-file <文件>`（打 tag + 建 Release + 传两个附件）;`notes <tag>`（正文只从 `release-notes-<版本>.md` 读）;`verify <tag>`（发完必须跑：tag 指向、附件 state、下载直链、sha256、dist 不比源码旧、说明逐字一致）;`replace-asset <tag>`（按同名替换，先 `npm run build`，附件名不许改 §7.6)。令牌 = `~/.omitone-release.ghtoken`（在仓库之外，HANDOVER §0.5);`GITHUB_TOKEN` 仍优先但本机不可靠（§7.4)。
 
 ### 7.4 令牌经**环境变量**传入在本机不可靠 —— 走文件
 
-经环境变量传令牌在本机会读到**空值**，同一枚写进文件立刻可用。**别去查"环境变量为什么是空的"** —— 那是本机环境的特性，不是操作错误；直接让使用者写进 `~/.omitone-release.ghtoken`（细节见 HANDOVER §7.9）。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+本机经环境变量传令牌会读到空值，写进文件立刻可用。**别去查「环境变量为什么是空的」**（本机环境特性，不是操作错误）—— 直接让使用者写进 `~/.omitone-release.ghtoken`（细节见 HANDOVER §7.9)。
 
 ### 7.5 令牌要等整件事做完再谈清理 —— 但**不许催用户 revoke**
 
-栽过一次：tag 与 main 都推上去了，**唯独 Release 和附件没发出去** —— 清理时提前把 `.ghtoken` 删了。**顺序是"发版 → 核验远端 → 再谈令牌"。**
+顺序是「发版 → 核验远端 → 再谈令牌」。⚠️ 口径 2026-11-21 由用户改了：那枚是有效期一个月的 fine-grained PAT，写进 `~/.omitone-release.ghtoken` 后一个月内每轮收口直接复用。
 
-⚠️ **口径 2026-11-21 由用户改了**（原话：「新的密钥是一个月的，我不是说了嘛？不要一直要我登录啊」「不要一直催我 revoke」）：
-现在那枚是**有效期一个月**的 fine-grained PAT，写进 `~/.omitone-release.ghtoken` 后**在这一个月内每轮收口都直接复用** ——
-
-- **不许**催 revoke、**不许**每轮要新令牌、**不许**把"令牌该删了"写进收尾汇报；**不许**主动 `rm` 那份文件 —— 用户明确说了之后才删。过期或 401 就照 §7.4 请他换一枚写进**同一个路径**。
-- 两条硬纪律：**令牌值一个字都不许进日志、命令输出或提交**（要出现就打码）、**发版没核验完之前不许动它**。
-- ✅ **令牌清理这一族现在有尺了**（`npm run check` 第 44 项，真源 `tools/audit-token-policy.js`）：它核的就是上面那条口径 ——
-（**谈令牌清理的那一页必须同页带一句现行口径**，判**页**不判**行**；要拦的是旧口径被顺手抄回文档 —— 不报错、不留日志。旧那句「一次性、最短有效期，用完提醒他去 revoke」**已作废**，台账里按史实留着的旧句不回改、旁边补这句更正。）
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+- 不许催 revoke、不许每轮要新令牌、不许把「令牌该删了」写进收尾汇报、不许主动 `rm` 那份文件（用户说了才删）；过期或 401 照 §7.4 换一枚写进同一路径。
+- 令牌值一个字都不许进日志、命令输出或提交（要出现就打码）；发版没核验完之前不许动它。
+- ✅ 这一族有尺了（`npm run check` 第 44 项，真源 `tools/audit-token-policy.js`)：谈令牌清理的那一页必须同页带一句现行口径，判页不判行。旧那句「用完提醒他去 revoke」已作废，台账不回改。
 
 ### 7.6 **发布附件名固定为 `omitone.zip`，不要改**
 
 README 顶部下载入口用的是按**附件名**取最新一版的永久链接 `.../releases/latest/download/omitone.zip`：
 
-- 附件名带上版本号（`omitone-1.1.2.zip`）等于每发一版这条链接失效一次；表现是**新用户点下载看到 404**，不报错、不留日志，而且**恰好是只会点这一个链接的那批用户**受影响，他们不会来反馈
 - `build.js` 产物仍叫 `dist/omitone-<版本>.zip`，**上传时改名**即可（`tools/github-release.js` 已写死名字）
-- **说明书附件必须用 ASCII 名上传**：仓库里仍叫 `使用说明.pdf`，上传用 `Omitone-manual.pdf`（`ASSETS` 写死，别改）；README 的说明书链接指向**仓库文件**，不受这个限制影响
-- 配套守卫：`tools/check.js`「用户入口守卫」查这条直链不许带版本号、根目录必须有 `使用说明.pdf`、README 相对链接都指向真实文件
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+- 说明书附件必须用 ASCII 名上传：仓库里仍叫 `使用说明.pdf`，上传用 `Omitone-manual.pdf`(`ASSETS` 写死，别改）;README 的说明书链接指向仓库文件
+- 配套守卫：`tools/check.js`「用户入口守卫」查直链不带版本号、根目录有 `使用说明.pdf`、README 相对链指向真实文件
 
 ### 7.7 「把部署中那份代码取出来跑」在 service worker 里走不通 —— MV3 的 CSP 禁 `unsafe-eval`
 
-在 SW 里 `fetch(chrome.runtime.getURL('background.js'))` → 切出函数原文 → `new Function` 跑，**这条路必死**：MV3 的 `script-src 'self'` 不含 `'unsafe-eval'`，`new Function` / `eval` / `Reflect.construct(Function, …)` 当场抛 `EvalError`（集成层那套能跑是因为它在 **node** 里）。
+SW 里 `fetch(chrome.runtime.getURL('background.js'))` → 切出函数原文 → `new Function` 必死（`script-src 'self'` 无 `'unsafe-eval'`，当场抛 `EvalError`)。
 
-**正解是换证法，不是换判据**：① SW 里用 `crypto.subtle.digest('SHA-256', …)` 对部署产物算摘要，与磁盘那份比**摘要 + 解码后的字符数**；② 再在 node 里跑磁盘那份判现场抓回的 HTML。⚠️ `readFileSync(...).length` 是**字节数**、`res.text().length` 是**字符数**，中文注释多的文件差一截 —— 比错了就得到一句「不一致」的假话。台账要写清**哪些门是真跑、哪些仍是计数器**。
+正解是换证法不是换判据：① SW 里用 `crypto.subtle.digest('SHA-256', …)` 算摘要，与磁盘那份比摘要+解码后字符数；② 磁盘那份在 node 里判现场抓回的 HTML。台账要写清哪些门是真跑、哪些仍是计数器。
 
-⚠️ 这两步证的是「服务到的字节 == 磁盘」，**不是「跑着的那份 == 磁盘」**：已注入页面的 `content.js` 副本不随重载扩展而换（要 F5）。「这一枚桥是哪一份」由它首行的 `OMITONE_CODE_REV_BRIDGE` 回答（`npm run concat` 按 `manifest.content_scripts[0].js` 算，日志那一格叫 `bridgeCode:`，第 14 项守住它别过期）。那句「MV3 的 SW 每次唤醒都从注册目录重读字节」**按现场实测作废**：摘要对上、`startedAt >= mtime` 两发都成立时那份仍可能是旧的。
-尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读；八格 `match`／`stale`／`no-target`／
-`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2）；**读不出永远不许读成 `stale`** 去叫人重装。
-⚠️ **`background.js` 这个名字不是身份**：只装了我们家扩展的 Edge 上 `/json/list` 照旧交出多枚 SW 目标，微软自带扩展的 SW 字面就叫 `background.js`。这把尺**先问身份、再取正文**：认牌只有一份规则（`tools/field-logs.js` 的 `pickOurs()`／`identityCell()`，品牌串由 `logs.BRAND` 读回来），认不到就落在 `not-ours`／`id-unknown`／`id-unasked` 并**不比字节**；`--json` 里没问到的交 **-1**、台账交**空数组**。**「本轮没问身份」不许读成「问过了且是我们的」。加戳要有加戳的理由，格数不是越多的尺越准。**
+⚠️ 证的是「服务到的字节 == 磁盘」，不是「跑着的那份 == 磁盘」：已注入页面的 `content.js` 副本不随重载扩展而换（要 F5)。「哪一份桥」由首行的 `OMITONE_CODE_REV_BRIDGE` 回答（日志那一格叫 `bridgeCode:`，第 14 号闸守它别过期）;"SW 每次唤醒都从注册目录重读字节「那句按现场实测作废。
 
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读）：八格 `match`/`stale`/`no-target`/`not-ours`/`id-unknown`/`id-unasked`/`no-script`/`unreadable`，读不出永远不许读成 `stale`。`background.js` 这个名字不是身份：尺先问身份再取正文，认牌只有一份规则（`tools/field-logs.js` 的 `pickOurs()`/`identityCell()`，品牌串从 `logs.BRAND` 读），认不到就落 `not-ours`/`id-unknown`/`id-unasked` 且不比字节，没问到的交 `-1`、台账交空数组。「本轮没问身份」不许读成「问过了且是我们的」。
 
 ### 7.8 沙盒／探针多开的 Edge 会把盘吃光 —— 清理前先分清「组件缓存」与「登录态」
 
-`.workbuddy/` 与 `notes/` 都在 `.gitignore` 里，**git 永远不会替人清理它们**。三份 profile 各有各的身份，删错代价不同：
+- **`.workbuddy/real-edge-profile`** = CDP 9334 那台现场浏览器（`tools/field-browser.js` 写死的 `--user-data-dir`)，带学习通登录态：跑着的时候整个不许动，关掉之后才收它的纯缓存。
+- `.workbuddy/probe-profile`、`miniwin-profile` = 一次性探针脚本起的：只删组件缓存那一族，留 `Default/`。
+- `%LOCALAPPDATA%\Temp\omitone-e2e-*` = `tools/browser-e2e.js` 每次跑的临时台，没有登录态：整枚删。
 
-- **`.workbuddy/real-edge-profile`** = CDP 9334 上那台**现场浏览器**（`tools/field-browser.js` 写死的 `--user-data-dir`），带学习通登录态。**跑着的时候整个不许动**（cookie 库实测 `EBUSY`），删了等于把人从学习通登出去、只能人肉重登；**关掉之后**再收它的纯缓存。
-- **`.workbuddy/probe-profile`、`miniwin-profile`** = 一次性探针脚本自己起的；`probe-profile` 的 `Default/Network/Cookies` 里**确实有** `.chaoxing.com`。**只删组件缓存那一族，留 `Default/`**。
-- **`%LOCALAPPDATA%\Temp\omitone-e2e-*`** = `tools/browser-e2e.js` 每次跑的临时台，夹具页缓存、**没有登录态**。**整枚删**。
-
-**大头不是用户数据，是 Edge 自造的东西**：`component_crx_cache` + `ProvenanceData`（外加 `Subresource Filter` / `Edge Wallet` / `WidevineCdm`）删掉 Edge 会自己重下；**唯一的身份在 `Default/Network/Cookies`**，那个不许碰。
+大头是 Edge 自造的 `component_crx_cache` + `ProvenanceData`；唯一的身份在 `Default/Network/Cookies`，那个不许碰。
 
 **动手前四个断言，缺一条就不删**（`node .workbuddy/sweep-edge-cache.js` 干跑，加 `--apply` 才真删）：
 
-1. **那台在跑吗** —— 列 msedge **browser** 进程的 `--user-data-dir`
-   （现在在库里：`tools/list-edge-user-data-dirs.ps1`，`node tools/clean-e2e-profiles.js` 自己会调它；
-   正在跑的那台**连缓存都别删**；读不到进程列表当 **FATAL** 退出，别"当作没在跑"。
-   ⚠️ **名单不许在空格处截断带空格的引号路径**：Chromium 把**整枚开关**连等号一起加引号（`"--user-data-dir=C:\…\User Data"`），截断体会把「这台在跑」读成「这台没在跑」。
-   这一族的尺：`.ps1` 自证 + `tools/clear-e2e-ports.js` 自证（批次 325 那四格 ⑱⑲⑳㉑ 属于名单取径一族；
-   第 33 项**真跑**两份取径，**格数由工具自己打印那一行读回来、不在文档里手抄**）—— 任何一份退回旧口径就当场红。
-   ⚠️ **同一族的另一张脸在 `tools/clear-e2e-ports.js`**：那里截断**err 得安全**（认不出归属就判 `not-ours`、拒绝杀），
-   代价是遗留端口收不掉。同一个 bug 两个落点后果不同，**修只修真源一次，两边各自要有证人**。
-2. **它有没有登录态** —— 只删纯缓存（`component_crx_cache` / `ProvenanceData` + `Default/{Cache,Code Cache,GPUCache}`）；`Default/Network/Cookies`、`Local Storage`、`Session Storage` **不列进候选**。
-3. **散件有没有长期引用** —— 对着「跟踪文档 + `notes/` 台账 + `tools/` `src/` 源码 + 技能目录」grep（`.workbuddy/audit-wb-refs.js`），**被引用的一律留**。
-4. **候选里不许混进登录态**（阴性对照）—— 每条候选过 `/(Network|Cookies|Login Data|Local Storage|Session Storage)/i`，命中就整轮 **FATAL、一项都不删**；前三条管"别删错台"，这条管**判据自己写歪时当场响**。
+1. 那台在跑吗：列 msedge browser 进程的 `--user-data-dir`（真源 `tools/list-edge-user-data-dirs.ps1`,`node tools/clean-e2e-profiles.js` 自己会调）。在跑那台连缓存都别删；读不到进程列表当 FATAL 退出；名单不许在空格处截断带空格的引号路径。尺：`.ps1` 与 `tools/clear-e2e-ports.js` 各自自证，第 33 号闸真跑两份取径；后者截断 err 得安全（认不出归属判 `not-ours`、拒绝杀）—— 修只修真源一次，两边各自要有证人。
+2. 有没有登录态：只删纯缓存（`component_crx_cache`/`ProvenanceData` + `Default/{Cache,Code Cache,GPUCache}`);`Default/Network/Cookies` 那族不列进候选。
+3. 散件有没有长期引用：跟踪文档 + `notes/` + `tools/` `src/` + 技能目录 grep(`.workbuddy/audit-wb-refs.js`)，被引用的一律留。
+4. 候选里不许混进登录态（阴性对照）：每条候选过 `/(Network|Cookies|Login Data|Local Storage|Session Storage)/i`，命中就整轮 FATAL。
 
-**现场那台的纯缓存只能在它关掉之后收**（`isBusy()` 命中就整份跳过）—— 别为了腾盘子把现场关掉。**记账要说清释放的是哪个盘**（`Temp` 在 **C:**、`.workbuddy` 在 **D:**）。⚠️ **PowerShell 别用 `-Command` 内联**，`|` 与引号会被 shell 抢走、报出看不出根因的乱码错 —— **写成 `.ps1` 走 `-File`**（§3.4 同一族）。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+记账要说清释放的是哪个盘（`Temp` 在 C:、`.workbuddy` 在 D:)。⚠️ PowerShell 别用 `-Command` 内联，写成 `.ps1` 走 `-File`(§3.4 同一族）。
 
 ### 7.9 临时测试浏览器跑完就清 ——「可手动删除」已经变成一条命令加一道闸
 
-清理只写在日志里 = 没人删。这一族落成三层，**缺一层就回到"没人删"**：
+三层缺一层就回到「没人删」:
 
-- **跑完自动清**：runner 收尾调 `sweepE2eProfiles()` → `node tools/clean-e2e-profiles.js --apply --quiet`。
-（那一发**任何情况下都不抛**、自带 90 秒超时：清理失败只许变成一句话，不许把本次 e2e 的验收结论顶掉。唯一不自动清的路径是 `OMITONE_E2E_DEBUG`。）
-- **手工入口**：`npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单和体积）/
-  `npm run clean:profiles:selftest`（逐闸对照，六枚假 profile）。
-- **闸**：`npm run check` 第 33 项 —— profile 那一族钉四格（自证全绿且**对照格数不许掉**、runner 收尾**真的调用**并带 `--apply`、npm 入口指向真源、本文件这条规矩还在），同一项再并端口自收那一族，**不新开项号**。摘掉任意一格都要红。
+- 跑完自动清：runner 收尾调 `sweepE2eProfiles()` → `node tools/clean-e2e-profiles.js --apply --quiet`；那一发任何情况下都不抛、自带 90 秒超时（失败只许变成一句话，不许顶掉本次验收结论）；唯一不自动清的路径是 `OMITONE_E2E_DEBUG`。
+- 手工入口：`npm run clean:profiles`（真删）/`npm run clean:profiles:dry`（先看名单和体积）/`npm run clean:profiles:selftest`（逐闸对照）。
+- 闸：`npm run check` 第 33 号闸 —— profile 那一族钉四格（自证全绿且对照格数不许掉、runner 收尾真的调用并带 `--apply`、npm 入口指向真源、本文件这条规矩还在），同一项再并端口自收那一族，不新开项号。
 
-**这把尺只碰临时目录直属层**里 `omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 开头的整枚目录，四道闸照 §7.8 且**每条都有对照格**。
-⚠️ **不许扩成 `.workbuddy/` 那三台命名 profile** —— 按 §7.8 处置，现场那台跑着的时候整个不许动。
-⚠️ **"没动"有三种成因，必须分开印**：干跑 / 在跑 / 带登录态被留 —— 混成一句"清理完成"就是一次判据写歪时的读法（§2 #12）。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+这把尺只碰临时目录直属层里 `omitone-e2e-`/`omitone-sandbox-`/`omitone-manual-` 开头的整枚目录，四道闸照 §7.8 且每条都有对照格。⛔ 不许扩成 `.workbuddy/` 那三台命名 profile（按 §7.8 处置）。⚠️ 「没动」有三种成因必须分开印：干跑/在跑/带登录态被留（§2 #12)。
 
 ### 7.9b e2e 开局的端口被占 —— 收得住的自己收，收不掉的点名（批次 273，队列 #68）
 
-遗留进程本来就是我们自己造的；起跑只探活、撞上就整轮不跑，只做了半件事。
+真源 [`tools/clear-e2e-ports.js`](tools/clear-e2e-ports.js):runner 在 `waitForPortFree(12000)` 之前先调 `clearPortsForRun([CDP_PORT, PORT])`，两枚都覆盖。
 
-现在补上另外半件 —— 真源 [`tools/clear-e2e-ports.js`](tools/clear-e2e-ports.js)，runner 在
-`waitForPortFree(12000)` **之前**先调它（`clearPortsForRun([CDP_PORT, PORT])`，两枚都要覆盖：CDP 口被占是"连到旧实例"，mock 口被占是"整个服务起不来"，两种死法不同层）。
-
-- **归属只从命令行判，永远不从端口判**（这一族唯一的生死线）：五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格，"读不出"不许塌进"不是我们的"，也不许塌进"是我们的"。`ours-browser` 认的是 `--user-data-dir` 落在临时目录
-  `omitone-sandbox-` / `omitone-manual-` 三族（**复用** `tools/clean-e2e-profiles.js` 的 `isOursPath`，
-  不另写第二份名单），祖先链 ≤4 跳只用来把浏览器挂到我们的 runner 上，**不作为杀的理由本身**。
-- ⚠️ **现场那台（CDP 9334 的 `real-edge-profile`，带学习通登录态）永远落在 `not-ours`** —— 判错这一格的代价是把人登出去、只能人肉重登。
-- 杀完必须把两枚端口的读数都打印回来（`free` / `仍被占（pid …）` / `读不出`），**干跑不产生复核行**；读不到进程列表退出 2 —— 那是"不知道"，不是"没人在跑"（§7.8 第 1 道闸同规矩）。
-- **自证那一族（`npm run e2e:unblock:selftest`）一格都不许真杀** —— `npm run check` 每次提交都跑它，
-  会杀进程的自证迟早把现场那台端掉；第 33 号闸拿正则钉住 `selfTest` 函数体 —— **纯内存的对照格不是省事，是安全边界。**
-- **手工入口**：`npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（先看名单，**不许**带 `--apply`）/
-  `npm run e2e:unblock:selftest`（逐格对照）/ `npm run e2e:unblock:named`（命名 profile 只读点名，**永不杀**）。
-  （四条各占第 33 号闸一格，名字与行为错边就红。）
-- **`--named` 那一支是只读的**：命名 profile 不在临时目录三族前缀里，`--apply` 那一路**天生管不到它们**。它按 `--user-data-dir` 归 `field-live / named-idle / temp-e2e` 三格，现场那台单列并打 ⛔「永远不许动」，盘上有目录却没监听的补 `disk-idle`。**一个进程都不碰** —— `NAMED-PORTS … killed=0` 里的 0 是**常数**；判据按**源码顺序**静态钉（闸排在 `cp.spawnSync` **之前**、`--named` 早退在 `clearE2ePorts(` **之前**）。几种"读不出"各占一格（`blocked` / `diskBlocked` / `no-cmd` / `no-dir`），都不许读成「没有遗留」。**现场那台的目录只有一个真源** = `tools/field-browser.js` 的 `PROFILE` —— 抄第二份字面的漂移方向是把带登录态那台读成"可以动"，第 33 号闸的 j 格拦这一手。
-- ⚠️ **`spawnSync` 默认只收 1 MiB，超了给的是 `ENOBUFS` + 空 stdout —— 这一族的病名不是"报错"，是"读不出还被当成没有"**（本机 `netstat -ano` 常态就超默认预算）：
-  于是 `tools/clear-e2e-ports.js` 自批次 273 起**每一发**都拿不到名单，打印的却是
-  「端口归属读不出」然后拒绝动手 —— `npm test` / `npm run e2e` **一条都不红**。
-  - **修法只有一处**：`var READ_BUF = 64 * 1024 * 1024;`（真源那枚常数，号现读
-    `grep -n READ_BUF tools/clear-e2e-ports.js`），**只装在三发大输出读取上**
-    （`netstat -ano` 两发 + PowerShell 进程名单一发）。**不许**全局调 `maxBuffer` 当"顺手加固"。
-- **同族判据**：凡是靠子进程 stdout 做归属判定的地方（`tools/field-logs.js`、`tools/sw-loaded-rev.js`），**"空 stdout"与"读不出"不是一格**，`ENOBUFS` 必须点名。**任何"没有遗留"的句子，先问尺自己有没有把表读完。**
-- mock 端口起不来现在报具名错（含端口号与它来自 `OMITONE_E2E_PORT`），出口是一句能照着办的事：「换一枚端口并行跑：`OMITONE_E2E_PORT=8901 npm run e2e`」。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+- 归属只从命令行判，永远不从端口判：五格 `ours-node`/`ours-browser`/`not-ours`/`unknown`/`self` 各占一格，「读不出」不许塌进「不是我们的」、也不许塌进「是我们的」。`ours-browser` 认 `--user-data-dir` 落在 `omitone-sandbox-`/`omitone-manual-` 三族（复用 `tools/clean-e2e-profiles.js` 的 `isOursPath`)；祖先链 ≤4 跳只用来把浏览器挂到我们的 runner 上，不作为杀的理由。
+- ⚠️ 现场那台（CDP 9334 的 `real-edge-profile`，带学习通登录态）永远落在 `not-ours`。
+- 杀完必须打印两枚端口的读数（`free`/`仍被占(pid …)`/`读不出`)，干跑不产生复核行；读不到进程列表退出 2(§7.8 第 1 道闸同规矩）。
+- 自证那一族（`npm run e2e:unblock:selftest`）一格都不许真杀；第 33 号闸拿正则钉住 `selfTest` 函数体。
+- 手工入口：`npm run e2e:unblock`（真收）/`npm run e2e:unblock:dry`（不许带 `--apply`)/`npm run e2e:unblock:selftest`（逐格对照）/`npm run e2e:unblock:named`（命名 profile 只读点名，永不杀）—— 四条各占第 33 号闸一格，名字与行为错边就红。
+- `--named` 只读点名：按 `--user-data-dir` 归 `field-live`/`named-idle`/`temp-e2e` 三格，现场那台单列打 ⛔「永远不许动」，有目录没监听的补 `disk-idle`；一个进程都不碰（`NAMED-PORTS … killed=0` 的 0 是常数）。判据按源码顺序静态钉（闸排在 `cp.spawnSync` 之前），第 33 号闸的 j 格拦这一手；「读不出」各占一格（`blocked`/`diskBlocked`/`no-cmd`/`no-dir`)，不许读成「没有遗留」。现场那台目录只有一个真源 = `tools/field-browser.js` 的 `PROFILE`。
+- ⚠️ `spawnSync` 默认只收 1 MiB，超了给 `ENOBUFS` + 空 stdout:「读不出」不许当成「没有」。修法只有一处 `var READ_BUF = 64 * 1024 * 1024;`（号现读 `grep -n READ_BUF tools/clear-e2e-ports.js`)，只装在 `netstat -ano` 与进程名单那三发上；不许全局调 `maxBuffer`。
+- 同族判据：凡靠子进程 stdout 做归属判定的地方（`tools/field-logs.js`、`tools/sw-loaded-rev.js`),「空 stdout」与「读不出」不是一格，`ENOBUFS` 必须点名 —— 任何「没有遗留」的句子，先问尺自己有没有把表读完。
+- mock 端口起不来报具名错（含端口号与 `OMITONE_E2E_PORT`)，出口：「换一枚端口并行跑：`OMITONE_E2E_PORT=8901 npm run e2e`"。
 
 ### 7.10 `.gitignore` 一行里的 `#` **不是注释** —— "追加一条规则"这种注入天然容易做成空操作
 
-⚠️ **`.gitignore` 一行里的 `#` 不是注释** —— 整行（含空格与 `# MARK`）都被当成 pattern：`docs/x.md  # MARK` 让 `git check-ignore -q` 退 **1**（没被忽略），标记写在**独立注释行**上才退 **0**。于是：
+整行（含空格与 `# MARK`）都是 pattern：标记拼在被验内容那一行尾部 = 规则一个字都没生效（`git check-ignore -q` 退 1)，写在独立注释行上才退 0。
 
-1. "加一条规则并顺手留个标记"把标记拼在同一行尾部 → **规则一个字都没生效**，而 `git diff` 与 `grep` 都看得见那一行；
-2. 拿它做反向验证得到**红 0 条**，症状与"那条断言抓不住"**逐字相同**（§5「注入落盘 ≠ 注入生效」）。
-
-同一族第二条：`git check-ignore` 对**已跟踪**文件也返回 1（跟踪优先于忽略），所以"这条规则有没有生效"不能用它单独证明 —— 判据是拿一个**未跟踪**路径跑同一条命令，再与跑**被注入的那条命令本身**（`cut.effective()`）的结果对在一起读。
-
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
+第二条：`git check-ignore` 对已跟踪文件也退 1（跟踪优先于忽略）—— 判据是拿一个未跟踪路径跑同一条命令，再与被注入的那条命令本身（`cut.effective()`）的结果对在一起读。
 
 ### 7.11 `.workbuddy/` 的一次性取证件必须带**会话号后缀** —— 并发门腿 2 对 gitignore 区结构性失明
 
-§1.05 腿 2 读的是 `git status --porcelain`，只认**跟踪文件**；`.workbuddy/` 与 `notes/` 都在 `.gitignore` 里，**并发写入／改名／删除在这里一个字都量不到** —— 别人把我的取证改名后，读数还在、出处不再属于我，那批数一个字都不许进台账。
+§1.05 腿 2 读 `git status --porcelain`，只认跟踪文件；`.workbuddy/` 与 `notes/` 都在 `.gitignore` 里，并发写入/改名/删除在这里一个字都量不到。
 
-- **判据两条**：① **一次性取证件的落点一律带 `-<会话号>` 后缀**（脚本、日志、备份都算）；② **对端交回的、或与别人同名的读数不许当自己量过的** —— 要引用就自己重跑一趟（§5 那条复量规矩在**取证件层**的复发）。
-- ⚠️ **比抄读数更容易被照抄出口的是对端段落里的「状态句」**：**任何"谁已提交／已收口／已推上远端"的句子，说出口之前先三发复量** —— `git cat-file -t <sha>` ＋ `grep -n '^### 批次 N' CHANGELOG.md` ＋ 带令牌读一次远端 ref。三发合计两秒，比把一句假状态转述出去再作废便宜一个量级。
-- **读不出就说读不出，不许替它挑成因**（§2 #12）；**领条目先读板上的 owner 与条子**（§1.06），两家同做一枚号时只登记、不代别人改板。
+- 判据两条：① 一次性取证件的落点一律带 `-<会话号>` 后缀；② 对端交回的、或与别人同名的读数不许当自己量过的，要引用就自己重跑一趟。
+- ⚠️ 对端段落里的状态句同理：「谁已提交/已收口/已推上远端」说出口前先三发复量 —— `git cat-file -t <sha>` + `grep -n '^### 批次 N' CHANGELOG.md` + 带令牌读一次远端 ref。
+- 读不出就说读不出，不许替它挑成因（§2 #12)；领条目先读板上的 owner 与条子（§1.06)。
 
-（现场叙述见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) §7 那一节）
