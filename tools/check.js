@@ -1931,7 +1931,11 @@ function checkDeadMethods(jsFiles) {
     _handleDocumentTask: true, _runPptAudioJob: true, _runChaoxingReadJob: true,
     _playChaoxingMediaJob: true, _runChaoxingJob: true, _runOcsStyleStudy: true,
     _ensureOcsStudyRunner: true, _searchChaoxingJob: true, _searchChaoxingJobOcs: true,
-    _searchIFramesOcs: true, _collectVisibleTaskFrames: true, _classifyTaskFrame: true
+    _searchIFramesOcs: true, _collectVisibleTaskFrames: true, _classifyTaskFrame: true,
+    // 批次 342：布尔判据抽成 `_courseEndBlock` 后，生产侧只调那一枚，这一枚只剩 e2e 在按名字调
+    // （号现读 `grep -n "_isCourseAtEnd(" tools/browser-e2e.js`）。上面 `all` 名单排掉 tools/，
+    // 所以这一族对尺天生隐形 —— 而集成层有两格正钉着它的委托体在，删了它们一起红。
+    _isCourseAtEnd: true
   };
 
   var all = jsFiles

@@ -11,7 +11,7 @@
  * ⚠️ _isJobCompleted 拿不准时必须返回 true（它喂给放弃计数，误判会把必做任务点跳过）
  * 章节内学习卡片（小节）的定位与切换、下一步推进
  *
- * 本段的方法（59 个）：
+ * 本段的方法（60 个）：
  *   _tickProgress、_startTickLoop、_clearTickLoop、_runTick、_tick、_taskGiveUpMap、_taskPointKey、
  *   _isTaskGivenUp、_markTaskGivenUp、_clearTaskGiveUp、_releaseTaskGiveUp、_releaseGivenUpIfRecovered、_taskGiveUpList、
  *   _isJobCompleted、_taskProgressSnapshot、_mediaFaultCell、_mediaFaultGrace、_countTaskIncomplete、
@@ -19,7 +19,7 @@
  *   _getLearningCards、_getLearningCardText、_getActiveLearningCardIndex、
  *   _getCurrentVisibleLearningTaskType、_isAssessmentLearningCard、
  *   _looksLikeVideoLearningCard、_findFallbackNextLearningCardIndex、
- *   _gotoNextUnfinishedCatalogLeaf、_switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_isCourseAtEnd、_courseSwitchBudget、_courseHomeVeto、_leaveFinishedCourse、
+ *   _gotoNextUnfinishedCatalogLeaf、_switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_courseEndBlock、_isCourseAtEnd、_courseSwitchBudget、_courseHomeVeto、_leaveFinishedCourse、
  *   _coursePickRequested、_courseHomeUrl、_courseCardEndedByText、_readCourseCards、_pickNextCourseFromUserCenter、
  *   _askStudyTabState、_courseProbeCounts、_courseProbeWeight、_orderBlindByProbe、
  *   _askCourseProbe、_courseProbeDeferred、_displacedStudyPagePlan、_speakDisplacedStudyPage、
@@ -1078,33 +1078,117 @@
      * 批次 82-A：这一门课**到尽头**了没有。三条同时成立才算，少一条就退回原来的"卡住了"分支。
      * 只在"想点下一节却点不动"的那一刻被问到 —— 我们从不因为目录说"没剩"就主动跳走。
      */
-    _isCourseAtEnd: function (scan) {
+    /**
+     * 队列 #137：把「这一门课为什么还不算到尽头」变成一个**从页面读得回来的值**。
+     *
+     * 旧 `_isCourseAtEnd` 只交 true/false，而 `_leaveFinishedCourse` 在那道出口直接
+     * `return false`、一句日志都不发 —— 现场「扩展一直在跑、就是永远不换课」只能靠人猜
+     * 被哪一拦挡的（AGENTS §2 #14「不许停在决定不做还不说话」/ §5「让『为什么没做』本身
+     * 变成一个读得回来的值」，做法与批次 61 的 `pagePetActBlock()` 同一族）。
+     *
+     * ⚠️ **本轮只立尺，不改判据**：`cell === ''` 与旧代码走到 `return true` 逐条等价，
+     *    判定次序也是旧代码的书写次序（谁先拦谁说话）。两拦该不该放宽 —— 放弃名单盖住当前叶
+     *    时 `activeLeft` 跟着归零吗、闯关锁该不该单独占一格 —— 是 #137 要裁的两问，**没裁**，
+     *    所以这里只做"把读数抄出来 + 每格带一句能照着办的人话"，一格的结论都没动。
+     *
+     * `cell`：'' / not-ready / has-work / conflict / leaf-unreadable / active-left /
+     *        locked-open / legacy-unfinished / legacy-unreadable / quiz-job
+     * 不拦但各占一格的旁证（§2 #12「读不出」不许塌进「没有」）：
+     *   `indexCell` = ok / absent / err —— absent 走的是整课计数那一族老判据，不是"索引说没有"
+     *   `attach`    = ok / job / err / no-reader —— 旧代码那个空 catch 把"读不出"当"没有必做题"
+     *   `disagree`  = index-says-zero —— 索引说这门没得做了、站点写在当前小节上的计数还说有（拦①的成因）
+     */
+    _courseEndBlock: function (scan) {
+      var info = {
+        cell: '', hint: '', leaves: 0, unfinished: 'unreadable', activeLeft: 'unreadable',
+        hasWork: 0, conflict: 0, leafUnreadable: 0, lockedOpen: 0, lockedExpired: 0,
+        lockedTips: [], idxErr: 0, indexCell: 'absent', attach: 'no-reader', disagree: ''
+      };
       var s = scan || this._catalogCourseScan();
-      if (!(s && s.ready && s.leaves > 0)) return false;
-      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
-      if (idx) {
-        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，
-        // 都不算尽头；`zero-task` 与「窗口已过」的锁定节不拦。
-        var cnt = idx.counts;
-        if ((cnt['has-work'] || 0) > 0 || (cnt.conflict || 0) > 0 || (cnt.unreadable || 0) > 0) return false;
-        if (Number(s.activeLeft) > 0) return false;
-        var idxRows = idx.rows || [];
-        for (var ri = 0; ri < idxRows.length; ri++) {
-          if (idxRows[ri].state === 'locked' && !idxRows[ri].expired) return false;
-        }
-      } else {
-        if (!(s.unfinished === 0 && !(Number(s.activeLeft) > 0))) return false;
+      if (!(s && s.ready && s.leaves > 0)) {
+        info.cell = 'not-ready';
+        info.hint = '目录还没扫出章节叶子（这一页可能压根不是学习页），到没到尽头无从判断';
+        return info;
       }
-      // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
-      try {
-        var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : [];
-        for (var i = 0; i < attachments.length; i++) {
-          var attachment = attachments[i];
-          if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
-          if (this._getAttachmentWorkType(attachment) === 'job') return false;
+      info.leaves = Number(s.leaves) || 0;
+      var al = Number(s.activeLeft);
+      if (!isNaN(al)) info.activeLeft = al;
+      var unf = Number(s.unfinished);
+      if (!isNaN(unf)) info.unfinished = unf;
+      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
+      info.indexCell = idx ? 'ok' : (s.index && s.index.err ? 'err' : 'absent');
+      if (idx) {
+        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，都不算尽头；
+        // `zero-task` 与「窗口已过」的锁定节不拦 —— 这两句照旧，只是现在说得出被谁拦的。
+        var cnt = idx.counts;
+        var rows = idx.rows || [];
+        info.hasWork = Number(cnt['has-work'] || 0) || 0;
+        info.conflict = Number(cnt.conflict || 0) || 0;
+        info.leafUnreadable = Number(cnt.unreadable || 0) || 0;
+        for (var ri = 0; ri < rows.length; ri++) {
+          var row = rows[ri] || {};
+          if (row.err) info.idxErr++;
+          if (row.state !== 'locked') continue;
+          if (row.expired) info.lockedExpired++;
+          else {
+            info.lockedOpen++;
+            if (info.lockedTips.length < 2) info.lockedTips.push(String(row.tip || row.text || '').slice(0, 60));
+          }
         }
-      } catch (eAtEndAttachments) {}
-      return true;
+        if (info.hasWork > 0) {
+          info.cell = 'has-work';
+          info.hint = '目录里还有可做的小节，这一门没到尽头';
+        } else if (info.conflict > 0) {
+          info.cell = 'conflict';
+          info.hint = '有小节同时被站点说成已完成与未完成，先按没到尽头处理';
+        } else if (info.leafUnreadable > 0) {
+          info.cell = 'leaf-unreadable';
+          info.hint = '有小节读不出状态（是没读到，不是没得做），先按没到尽头处理';
+        } else if (al > 0) {
+          info.cell = 'active-left';
+          info.disagree = 'index-says-zero';
+          info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0，哪怕索引已把这一叶算成没得做（含已放弃的）';
+        } else if (info.lockedOpen > 0) {
+          info.cell = 'locked-open';
+          info.hint = '还有小节被锁着且读不到已过期的开放窗口（闯关锁本来就没有日期），先按没到尽头处理';
+        }
+      } else if (s.unfinished !== 0) {
+        // 不是数字 0 的那些形状（NaN／字符串）一律进「读不出」那一格，不许当"还剩得做"，
+        // 也不许当"已经做完"—— 结论照旧是拦，只有名字分开。
+        info.cell = unf > 0 ? 'legacy-unfinished' : 'legacy-unreadable';
+        info.hint = unf > 0
+          ? '这一页没有七态索引，按整课未完成数判：还没归零'
+          : '这一页没有七态索引，且整课未完成数读不出是不是 0，先按没到尽头处理';
+      } else if (al > 0) {
+        info.cell = 'active-left';
+        info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0';
+      }
+      if (!info.cell) {
+        // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
+        try {
+          var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : null;
+          if (!attachments) {
+            info.attach = 'no-reader';
+          } else {
+            info.attach = 'ok';
+            for (var i = 0; i < attachments.length; i++) {
+              var attachment = attachments[i];
+              if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
+              if (this._getAttachmentWorkType(attachment) === 'job') {
+                info.cell = 'quiz-job';
+                info.attach = 'job';
+                info.hint = '目录说没得做了，但当前章节还挂着必做的作业/考试附件';
+                break;
+              }
+            }
+          }
+        } catch (eAtEndAttachments) { info.attach = 'err'; }
+      }
+      return info;
+    },
+
+    _isCourseAtEnd: function (scan) {
+      return this._courseEndBlock(scan).cell === '';
     },
 
     // 用户中心（课程卡片列表）的地址。现场实测域名是 `i.mooc.chaoxing.com`（2026-11-16，
@@ -1232,7 +1316,37 @@
         }
       } catch (eDiscLeave) {}
       var scan = this._catalogCourseScan();
-      if (!this._isCourseAtEnd(scan)) return false;
+      var endBlock = this._courseEndBlock(scan);
+      if (endBlock.cell) {
+        // 队列 #137：这一发旧代码是彻底哑的（`return false` 不留一句日志），于是现场「一直在跑、
+        // 就是永远不换课」只能靠人猜。现在按格子说话，节流 60 秒（与 `_courseEndProbeLogAt` 同一族）。
+        // 名字留英文，人话在 `hint` —— 面板里那条中文日志名的对账尺射程不含内部英文句。
+        var nowEnd = Date.now();
+        if (!this._courseEndBlockLogAt || nowEnd - this._courseEndBlockLogAt > 60000) {
+          this._courseEndBlockLogAt = nowEnd;
+          // warn 只给「结构上永远不会自己消掉」的那几格；还有得做的那些属于常态，别淹掉环。
+          var endLoud = endBlock.cell === 'not-ready' || endBlock.cell === 'leaf-unreadable' ||
+            endBlock.cell === 'locked-open' || endBlock.cell === 'legacy-unreadable';
+          emitRuntimeLog(endLoud ? 'warn' : 'info', 'course leave held, not at course end', {
+            why: endBlock.cell,
+            by: String(reason || ''),
+            leaves: endBlock.leaves,
+            unfinished: endBlock.unfinished,
+            activeLeft: endBlock.activeLeft,
+            hasWork: endBlock.hasWork,
+            conflict: endBlock.conflict,
+            leafUnreadable: endBlock.leafUnreadable,
+            lockedOpen: endBlock.lockedOpen,
+            lockedExpired: endBlock.lockedExpired,
+            lockedTips: endBlock.lockedTips,
+            indexCell: endBlock.indexCell,
+            attach: endBlock.attach,
+            disagree: endBlock.disagree,
+            hint: endBlock.hint
+          });
+        }
+        return false;
+      }
       var homeVeto = this._courseHomeVeto(scan, Date.now());
       if (homeVeto.state !== 'ok' && homeVeto.state !== 'unknown') {
         /**

@@ -12554,6 +12554,7 @@ async function testCourseEndBlocksUnfinishedWork() {
   };
 
   var isEndFn = buildFrom(loop, '_isCourseAtEnd');
+  var blockFn = buildFrom(loop, '_courseEndBlock');
   var leaveFn = buildFrom(loop, '_leaveFinishedCourse', {
     emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta || null }); },
     location: { search: '' }
@@ -12563,10 +12564,12 @@ async function testCourseEndBlocksUnfinishedWork() {
   var workTypeFn = buildFrom(detect, '_getAttachmentWorkType');
   check('44-0 取出尽头判据、换课出口与附件仲裁三件真源',
     typeof isEndFn === 'function' && typeof leaveFn === 'function' &&
-    typeof kindFn === 'function' && typeof workTypeFn === 'function',
-    JSON.stringify({ isEnd: typeof isEndFn, leave: typeof leaveFn, kind: typeof kindFn, workType: typeof workTypeFn }));
+    typeof kindFn === 'function' && typeof workTypeFn === 'function' &&
+    typeof blockFn === 'function',
+    JSON.stringify({ isEnd: typeof isEndFn, leave: typeof leaveFn, kind: typeof kindFn, workType: typeof workTypeFn, block: typeof blockFn }));
   if (typeof isEndFn !== 'function' || typeof leaveFn !== 'function' ||
-      typeof kindFn !== 'function' || typeof workTypeFn !== 'function') return;
+      typeof kindFn !== 'function' || typeof workTypeFn !== 'function' ||
+      typeof blockFn !== 'function') return;
 
   var scan = { ready: true, leaves: 2, unfinished: 0, activeLeft: 0, courseId: '900000377' };
   var runCase = function (attachments) {
@@ -12577,6 +12580,7 @@ async function testCourseEndBlocksUnfinishedWork() {
       _kindFromAttachment: kindFn,
       _getAttachmentWorkType: workTypeFn,
       _catalogCourseScan: function () { return scan; },
+      _courseEndBlock: blockFn,
       _isCourseAtEnd: isEndFn,
       _courseHomeVeto: function () { return { state: 'unknown' }; },
       _courseSwitchAt: 0,
@@ -13286,6 +13290,9 @@ async function testCourseLeaveUnreadable() {
     return {
       _discussionPendingInfo: function () { return { blocked: 0 }; },
       _catalogCourseScan: function () { return { courseId: '900000001', leaves: 15, unfinished: 12, activeLeft: NaN, index: index || null }; },
+      // 本段测的是「课程首页探针」那一层，尽头判据由 `_courseEndBlock` 自己那一格（[69]）钉，
+      // 所以这里照旧桩成"到尽头了"（旧代码桩的是 `_isCourseAtEnd`，委托改造后桩点跟着挪一格）。
+      _courseEndBlock: function () { return { cell: '' }; },
       _isCourseAtEnd: function () { return true; },
       _courseHomeVeto: function () { return { state: state, why: 'probe-fail', row: { jobs: '18/26' } }; },
       _courseSwitchAt: 0,
@@ -13343,16 +13350,25 @@ async function testCourseAtEndByIndex() {
   var at = loop.indexOf('_isCourseAtEnd: function');
   var start = at >= 0 ? loop.indexOf('function', at) : -1;
   var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
-  if (start < 0 || end <= start) {
-    check('55-0 取出课程尽头判定', false, JSON.stringify({ start: start, end: end }));
+  var blockIdx = loop.indexOf('_courseEndBlock: function');
+  var blockStart = blockIdx >= 0 ? loop.indexOf('function', blockIdx) : -1;
+  var blockEnd = blockStart >= 0 ? loop.indexOf('\n    },', blockStart) : -1;
+  if (start < 0 || end <= start || blockStart < 0 || blockEnd <= blockStart) {
+    check('55-0 取出课程尽头判定（只剩归因格的一行委托）', false,
+      JSON.stringify({ start: start, end: end, blockStart: blockStart, blockEnd: blockEnd }));
     return;
   }
   var fn = Reflect.construct(Function, ['return (' + loop.slice(start, end) + '\n    })'])();
-  check('55-0 取出课程尽头判定', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
-  if (typeof fn !== 'function') return;
+  var blockFn = Reflect.construct(Function, ['return (' + loop.slice(blockStart, blockEnd) + '\n    })'])();
+  check('55-0 取出课程尽头判定（只剩归因格的一行委托）',
+    typeof fn === 'function' && typeof blockFn === 'function' &&
+    loop.slice(start, end).indexOf('_courseEndBlock(scan).cell') > 0,
+    JSON.stringify({ fn: typeof fn, block: typeof blockFn }));
+  if (typeof fn !== 'function' || typeof blockFn !== 'function') return;
 
   function app(attachments) {
     return {
+      _courseEndBlock: blockFn,
       _getChaoxingAttachments: function () { return attachments || []; },
       _kindFromAttachment: function (a) { return a && a.kind; },
       _getAttachmentWorkType: function (a) { return a && a.workType; }
@@ -17070,6 +17086,283 @@ async function testMediaFaultGraceAndGiveUpPrune() {
   resetStore();
 }
 
+// 队列 #137：把「这一门课为什么还不算到尽头」的九格 + 三格旁证逐格钉住，并钉那一句
+// 原先彻底哑的 `return false`（AGENTS §2 #14 / §5「让『为什么没做』本身变成读得回来的值」）。
+// ⚠️ 断言只读格名与读数，不读判据松紧 —— 本轮承诺的是「只立尺、不改判据」，
+//    所以每一格都同时要求 `_isCourseAtEnd` 的 true/false 与它同判（走偏就红）。
+async function testCourseEndBlockCells() {
+  console.log('\n[69] 课程尽头归因格：拦住那一发现场读得出被谁拦的（队列 #137 立尺，两问未裁）');
+
+  var loop69 = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  function sliceFn69(name) {
+    var at = loop69.indexOf(name + ': function');
+    var start = at >= 0 ? loop69.indexOf('function', at) : -1;
+    var end = start >= 0 ? loop69.indexOf('\n    },', start) : -1;
+    return end > start ? loop69.slice(start, end) : null;
+  }
+  var bodyBlock = sliceFn69('_courseEndBlock');
+  var bodyAtEnd = sliceFn69('_isCourseAtEnd');
+  var bodyLeave = sliceFn69('_leaveFinishedCourse');
+  if (!bodyBlock || !bodyAtEnd || !bodyLeave) {
+    check('69-0 取出归因格、一行委托与离开闸', false,
+      JSON.stringify({ block: !!bodyBlock, atEnd: !!bodyAtEnd, leave: !!bodyLeave }));
+    return;
+  }
+  var blockFn = Reflect.construct(Function, ['return (' + bodyBlock + '\n    })'])();
+  var atEndFn = Reflect.construct(Function, ['return (' + bodyAtEnd + '\n    })'])();
+  var logs69 = [];
+  var leaveFn = Reflect.construct(Function, ['emitRuntimeLog', 'COURSE_PROBE_DEFER_MS',
+    'return (' + bodyLeave + '\n    })'])(function (level, msg, meta) {
+    logs69.push({ level: level, msg: msg, meta: meta || null });
+  }, 24000);
+  check('69-0 取出归因格、一行委托与离开闸（委托只剩 `.cell === \'\'` 那一句）',
+    typeof blockFn === 'function' && typeof atEndFn === 'function' && typeof leaveFn === 'function' &&
+    bodyAtEnd.indexOf('_courseEndBlock(scan).cell') > 0,
+    JSON.stringify({ block: typeof blockFn, atEnd: typeof atEndFn, leave: typeof leaveFn }));
+  if (typeof blockFn !== 'function' || typeof leaveFn !== 'function') return;
+
+  // 现场形状取自 `src/page/60-tasks-detect.js` 的 `_catalogLeafStates`（counts 六键 + rows）；
+  // 整课计数那一族的 scan 没有 index —— 两种页形各自有格，别拿一种冒充另一种。
+  function mkIdx(o) {
+    return {
+      counts: Object.assign({ 'has-work': 0, conflict: 0, locked: 0, unreadable: 0, completed: 10, 'zero-task': 2 }, o || {}),
+      rows: []
+    };
+  }
+  function mkScan69(o) {
+    return Object.assign({ ready: true, leaves: 15, unfinished: 12, activeLeft: NaN, courseId: '900000001', index: null }, o || {});
+  }
+  function app69(extra) {
+    return Object.assign({
+      _courseEndBlock: blockFn,
+      _getChaoxingAttachments: function () { return []; },
+      _kindFromAttachment: function (a) { return a && a.kind; },
+      _getAttachmentWorkType: function (a) { return a && a.workType; }
+    }, extra || {});
+  }
+  function ask69(scan, extra) {
+    var app = app69(extra);
+    var out = blockFn.call(app, scan);
+    out.agrees = (out.cell === '') === (atEndFn.call(app, scan) === true);
+    return out;
+  }
+  var lockedRow = { state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' };
+
+  var a69 = ask69(mkScan69({ ready: false, leaves: 0 }));
+  check('69-A 目录没扫出叶子，判为 `not-ready`（来错页不是这门刷完了）',
+    a69.cell === 'not-ready' && a69.agrees && a69.leaves === 0 && !!a69.hint, JSON.stringify(a69));
+
+  var b69 = ask69(mkScan69({ index: mkIdx({ 'has-work': 1 }) }));
+  check('69-B 索引里还有可做的小节，判为 `has-work`，`indexCell=ok`',
+    b69.cell === 'has-work' && b69.agrees && b69.hasWork === 1 && b69.indexCell === 'ok', JSON.stringify(b69));
+
+  var c69 = ask69(mkScan69({ index: mkIdx({ conflict: 2 }) }));
+  check('69-C 站点同时说已完成与未完成，判为 `conflict`',
+    c69.cell === 'conflict' && c69.agrees && c69.conflict === 2, JSON.stringify(c69));
+
+  var d69 = ask69(mkScan69({ index: mkIdx({ unreadable: 1 }) }));
+  check('69-D 有小节状态读不出，判为 `leaf-unreadable`（§2 #12「没读到」不许塌进「没得做」）',
+    d69.cell === 'leaf-unreadable' && d69.agrees && d69.leafUnreadable === 1, JSON.stringify(d69));
+
+  var e69 = ask69(mkScan69({
+    activeLeft: 1,
+    index: { counts: mkIdx({ locked: 3 }).counts, rows: [{ state: 'locked', expired: true }] }
+  }));
+  check('69-E 索引说这门没得做、当前叶还写着待完成，判为 `active-left` + `disagree=index-says-zero`（拦①的现场形状）',
+    e69.cell === 'active-left' && e69.agrees && e69.disagree === 'index-says-zero' && e69.activeLeft === 1,
+    JSON.stringify(e69));
+
+  var f69 = ask69(mkScan69({ index: { counts: mkIdx({ locked: 1 }).counts, rows: [lockedRow] } }));
+  check('69-F 闯关锁读不到过期窗口，判为 `locked-open`，站点原话抄进 `lockedTips`（拦②的现场形状）',
+    f69.cell === 'locked-open' && f69.agrees && f69.lockedOpen === 1 && f69.lockedExpired === 0 &&
+    f69.lockedTips.length === 1 && f69.lockedTips[0].indexOf('闯关') > -1, JSON.stringify(f69));
+
+  var longTip69 = '需完成之前闯关任务点，该章节才可解锁'.repeat(6);
+  var g69 = ask69(mkScan69({
+    index: {
+      counts: mkIdx({ locked: 3 }).counts,
+      rows: [lockedRow, { state: 'locked', expired: true },
+        { state: 'locked', expired: false, tip: longTip69 }, { state: 'locked', expired: false, tip: longTip69 }]
+    }
+  }));
+  check('69-G 过期与未过期分开数，标语只抄两枚且各截 60 字（200 条的环不许塞一整页站点文案）',
+    g69.cell === 'locked-open' && g69.lockedOpen === 3 && g69.lockedExpired === 1 &&
+    g69.lockedTips.length === 2 &&
+    g69.lockedTips.every(function (t) { return typeof t === 'string' && t.length <= 60; }),
+    JSON.stringify({ open: g69.lockedOpen, expired: g69.lockedExpired, tips: g69.lockedTips.map(function (t) { return t.length; }) }));
+
+  var h69 = ask69(mkScan69({ unfinished: 3, index: null }));
+  check('69-H 没有七态索引、整课未完成没归零，判为 `legacy-unfinished`',
+    h69.cell === 'legacy-unfinished' && h69.agrees && h69.unfinished === 3 && h69.indexCell === 'absent', JSON.stringify(h69));
+
+  var i69 = ask69(mkScan69({ unfinished: undefined, index: null }));
+  check('69-I 整课未完成数读不成数字，判为 `legacy-unreadable`（旧代码那句 `!== 0` 同样拦，只有名字分开）',
+    i69.cell === 'legacy-unreadable' && i69.agrees && i69.unfinished === 'unreadable', JSON.stringify(i69));
+
+  var j69 = ask69(mkScan69({ unfinished: '0', index: null }));
+  check('69-J 整课计数写成字符串 "0" 也进「读不出」那一格，结论照旧是拦',
+    j69.cell === 'legacy-unreadable' && j69.agrees && j69.unfinished === 0, JSON.stringify(j69));
+
+  var k69 = ask69(mkScan69({ unfinished: 0, activeLeft: 2, index: null }));
+  check('69-K 没有索引但当前叶还写着待完成，判为 `active-left`，`disagree` 留空（没索引谈不上分歧）',
+    k69.cell === 'active-left' && k69.agrees && k69.disagree === '' && k69.activeLeft === 2, JSON.stringify(k69));
+
+  var l69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { return [{ kind: 'quiz', workType: 'job' }]; }
+  });
+  check('69-L 目录说没得做了、当前章节还挂必做作业，判为 `quiz-job` + `attach=job`',
+    l69.cell === 'quiz-job' && l69.agrees && l69.attach === 'job', JSON.stringify(l69));
+
+  var m69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { throw new Error('attachments reader exploded'); }
+  });
+  check('69-M 附件清单读不出，判为 `attach=err` 单独占一格（旧代码那个空 catch 把"读不出"当"没有必做题"）',
+    m69.cell === '' && m69.agrees && m69.attach === 'err', JSON.stringify(m69));
+
+  var n69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), { _getChaoxingAttachments: null });
+  check('69-N 压根没有附件读取器，判为 `attach=no-reader`（出厂状态的测试台就是这一格，不许读成"附件都刷完了"）',
+    n69.cell === '' && n69.agrees && n69.attach === 'no-reader', JSON.stringify(n69));
+
+  var o69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { return [{ kind: 'quiz', workType: 'other' }, { kind: 'video', workType: 'job' }]; }
+  });
+  check('69-O 附件里只有非必做的测验与非作业，判为 `attach=ok` 且放行（常态不该拦）',
+    o69.cell === '' && o69.agrees && o69.attach === 'ok', JSON.stringify(o69));
+
+  var p69 = ask69(mkScan69({ index: { err: 'catalog index exploded' } }));
+  check('69-P 七态索引自己报错，判为 `indexCell=err`，判据退回整课计数那一族（不是"索引说没有"）',
+    p69.indexCell === 'err' && p69.cell === 'legacy-unfinished' && p69.agrees, JSON.stringify(p69));
+
+  var q69 = ask69(mkScan69({
+    index: {
+      counts: mkIdx({ unreadable: 1, completed: 9 }).counts,
+      rows: [{ state: 'unreadable', err: 'node detached' }, { state: 'locked', expired: true }]
+    }
+  }));
+  check('69-Q 索引行里带 err 的条数单独数（`idxErr`），与「读不出」那一格同时在场',
+    q69.idxErr === 1 && q69.leafUnreadable === 1 && q69.cell === 'leaf-unreadable' && q69.agrees,
+    JSON.stringify({ idxErr: q69.idxErr, leafUnreadable: q69.leafUnreadable, cell: q69.cell }));
+
+  // 归因格清单 vs 注释：新加一格而注释没写，下一轮接手的人照注释找就找不到这一格（§5「断言名字里的清单要和谓词一一对应」同族）。
+  var cells69 = [];
+  var lines69 = bodyBlock.split('\n');
+  for (var li69 = 0; li69 < lines69.length; li69++) {
+    if (lines69[li69].indexOf('info.cell =') < 0) continue;
+    var reQ69 = /'([a-z][a-z-]*)'/g;
+    var mq69;
+    while ((mq69 = reQ69.exec(lines69[li69]))) {
+      if (cells69.indexOf(mq69[1]) < 0) cells69.push(mq69[1]);
+    }
+  }
+  var defAt69 = loop69.indexOf('_courseEndBlock: function');
+  var docStart69 = loop69.lastIndexOf('/**', defAt69);
+  var docBlock69 = docStart69 >= 0 ? loop69.slice(docStart69, defAt69) : '';
+  var unlisted69 = cells69.filter(function (x) { return docBlock69.indexOf(x) < 0; });
+  check('69-R 归因格清单与方法上的注释一一对应（旁证三格也得写在注释里）',
+    docBlock69.length > 200 && cells69.length >= 9 && unlisted69.length === 0 &&
+    ['indexCell', 'attach', 'disagree'].every(function (x) { return docBlock69.indexOf(x) > -1; }),
+    JSON.stringify({ cells: cells69, unlisted: unlisted69, docChars: docBlock69.length }));
+
+  var blocked69 = [a69, b69, c69, d69, e69, f69, g69, h69, i69, j69, k69, l69, p69, q69]
+    .filter(function (x) { return !!x.cell; });
+  var thin69 = blocked69.filter(function (x) { return typeof x.hint !== 'string' || x.hint.length < 8; })
+    .map(function (x) { return x.cell; });
+  check('69-S 拦住的那每一格都自带一句能照着办的人话（拦住不许只给一个名字）',
+    blocked69.length >= 9 && thin69.length === 0,
+    JSON.stringify({ blocked: blocked69.length, thin: thin69 }));
+
+  // ---- 静默出口补话：真从 `_leaveFinishedCourse` 里跑，桩只打在 `emitRuntimeLog` 上 ----
+  var heldScan = mkScan69({ index: { counts: mkIdx({ locked: 1 }).counts, rows: [lockedRow] } });
+  var heldApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () { return heldScan; }
+  });
+  logs69.length = 0;
+  var r1 = leaveFn.call(heldApp, 'next-noop');
+  var first69 = logs69[0] || null;
+  check('69-T 拦住了会点名是哪一格（闯关锁这一格走 warn，why/by/读数/hint 齐）',
+    r1 === false && !!first69 && first69.msg === 'course leave held, not at course end' &&
+    first69.level === 'warn' && first69.meta.why === 'locked-open' && first69.meta.by === 'next-noop' &&
+    first69.meta.lockedOpen === 1 && first69.meta.indexCell === 'ok' && first69.meta.leaves === 15 &&
+    typeof first69.meta.hint === 'string' && first69.meta.hint.length > 8,
+    JSON.stringify(first69 && { level: first69.level, msg: first69.msg, meta: first69.meta }));
+  var r2 = leaveFn.call(heldApp, 'next-noop');
+  check('69-U 60 秒内第二发不刷屏（环里只留一条，但结论照旧是拦）',
+    r2 === false && logs69.length === 1 && Number(heldApp._courseEndBlockLogAt) > 0,
+    JSON.stringify({ count: logs69.length }));
+  heldApp._courseEndBlockLogAt = Date.now() - 61000;
+  leaveFn.call(heldApp, 'next-noop');
+  check('69-V 窗口过了再拦会重新说话（节流不是静音 —— 静音就是本轮要修的那件事）',
+    logs69.length === 2, JSON.stringify({ count: logs69.length }));
+  // 按**行**回溯找节流键，不用字符窗：那句日志前面 900 字符里躺着一条注释（原样写着 `_courseEndProbeLogAt`），
+  // 拿字符窗判「用的不是同一枚键」就是把注释当证据（AGENTS §5「静态 grep 方法体时，注释也照样进证据」）。
+  var leaveLines69 = bodyLeave.split('\n');
+  function lineWith69(needle69) {
+    for (var q69 = 0; q69 < leaveLines69.length; q69++) {
+      if (leaveLines69[q69].indexOf(needle69) > -1) return q69;
+    }
+    return -1;
+  }
+  function gateAbove69(from69) {
+    for (var g69 = from69; g69 >= 0; g69--) {
+      var mg69 = leaveLines69[g69].match(/^\s*if \(!this\.(_[A-Za-z]+) \|\|/);
+      if (mg69) return mg69[1];
+    }
+    return '';
+  }
+  var heldLine69 = lineWith69("'course leave held, not at course end'");
+  var probeGate69 = gateAbove69(lineWith69("'course leave despite course-home need, remaining expired'") - 1);
+  var discGate69 = gateAbove69(lineWith69("'course leave blocked by discussion'") - 1);
+  check('69-W 拦住那一发认的是自己那枚节流键，课程首页探针与讨论闸门各占一枚（共用会互相静音）',
+    heldLine69 > 0 && gateAbove69(heldLine69 - 1) === '_courseEndBlockLogAt' &&
+    probeGate69 === '_courseEndProbeLogAt' && discGate69 === '_discussionBlockedLogAt' &&
+    heldLine69 !== lineWith69("'course leave despite course-home need, remaining expired'"),
+    JSON.stringify({ heldGate: gateAbove69(heldLine69 - 1), probeGate: probeGate69, discGate: discGate69 }));
+
+  logs69.length = 0;
+  var workApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () { return mkScan69({ index: mkIdx({ 'has-work': 2 }) }); }
+  });
+  leaveFn.call(workApp, 'tick');
+  check('69-X 「还有得做」走 info 而不是 warn（常态不许淹掉 200 条的环）',
+    logs69.length === 1 && logs69[0].level === 'info' && logs69[0].meta.why === 'has-work' &&
+    logs69[0].meta.hasWork === 2, JSON.stringify(logs69[0] && { level: logs69[0].level, meta: logs69[0].meta }));
+
+  logs69.length = 0;
+  var splitApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () {
+      return mkScan69({ activeLeft: 1, index: { counts: mkIdx({ locked: 1 }).counts, rows: [{ state: 'locked', expired: true }] } });
+    }
+  });
+  var r3 = leaveFn.call(splitApp, 'after-stall');
+  var splitMeta = logs69[0] && logs69[0].meta;
+  check('69-Y 索引与站点计数对不上时 `disagree` 随日志一起交回（现场那两拦只有这一格分得开）',
+    r3 === false && logs69.length === 1 && splitMeta.why === 'active-left' &&
+    splitMeta.disagree === 'index-says-zero' && splitMeta.activeLeft === 1 && splitMeta.hasWork === 0,
+    JSON.stringify(splitMeta));
+
+  logs69.length = 0;
+  var doneApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () {
+      return mkScan69({ index: { counts: mkIdx({ locked: 2 }).counts, rows: [{ state: 'locked', expired: true }, { state: 'locked', expired: true }] } });
+    },
+    _courseHomeVeto: function () { return { state: 'unknown' }; },
+    _courseSwitchAt: 0,
+    configs: { autoNextCourse: false },
+    _codeRev: function () { return ''; }
+  });
+  var r4 = leaveFn.call(doneApp, 'test');
+  check('69-Z 真到尽头那一发不喊这句（地板日志换回「自动换课没开」，反向对照：尺不是恒响）',
+    r4 === true && logs69.filter(function (x) { return x.msg === 'course leave held, not at course end'; }).length === 0 &&
+    logs69.length === 1 && logs69[0].msg === 'course finished, auto switch is off' &&
+    doneApp._courseEndBlockLogAt === undefined,
+    JSON.stringify(logs69.map(function (x) { return x.msg; })));
+
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -17156,6 +17449,7 @@ async function main() {
   await testCardSwitchHeldSpeaking();
   await testRateEpochAbandon();
   await testMediaFaultGraceAndGiveUpPrune();
+  await testCourseEndBlockCells();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

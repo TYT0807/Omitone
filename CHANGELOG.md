@@ -8,6 +8,19 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 342 · 2026-12-10 · 队列 #137 收口：换课被挡住时，日志会说清是哪一格拦的
+
+- **门面**：`换课被「这一门还没刷完」挡住时，日志会说清是哪一格拦的（还有必做题、还有小节锁着、还是目录读不出），不再只留下一句没换课。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段，本轮新增一行）
+- **起因**：现场「这门课明明刷完了却没换课」只能靠人逐格手问 —— `_isCourseAtEnd` 是一串 `&&`，返回 `false` 时**读不出是哪一道闸挡的**，而那条路径上一句日志都不发（§2 #12 那一族：四态判定压成一个布尔）。⛔ #137 要裁的两问（`activeLeft` 该不该被 24 小时放弃名单清零、闯关锁该不该单独占一格）**本轮没裁**，裁了才动判据。
+- **落了什么（抽格）**：`_courseEndBlock(scan)` 把那一串判定收成一枚**从盘上读得回来的格子名** —— `'' / not-ready / has-work / conflict / leaf-unreadable / active-left / locked-open / legacy-unfinished / legacy-unreadable / quiz-job` 十型，每格自带一句人话 `hint`，并把中间读数一起交出（`leaves / unfinished / activeLeft / hasWork / conflict / leafUnreadable / lockedOpen·lockedExpired·lockedTips / indexCell / attach / disagree`）；`indexCell` 与 `attach` 各自还分 `ok / absent / err / no-reader`，「站点说 0 而我数到非 0」单独落在 `disagree = index-says-zero`（§2 #12：读不出永远不许塌进任何一格）。
+- **落了什么（旧名字只剩一行）**：`_isCourseAtEnd` 改成 `return this._courseEndBlock(scan).cell === '';` 一行委托，调用点一个都不改；`tools/check.js` 的死方法名单登记它并写明理由 —— 扫描语料不含 `tools/`，而 e2e 那 6 处调用点正躺在 `tools/` 里。
+- **落了什么（挡住那一发会说话）**：`_leaveFinishedCourse` 里被挡那一发不再静默 `return false`，改成发一条 `course leave held, not at course end`，meta 带 `why` = 格名、`by` = 谁叫的换课，加那十几枚读数；**60 秒节流**（`_courseEndBlockLogAt` —— 学习循环每 1500 毫秒一拍，不节流就是刷屏），四型「说不清到底刷完没有」的格子（`not-ready / leaf-unreadable / locked-open / legacy-unreadable`）喊 warn，其余 info。日志名留英文 —— 面板中文日志名的双向对账尺射程不含内部英文句（第 32 项反向那一格）。
+- ⛔ **本轮只立尺，不改判据**：`cell === ''` 与旧代码走到 `return true` 逐条等价（`69-0` 钉抽取门、`69-Y` 钉「真到尽头那一发不喊这句」）。
+- **两本计数**：集成层新开 `[69]` 段 27 格（`69-0` 抽取门 + A–Z 各钉一型），账面 **1198 → 1225** —— `check('69-` 静态 28 处调用点，其中 1 处坐在抽取失败的早退分支里，健康树上跑到 27 格，差额按名字点名（口径见 AGENTS §5）；e2e **172 场景 / 1865 项**一位没动。
+- **反向验证**：`.workbuddy/reverse69-1fd1c8df.js` **9 刀 K1–K9 各红在点名那一格、越界 0 处**，`REVERSE69-ALL-PASS`／`EXIT=0`（日志 `.workbuddy/reverse69-1fd1c8df-2.log`）—— 基线三份落盘（`src/page/64-tasks-loop.js` 133131B／`page.js` 1370297B／`itest-counts.json` 2277B），收尾逐字节回到基线、跟踪文件标记 0 处、复跑一趟 1225 / 1225 全绿。
+- **全量读数**：`npm test` EXIT=0（19:42）—— 工程自检通过（2 项告警，都是 `commentStripFallback 被读 2 处` 那一族）、集成 1225 / 1225、background 单测 149 项、暴力 9 项、小游戏规则 123 项、验收 46 例全过；`npm run e2e` **1865 / 1865 项、172 场景**、`EXIT=0`，临时 profile 收尾删 1 枚失败 0 枚（日志 `.workbuddy/e2e342-1fd1c8df.log`）。两本计数账都带源码身份，`at` 分别 19:39:45／19:42:03，**都晚于片段最后一次改动（19:20:22）**，所以它们证的是盘上这一份。
+- **进包影响**：`page.js` 重拼（16 个片段）之后变了 ⇒ 预览包要重出；正式通道 `v1.3.2` 一个字不动。
+
 ### 批次 341 · 2026-12-10 · 队列 #138 收口：一次网络抖动不再把视频判成「不会」
 
 - **门面**：`之前被判定「放弃」的视频后来自己恢复了时，现在会接着刷，不再一直停在那儿等你手动点开始。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段末尾，本轮新增一行）
