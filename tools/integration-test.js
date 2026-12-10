@@ -14158,6 +14158,142 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ spellLines: spellLines, decl: reDecl, use: reUse,
       fallbackGuarded: fallbackGuarded, holdSites: holdSites, jobSites: jobSites }));
 
+  /* ---- 批次 344（队列 #141）：章节测验的卷子在路上时，「等待任务识别」那句是反话 ----
+   * 用户原话（2026-12-09 点单，排进队尾）：「写考试试卷的时候一直是『等待任务识别 正在等待可执行任务』，
+   * 我觉得这个不太好」。现场只读取证（2026-12-10 用户自己的实战窗口 CDP 9334，装在刷课页
+   * `studentstudy` 本身上；章节号／课程号／扩展 ID 都记在 gitignore 的 `notes/field-141-quiz-paper-window.md`，
+   * 公开面不抄现场号）：环内 9 发 `llm_request direct`
+   * **9 条全是 `paperKind:"quiz"`**，每发之后 **9／10 秒**就来一发 `search job: every candidate
+   * frame was rejected` warn 命中 `NO_RUNNABLE_JOB_RE` —— 而宽窗从 1954 那道 `paperKind:'exam'`
+   * 门**结构性开不了**。板上另一假设「两发卷面日志间隔真超过 60 秒」**不成立**（全部 ≤10s）。
+   * ⚠️ 修法按格拆：窄窗**只**按住「暂时没活」那一族，进度那四格照旧点名 —— 批次 271-J 那句
+   *    「章节测验长在刷课页上，视频字样是真话」的理由被逐格保留，不是被这一轮推翻。 */
+  var p344a = mkPanel();
+  var open344 = sayTo(p344a, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var held344 = NOJOB_LINES.map(function (l) { return sayTo(p344a, l[0], l[1], l[2]); });
+  check('344-A 章节测验的卷子开窄窗：现场那 9／9 发全是 quiz 档，「暂时没活」四格不再点名面板、也不落到兜底「有情况」',
+    !!p344a && open344.named === true && open344.task === '正在答这份卷子' &&
+    open344.detail.indexOf('章节测验的卷子') >= 0 &&
+    held344.length === NOJOB_LINES.length &&
+    held344.every(function (r) { return !!r && r.named === false; }) &&
+    held344.every(function (r) { return r.task !== '等待任务识别' && r.task !== '有情况' && r.task !== '任务点挑不出做哪个'; }),
+    JSON.stringify({ open: open344, held: held344 }));
+
+  // ⚠️ 这一格是整轮最贵的一格：把窄窗写成「什么都按住」，红的就是这里（不是 344-A）。
+  var p344b = mkPanel();
+  sayTo(p344b, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var qPlay = sayTo(p344b, 'info', 'media pending, delay completion', { currentTime: 505, duration: 1399 });
+  var qNoEl = sayTo(p344b, 'info', 'media pending, waiting for element', {});
+  var qBegin = sayTo(p344b, 'info', 'study begin attachments:1', { attachments: 1 });
+  var qCard = sayTo(p344b, 'info', 'chapter changed to a new node', {});
+  check('344-B 窄窗只窄：进度那四句（播放中／没挂上／扫描／切卡片）在测验档窗里照旧点名面板，271-J 的理由逐格留着',
+    !!p344b && qPlay.named === true && qPlay.task === '视频播放中' &&
+    qNoEl.named === true && qNoEl.task === '视频还没挂上' &&
+    qBegin.named === true && qBegin.task === '扫描任务点' &&
+    qCard.named === true && qCard.task === '章节/任务卡片切换中',
+    JSON.stringify({ play: qPlay, noEl: qNoEl, begin: qBegin, card: qCard }));
+
+  var p344c = mkPanel();
+  sayTo(p344c, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var cErr = sayTo(p344c, 'error', 'study no runnable job', { attachments: 0 });
+  var cUnknown = sayTo(p344c, 'warn', 'a warning nobody has ever named', {});
+  var cApi = sayTo(p344c, 'warn', 'api connection failed', { error: '超时' });
+  var cFrame = sayTo(p344c, 'warn', 'every candidate frame was rejected', { frames: 4, attachments: 2 });
+  check('344-C 窄窗里该留的话照旧：error 级的同一句仍说「等待任务识别」（不是被按住后换成「异常运行」）、没名过的 warn（兜底「有情况」）、API 不可用、逐帧被挡回',
+    !!p344c && cErr.named === true && cErr.task === '等待任务识别' &&
+    cUnknown.named === true && cUnknown.task === '有情况' &&
+    cApi.named === true && cApi.task === 'API 不可用，跳过答题' &&
+    cFrame.named === true && cFrame.task === '这一节的帧挑不出活',
+    JSON.stringify({ err: cErr, unknown: cUnknown, api: cApi, frame: cFrame }));
+
+  // §2 #18：卷面类型读不出时不许猜成「有卷子在路上」—— 窄窗也一样，宁可照旧。
+  var p344d = mkPanel();
+  sayTo(p344d, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: '' });
+  var dBlank = sayTo(p344d, 'warn', 'study no runnable job', { attachments: 0 });
+  var p344e = mkPanel();
+  sayTo(p344e, 'info', 'llm_request direct', { questionCount: 6, kind: 'popup-or-legacy', paperKind: 'quiz' });
+  var dLegacy = sayTo(p344e, 'warn', 'study no runnable job', { attachments: 0 });
+  check('344-D 窄窗的开闸处与宽窗同规矩：卷面类型读不出、不是卷子那两格都不开窗，同一句 warn 照旧点名',
+    !!p344d && !!p344e && dBlank.named === true && dBlank.task === '等待任务识别' &&
+    dLegacy.named === true && dLegacy.task === '等待任务识别',
+    JSON.stringify({ blank: dBlank, legacy: dLegacy }));
+
+  /* 时间用假钟：等真墙过 60 秒既跑不动，也测不出「续期」与「到点」这两格（271-J4 同一手法）。
+   * ⚠️ 每组自己 `mkPanel()` —— 窄窗格 `paperQuizJobLiveUntil` 同样是闭包里的可变状态。 */
+  var realNow344 = Date.now;
+  var T344 = 1780000000000;
+  var clk344 = T344;
+  Date.now = function () { return clk344; };
+  var k344 = null;
+  try {
+    var pNoQ = mkPanel();
+    pNoQ('info', 'llm request chunk', { chunk: 1, total: 2, questions: 3, at: '1-3', kinds: '单选题', askedTotal: 6 });
+    var qChunkAlone = sayTo(pNoQ, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQExt = mkPanel();
+    pQExt('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    clk344 = T344 + HOLD_MS - 1000;
+    pQExt('info', 'llm request chunk', { chunk: 2, total: 3, questions: 3, at: '4-6', kinds: '填空题', askedTotal: 6 });
+    clk344 = T344 + HOLD_MS + 400;
+    var qExtended = sayTo(pQExt, 'warn', 'study no runnable job', { attachments: 0 });
+    var qExtendedBegin = sayTo(pQExt, 'info', 'study begin attachments:1', { attachments: 1 });
+    var pQExp = mkPanel();
+    clk344 = T344;
+    pQExp('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    clk344 = T344 + HOLD_MS + 1;
+    var qExpired = sayTo(pQExp, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQNet = mkPanel();
+    clk344 = T344;
+    pQNet('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    var qNetLine = sayTo(pQNet, 'info', 'quiz submit network', { ok: true, status: 200 });
+    var qAfterNet = sayTo(pQNet, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQFin = mkPanel();
+    pQFin('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    sayTo(pQFin, 'info', 'quiz submit finished', {});
+    var qAfterFin = sayTo(pQFin, 'warn', 'study no runnable job', { attachments: 0 });
+    k344 = { alone: qChunkAlone, extended: qExtended, extendedBegin: qExtendedBegin,
+      expired: qExpired, netLine: qNetLine, afterNet: qAfterNet, afterFin: qAfterFin };
+  } catch (e344) {
+    k344 = { threw: String(e344 && e344.message) };
+  } finally {
+    Date.now = realNow344;
+  }
+  check('344-E 窄窗的时间账：chunk 只续不开的窗、续上就压住、到点重新说话（不是永久静音）',
+    !!k344 && !k344.threw && k344.alone.named === true && k344.alone.task === '等待任务识别' &&
+    k344.extended.named === false && k344.extendedBegin.named === true &&
+    k344.expired.named === true && k344.expired.task === '等待任务识别',
+    JSON.stringify({ alone: k344.alone, extended: k344.extended,
+      extendedBegin: k344.extendedBegin, expired: k344.expired, threw: k344.threw || '' }));
+
+  check('344-F 交卷那一发把两枚窗一起关掉：测验档也关（卷子交完了，之后说「扫描任务点」是真话）',
+    !!k344 && !k344.threw && k344.netLine.named === false &&
+    k344.afterNet.named === true && k344.afterNet.task === '等待任务识别' &&
+    k344.afterFin.named === true && k344.afterFin.task === '等待任务识别',
+    JSON.stringify({ net: k344.netLine, afterNet: k344.afterNet, afterFin: k344.afterFin }));
+
+  // 源码形状尺（291-F 同一族）：窄窗的赋值**只许有四枚** —— 开闸 1、续期 1、关窗 2。
+  // 有人把「续期」写成「开闸」时，开闸数变 2、带闸那枚变 0，红的就是这里；
+  // 有人只给宽窗补关窗、漏掉窄窗时，关窗数停在 1。断言里不抄行号（AGENTS §4）。
+  // ⚠️ 声明那一行（`let paperQuizJobLiveUntil = 0;`）不算「交卷关窗」—— 按 `= 0;` 数会把开窗口
+  //    多算一发，读起来像「有人多关了一次窗」。
+  var qSets = code291.filter(function (l) {
+    return l.indexOf('paperQuizJobLiveUntil =') >= 0 && !/^\s*let\s/.test(l);
+  });
+  var qGated = qSets.filter(function (l) {
+    return /^\s*if \(Number\(paperQuizJobLiveUntil\) > Date\.now\(\)\) paperQuizJobLiveUntil = Date\.now\(\) \+ PAPER_PANEL_HOLD_MS;?\s*$/.test(l);
+  }).length;
+  var qOpen = qSets.filter(function (l) { return l.indexOf('= Date.now() + PAPER_PANEL_HOLD_MS') >= 0; }).length - qGated;
+  var qZero = qSets.filter(function (l) { return /= 0;?\s*$/.test(l); }).length;
+  var qGate = code291.filter(function (l) {
+    return /else if \(data\.kind === 'paper' && data\.paperKind === 'quiz'\)/.test(l);
+  }).length;
+  var wideZero = code291.filter(function (l) {
+    return /^\s*paperPanelLiveUntil = 0;?\s*$/.test(l);
+  }).length;
+  check('344-G 窄窗的形状：开闸只整卷那一发（测验档走 else if）、续期带闸、交卷两枚窗各关两处、一份都不许多',
+    qOpen === 1 && qGated === 1 && qZero === 2 && qGate === 1 && wideZero === 2,
+    JSON.stringify({ sets: qSets.length, open: qOpen, gated: qGated, zero: qZero,
+      quizGate: qGate, wideZero: wideZero, lines: qSets.map(function (l) { return l.trim(); }) }));
+
   /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
    * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，
    * 最好加一些安慰类型的话语，不能是完全安慰 …… 纯情绪安慰=垃圾」。

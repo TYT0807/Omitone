@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
+var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1826,12 +1826,17 @@ var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
   // （原话「右下角一直显示扫描，有些时候甚至显示正在等待视频播放，给人摸不着头脑」）。
   // 按住的方式是**让那几格不点名面板**，由调用方按既有规矩（批次 58：没点名的 info 续上一句
   // 真状态）把它留在屏幕上 —— 不是在这里伪造一句新话：**只减动手，不加动手**。
-  // ⚠️ 窗口只对**作业/考试的卷子**（`paperKind:'exam'`）打开：章节测验就长在刷课页上，
-  //    那一路的「视频播放中」是真话，按住等于替用户把进度藏起来。
+  // ⚠️ **作业/考试的卷子**（`paperKind:'exam'`）那枚窗按住六格；**章节测验**（`paperKind:'quiz'`）
+  //    只按下面新增那枚**窄窗**，且窄窗只管「暂时没活」那一族 —— 批次 271-J 那句「视频播放中是
+  //    真话，按住等于替用户把进度藏起来」在进度那四格照旧成立，所以按格拆、不整族放宽。
+  // ⚠️ 窄窗的起因是现场读数（2026-12-10 实战窗口 9334，`notes/field-141-quiz-paper-window.md`）：
+  //    环内 9 发 `llm_request direct` 全是 `paperKind:"quiz"`，每发之后 **9～10 秒**就来一发
+  //    `search job: …` warn 把面板涂成「等待任务识别」—— 卷子在路上，面板却说没活干，那是反话。
   // ⚠️ `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）；`warn` 从批次 291 起**只按住下面那一族**。
   // 常数不写进断言 —— 集成层从这一行把毫秒数读回来再比（AGENTS §4）。
   const PAPER_PANEL_HOLD_MS = 60000;
   let paperPanelLiveUntil = 0;
+  let paperQuizJobLiveUntil = 0;
   // 批次 291（队列 #99）：「这一会儿挑不出可跑的任务点」那一族，**面板分支与静音判据共用同一把尺** ——
   // 两处各写一份正则的话，一旦漂移症状与没改之前一模一样、且没有任何一条测试会红（§2 #18）。
   // 生产那五句的出处：`src/page/62-tasks-run.js:730`（warn）、`src/page/60-tasks-detect.js:1916/2434/2570/2576`。
@@ -1840,17 +1845,23 @@ var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
   //    只数到仓库重建那一发快照提交，没有任何一轮行为改动动过它。
   const NO_RUNNABLE_JOB_RE = /no runnable job|waiting task|search job:/;
   function paperPanelHolds(level, msg) {
-    if (Number(paperPanelLiveUntil) <= Date.now()) return false;
     const lv = String(level || '');
+    // ⚠️ `error` 一律放行 —— 两枚窗都不许吞掉该留的声音（§2 #16c）。
     if (lv === 'error') return false;
-    // ⚠️ 批次 291 之前这里只问等级、warn 一律放行（§2 #16c）。现场量到的那一格：
-    //    `study no runnable job` 是 **warn**、且自己带 20 秒节流（src/page/62-tasks-run.js:728），
-    //    于是作业/考试的整卷在路上时，面板每 20 秒从「正在问 AI 答案」被盖回万金油「等待任务识别」，
-    //    还把灯点亮成「注意」—— 那一句在窗口里不是新话（卷子正由 AI 那一头处理着）。
-    //    所以只按住**这一族**：别的 warn 照旧说话，error 永远说话（§2 #16c），
-    //    而窗最长 `PAPER_PANEL_HOLD_MS` —— 真卡住的卷子到点仍会把话说回来（不是永久静音）。
-    if (lv !== 'warn') return true;
-    return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    // 宽窗（作业/考试的卷子）：批次 271-J 那六格照旧按住，非 warn 一律不点名。
+    if (Number(paperPanelLiveUntil) > Date.now()) {
+      // ⚠️ 批次 291 之前这里只问等级、warn 一律放行（§2 #16c）。现场量到的那一格：
+      //    `study no runnable job` 是 **warn**、且自己带 20 秒节流（src/page/62-tasks-run.js:728），
+      //    于是作业/考试的整卷在路上时，面板每 20 秒从「正在问 AI 答案」被盖回万金油「等待任务识别」，
+      //    还把灯点亮成「注意」—— 那一句在窗口里不是新话（卷子正由 AI 那一头处理着）。
+      //    所以只按住**这一族**：别的 warn 照旧说话，error 永远说话（§2 #16c），
+      //    而窗最长 `PAPER_PANEL_HOLD_MS` —— 真卡住的卷子到点仍会把话说回来（不是永久静音）。
+      if (lv !== 'warn') return true;
+      return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    }
+    // 窄窗（章节测验的卷子）：**只**按住「暂时没活」那一族，进度那四句照旧点名面板。
+    if (Number(paperQuizJobLiveUntil) > Date.now()) return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    return false;
   }
   // 批次 291（队列 #99）：窗口活着时，「暂时没活」这一族**连 warn 都不许点名面板**。
   // 只把「等待任务识别」那一格静音是不够的 —— 它会顺着 `else if` 落到兜底那句「有情况」，
@@ -1952,12 +1963,16 @@ var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
       task = '测验任务完成';
       detail = '准备继续后续任务';
       paperPanelLiveUntil = 0;
+      paperQuizJobLiveUntil = 0;
     } else if (/quiz submit network/.test(msg)) {
       // 批次 271-J：这一句**不点名面板**（走到末尾落 `named:false`，屏幕上续着卷子的最后一句），
       // 但窗口在这里关掉 —— 卷子已经交出去了，之后主循环再说「扫描任务点」是真话，不该再按住。
       // 现场实测（2026-12-01 作业页那一趟）：交卷读得回来的收尾句是这一条，
       // 而上面那句 `quiz submit finished` 在作业页 0 条 —— 只挂那一句等于关不上窗。
+      // 批次 344：窄窗（章节测验）与宽窗在同一处一起关掉 —— 交卷之后主循环说「扫描任务点」
+      // 在两种档上都是真话，留着窄窗等于替用户把「已经干完」藏住。
       paperPanelLiveUntil = 0;
+      paperQuizJobLiveUntil = 0;
     } else if (/captcha detected, recognizing|captcha llm request/.test(msg)) {
       state = 'warn';
       task = '检测到验证码';
@@ -2012,7 +2027,9 @@ var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
       ].join(' · ');
       // 批次 271-J：批号自己**不开窗** —— 章节测验的 chunk 与整卷同源，这里只把已经开好的窗往后续，
       // 于是「谁开的窗」始终只有整卷那一发，读得出、也关得上。
+      // 批次 344：窄窗与宽窗同一规矩 —— 续已开的那枚，绝不由 chunk 自己开闸。
       if (Number(paperPanelLiveUntil) > Date.now()) paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+      if (Number(paperQuizJobLiveUntil) > Date.now()) paperQuizJobLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
     } else if (/llm_request direct/.test(msg)) {
       // 批次 271-E：整卷请求的第一句 —— 让面板在第一批日志之前先落到「在看这份卷子」，
       // 否则它会一直停在上一件事（现场那句「扫描任务点」）。
@@ -2025,11 +2042,17 @@ var OMITONE_CODE_REV_BRIDGE = 'fa8fa843f9';
         Number(data.questionCount) >= 0
           ? ('这一趟要问 ' + data.questionCount + ' 题') : '题数没读回来，正在按批次问 AI'
       ].filter(Boolean).join(' · ');
-      // 批次 271-J：整卷这一发是窗口唯一的开闸处，且只认作业/考试档（`paperKind:'exam'`）。
-      // 章节测验长在刷课页上，那一路的「视频播放中 / 扫描任务点」是真话，不许按住；
-      // `paperKind` 读不出（空串）也一律不开 —— 宁可照旧，不许拿"像是卷子"猜成考试档（§2 #18）。
+      // 批次 271-J：整卷这一发是窗口唯一的开闸处。宽窗（六格全按住）只认作业/考试档
+      // （`paperKind:'exam'`）—— 章节测验长在刷课页上，那一路的「视频播放中 / 扫描任务点」在进度
+      // 那四格里是真话，不许按住；`paperKind` 读不出（空串）也一律不开两枚窗 ——
+      // 宁可照旧，不许拿"像是卷子"猜成考试档（§2 #18）。
+      // 批次 344：章节测验档开**窄窗**，只管「暂时没活」那一族（见 `paperPanelHolds`）——
+      // 现场 9／9 发整卷日志全是 `paperKind:"quiz"`，宽窗在这台机器上**结构性开不了**，
+      // 于是卷子在路上、面板每 9～10 秒被涂成「等待任务识别」。
       if (data.kind === 'paper' && data.paperKind === 'exam') {
         paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+      } else if (data.kind === 'paper' && data.paperKind === 'quiz') {
+        paperQuizJobLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
       }
     } else if (/llm partial chunk failure/.test(msg)) {
       state = 'warn';
