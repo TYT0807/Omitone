@@ -20,6 +20,7 @@
 - **反向验证**：`.workbuddy/reverse69-1fd1c8df.js` **9 刀 K1–K9 各红在点名那一格、越界 0 处**，`REVERSE69-ALL-PASS`／`EXIT=0`（日志 `.workbuddy/reverse69-1fd1c8df-2.log`）—— 基线三份落盘（`src/page/64-tasks-loop.js` 133131B／`page.js` 1370297B／`itest-counts.json` 2277B），收尾逐字节回到基线、跟踪文件标记 0 处、复跑一趟 1225 / 1225 全绿。
 - **全量读数**：`npm test` EXIT=0（19:42）—— 工程自检通过（2 项告警，都是 `commentStripFallback 被读 2 处` 那一族）、集成 1225 / 1225、background 单测 149 项、暴力 9 项、小游戏规则 123 项、验收 46 例全过；`npm run e2e` **1865 / 1865 项、172 场景**、`EXIT=0`，临时 profile 收尾删 1 枚失败 0 枚（日志 `.workbuddy/e2e342-1fd1c8df.log`）。两本计数账都带源码身份，`at` 分别 19:39:45／19:42:03，**都晚于片段最后一次改动（19:20:22）**，所以它们证的是盘上这一份。
 - **进包影响**：`page.js` 重拼（16 个片段）之后变了 ⇒ 预览包要重出；正式通道 `v1.3.2` 一个字不动。
+- **发版读数（六件套第 ⑥ 件，同轮跑完）**：提交 `9d72463` → `git -c credential.helper=` 推 `exp/1.3.3`（`c630c23..9d72463`，`PUSH_EXIT=0`）→ `git ls-remote origin exp/1.3.3` 读回远端头**逐字 =** 本地 `9d724633d8599d8645b9a148c24eab996b51f3c2` → `npm run build`（`BUILD_EXIT=0`，构建戳 `1.3.3 experimental b20261210-1953`，135 个文件，原始 3983.6 KB／zip 2445.2 KB）→ `npm run release -- preview`（`PREVIEW_EXIT=0`，tag 落点判 `match` 且回读 ✓ 同一发；换附件走 `swapAsset()`：新字节先落暂存名 → 旧附件 2443.2 KB 删除 → 顶上 2445.2 KB，sha256 前缀 `f0df90c8ee86`；说明书附件摘要照旧 `4597d08c7f07…` 跳过）→ `npm run release -- verify preview`（`VERIFY_EXIT=0`，两附件 `state=uploaded`、`prerelease=true`、说明 6277 字与 `release-notes-preview.md` 逐字一致、`dist` 不早于任何进包源文件）。线上 `/releases/latest` 照旧 = `v1.3.2`，两条通道无交集。构建之后体积账本那四个手抄数被第 5 项点名（`popup/` 47.8→47.7%、`page.js` 1.30→1.31 MB 与 33.5→33.6%、总量 3.88→3.89 MB），改的是文档、不是判据。
 
 ### 批次 341 · 2026-12-10 · 队列 #138 收口：一次网络抖动不再把视频判成「不会」
 
