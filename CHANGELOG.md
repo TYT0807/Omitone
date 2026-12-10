@@ -19,6 +19,8 @@
 - **两处假绿当场逮到（这就是「确保这玩意有用」那一问的答案）**：① 第一版把故障句从 `rule.needles` 里挑 → 摘掉 `api-missing` 那一族的针后 `.workbuddy/e2e-strip-343-1fd1c8df.log` 与 `e2e-strip2-343-1fd1c8df.log` **照旧 13 / 13 全绿**（针自己匹配自己，抽查悄悄换了规则）；改成名字取自正典 + 每条真发一句之后，`.workbuddy/e2e-strip3-343-1fd1c8df.log` **未通过：14 格里红在点名那一格**、红在点名那一格，还原后 `.workbuddy/e2e-restore-343-1fd1c8df.log` **14 / 14 全绿**。② `--selftest` 的「条数不符」与「没点名」两支只打印 `[FAIL]` 却不 `failed++`，**整轮 EXIT=0** —— 一把恒绿的尺。还原凭据：跟踪件 sha256 前缀 `9337d8868ffc09f3`（`.workbuddy/sha-343-1fd1c8df.txt`）。
 - **两本计数**：集成账面 **1225 → 1230**（`node tools/integration-test.js` 1230 / 1230，`.workbuddy/itest-343-1fd1c8df.log`）；e2e **173 场景 / 1879 项**（上一场基线 172 与 1865，本轮 +1 场景 / +14 项；全量日志 `.workbuddy/e2e-full-343-1fd1c8df.log`，临时 profile 收尾删 1 枚失败 0 枚）。两本账都带源码身份，`at` 分别 13:22:50Z／13:36:41Z、`fpFiles` 均 43。回填八处：AGENTS §1 两行 / README 三行 / tools/README 两行 / 本页 §9 表那一行；批次 325/326/329/330/334/341/342/288 八段与 CHANGELOG 九行旧数按史实行尾补 `历史计数` 标记，**不回改**。
 - **进包影响**：`libs/diagnose.js` **是进包件** —— 改它就得重出预览包；本轮 `src/page/` 一个片段都没动（`npm run concat` 报「无需改动（16 个片段，1370297 字节）」），但 `content.js` 首行桥戳随重拼刷新（`84018400c4 → fa8fa843f9`）。正式通道 `v1.3.2` 一个字不动。
+- **发版读数（六件套第 ⑥ 件，同轮跑完）**：提交 `2da96f1` → `git -c credential.helper=` 推 `exp/1.3.3`（`c8804db..2da96f1`，`PUSH_EXIT=0`）→ `git ls-remote origin exp/1.3.3` 读回远端头**逐字 =** 本地 `2da96f136b97d5cba974fc201ec6fe3980f971cd` → `npm run build`（`BUILD_EXIT=0`，构建戳 `1.3.3 experimental b20261210-2151`，135 个文件，原始 3986.5 KB／zip 2446.1 KB）→ `npm run release -- preview`（`PREVIEW_EXIT=0`，tag 落点判 `match` 且回读 ✓ 同一发；换附件走「新字节先落暂存名 `omitone-preview.zip.omitone-pending` → 删旧附件 2445.2 KB → 顶上 2446.1 KB」，sha256 前缀 `1ff24a3a1eef`；说明书附件摘要照旧 `4597d08c7f07…` 跳过）→ `npm run release -- verify preview`（`VERIFY_EXIT=0`，两附件 `state=uploaded`、`draft=false`／`prerelease=true`、说明与 `release-notes-preview.md` 逐字一致（6331 字）、`dist` 不早于任何进包源文件，最新的是 `resources/table.bin`）。线上 `/releases/latest` 照旧 = `v1.3.2`，两条通道无交集。构建之后体积账本那一格手抄数被第 5 项点名（`libs/` 226→229 KB），改的是文档、不是判据；另两行 `content.js`／`resources/` 与合计 3.89 MB、zip 2.39 MB 实测对得上。
+- **尾巴卫生（上一发提交自己踩的）**：那批台账回写脚本按「原文件以换行结尾」再补一枚 `\n`，而切分时末尾那枚空元素已经把换行带回来了 —— 五份文档各多出一个**空行**（`\r\n\n`）。本轮只按字节砍掉那一枚多余的（不动任何正文），判据是逐份量过的尾字节：五份在 `HEAD` 都是 `…\n\n`，在 `HEAD~1` 都是 `…\n`。写这类脚本时切完直接 `join` 写回，**别再补 trail**。
 
 ### 批次 342 · 2026-12-10 · 队列 #137 收口：换课被挡住时，日志会说清是哪一格拦的
 
@@ -17228,4 +17230,3 @@ else { this.done = true }                       // 不是任务点 → 直接跳
 
 已具备：视频自动播放/倍速/防暂停、单选/多选/判断/填空/简答/弹窗题、
 文档与 PPT 翻页、字体反爬解密。
-

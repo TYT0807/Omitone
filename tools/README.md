@@ -1663,4 +1663,3 @@ f 登记面（本页三个 token 与 AGENTS.md §5 那句规矩指到的出口�
 
 `manifest.json` 在这个项目里被编辑器写回 BOM 过多次。BOM 的麻烦在于报错信息里的那个字符
 看不见，`Unexpected token '﻿'` 看起来像文件损坏，实际只是开头多了 3 个字节。
-
