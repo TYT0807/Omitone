@@ -7127,6 +7127,58 @@ var DOC_TRUTH = (function () {
   };
 })();
 
+// ── 医生这一族在真浏览器里的公共夹具（批次 343 提到模块级）───────────────────
+// 两场医生场景（定场 + 随机流抽查）读的是同一套影子 DOM 与同一条发日志的路。
+// ⚠️ 不写第二份：读数器一份、发消息一份、开关一份（AGENTS §2 #4「复用既有原语，别抄第二份扫描器」）——
+//   抄第二份的下场是影子 DOM 改元素 id 时只有一场红，另一场照样绿着报"医生没问题"。
+var DOC_READ = '(function(){var h=document.getElementById("omitone-page-pet-host");' +
+  'var sr=h&&h.shadowRoot,img=sr&&sr.getElementById("petImg"),bub=sr&&sr.getElementById("bubble"),' +
+  'rp=sr&&sr.getElementById("roleProp"),wrap=sr&&sr.getElementById("wrap");' +
+  'if(!img||!bub)return {gone:true};' +
+  'return {gone:false,old:!!window.__doctorSceneOld,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
+  'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
+  'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
+  'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
+  'sayLine:String(h.dataset.sayLine||""),prop:String(rp&&rp.textContent||""),' +
+  'tuck:!!(wrap&&wrap.classList.contains("mode-hidden")),hidden:document.hidden,' +
+  'ready:document.readyState};})()';
+
+// 挂载 / 重新加载后的等待：沿用伴侣那场 48×500ms 的窗口（满载机器上挂载会迟到）
+async function doctorWait(client) {
+  for (var i = 0; i < 48; i++) {
+    await sleep(500);
+    var r = await client.evaluate(DOC_READ);
+    if (r && r.gone === false && r.ready === 'complete' && !r.old) return r;
+  }
+  return null;
+}
+// 发一条真日志进这一页的环（走的就是 content.js 收 runtime_log 那一路，不是另开一个口子）。
+// 「还不知道」那一格**不消耗节流**（doctorNote 在按判断地板之前就 return 了），所以可以放心重试。
+async function doctorEmit(client, level, message, tries) {
+  var last = null;
+  for (var i = 0; i < (tries || 4); i++) {
+    await client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
+      'level:' + JSON.stringify(level) + ',message:' + JSON.stringify(message) + ',meta:null},"*");return true;})()');
+    await sleep(220);
+    last = await client.evaluate(DOC_READ);
+    if (!last || last.skip !== 'switch-unknown') return last;
+  }
+  return last;
+}
+// 只往环里攒证据、不触发判断（info 级在 doctorNote 里就是这一格）—— 随机流里的噪声行用它
+async function feedDoctorInfo(client, message) {
+  await client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
+    'level:"info",message:' + JSON.stringify(message) + ',meta:null},"*");return true;})()');
+  await sleep(160);
+}
+// 开关写的是弹窗那侧的字面形状（1 / 0），键名从 content.js 读回来
+async function doctorSwitch(ctx, value) {
+  var cw = await initConfigWriter(ctx.extensionId);
+  await cw.evaluate('new Promise(function (res) { chrome.storage.local.set(' +
+    JSON.stringify({ k: value }).replace('"k"', JSON.stringify(DOC_TRUTH.key)) +
+    ', function () { res(true); }); })');
+}
+
 SCENARIOS.push({
   name: '上课页本地医生：开关关掉不吭声、医生装真加载、结论有界一句、20 秒内不判第二次',
   path: '/quiz',
@@ -7146,47 +7198,6 @@ SCENARIOS.push({
       truthOk, JSON.stringify(T));
     if (!truthOk) return;
 
-    var DOCTOR_READ = '(function(){var h=document.getElementById("omitone-page-pet-host");' +
-      'var sr=h&&h.shadowRoot,img=sr&&sr.getElementById("petImg"),bub=sr&&sr.getElementById("bubble"),' +
-      'rp=sr&&sr.getElementById("roleProp"),wrap=sr&&sr.getElementById("wrap");' +
-      'if(!img||!bub)return {gone:true};' +
-      'return {gone:false,old:!!window.__doctorSceneOld,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
-      'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
-      'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
-      'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
-      'sayLine:String(h.dataset.sayLine||""),prop:String(rp&&rp.textContent||""),' +
-      'tuck:!!(wrap&&wrap.classList.contains("mode-hidden")),hidden:document.hidden,' +
-      'ready:document.readyState};})()';
-    // 挂载 / 重新加载后的等待：沿用伴侣那场 48×500ms 的窗口（满载机器上挂载会迟到）
-    async function waitDoctor() {
-      for (var i = 0; i < 48; i++) {
-        await sleep(500);
-        var r = await ctx.client.evaluate(DOCTOR_READ);
-        if (r && r.gone === false && r.ready === 'complete' && !r.old) return r;
-      }
-      return null;
-    }
-    // 发一条真日志进这一页的环（走的就是 content.js 收 runtime_log 那一路，不是另开一个口子）。
-    // 「还不知道」那一格**不消耗节流**（doctorNote 在按判断地板之前就 return 了），所以可以放心重试。
-    async function emitDoctor(needle) {
-      var last = null;
-      for (var i = 0; i < 4; i++) {
-        await ctx.client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
-          'level:"warn",message:' + JSON.stringify(needle) + ',meta:null},"*");return true;})()');
-        await sleep(220);
-        last = await ctx.client.evaluate(DOCTOR_READ);
-        if (!last || last.skip !== 'switch-unknown') return last;
-      }
-      return last;
-    }
-    // 开关写的是弹窗那侧的字面形状（1 / 0），键名从 content.js 读回来
-    async function setDoctor(value) {
-      var cw = await initConfigWriter(ctx.extensionId);
-      await cw.evaluate('new Promise(function (res) { chrome.storage.local.set(' +
-        JSON.stringify({ k: value }).replace('"k"', JSON.stringify(T.key)) +
-        ', function () { res(true); }); })');
-    }
-
     // ── ① 开关关掉：一条硬伤进来，她一个字都不多说、一身都不换 ──────────────
     // ⚠️ ②③ 吃的是「没 Key 走本地结论」那条路 —— 配置整轮共用（quiz 场景留下的
     //   `config` 对象带着 Key + 假模型地址），医生会真去问假模型，而假模型对不可解析的
@@ -7194,13 +7205,13 @@ SCENARIOS.push({
     //   配置真源是存储里那一枚 `config` 对象（content.js 经 storage.onChanged 现场重读），
     //   清成空对象就是"没 Key"的出厂状态 —— 写顶层散键没人读，等于什么都没钉。
     await writeConfig(ctx.extensionId, {});
-    await setDoctor(0);
-    var b0 = await waitDoctor();
+    await doctorSwitch(ctx, 0);
+    var b0 = await doctorWait(ctx.client);
     check('前提：开关按成关掉之后伴侣照旧挂载（她的出现与这枚开关无关）',
       !!b0 && b0.gone === false, JSON.stringify(b0));
     if (!b0) return;
     await sleep(1200);                       // 让装机期可能自己冒出来的日志先走完
-    var off = await emitDoctor(T.media.needle);
+    var off = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('① 开关关掉时「' + T.media.needle + '」这一条她一个字都没多说：归因格点名 switch-off' +
       '（弹窗写的 0 必须被认成关掉，认不出的话这句会直接开口）、没换医生装、气泡里没有那一句体检 —— ' +
       '静音不等于忘记：这一条日志照旧进了这一页的环',
@@ -7209,14 +7220,14 @@ SCENARIOS.push({
       JSON.stringify({ off: off }));
 
     // ── ② 开关打开：真判断 → 真换装（图必须真加载）→ 有界一句话 ──────────────
-    await setDoctor(1);
+    await doctorSwitch(ctx, 1);
     await ctx.client.evaluate('(function(){location.reload();return true;})()');
-    var b1 = await waitDoctor();
+    var b1 = await doctorWait(ctx.client);
     check('前提：开关打开后重新加载这一页，伴侣回来了（节流是按一页计的，重开一次才拿到干净窗口）',
       !!b1 && b1.gone === false, JSON.stringify(b1));
     if (!b1) return;
     await sleep(1200);
-    var pre = await ctx.client.evaluate(DOCTOR_READ);
+    var pre = await ctx.client.evaluate(DOC_READ);
     check('前提：这一页到目前为止医生还没替她说过话、也没被谁先占掉判断窗口' +
       '（占了的话下面读到的是别人的账，那一格的"没说"根本不是开关造成的）',
       pre.hidden === false && pre.tuck === false && pre.sayFrom !== 'diagnose' &&
@@ -7224,7 +7235,7 @@ SCENARIOS.push({
       JSON.stringify(pre));
     if (pre.sayFrom === 'diagnose' || pre.skip === 'throttle') return;
     var tOn = Date.now();
-    var on = await emitDoctor(T.media.needle);
+    var on = await doctorEmit(ctx.client, 'warn', T.media.needle);
     var wantLine = T.prefix + T.media.title;
     var wantSrc = 'chrome-extension://' + ctx.extensionId + '/popup/' + T.file;
     check('② 同一句硬伤在开关打开后让她：换上医生装（文件名读自 ROLES.doctor=' + T.file + '）、' +
@@ -7238,7 +7249,7 @@ SCENARIOS.push({
 
     // ── ③ 20 秒内的第二条：不再判第二次 ──────────────────────────────────
     var elapsed = Date.now() - tOn;
-    var second = await emitDoctor(T.stuck.needle);
+    var second = await doctorEmit(ctx.client, 'warn', T.stuck.needle);
     check('③ 第二次特意换一枚**同等级、不同码**的硬伤（' + T.stuck.needle + '）来测：' +
       elapsed + ' 毫秒 < DOCTOR_ANALYZE_MS（读回来 = ' + T.throttle + '）时她不再判第二次，' +
       '归因格点名 throttle、气泡里还是第一句、行头没动 —— ' +
@@ -7253,13 +7264,13 @@ SCENARIOS.push({
     //   这一发根本不出门，摘掉闸也照样绿（§5：注入必须改到真实状态，本格由此而来）。
     await writeConfig(ctx.extensionId, { apiType: 'openai', apiUrl: 'http://127.0.0.1:' + PORT, apiKey: 'e2e-key', model: 'e2e-model' });
     await ctx.client.evaluate('(function(){location.reload();return true;})()');
-    var b3 = await waitDoctor();
+    var b3 = await doctorWait(ctx.client);
     check('前提：配了 Key 重新加载后伴侣照旧挂载（③-bis 的开口要走一次真模型请求）',
       !!b3 && b3.gone === false, JSON.stringify(b3));
     if (!b3) return;
     await sleep(1200);
     var askBefore = ctx.mock.requests.length;
-    var junk = await emitDoctor(T.media.needle);
+    var junk = await doctorEmit(ctx.client, 'warn', T.media.needle);
     var asked = ctx.mock.requests.length - askBefore;
     check('前提：③-bis 这一发真去问了模型（mock 台账 +1，实得 ' + asked + ' 发）—— ' +
       '没出门的话后面的绿全是假的（§5：注入必须改到真实状态）',
@@ -7273,9 +7284,9 @@ SCENARIOS.push({
       JSON.stringify({ want: wantLine, got: junk }));
 
     // ── ④ 她被收起来时不换装也不开口（再重开一页拿干净的判断窗口）──────────
-    // 先给旧文档打标记，waitDoctor 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。
+    // 先给旧文档打标记，doctorWait 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。
     await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
-    var b2 = await waitDoctor();
+    var b2 = await doctorWait(ctx.client);
     check('前提：第二次重新加载后伴侣回来了', !!b2 && b2.gone === false, JSON.stringify(b2));
     if (!b2) return;
     var tuck = await ctx.client.evaluate(
@@ -7283,7 +7294,7 @@ SCENARIOS.push({
       'var w=sr.getElementById("wrap");w.classList.add("mode-hidden");' +
       'return {on:w.classList.contains("mode-hidden")};})()');
     await sleep(600);
-    var hid = await emitDoctor(T.media.needle);
+    var hid = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('④ 她被收起来时医生**既不换装也不开口**，归因格点名 hidden（不是 throttle、不是 no-pet）；' +
       '收起这一步真落在 wrap 的 class 上。⚠️ 只取这一道"看不见"的闸：后台那一格由集成层与' +
       '宠物那场「真后台」一起管，沙盒里标签可见性不稳（§5），把它抄进来只会让这一场恒红',
@@ -7310,6 +7321,243 @@ SCENARIOS.push({
       '③-bis 写进去的那枚 `config` 也一起收走 —— 这两枚键是整轮共用的，留着会让后面任何一场读到' +
       '"有 Key"或"她本来就不该说话"（§5 夹具必须自己钉住共享状态）',
       rest.tuck === false && stored === 0, JSON.stringify({ rest: rest, stored: stored }));
+  }
+});
+// ── 随机流抽查（批次 343 / 队列 #139）：会变化的故障流丢给真页面的她 ──────────────
+// 用户原话：「沙盒最好也设置一些会变化的不固定的问题，丢给吉祥物当医生随机抽查，要确保这玩意有用」。
+// 上面那场定场钉的是写它那天想到的那一枚 needle —— 固定夹具只会背下那个形状。这一场每轮换一条规则、
+// 换一组噪声行、换流长与等级。⚠️ 断言一律写成**性质**（对任何种子都成立）：随机带来的是覆盖面，不是 flake。
+// 种子印在每一格的证据里，红一发就 `OMITONE_E2E_FILTER=随机流 OMITONE_DOC_SEED=<那枚> npm run e2e` 原样重放。
+// ⚠️「摘掉某条规则会红」那一手**不在这一场**：真浏览器里 diagnose.js 活在 isolated world，测试台碰不到
+//   页面那一份 RULES，硬摘只会摘到别处（§5「注入必须改到真实状态」）。摘针反向验证落在集成层 ㊽
+//   （tools/integration-test.js 的 testLocalDoctor）—— 那才是改得动正典的地方。
+var DOC_RANDOM = (function () {
+  var out = { why: '', pool: [], rules: [], texts: [], family: [], minSev: NaN, seed: 0 };
+  var cg = '';
+  try { cg = String(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8')); } catch (eC) { out.why = 'content.js 读不出: ' + eC; return out; }
+  var D = null;
+  try { D = require(path.join(ROOT, 'libs/diagnose.js')); } catch (eD) { out.why = 'libs/diagnose.js require 不动 —— 这一场没原料'; return out; }
+  var audit = null;
+  try { audit = require(path.join(ROOT, 'tools/audit-diagnose-needles.js')); } catch (eA) { out.why = '第 35 项那把尺 require 不动 —— 噪声池没有原料'; return out; }
+  out.minSev = Number((cg.match(/DOCTOR_MIN_SEVERITY\s*=\s*(\d+)/) || [])[1]);
+  if (!(out.minSev >= 0)) { out.why = 'DOCTOR_MIN_SEVERITY 从 content.js 读不回来'; return out; }
+  // 噪声 = 代码真发出去、却没有任何针命中的名字。复用那把尺的取法（同一套 emitNameTexts），
+  // 不在这里抄第二份扫描器（AGENTS §2 #4）—— 抄第二份的下场是改了取法只有一边跟着变。
+  try {
+    var dump = audit.emitNameTexts(audit.sourceFiles().map(function (f) { return { f: f, src: fs.readFileSync(f, 'utf8') }; }));
+    var all = [];
+    out.texts = dump.texts.map(function (t) { return String(t).replace(/\s+/g, ' ').trim(); });
+    (D.RULES || []).forEach(function (r) { (r.needles || []).forEach(function (k) { all.push(k); }); });
+    var seen = Object.create(null);
+    out.texts.forEach(function (s) {
+      if (!s || seen[s] || s.length < 12 || s.length > 110) return;
+      for (var i = 0; i < all.length; i++) if (s.indexOf(all[i]) !== -1) return;
+      seen[s] = 1; out.pool.push(s);
+    });
+  } catch (eP) { out.why = '噪声池取失败: ' + String((eP && eP.message) || eP); return out; }
+  if (!out.pool.length) { out.why = '噪声池空 —— 源码里的名字全被针命中了？这场抽查没内容'; return out; }
+  out.rules = (D.RULES || []).slice();
+  // 放弃／媒体隔离那一族的名单从**正典**读回来（GIVEUP_FAMILY），不从 rule.needles 里挑 ——
+  // 挑 needles 的话「把某条规则的针摘掉」只会让抽查悄悄换一条规则，永远不红（批次 343 实测）。
+  out.family = (D.GIVEUP_FAMILY || []).slice();
+  if (!out.rules.length) { out.why = '规则表空'; return out; }
+  out.seed = Number(process.env.OMITONE_DOC_SEED || (Date.now() % 2147483647)) || 1;
+  out.rndState = out.seed;
+  out.rnd = function (n) {
+    if (!(n > 0)) return 0;
+    out.rndState = (Math.imul(out.rndState, 1103515245) + 12345) & 0x7fffffff;   // imul：普通乘法会掉低 5 位以上
+    return out.rndState % n;
+  };
+  // 一轮 = 2-5 行 info 噪声 + 末尾一句**代码真发出去的那行日志**（warn/error）。
+  // ⚠️ 故障句必须是源码里真发出去的一句（在 out.texts 里逐字存在），不许直接发针本身 —— 发针的话，
+  //   「把这条针摘掉换成一句谁都不会发的话」这一手会**自己命中自己**（摘掉的那串正是发出去的那句），
+  //   反向验证当场变成自证式假绿（批次 343 实测：摘掉 api-missing 的针后这一场仍 13/13 全绿）。
+  //   钉成"必须来自真发射"之后：摘针 → 那句真日志没人认得了 → 她闭嘴 → 这一格才红得起来。
+  // ⚠️ info 在 doctorNote 里只攒证据不触发判断，所以「这一拍判没判」由最后那一行决定，
+  //   读回来的 skip 才只回答一个问题（噪声行不许把判断窗口先占掉）。
+  out.emittable = function (key) {
+    for (var i = 0; i < out.texts.length; i++) {
+      var t = out.texts[i];
+      if (t && t.indexOf(key) !== -1) return t;
+    }
+    return null;
+  };
+  out.pickFault = function (rule) {
+    for (var a = 0; a < rule.needles.length; a++) {
+      var key = rule.needles[(a + out.rnd(rule.needles.length)) % rule.needles.length];
+      var real = out.emittable(key);
+      if (real) return { rule: rule, needle: key, emit: real };
+    }
+    return null;                      // 这条规则在源码里发不出来 —— 调用方要单独说话，不许悄悄换一条
+  };
+  out.plan = function () {
+    var f = null;
+    for (var t = 0; t < 24 && !f; t++) f = out.pickFault(out.rules[out.rnd(out.rules.length)]);
+    if (!f) return null;
+    f.noise = [];
+    for (var i = 0, k = 2 + out.rnd(4); i < k; i++) f.noise.push(out.pool[out.rnd(out.pool.length)]);
+    f.level = out.rnd(2) ? 'warn' : 'error';
+    return f;
+  };
+  return out;
+})();
+
+SCENARIOS.push({
+  name: '上课页本地医生（随机流抽查）：会变化的故障流每轮换规则换噪声换位置，命中就开口、纯噪声不许编',
+  path: '/quiz',
+  pagePetOn: true,
+  // ⚠️ 与定场同一族：这一场吃「一页只判一次」那 20 秒窗口，页面自己跑起来会先占掉那一发
+  noAutoResume: true,
+  run: async function (ctx) {
+    var R = DOC_RANDOM, T = DOC_TRUTH;
+    var rounds = [];
+    for (var pi = 0; pi < 3; pi++) rounds.push(R.plan ? R.plan() : null);
+    check('原料自证：噪声池（代码真发过、却没有针命中的名字）、规则表、门槛 DOCTOR_MIN_SEVERITY、' +
+      '气泡前缀都从真源读回来了，且三轮的故障句不全同 —— 拿不到原料时后面每一格都读成「她哑了」，' +
+      '而症状与「根本没跑到」一模一样（种子 ' + R.seed + ' 印在这里，可原样重放）',
+      !R.why && R.pool.length > 0 && R.rules.length > 0 && R.minSev >= 0 && T.prefix.length > 0 &&
+        R.rules.every(function (r) { return (r.needles || []).length > 0; }) && R.family.length > 0 &&
+        rounds.every(Boolean) && new Set(rounds.map(function (p) { return p.emit; })).size > 1 &&
+        rounds.every(function (p) { return R.texts.indexOf(p.emit) !== -1; }),
+      JSON.stringify({ why: R.why, pool: R.pool.length, rules: R.rules.length, minSev: R.minSev,
+        seed: R.seed, plan: rounds.map(function (p) { return p && [p.rule.code, p.level, p.noise.length]; }) }));
+    if (R.why) return;
+
+    // 一轮一次干净判断窗口：节流（20 秒）与冷却（同码 5 分钟）都按页计，所以逐页重载。
+    // 重载前先给旧文档打标记，doctorWait 等到标记消失才断言 —— 否则读到的是上一份文档的医生装。
+    async function freshRound() {
+      await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
+      var base = await doctorWait(ctx.client);
+      await sleep(1200);                       // 让装机期可能自己冒出来的日志先走完
+      return base;
+    }
+    await writeConfig(ctx.extensionId, {});    // 没 Key：她说的是本地结论，不是假模型那句（定场 ③-bis 同一条）
+    await doctorSwitch(ctx, 1);
+    var b0 = await freshRound();
+    check('前提：开关按成打开（写的是弹窗那侧的字面 1）之后伴侣照旧挂载，且这一页还没人替她说过话、' +
+      '判断窗口没被页面自己的日志先占掉 —— 占了的话下面读到的是别人的账',
+      !!b0 && b0.gone === false && b0.sayFrom !== 'diagnose' && b0.skip !== 'throttle', JSON.stringify(b0));
+    if (!b0) return;
+
+    for (var ri = 0; ri < rounds.length; ri++) {
+      var p = rounds[ri];
+      if (ri > 0) {
+        var br = await freshRound();
+        check('前提：第 ' + (ri + 1) + ' 轮换到了干净页面（挂载回来、判断窗口没被占）',
+          !!br && br.gone === false && br.skip !== 'throttle', JSON.stringify(br));
+        if (!br) return;
+      }
+      for (var ni = 0; ni < p.noise.length; ni++) await feedDoctorInfo(ctx.client, p.noise[ni]);
+      var got = await doctorEmit(ctx.client, p.level, p.emit);
+      if (!got || got.gone) { check('轮 ' + (ri + 1) + '：影子 DOM 读得回来', false, JSON.stringify(got)); continue; }
+      var wantLine = T.prefix + p.rule.title;
+      var audible = Number(p.rule.severity) >= R.minSev;
+      // 性质：她开不开口正好等于「这条规则的 severity 够不够门槛」，说的那句就是这条规则的结论。
+      // 提醒级（< 门槛）交给卡片、不许打断刷课，所以那一格断的是**闭嘴**，不是"随便哪种都行"。
+      check('轮 ' + (ri + 1) + '（' + p.rule.code + ' sev ' + p.rule.severity + ' vs 门槛 ' + R.minSev +
+        '，前 ' + p.noise.length + ' 行是 info 噪声，故障句是源码真发出去的那一行「' + p.emit + '」（针「' +
+        p.needle + '」命中它）以 ' + p.level + ' 收尾）：' +
+        (audible ? '她必须开口，且说的正是那条结论「' + wantLine + '」—— 换规则、换流长、换等级都要成立'
+                 : '她必须**闭嘴**（提醒级交给卡片，不许为一句报平安打断刷课），但那条日志照旧进了这一页的环'),
+        audible ? (got.skip === '' && got.sayFrom === 'diagnose' && got.sayLine === wantLine &&
+          got.bubble === wantLine && got.role === 'doctor')
+          : (got.sayFrom !== 'diagnose' && got.bubble.indexOf(T.prefix) === -1),
+        JSON.stringify({ seed: R.seed, code: p.rule.code, sev: p.rule.severity, audible: audible,
+          noise: p.noise.length, level: p.level, got: { skip: got.skip, from: got.sayFrom, line: got.sayLine,
+            bubble: got.bubble, role: got.role } }));
+    }
+
+    // 门槛以下那一族**每轮必测**（不看运气）：随机三发可能全抽到够硬的规则，那"闭嘴"这一半
+    // 就成了只在某些种子下才跑的分支 —— 与「随机带来覆盖面、不带来漏测」正好相反。
+    var quietOnes = R.rules.filter(function (r) { return Number(r.severity) < R.minSev; });
+    var qp = null;
+    for (var qt = 0; qt < 24 && !qp && quietOnes.length; qt++) {
+      qp = R.pickFault(quietOnes[R.rnd(quietOnes.length)]);   // 同样只认「源码真发出去的那一行」
+    }
+    if (qp) {
+      qp.noise = [R.pool[R.rnd(R.pool.length)], R.pool[R.rnd(R.pool.length)]];
+      qp.level = 'warn';
+      var bq = await freshRound();
+      check('前提：门槛以下那一轮也换到了干净页面（挂载回来、判断窗口没被占）',
+        !!bq && bq.gone === false && bq.skip !== 'throttle', JSON.stringify(bq));
+      if (bq) {
+        for (var qi = 0; qi < qp.noise.length; qi++) await feedDoctorInfo(ctx.client, qp.noise[qi]);
+        var qGot = await doctorEmit(ctx.client, qp.level, qp.emit);
+        check('定向轮（' + qp.rule.code + ' sev ' + qp.rule.severity + ' < 门槛 ' + R.minSev +
+          '，故障句「' + qp.emit + '」是源码真发出去的那一行，她判得出来却轮不到开口）：她**必须闭嘴** —— ' +
+          '报平安级的结论不许打断刷课，交给卡片；静音不等于忘记，那一行仍进了这一页的环',
+          !!qGot && qGot.gone === false && qGot.sayFrom !== 'diagnose' &&
+            qGot.bubble.indexOf(T.prefix) === -1 && qGot.role !== 'doctor',
+          JSON.stringify({ seed: R.seed, code: qp.rule.code, sev: qp.rule.severity, minSev: R.minSev,
+            quietPool: quietOnes.length, got: qGot && { skip: qGot.skip, from: qGot.sayFrom, bubble: qGot.bubble, role: qGot.role } }));
+      }
+    } else {
+      // ⚠️ 这一支不许静默跳过：门槛以下的规则一条都发不出来 = 这一半性质压根没测
+      check('定向轮跑到了吗：门槛以下那 ' + quietOnes.length + ' 条规则里，至少要有一条的针能在源码里' +
+        '找到真发出去的那一行 —— 一条都找不到时"闭嘴"这一半性质等于没验（不许塌进"没报错就是过了"）',
+        false, JSON.stringify({ seed: R.seed, quietPool: quietOnes.length,
+          quietCodes: quietOnes.map(function (r) { return r.code; }) }));
+    }
+
+    // 放弃／媒体隔离一族（本轮 #139 新立的那批针）：**逐条**在真页面上发一句她该开口的。
+    // ⚠️ 名字取自正典里的 GIVEUP_FAMILY（第 35 项那把尺对着源码真发出去的那句逐字核过），
+    //   不是从 rule.needles 里挑 —— 挑 needles 的话「摘掉某条规则的针」只会让抽查悄悄换一条规则、
+    //   永远不红（批次 343 实测：摘掉 api-missing 的针后这一场仍 13/13 全绿，就是这么发现的）。
+    var famBad = [];
+    var famDone = [];
+    for (var ffi = 0; ffi < R.family.length; ffi++) {
+      var fname = R.family[ffi];
+      var frule = null;
+      for (var fri = 0; fri < R.rules.length; fri++) {
+        var ks = R.rules[fri].needles || [];
+        for (var kri = 0; kri < ks.length; kri++) if (fname.indexOf(ks[kri]) !== -1) { frule = R.rules[fri]; break; }
+        if (frule) break;
+      }
+      if (!frule) { famBad.push('「' + fname + '」没有规则针它（第 35 项那一格会先红，这里再记一笔）'); continue; }
+      var bf = await freshRound();
+      if (!bf || bf.gone || bf.skip === 'throttle') {
+        famBad.push('「' + fname + '」这一页没拿到干净判断窗口：' + JSON.stringify(bf));
+        continue;
+      }
+      var fGot = await doctorEmit(ctx.client, 'warn', fname);
+      var fWant = T.prefix + frule.title;
+      famDone.push(frule.code);
+      if (!fGot || fGot.skip !== '' || fGot.sayFrom !== 'diagnose' || fGot.sayLine !== fWant) {
+        famBad.push('「' + fname + '」→ ' + frule.code + '(sev ' + frule.severity + ') 期望「' + fWant +
+          '」实得 ' + JSON.stringify(fGot && { skip: fGot.skip, from: fGot.sayFrom, line: fGot.sayLine, bubble: fGot.bubble }));
+      }
+    }
+    check('放弃／媒体隔离一族逐条真发一句（' + R.family.length + ' 条：' + famDone.join('/') + '）：' +
+      '她在真页面上每一条都要开口说中那条结论 —— 名字从正典 GIVEUP_FAMILY 读回来，' +
+      '所以摘掉这一族**任何一条**规则，这一格当场红：这就是「摘掉某条规则会红」在真浏览器层的凭据，' +
+      '不必只靠交接词里那句宣称',
+      R.family.length > 0 && famBad.length === 0,
+      JSON.stringify({ family: R.family.length, done: famDone, bad: famBad.slice(0, 4) }));
+
+    // 假警报那一面（真链路上才量得到）：整页只有代码真发过、却没有针命中的名字，末尾那行还是 warn，
+    // 足以触发一次真判断 —— 这时她不许凭空点名某条规则。唯一允许的空穴是「这段时间没推进」（no-progress），
+    // 而它是提醒级、本来就在门槛下面，所以她应当一个字都不说。
+    var nz = await freshRound();
+    check('前提：假警报那一轮也换到了干净页面', !!nz && nz.gone === false && nz.skip !== 'throttle', JSON.stringify(nz));
+    if (!nz) return;
+    for (var zi = 0; zi < 3; zi++) await feedDoctorInfo(ctx.client, R.pool[R.rnd(R.pool.length)]);
+    var fake = await doctorEmit(ctx.client, 'warn', R.pool[R.rnd(R.pool.length)]);
+    check('假警报对照（纯噪声一整页）：源码真发过、却没有针命中的名字凑满一页，她不许编出一条体检 —— ' +
+      '抽查若只测「命中就开口」，就会把「什么都敢说是毛病」这一族整个测漏（§5 会误报的守卫和没有守卫一样害人）',
+      !!fake && fake.gone === false && fake.sayFrom !== 'diagnose' &&
+        fake.bubble.indexOf(T.prefix) === -1 && fake.role !== 'doctor',
+      JSON.stringify({ seed: R.seed, got: fake }));
+
+    // 收尾卫生：这一场按回出厂，别把开关与 config 留给后面的场景（定场 ⑤ 同一条）
+    var cwEnd = await initConfigWriter(ctx.extensionId);
+    await cwEnd.evaluate('new Promise(function (res) { chrome.storage.local.remove(' +
+      JSON.stringify([T.key, 'config']) + ', function () { res(true); }); })');
+    await sleep(250);
+    var stored = await cwEnd.evaluate('new Promise(function (res) { chrome.storage.local.get(' +
+      JSON.stringify([T.key, 'config']) + ', function (r) { res(Object.keys(r || {}).length); }); })');
+    check('收尾：医生开关与那枚 `config` 都从存储里擦干净（键缺席 = 默认关着）—— ' +
+      '这两枚键整轮共用，留着会让后面任何一场读到「有 Key」或「她本来就不该说话」（§5 夹具自己钉共享状态）',
+      stored === 0, JSON.stringify({ stored: stored }));
   }
 });
 

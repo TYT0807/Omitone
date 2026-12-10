@@ -6350,6 +6350,10 @@ function checkChannelGate() {
 //         否则这条闸在 node 里 `require` 不动，而 `selfCheck()` 也再没人跑得起来
 //       f 「本地自愈」这句用户看得见的提示在 README 与说明书可见正文里都还在（#163 硬要求），
 //         且两份工具索引指得到真源（找不到就会有人重写第二份，AGENTS §2 #4）
+//     批次 343 在这一项里加**判据 10**（放弃／媒体隔离一族逐条要有针），不新开项号：
+//       同一份文件、同一把尺、同一个证人 —— 另开一项会把「规则表对不上代码」拆成两处各说一半。
+//       名单真源是 `libs/diagnose.js` 的 `GIVEUP_FAMILY`，门槛从 `content.js` 读回来，
+//       这把尺里不抄第二份（AGENTS §2 #23）；说话门槛那一格还顺手逮了 `null >= 0` 的强转（§2 #12 族）。
 // ---------------------------------------------------------------------------
 function checkDiagnoseRuleTable(manifest) {
   var audit;
@@ -6381,7 +6385,12 @@ function checkDiagnoseRuleTable(manifest) {
     'M 弹窗白挂一枚没人发的动作 → 点名',
     'N selfCheck 没通过 → 转述它自己的话',
     'O 阴性对照：注释与真代码混在一处，真代码那一发必须算发过',
-    'P 整句中文的日志名必须收进真源（承重：不许退回第 32 项那条 `[a-z]` 形状筛）'
+    'P 整句中文的日志名必须收进真源（承重：不许退回第 32 项那条 `[a-z]` 形状筛）',
+    'Q 一族名单读不出 → 单独说话（不许塌进「都覆盖了」）',
+    'R 一族里的名字代码里没发过 → 点名那一条（承重：#139 摘掉名字要响）',
+    'S 名字真发得出来却没有针命中 → 点名补规则（承重：摘掉规则 needles 就是这个形状）',
+    'T 有针但那条规则低于说话门槛 → 点名「她也一个字都不会说」',
+    'U 说话门槛读不出 → 单独占一格（不许按"门槛 0"放行）'
   ];
   var gotPins = (audit.CELLS || []).map(function (c) { return c.pin; });
   PINS.forEach(function (p) {
@@ -6441,7 +6450,7 @@ function checkDiagnoseRuleTable(manifest) {
   var impure = ['chrome.', 'document.', 'window.'].filter(function (k) { return diagCode.indexOf(k) >= 0; });
   if (impure.length) {
     bad.push('libs/diagnose.js 的代码里出现了 ' + impure.join(' / ') +
-      ' —— 判断层一旦依赖宿主环境，这条闸（和 selfCheck 那 25 格）在 node 里就跑不起来了');
+      ' —— 判断层一旦依赖宿主环境，这条闸（和它自己那套假日志自证）在 node 里就跑不起来了');
   }
 
   // ---- f. 用户看得见的提示 + 工具索引指得到真源 ----

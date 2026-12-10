@@ -8317,6 +8317,218 @@ async function testLocalDoctor() {
     bodyWsOffKeys === 'model,messages,temperature,max_tokens' &&
       hWsOff.api.wsCell() === 'off' && wsHasTools(hWsOff) === false && hWsOff.api.asks() === 1,
     JSON.stringify({ keys: bodyWsOffKeys, cell: hWsOff.api.wsCell(), asks: hWsOff.api.asks() }));
+
+  // ── ㊹-㊽ 沙盒侧「会变化的故障流」随机抽查（批次 343 / 队列 #139）───────────
+  // 用户原话：「沙盒最好也设置一些会变化的不固定的问题，丢给吉祥物当医生随机抽查，
+  // 要确保这玩意有用」。固定夹具只会背下写它那天想到的形状，所以这里每轮换一种流。
+  // ⚠️ 断言一律写成**性质**（对任何种子都成立）—— 随机带来的是覆盖面，不是 flake；
+  //    种子印在每格证据里，红一发就能 `OMITONE_DOC_SEED=<那枚>` 原样重放。
+  var needleAudit = null;
+  try { needleAudit = require('./audit-diagnose-needles.js'); } catch (eAudit) { needleAudit = null; }
+  var noiseNames = [];
+  var poolWhy = needleAudit ? '' : '第 35 项那把尺 require 不动 —— 噪声池没有原料，抽查不许悄悄算过';
+  if (needleAudit) {
+    try {
+      // 复用审计那把尺的取法（同一套 skipOneArg / spanLiterals），不抄第二份扫描器（AGENTS §2 #4）
+      var emitDump = needleAudit.emitNameTexts(needleAudit.sourceFiles().map(function (f) {
+        return { f: f, src: fs.readFileSync(f, 'utf8') };
+      }));
+      var allNeedles = [];
+      D.RULES.forEach(function (r) { (r.needles || []).forEach(function (k) { allNeedles.push(k); }); });
+      var poolSeen = Object.create(null);
+      emitDump.texts.forEach(function (t) {
+        var s = String(t).replace(/\s+/g, ' ').trim();
+        if (!s || poolSeen[s] || s.length < 12 || s.length > 110) return;
+        for (var qi = 0; qi < allNeedles.length; qi++) if (s.indexOf(allNeedles[qi]) !== -1) return;
+        poolSeen[s] = 1; noiseNames.push(s);
+      });
+      if (!noiseNames.length) poolWhy = '噪声池空 —— 源码里的名字全被针命中了？这把抽查没内容';
+    } catch (ePool) { poolWhy = '噪声池取失败: ' + String((ePool && ePool.message) || ePool); }
+  }
+  var SEED = Number(process.env.OMITONE_DOC_SEED || (Date.now() % 2147483647)) || 1;
+  var rndState = SEED;
+  var rnd = function (n) {
+    if (!(n > 0)) return 0;
+    rndState = (Math.imul(rndState, 1103515245) + 12345) & 0x7fffffff;   // imul：普通乘法会掉低 5 位以上
+    return rndState % n;
+  };
+  // 说出去那句的前缀**从页面源码读回来**（e2e 的 DOC_TRUTH 契约同一条），测试台不写死第二个形状
+  var SAY_PREFIX = (contentSrc.match(/\('diagnose',\s*'([^']+)'\s*\+/) || [])[1] || '体检：';
+
+  check('㊹ 随机抽查的原料拿得回来：噪声池（代码真发出去、却没有任何针命中的名字）有货，' +
+    '且规则表每一条都挑得出针 —— 拿不到原料时下面四格全成「没跑到」，而症状与「都通过」一模一样',
+    !poolWhy && D.RULES.every(function (r) { return (r.needles || []).length > 0; }),
+    JSON.stringify({ pool: noiseNames.length, rules: D.RULES.length, seed: SEED, why: poolWhy }));
+  if (poolWhy) return;
+
+  // 造一条流：随机长度、随机位置、随机等级，故障那一句用**真 needle**，其余全是真发过的噪声名
+  var mkStream = function (faultLast) {
+    var rule = D.RULES[rnd(D.RULES.length)];
+    var needle = rule.needles[rnd(rule.needles.length)];
+    var len = 4 + rnd(9);
+    var hitAt = faultLast ? len - 1 : rnd(len);
+    var lines = [];
+    for (var j = 0; j < len; j++) {
+      var isHit = j === hitAt;
+      lines.push({
+        time: T0 + j * 1000,
+        level: isHit ? (rnd(2) ? 'warn' : 'error') : (rnd(3) ? 'info' : 'warn'),
+        message: isHit ? needle : noiseNames[rnd(noiseNames.length)]
+      });
+    }
+    return { rule: rule, needle: needle, lines: lines,
+      now: T0 + (len - 1) * 1000 + 500 };
+  };
+
+  // ---- ㊺ 性质：命中哪条规则就该点名哪条，输出有界，排序不许倒挂 ----
+  var N_STREAM = 30;
+  var sBad = [];
+  for (var si = 0; si < N_STREAM; si++) {
+    var st = mkStream(false);
+    var rs = D.analyze(st.lines, { now: st.now, windowMs: 30 * 60 * 1000 });
+    var codes = (rs.findings || []).map(function (f) { return f.code; });
+    if (codes.indexOf(st.rule.code) < 0) {
+      sBad.push('第 ' + si + ' 发该点名 ' + st.rule.code + '，实得 ' + (codes.join('/') || '空') +
+        '（针「' + st.needle + '」）');
+      continue;
+    }
+    if ((rs.findings || []).length > D.LIMITS.MAX_FINDINGS) {
+      sBad.push('第 ' + si + ' 发交出的结论条数超上限');
+    }
+    (rs.findings || []).forEach(function (f) {
+      if (String(f.title || '').length > D.LIMITS.TITLE_MAX ||
+          String(f.advice || '').length > D.LIMITS.ADVICE_MAX ||
+          String(f.evidence || '').length > D.LIMITS.EVIDENCE_MAX) {
+        sBad.push('第 ' + si + ' 发/' + f.code + ' 输出没被有界住');
+      }
+    });
+    for (var fj = 1; fj < (rs.findings || []).length; fj++) {
+      if (Number(rs.findings[fj - 1].severity) < Number(rs.findings[fj].severity)) {
+        sBad.push('第 ' + si + ' 发排序倒挂：' + rs.findings[fj - 1].code + '(' +
+          rs.findings[fj - 1].severity + ') 排在 ' + rs.findings[fj].code + '(' + rs.findings[fj].severity + ') 前面');
+      }
+    }
+  }
+  check('㊺ 随机 ' + N_STREAM + ' 条故障流（每流 4-12 行、故障句随机位置随机等级）：判断层每条都点名到' +
+    '该点的那条规则、结论不超上限、标题/取证/建议都在界内、 severity 高的不许排到后面 —— ' +
+    '这是「确保这玩意有用」那一问的正面格',
+    sBad.length === 0, JSON.stringify({ seed: SEED, streams: N_STREAM, bad: sBad.slice(0, 6) }));
+
+  // ---- ㊻ 假警报那一面：纯噪声流不许编出结论 ----
+  var nBad = [];
+  for (var zi = 0; zi < 12; zi++) {
+    var nLen = 4 + rnd(10);
+    var nLines = [];
+    for (var zj = 0; zj < nLen; zj++) {
+      nLines.push({ time: T0 + zj * 1000, level: rnd(2) ? 'info' : 'warn',
+        message: noiseNames[rnd(noiseNames.length)] });
+    }
+    var nr = D.analyze(nLines, { now: T0 + (nLen - 1) * 1000 + 500, windowMs: 30 * 60 * 1000 });
+    // 「这段时间没推进」是唯一允许的空穴（它本来就靠"没有推进字样"成立）；除此之外不许凭空点名某条规则
+    var invented = (nr.findings || []).filter(function (f) { return f.code !== 'no-progress'; });
+    if (invented.length) nBad.push('第 ' + zi + ' 发凭噪声编出：' + invented.map(function (f) { return f.code; }).join('/'));
+  }
+  check('㊻ 假警报对照：纯噪声流（全是代码真发过、却没有针命中的名字）不许编出结论 —— ' +
+    '抽查若只测"命中"，就会把"什么都敢说是毛病"测漏（AGENTS §5 会误报的守卫和没有守卫一样害人）',
+    nBad.length === 0, JSON.stringify({ seed: SEED, streams: 12, bad: nBad.slice(0, 6) }));
+
+  // ---- ㊼ 走页面那一侧：她开不开口 = 最硬那条 severity 对不对得上门槛 ----
+  // 随机流喂进**真医生块**（note → doctorAnalyze → doctorDeliver），断言的是"她真说了那句话"，
+  // 不是判断层自己交了一张表 —— 用户问的是「好像没有任何用」，只有这一格答得住。
+  var dBad = [];
+  var dSpoke = 0, dQuiet = 0;
+  for (var di = 0; di < 14; di++) {
+    var ds = mkStream(true);                                   // 故障句放最后一行：后面不再有 warn 撞冷却
+    var dh = mkDoctor({ storeVal: 1 });
+    for (var dj = 0; dj < ds.lines.length; dj++) {
+      dh.clock.t = T0 + dj * 25000;                            // 每行隔 25 秒：躲开 20 秒判断节流
+      dh.api.note(ds.lines[dj].level, ds.lines[dj].message);
+    }
+    await flush();
+    var expect = Number(ds.rule.severity) >= Number(MIN_SEV);
+    var spoke = dh.says.length > 0;
+    if (spoke) dSpoke++; else dQuiet++;
+    if (spoke !== expect) {
+      dBad.push(ds.rule.code + '(sev ' + ds.rule.severity + ' vs 门槛 ' + MIN_SEV + ')：' +
+        '期望 ' + (expect ? '开口' : '闭嘴') + '，实得 ' + (spoke ? '开口' : '闭嘴/' + dh.api.skip()));
+    } else if (spoke && dh.says[0].line !== SAY_PREFIX + ds.rule.title) {
+      dBad.push(ds.rule.code + '：说的话不是那条结论 —— 实得「' + dh.says[0].line + '」');
+    }
+  }
+  // 放弃／媒体隔离那一族：本轮新立的针，逐条都要让她真开口（#139 的验收面）
+  // ⚠️ 每一发都要先 flush 一拍再读 `says` —— 说那句话是 `void doctorDeliver(res)`，
+  //    不等待时「还没说到」与「没话说」同形（本文件 7846 那行注释立的规矩，这一格先踩过）
+  var famBad = [];
+  var famRules = [];
+  for (var fi = 0; fi < (D.GIVEUP_FAMILY || []).length; fi++) {
+    var famName = D.GIVEUP_FAMILY[fi];
+    var famRule = D.RULES.filter(function (r) {
+      return (r.needles || []).some(function (k) { return famName.indexOf(k) !== -1; });
+    })[0];
+    if (!famRule) { famBad.push('「' + famName + '」没有规则针它'); continue; }
+    famRules.push(famRule.code);
+    var fh = mkDoctor({ storeVal: 1 });
+    fh.clock.t = T0;
+    fh.api.note('info', noiseNames[rnd(noiseNames.length)]);
+    fh.clock.t = T0 + 25000;
+    fh.api.note('warn', famName);
+    await flush();
+    if (fh.says.length !== 1 || fh.says[0].line !== SAY_PREFIX + famRule.title) {
+      famBad.push('「' + famName + '」→ ' + famRule.code + '(sev ' + famRule.severity + ')：' +
+        (fh.says.length ? '说的是「' + fh.says[0].line + '」' : '一个字都没说/' + fh.api.skip()));
+    }
+  }
+  check('㊼ 随机 ' + 14 + ' 条流走**页面那一整块**（note→判断→开口）：她开不开口正好等于' +
+    '「最硬那条 severity ≥ 从 content.js 读回来的门槛 ' + MIN_SEV + '」，说的那句就是那条结论；' +
+    '另加放弃／媒体隔离一族 ' + (D.GIVEUP_FAMILY || []).length + ' 条逐个点名（本轮 #139 立的针）—— ' +
+    '「我原先设定的本地自愈医生好像没有任何用」这一问，只有这一格答得住',
+    dBad.length === 0 && famBad.length === 0 && famRules.length === (D.GIVEUP_FAMILY || []).length,
+    JSON.stringify({ seed: SEED, spoke: dSpoke, quiet: dQuiet, streamBad: dBad.slice(0, 4),
+      family: famRules, familyBad: famBad, minSev: MIN_SEV }));
+
+  // ---- ㊽ 反向验证（承重闸）：摘掉一族里的针 → 她当场哑火，装回去 → 又开口 ----
+  // 「摘掉某条规则会红」不许只在交接词里宣称：这一格自己摘、自己验、自己装回去。
+  var revBad = [];
+  var famCopy = (D.GIVEUP_FAMILY || []).slice();
+  var saved = D.RULES.map(function (r) { return { code: r.code, needles: (r.needles || []).slice() }; });
+  try {
+    for (var ri = 0; ri < famCopy.length; ri++) {
+      var nameR = famCopy[ri];
+      var ruleR = null;
+      for (var rr = 0; rr < D.RULES.length; rr++) {
+        if ((D.RULES[rr].needles || []).some(function (k) { return nameR.indexOf(k) !== -1; })) { ruleR = D.RULES[rr]; break; }
+      }
+      if (!ruleR) { revBad.push(nameR + '：本来就没人针（㊼ 会先响，这里再记一笔）'); continue; }
+      ruleR.needles = ['__摘掉之后这条规则一辈子不命中__'];
+      var rh = mkDoctor({ storeVal: 1 });
+      rh.clock.t = T0;
+      rh.api.note('warn', nameR);
+      await flush();
+      var goneQuiet = rh.says.length === 0;
+      var whyQuiet = rh.api.skip();
+      ruleR.needles = saved.filter(function (s) { return s.code === ruleR.code; })[0].needles.slice();
+      var bh = mkDoctor({ storeVal: 1 });
+      bh.clock.t = T0;
+      bh.api.note('warn', nameR);
+      await flush();
+      var backLoud = bh.says.length === 1;
+      if (!goneQuiet) revBad.push(nameR + '：摘掉针以后她照样开口 —— 说明这格测的是别处，不是这条针');
+      if (!backLoud) revBad.push(nameR + '：针装回去以后她不说了 —— 装回去那一手没生效（挡她的闸：' + whyQuiet + '）');
+    }
+  } finally {
+    // 无论哪一发红，规则表都要按**盘上那份**装回去（改了正典没还原，下一格测的就是假的）
+    saved.forEach(function (s) {
+      for (var k = 0; k < D.RULES.length; k++) if (D.RULES[k].code === s.code) D.RULES[k].needles = s.needles.slice();
+    });
+  }
+  var restored = D.RULES.every(function (r, ix) {
+    return r.code === saved[ix].code && (r.needles || []).join('|') === saved[ix].needles.join('|');
+  });
+  check('㊽ 反向验证（承重）：把放弃／媒体隔离一族的针逐条摘掉 → 她**当场一个字都不说**，' +
+    '装回去 → 又开口；摘了还说得测的是别处，装了还哑的这格本身坏了。' +
+    '这就是「要确保这玩意有用」的机器凭据，不是交接词里的一句宣称',
+    revBad.length === 0 && restored,
+    JSON.stringify({ seed: SEED, family: famCopy.length, bad: revBad.slice(0, 4), restored: restored }));
 }
 
 async function testPreviewChannelNotice() {

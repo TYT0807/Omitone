@@ -42,6 +42,13 @@
     'course home enter chapter', 'discussion reply submitted', 'vote submitted'
   ];
 
+  // 放弃／媒体隔离那一族「哪些名字必须被针住」也写在正典里 —— 第 35 项第 10 判据拿这一枚
+  // 对着 src/page/*.js 真发出去的那句核，守卫脚本里不另抄第二份名单（两份必然分叉）。
+  var GIVEUP_FAMILY = ['media recovery exhausted, element quarantined',
+    'ppt-audio media quarantined, stop flipping',
+    'task point given up (stuck without progress)',
+    'discussion reply keeps failing, give up for now'];
+
   // ── 规则表 ──────────────────────────────────────────────────────────
   // severity：3=停下活来了 2=这一路走不通 1=可能只是形状 0=正常收尾的话
   // action：'' = 没有安全的自动动作（只能照建议手动做）；其余三个都是**界面里本来就有的按钮**
@@ -58,6 +65,26 @@
       needles: ['media pipeline dead', 'media has no source', 'media error', 'media play failed'],
       title: '视频播不出来',
       advice: '重新加载这一页；仍不行就点一下播放键，补一次用户手势'
+    },
+    // 放弃／媒体隔离这一族的针**取自代码真发出去的那句**（§2 第 22 条）：
+    // 名字由 `tools/audit-diagnose-needles.js` 第 35 项对着 src/page/*.js 的 emitRuntimeLog 逐字核。
+    {
+      code: 'media-giveup', severity: 3, action: 'reload',
+      needles: ['media recovery exhausted, element quarantined', 'ppt-audio media quarantined, stop flipping'],
+      title: '视频反复失败已隔离',
+      advice: '重载这一页清本页隔离；仍被跳过就把这段日志发出来'
+    },
+    {
+      code: 'task-giveup', severity: 2, action: 'reload',
+      needles: ['task point given up (stuck without progress)'],
+      title: '任务点卡住被跳过',
+      advice: '这一处 24 小时内不再尝试；手动做一次或把日志发出来'
+    },
+    {
+      code: 'disc-giveup', severity: 2, action: '',
+      needles: ['discussion reply keeps failing, give up for now'],
+      title: '讨论任务点发不出去',
+      advice: '手动回一次帖；24 小时内不再自动重试'
     },
     {
       code: 'start-stuck', severity: 2, action: 'reload',
@@ -360,6 +387,21 @@
     { id: 'stale-window', stale: true, logs: [
       { time: 1, level: 'error', message: 'study stuck: 下一节点了没反应，已停止空转' }
     ], want: 'healthy', why: '一小时前的旧账不许当现在的结论' },
+    // 放弃／媒体隔离那一族各占一格（文件开头写的「每条规则至少一格自证」）；
+    // 消息一律**逐字抄代码真发出去的那句**（§2 第 22 条），改名字这格当场红。
+    { id: 'mediagiveup', logs: [{ time: 3000, level: 'warn', message: 'media recovery exhausted, element quarantined' }],
+      want: 'issue', code: 'media-giveup', why: '元素被隔离以前医生完全不认' },
+    { id: 'pptgiveup', logs: [{ time: 3000, level: 'warn', message: 'ppt-audio media quarantined, stop flipping' }],
+      want: 'issue', code: 'media-giveup' },
+    // 这一格是用户那句「医生好像没有任何用」的正脸：视频卡住时她以前只会说「没进展」（1 级，
+    // DOCTOR_MIN_SEVERITY=2 让她闭嘴）。放弃名单一出现，要点名的是 2 级的这一条。
+    { id: 'taskgiveup', logs: [
+      { time: 1000, level: 'info', message: 'performance profile' },
+      { time: 2000, level: 'info', message: 'performance profile' },
+      { time: 3000, level: 'warn', message: 'task point given up (stuck without progress)' }
+    ], want: 'issue', code: 'task-giveup', why: '有放弃名单时不许只报「没进展」那一级' },
+    { id: 'discgiveup', logs: [{ time: 3000, level: 'warn', message: 'discussion reply keeps failing, give up for now' }],
+      want: 'issue', code: 'disc-giveup' },
     { id: 'bounded', logs: (function () {
       var arr = [];
       RULES.forEach(function (r, i) {
@@ -419,6 +461,7 @@
     selfCheck: selfCheck,
     RULES: RULES,
     PROGRESS_NEEDLES: PROGRESS_NEEDLES,
+    GIVEUP_FAMILY: GIVEUP_FAMILY,
     LIMITS: { MAX_FINDINGS: MAX_FINDINGS, TITLE_MAX: TITLE_MAX, ADVICE_MAX: ADVICE_MAX, EVIDENCE_MAX: EVIDENCE_MAX, DIGEST_MAX: DIGEST_MAX }
   };
 });

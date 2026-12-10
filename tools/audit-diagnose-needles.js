@@ -14,6 +14,9 @@
  * 同一套 `skipOneArg` / `spanLiterals` / `literalAt`，只把「必须含拉丁字母」那一格去掉。
  *
  * 判据（每条都要有一格**只在它身上红**的对照，见 `--selftest`）：
+ *   ⚠️ `--selftest` 里「条数不符」与「没点名」这两支以前只打印 `[FAIL]`、不计数，
+ *      于是整轮退出码照样 0（批次 343 加判据 10 时撞出来的：新格子当场报红而套件全绿）。
+ *      现在两支都计入 `failed` —— 别把它改回去，那等于把这把尺的证人全部静音。
  *   1. 规则的 `needles` 与 `PROGRESS_NEEDLES` 的每一条，必须出现在某个
  *      `emitRuntimeLog(等级, 名字…)` / `appendRuntimeLog(…)` 的**名字那一格**的字面量里
  *      （整句包含即可 —— `study stuck:` 这种前缀写法是合法的）。
@@ -25,8 +28,14 @@
  *   6. `severity` 必须是 0..3 的整数（界面按 sev0..sev3 上色，越界那一格没有样式）。
  *   7. `title` / `advice` 不许超过 `LIMITS`（超了会被截断，用户看到的是缺半截的句子 ——
  *      用户明确要求过"输出必须有界"）。
- *   8. `selfCheck()` 必须 ok —— 判断层自己的 25 格假日志全过才算数。
+ *   8. `selfCheck()` 必须 ok —— 判断层自己的假日志全过才算数（格数由 `selfCheck` 自己报）。
  *   9. 规则表**读不出来**（0 条 / 弹窗源码读不到）→ FATAL，不许打印「0 条问题、全部通过」。
+ *  10. 放弃／媒体隔离那一族（名单在 `libs/diagnose.js` 的 `GIVEUP_FAMILY`，正典只此一份）
+ *      每一条都要「真发过 + 被某条规则的 needle 命中 + 那条规则 severity ≥ 弹窗/页面那道说话门槛」，
+ *      三样各占一格、名单读不出与门槛读不出也各占一格（AGENTS §2 #12：读不出不许塌进别的态）。
+ *      为什么只做**点名清单**而不做「所有日志名都要有针」的横切尺：绝大多数日志名本来就不该
+ *      长成一条结论，那样一把尺量出来恒红（假红面近八成，见 CHANGELOG 批次 343）——
+ *      会误报的守卫和没有守卫一样害人（AGENTS §5 批次 315／316 那条口径）。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -42,6 +51,7 @@ var NAMES = require('./audit-manual-log-names.js');
 var ROOT = path.resolve(__dirname, '..');
 var DIAGNOSE = path.join(ROOT, 'libs', 'diagnose.js');
 var POPUP = path.join(ROOT, 'popup', 'popup.js');
+var CONTENT = path.join(ROOT, 'content.js');
 
 /** 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）。 */
 function sourceFiles() {
@@ -124,6 +134,15 @@ function uiActionsFrom(popupSrc) {
 }
 
 /**
+ * 她自己开口那一道门的门槛 —— **从页面源码读回来**，测试台与工具里都不写死第二份（AGENTS §2 #23）。
+ * 读不出交 null，由判据 10 那一格单独说话。
+ */
+function minSpeakFrom(src) {
+  var m = /DOCTOR_MIN_SEVERITY\s*=\s*(\d+)/.exec(String(src || ''));
+  return m ? Number(m[1]) : null;
+}
+
+/**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
  *          limits:Object, selfCheck:Object|null}} inp
@@ -136,6 +155,7 @@ function evaluate(inp) {
   var actions = inp.actions || [];
   var limits = inp.limits || {};
   var problems = [];
+  var statsFamily = 0;                         // 判据 10：这一族里"针立得住"的条数
 
   if (!rules.length) {
     return { problems: ['规则表读出来是空的 —— 守卫失效，判据没跑就不要打印通过'], fatal: true, stats: {} };
@@ -199,6 +219,49 @@ function evaluate(inp) {
     problems.push('弹窗认的动作 ' + deadActions.join(' / ') + ' 规则表里一条都没有 —— 白挂的按钮（改判据前先问谁在用）');
   }
 
+  // ---- 判据 10（批次 343 / 队列 #139）：放弃／媒体隔离那一族必须立得住 ----
+  // 「她好像没有任何用」的成因有三层，这一族逐条量：针**不存在** / 针存在但**命中不了** /
+  // 命中了但 severity 低于门槛，她在 content.js 那道 `DOCTOR_MIN_SEVERITY` 门前闭嘴。
+  // 三样各占一格，谁坏了谁说话。
+  var family = inp.family;
+  if (!Array.isArray(family) || !family.length) {
+    problems.push('放弃／媒体隔离那一族的名单读不出来（' + (family ? '名单是空的' : 'GIVEUP_FAMILY 缺席') +
+      '）—— 这一维压根没验到，别说「一族都有针」');
+  } else {
+    var speakAt = inp.minSpeak;
+    // ⚠️ **必须先看类型**：`null >= 0` 与 `null <= 3` 都成立（null 被强转成 0），
+    //    光写范围判断的话"门槛读不出"会塌成"门槛是 0"，那一格永远不响 —— AGENTS §2 #12 那一族。
+    if (typeof speakAt !== 'number' || !isFinite(speakAt) || speakAt < 0 || speakAt > 3) {
+      problems.push('说话门槛 DOCTOR_MIN_SEVERITY 读不出来（拿到的是 ' + JSON.stringify(speakAt) +
+        '）—— 门槛不知道是多少时，判不了「这一条她会不会开口」，别把这一格当成通过');
+    } else {
+      var uncovered = 0;
+      family.forEach(function (n) {
+        if (!emitted(n)) {
+          problems.push('GIVEUP_FAMILY:「' + n + '」在代码里从来没作为日志名发出去过 —— 这一族的名单自己过期了，' +
+            '去 src/page/*.js 里 grep emitRuntimeLog( 把真名抄回来');
+          return;                                   // 名字都不存在，再报"没针住"是同一件事说两遍
+        }
+        var hits = rules.filter(function (r) {
+          return (r.needles || []).some(function (k) { return n.indexOf(k) !== -1; });
+        });
+        if (!hits.length) {
+          problems.push('GIVEUP_FAMILY:「' + n + '」真发得出来却没有任何规则的针命中它 —— ' +
+            '用户看到的还是「这次没查出问题」；正解是给这一族补一条规则，别放宽这把尺');
+          uncovered++;
+          return;
+        }
+        var top = hits.reduce(function (a, r) { return (r.severity > a.severity ? r : a); }, hits[0]);
+        if (!(top.severity >= speakAt)) {
+          problems.push('GIVEUP_FAMILY:「' + n + '」只有 ' + top.code + '（severity ' + top.severity +
+            '）命中，低于说话门槛 ' + speakAt + ' —— 针立了她也一个字都不会说');
+          uncovered++;
+        }
+      });
+      statsFamily = family.length - uncovered;
+    }
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -213,7 +276,10 @@ function evaluate(inp) {
       sites: inp.sites || 0,
       texts: texts.length,
       dropped: inp.dropped || 0,
-      actions: actions.length
+      actions: actions.length,
+      family: Array.isArray(inp.family) ? inp.family.length : 0,
+      familyOk: statsFamily,
+      minSpeak: inp.minSpeak
     }
   };
 }
@@ -224,9 +290,13 @@ function realInput() {
   var e = emitNameTexts(srcs);
   var popupSrc = '';
   try { popupSrc = read(POPUP); } catch (err) { popupSrc = ''; }
+  var contentSrc = '';
+  try { contentSrc = read(CONTENT); } catch (err2) { contentSrc = ''; }
   return {
     rules: D.RULES,
     progress: D.PROGRESS_NEEDLES,
+    family: D.GIVEUP_FAMILY,
+    minSpeak: minSpeakFrom(contentSrc),
     nameTexts: e.texts,
     sites: e.sites,
     dropped: e.dropped,
@@ -252,6 +322,8 @@ function audit() {
     r.stats.progress + ' 条推进字样）全部对着代码里真发过的那一句；' +
     '动作 ' + r.stats.actions + ' 种由弹窗接住；selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
+  console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
+    '（门槛 severity ' + r.stats.minSpeak + ' 从 content.js 读回来）');
   return 0;
 }
 
@@ -264,7 +336,19 @@ function dump() {
     emitSites: inp.sites,
     nameTexts: inp.nameTexts.length,
     dropped: inp.dropped,
-    actions: inp.actions
+    actions: inp.actions,
+    family: (inp.family || []).length,
+    familyNeedles: (function () {
+      var out = [];
+      (inp.family || []).forEach(function (n) {
+        var hit = (inp.rules || []).filter(function (r) {
+          return (r.needles || []).some(function (k) { return n.indexOf(k) !== -1; });
+        }).map(function (r) { return r.code + '@' + r.severity; });
+        out.push(n + ' → ' + (hit.join(' + ') || '没针'));
+      });
+      return out;
+    })(),
+    minSpeak: inp.minSpeak
   }, null, 2));
   return 0;
 }
@@ -276,8 +360,13 @@ function dump() {
 var BASE_SRC = [
   { f: 'a.js', src: "emitRuntimeLog('warn', 'demo fired', {a:1});" },
   { f: 'b.js', src: "appendRuntimeLog('info', 'settings needed');" },
-  { f: 'c.js', src: "emitRuntimeLog('warn', '检测到别的扩展动了这一页，先关掉再看', {ids:1});" }
+  { f: 'c.js', src: "emitRuntimeLog('warn', '检测到别的扩展动了这一页，先关掉再看', {ids:1});" },
+  // 判据 10 专用的那一发：**独立**的一条规则 + 独立的一条日志。不复用 demo fired —— 上面 B/C/D/F
+  // 那些格子正好在改 demo 的 needles，共用的话每格都会多报一句"一族没针住"，
+  // 于是每格报的都不是自己那一刀（AGENTS §5「一条注入只破一层」同一族）。
+  { f: 'd.js', src: "emitRuntimeLog('warn', 'family give-up line', {c:3});" }
 ];
+var BASE_FAMILY_SRC = BASE_SRC[3];
 var BASE_RULES = [
   {
     code: 'demo', severity: 2, action: 'reload',
@@ -287,18 +376,29 @@ var BASE_RULES = [
     code: 'demo2', severity: 1, action: 'open-settings',
     needles: ['settings needed', '检测到别的扩展动了这一页'],
     title: '第二条', advice: '去设置里补一下'
+  },
+  {
+    code: 'giveup', severity: 2, action: '',
+    needles: ['family give-up line'], title: '一族演示', advice: '照建议做一次就行'
   }
 ];
 var BASE_ACTIONS = ['reload', 'open-settings'];
 var BASE_LIMITS = { MAX_FINDINGS: 4, TITLE_MAX: 26, ADVICE_MAX: 72, EVIDENCE_MAX: 96, DIGEST_MAX: 900 };
+// 名单里只放这一枚 —— 它真发得出（BASE_FAMILY_SRC）、被 severity 2 的规则针住（giveup），
+// 所以 A 格在它身上是 0 条。名单为空时**所有**夹具都会多报一句，同样破格。
+var BASE_FAMILY = ['family give-up line'];
+var BASE_SPEAK = 2;
 
-/** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object}} over */
+/** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
+ *           family?:Array|null, minSpeak?:number|null}} over */
 function baseInput(over) {
   over = over || {};
   var e = emitNameTexts(over.srcs || BASE_SRC);
   return {
     rules: JSON.parse(JSON.stringify(over.rules || BASE_RULES)),
     progress: over.progress || [],
+    family: over.family === null ? null : (over.family || BASE_FAMILY).slice(),
+    minSpeak: over.minSpeak === undefined ? BASE_SPEAK : over.minSpeak,
     nameTexts: e.texts,
     sites: e.sites,
     dropped: e.dropped,
@@ -331,7 +431,7 @@ var CELLS = [
           f: 'x.js',
           src: "// emitRuntimeLog('warn', 'demo fired');\nvar y = 1;\n/*\nappendRuntimeLog('info', 'settings needed');\n*/\n" +
             BASE_SRC[2].src
-        }]
+        }, BASE_FAMILY_SRC]
       }));
     },
     want: { fatal: false, count: 2, has: 'needle「demo fired」' }
@@ -432,7 +532,7 @@ var CELLS = [
         srcs: [{
           f: 'o.js',
           src: "// 这条以前叫别的名字，别照抄\nemitRuntimeLog('warn', 'demo fired');\n" +
-            BASE_SRC[1].src + '\n' + BASE_SRC[2].src
+            BASE_SRC[1].src + '\n' + BASE_SRC[2].src + '\n' + BASE_FAMILY_SRC.src
         }]
       }));
     },
@@ -451,6 +551,41 @@ var CELLS = [
       };
     },
     want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'Q 一族名单读不出 → 单独说话（不许塌进「都覆盖了」）',
+    run: function () { return evaluate(baseInput({ family: null })); },
+    want: { fatal: false, count: 1, has: '名单读不出来' }
+  },
+  {
+    pin: 'R 一族里的名字代码里没发过 → 点名那一条（承重：#139 摘掉名字要响）',
+    run: function () { return evaluate(baseInput({ family: ['demo fired', 'give-up line nobody emits'] })); },
+    want: { fatal: false, count: 1, has: 'give-up line nobody emits' }
+  },
+  {
+    pin: 'S 名字真发得出来却没有针命中 → 点名补规则（承重：摘掉规则 needles 就是这个形状）',
+    run: function () {
+      var srcs = BASE_SRC.concat([{ f: 'd.js', src: "emitRuntimeLog('warn', 'task point handed over, nobody covers', {b:2});" }]);
+      return evaluate(baseInput({ srcs: srcs, family: ['demo fired', 'task point handed over, nobody covers'] }));
+    },
+    want: { fatal: false, count: 1, has: '没有任何规则的针命中它' }
+  },
+  {
+    pin: 'T 有针但那条规则低于说话门槛 → 点名「她也一个字都不会说」',
+    run: function () {
+      var rules = JSON.parse(JSON.stringify(BASE_RULES));
+      // 把"针住这一族的那条规则"整条降到门槛以下 —— 按名字找不抗不住改名，按"谁针住它"找才对
+      rules.forEach(function (r) {
+        if ((r.needles || []).some(function (k) { return BASE_FAMILY[0].indexOf(k) !== -1; })) r.severity = 1;
+      });
+      return evaluate(baseInput({ rules: rules }));
+    },
+    want: { fatal: false, count: 1, has: '低于说话门槛' }
+  },
+  {
+    pin: 'U 说话门槛读不出 → 单独占一格（不许按"门槛 0"放行）',
+    run: function () { return evaluate(baseInput({ minSpeak: null })); },
+    want: { fatal: false, count: 1, has: 'DOCTOR_MIN_SEVERITY 读不出来' }
   }
 ];
 
@@ -467,12 +602,14 @@ function selftest() {
     var ok = !!got.fatal === !!c.want.fatal;
     if (ok && c.want.count !== undefined && got.problems.length !== c.want.count) {
       ok = false;
+      failed++;                      // ⚠️ 这里以前漏了计数：[FAIL] 打印了、退出码照样 0
       console.log('[FAIL] ' + c.pin + ' → 期望 ' + c.want.count + ' 条，实得 ' + got.problems.length +
         ' 条：' + got.problems.join(' / '));
       return;
     }
     if (ok && c.want.has && !got.problems.some(function (p) { return p.indexOf(c.want.has) !== -1; })) {
       ok = false;
+      failed++;                      // 同上：点名没点到的那一格也不许悄悄算过
       console.log('[FAIL] ' + c.pin + ' → 没有点名「' + c.want.has + '」：' + got.problems.join(' / '));
       return;
     }
@@ -488,7 +625,7 @@ function selftest() {
   } else {
     console.log('[ok]   真仓库（' + real.stats.rules + ' 条规则 / ' + real.stats.needles + ' 条 needle / ' +
       real.stats.progress + ' 条推进字样 / 发日志的调用点 ' + real.stats.sites + ' 处，字面量 ' +
-      real.stats.texts + ' 段）');
+      real.stats.texts + ' 段 / 一族 ' + real.stats.family + ' 个名字有针 ' + real.stats.familyOk + ' 个）');
   }
   console.log('对照格数: ' + CELLS.length + '（另有真仓库 1 格）' + (failed ? '，未通过 ' + failed + ' 格' : ''));
   return failed ? 1 : 0;
@@ -506,6 +643,7 @@ module.exports = {
   commentMask: commentMask,
   emitNameTexts: emitNameTexts,
   uiActionsFrom: uiActionsFrom,
+  minSpeakFrom: minSpeakFrom,
   evaluate: evaluate,
   realInput: realInput,
   CELLS: CELLS
