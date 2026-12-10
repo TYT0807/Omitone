@@ -8,6 +8,21 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 345 · 2026-12-10 · 队列 #143 收口：现场跑的那份 `content.js` 是哪一枚，从此问得到而不是每趟写「读不出」
+
+- **门面**：不用补（tools-only 轮 —— `tools/build.js` 的打包白名单不含 `tools/` 与 `package.json`，进包影响 0 处，用户下载到的字节没变）
+- **起因（pass-344 现场补的那一发）**：被动复账连写七趟「`content bridge ready` 整环 0 发 ⇒ 现场跑的是哪份 `content.js` 读不出」，而 12-10 拿一枚 20 行的一次性只读探针当场读回来了：学习通页 22 枚执行上下文里 **11 枚是隔离世界，只有顶层那一枚带戳 `84018400c4`**，磁盘那份是 `02ceaee046`（`2dd3051` 引入），旧那枚来自 `2da96f1` / `108c01c`。⇒ 批次 344 那句「写章节测验时右下角不再反复跳回『等待任务识别』」**不是没生效，是那枚页面还没加载新版**（窄窗改动在 `content.js` 里，重载扩展前不会进那一枚标签页）。这句话以前只能推，现在是一格读数。
+- **落了什么（`tools/field-bridge.js`）**：判定层长**第二根轴** `rev`，与桥那一根 `verdict` 严格分家 —— ① 只读那一发 `READ_BRIDGE` 多取一枚全局（`OMITONE_CODE_REV_BRIDGE`），**一条消息都不发、不导航、不开标签**；② 戳的**形状**从 `tools/concat-page.js` 的 `BRIDGE_STAMP_RE` 读回来，不在桥里再抄一份正则（第二份名单正是这一族漂移的入口）；③ `revCell()` 六格 `match` / `stale` / `mixed` / `no-rev` / `disk-unreadable` / `not-asked` 各占一格，**永不改 `verdict`、永不改出口码**；④ 磁盘那枚基准走 `readDiskStamp()`，读不出单独一格并说「先跑 `npm run concat`」，没有基准时现场那一枚什么都证不了。
+- **为什么「没问」必须单独一格**：`tools/field-logs.js` 那三条读取路调用判定层时不带这一维读数，若让 `revCell` 直接落 `no-rev`，日志里就会出现一句「一枚世界都没读到桥戳」—— 而真相是**这一轮没问**（§2 第 12 条同一族）。现在旧调用方落 `not-asked`，CLI 那一行**只在问到时才印**。
+- **子帧那一格**：隔离世界里 `typeof OMITONE_CODE_REV_BRIDGE === "undefined"` 而 `chrome.runtime.id` 非空**是常态**，所以「不带戳的枚数」只当计数印、从不进判据；把它读成「没注入」会白叫人重装一轮。
+- **新机检**：`npm run check` 第 37 项（**不新开项号**）加四枚针脚 —— 只读那一发仍问得到 `OMITONE_CODE_REV_BRIDGE`、戳的形状仍从 `concat-page.js` 读（`require` 与 `BRIDGE_STAMP_RE` 两样都在）、判定层里落格那一发**恰好 1 处**、CLI 按「问没问」决定打不打那一行；另在旧调用方对照里钉「不带这一维 → `not-asked`」与「出口码仍读得回来」。`--selftest` 30 → **39 格**、verdict 9 种 + 桥戳 5 种（`not-asked` 不入那一份 census），`MIN.bridge` 30 → 39。
+- **反向验证十二刀**（`.workbuddy/knives-345.js` / `.workbuddy/knives-345.log`，一次性脚本，验完留在 gitignore 区）：check 侧 K1–K5 七刀各红各的格并点名对应那句话（K3b／K5 各红 2 条是合法邻居，含同一批 join 进的续行）；selftest 侧 S1–S5 五刀各把一格塌掉、每刀 EXIT=1 且红在自己那一格（`第 19 格 stale`／`第 22 格 mixed`／`第 23 格 no-rev`／`第 24 格 disk-unreadable`／`第 25 格 not-asked`）；十二刀跑完 `tools/field-bridge.js` **逐字节还原**（sha256 前缀 `93ab919e` 与基线一致）、标记残留 0 处。
+- **本轮自己的两发坑（记下来免得再踩）**：① 第一版刀脚本把红线锚成 `/^\[FAIL\]/`，而 `tools/check.js` 汇总那一行印的是**两格缩进 + `[FAIL]`** —— 于是七刀全报「FAIL 行=0」看着像判据没用，实际是采集器自己数不到（**改的永远是预期怎么写，不是被验的那把尺**）；② 落格针脚原本写 `/out\.rev = /`，把 `readDiskStamp()` 里那句 `out.rev = m[1]`（磁盘基准的返回值，不是判定层落格）也数了进去，当场给自己报了一句假红 —— 收紧成 `/out\.rev = rev\.rev/` 并把这一格写进注释。
+- **两本计数**：集成 **1237 项**（本轮未动，`node tools/integration-test.js` 1237 / 1237）、全量 e2e **173 场景 / 1879 项**（本轮未动 —— 一个进包文件都没碰）、worker **149 项**（未动）；`npm test` EXIT=0、`npm run check` 0 错 2 告警、`audit-md-tables.js` 14 格全过。
+- **进包影响**：**0 处** —— 只改 `tools/field-bridge.js` 与 `tools/check.js`，`content.js` 首行那枚戳本轮没重写（没跑 `npm run concat`，也不需要：源码片段一个字没动）。照 §1.1 与批次 333 的口径每轮收口仍发一发预览包。
+
+
+
 ### 批次 344 · 2026-12-10 · 队列 #141 收口：写章节测验时，右下角不再反复跳回「等待任务识别」
 
 - **门面**：`写章节测验时，右下角不再反复跳回「等待任务识别」，会继续说这张卷子做到哪儿了。`（落在 `release-notes-preview.md`「1.3.3 在修的」那一段末尾，本轮新增一行）

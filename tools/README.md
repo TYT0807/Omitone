@@ -41,7 +41,7 @@
 | `field-shape.expr` | `npm run field-shape` | 同一条 CDP 通道上的**形状测绘**表达式：逐文档打印任务盒 class、`#isFinished` 原值、讨论卡所在层级、投票覆盖层的出厂状态、`window.attachments` 与 `_kindFromAttachment` 的实跑结果。**用来定"夹具 vs 现场谁对"**（AGENTS §5）；只读，不点、不写、不读 `chrome.storage` |
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；**读环之前先认牌**（批次 330 / 队列 #132）—— 现场那台浏览器同时挂着好几枚扩展的 SW，而它们的 `url` **都以 `background.js` 结尾**（微软那枚也是），按文件名认等于猜：现在**逐枚**问 `chrome.runtime.getManifest().name`，只连自报 Omitone 的那一枚，**没认到牌子就不连名单第 1 枚**并把逐枚台账（`#序号 自报名=(空) → no-api/no-name/ours/other`）整份印出来；六格 `ours / other / no-name / no-api / no-answer / attach-error` 各占一格，**单枚问牌报错不许把整轮顶死**（记 `attach-error` 继续问下一枚）；`--json` 那一行与头部那句都带 `swName` / `swScan`，"这一发连的是哪一枚"从此是读回来的而不是推的；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
-| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
+| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒）；另有**第二根轴** `rev` 说「那一页跑的 `content.js` 是哪一枚」（批次 345 / 队列 #143，见下方那一节） |
 | `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。八格 `match`／`stale`／`no-target`／`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2，**`background.js` 这个名字不是身份，认不到牌子就不比字节**，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 
@@ -1190,6 +1190,33 @@ N6 把拒绝话改成中性 prose 红 1 条、N7 复活裸取红 3 条（接线�
 `Runtime.consoleAPICalled` 只能收 CDP 接上以后的新事件，连接前的历史控制台补不回来，所以 `not-observed` 不等于
 「没有告警」；`capture=unavailable` 是端口/附着失败，与桥判定也各占一格。要采一条只在重连时出现的诊断，
 先启动 `field-bridge --console-wait-ms=...`，在它采样期间重载扩展，别等告警已经过去再读。
+
+#### 第二根轴：那一页跑的 `content.js` 是哪一枚（真源同上，批次 345 / 队列 #143）
+
+上面那一根问的是**桥通不通**（`verdict`），这一根问的是**这一页里执行的字节是哪一份**（`rev`）。
+两根分开是因为现场那七趟把它们混成过一句话：被动复账里 `content bridge ready` 整环 0 发，
+于是「现场跑的是哪份 `content.js`」每趟只能写「读不出」—— 而 12-10 一发 20 行的**只读**一次性探针
+当场就读回来了：顶层帧带戳 `84018400c4`，磁盘那份是 `02ceaee046`，**两枚不同**。
+所以这一发现在并进 `READ_BRIDGE` 那同一枚只读表达式（多取一个全局变量，不发任何消息、不导航、不开标签），
+戳的**形状**从 `tools/concat-page.js` 的 `BRIDGE_STAMP_RE` 读回来，不在这里抄第二份名单。
+
+| 读数 | `rev` | 这一句**不**等于 | 处置 |
+| --- | --- | --- | --- |
+| 只读到一枚戳且与磁盘首行逐字相同 | `match` | 只证 `content.js` 这一份 —— 不证 `page.js`，也不证后台（后台走 `sw-loaded-rev.js`） | —— |
+| 只读到一枚戳但与磁盘不同 | `stale` | 不等于「修坏了」：这一页跑的是**改动之前那一份** | `chrome://extensions` 里重载扩展，**然后 F5 这一枚页面**（顺序不能反，AGENTS §3.3 第 3 步） |
+| 不同世界读出 2 枚以上戳 | `mixed` | 不等于「挑最新那枚当答案」—— 那是同一枚后台带着好几份，逐页各自加载状态不同 | `--url-match=` 换页各问一发 |
+| 问了却没有一枚世界带戳 | `no-rev` | 不等于「没注入」（那一格由桥说），更不许塌进 `stale` 去叫人重装 | 换一枚确定开着的课程页，或先 F5 再问 |
+| 磁盘 `content.js` 首行读不出戳 | `disk-unreadable` | **没有基准**：现场那一枚什么都证不了，既不说一致也不说旧 | 先跑 `npm run concat` 让戳行落回首行 |
+| 本轮没问这一维（旧调用方没带读数） | `not-asked` | 不等于「现场没带戳」——「没问」与「没问题」是两件事（§2 第 12 条） | 走 `npm run field-bridge` 那一发才问得到 |
+
+三条口径：① **`rev` 永远不改 `verdict`、永远不改出口码** —— 桥能用而戳是旧的，仍然 `verdict=alive`／EXIT=0，
+只是多印一行；把两根压成一根会把「桥好但页面没重载」读成桥断。② 子帧（iframe）里那些 Omitone 世界
+**没有戳是常态**（`typeof globalThis.OMITONE_CODE_REV_BRIDGE === "undefined"` 而 `chrome.runtime.id` 非空），
+所以「不带戳的枚数」只当**计数**印出来，从不进判据。③ CLI 只在问到了这一维时才印那一行 ——
+`not-asked` 单独占一格，不许被读成「现场没戳」。`npm run check` 第 37 项钉的是四枚针脚：
+只读那一发里还问得到 `OMITONE_CODE_REV_BRIDGE`、戳的形状仍从 `concat-page.js` 读、判定层里落格那一发
+**恰好 1 处**、CLI 那一行按「问没问」决定打不打；外加旧调用方（`tools/field-logs.js` 那三条读取路）
+拿判定层真跑一遍必须落 `not-asked` 且出口码照旧读得回来。
 
 #### 现场那份后台是哪一份，从此有一把尺（真源 `tools/sw-loaded-rev.js`，批次 323 / 队列 #123）
 

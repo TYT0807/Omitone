@@ -6753,7 +6753,7 @@ function checkBridgeVerdictGrids() {
       '报出来像"工具坏了"而不是"顺序反了"，所以这一栏先点名成因、并且连那一发 spawn 都不做');
   }
 
-  var MIN = { bridge: 30, logs: 54, browser: 24 };
+  var MIN = { bridge: 39, logs: 54, browser: 24 };
   // 每一档的"掉了格会怎样"各写一份 —— 旧那句「桥判定少一格」硬编在循环体里，
   // 加第三档时它会把现场启动器的掉格说成桥的事（同一句话指两个真源，AGENTS §2 #18 同一族）。
   var PAIRS =
@@ -6843,6 +6843,28 @@ function checkBridgeVerdictGrids() {
     bad.push('tools/field-logs.js 里也写了一份「重载扩展之后必须 F5」—— 处置那句话只许由判定层交出去');
   }
 
+  // ---- b2. 桥戳那一维（批次 345 / 队列 #143）：现场跑的是哪一份 content.js，要有尺、要与桥分家 ----
+  // 现场起因（12-10 23:1x 一次性探针 `.workbuddy/revprobe-344.js`）：被动复账连写七趟「整环 0 发 ⇒ 读不出」，
+  // 而世界枚举本来就在逐枚问上下文，只少问一枚全局量 —— 现场当场读回 `84018400c4` ≠ 磁盘 `02ceaee046`。
+  if (bridgeCode.indexOf('OMITONE_CODE_REV_BRIDGE') < 0) {
+    bad.push('tools/field-bridge.js 的只读那一发不再问桥戳了 —— 「现场跑的 `content.js` 是哪一份」又回到' +
+      '每轮手搓一次性探针那一族（`.workbuddy/` 里那份不会自己活到下一轮）');
+  }
+  if (bridgeCode.indexOf("require('./concat-page.js')") < 0 || bridgeCode.indexOf('BRIDGE_STAMP_RE') < 0) {
+    bad.push('tools/field-bridge.js 不再借 tools/concat-page.js 的 `BRIDGE_STAMP_RE` / `CONTENT_FILE` —— ' +
+      '戳的形状变成第二份名单，必然各自漂移（AGENTS §5「名单只许有一份」同一族）');
+  }
+  // ⚠️ 针要指到**落格那一发**：`readDiskStamp()` 里也有一句 `out.rev = m[1]`（那是磁盘那枚戳的返回值，
+  //    不是判定层落格），只写 `/out\.rev = /` 会数到 2 处并把自己这条判据报成红（12-10 实测）。
+  var revOwn = (bridgeCode.match(/out\.rev = rev\.rev/g) || []).length;
+  if (revOwn !== 1) {
+    bad.push('桥戳那一格在判定层里数到 ' + revOwn + ' 处赋值（要恰好 1 处）—— 0 处＝那一维没人落格，' +
+      '2 处＝同一格两份真源');
+  }
+  if (bridgeCode.indexOf("v.rev !== 'not-asked'") < 0) {
+    bad.push('CLI 不再按「问没问这一维」决定打不打桥戳那一行 —— 没问也印一行，读起来像"现场没戳"');
+  }
+
   // ---- c. 三份现场读数各占一格（拿 notes/field-159 记回来的读数喂真判定层） ----
   // ⚠️ 判据不许 import 判定层的 CELLS 表来比它自己：那是一次自证。
   //     下面三份读数的出处写在每一格的 why 里，全部来自盘上台账。
@@ -6850,6 +6872,16 @@ function checkBridgeVerdictGrids() {
   try { bridgeMod = require('./field-bridge.js'); }
   catch (e) { bad.push('判定层 require 不进来：' + e.message); }
   if (bridgeMod && typeof bridgeMod.classify === 'function') {
+    // 旧调用方（`tools/field-logs.js` 那几处 probe）不带这一维的读数 —— 必须落 `not-asked`，
+    // 落进 `no-rev` 就等于把"没问"说成"现场那份没戳"（AGENTS §2 #12）
+    var legacy = bridgeMod.classify({ portOk: true, pageFound: true, worldCount: 2, worldsHaveFn: 2,
+      worldsHaveId: 2, wakeAllowed: false });
+    if (legacy.rev !== 'not-asked') {
+      bad.push('不带这一维读数的旧调用方被判成 ' + legacy.rev + '（要 not-asked）—— "没问"与"现场没带戳"又压成一格');
+    }
+    if (typeof legacy.exit !== 'number') {
+      bad.push('旧调用方读数交回来的出口码读不出（' + JSON.stringify(legacy.exit) + '）—— 分家不许把 C 那一维弄丢');
+    }
     var FIELD = [
       { why: '159 那一夜（notes/field-159-orphaned-bridge.md 第 8 条：8 枚世界、ping 当场抛）',
         raw: { portOk: 1, pageFound: 1, workerListed: 0, extensionPageListed: 0, worldCount: 8,
