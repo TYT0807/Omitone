@@ -22,6 +22,7 @@
 - **反向验证**：52 刀各红在点名那一格，越界 0 处；K25 头一趟把邻居 `177-6` 一起顶红 —— 两格共读同一道写侧闸门，改的只有预期表（`absent` 栏加那一格），复跑绿，被验的尺一个字没动。
 - **全量读数**：工程自检通过（2 条告警，都是 `commentStripFallback 被读 2 处` 那一族）、集成测试通过 1198 / 1198 项、background 单测 149 项、验收 46 例全过；`npm run e2e` 12-10 16:37–16:38 跑过一趟（`EXIT=0`，「功能交叉检验全部通过：1865 / 1865 项」，172 场景，临时 profile 收尾删 1 枚失败 0 枚，日志 `.workbuddy/e2e341-1fd1c8df.log`）—— 那一趟排在片段最后一次改动（16:19）之后，所以它证的是盘上这一份。
 - **进包影响**：`page.js` 重拼（16 个片段）之后变了 ⇒ 预览包要重出；正式通道 `v1.3.2` 一个字不动。
+- **发版读数（六件套第 ⑥ 件，同轮跑完）**：提交 `cb9ed85`（11 份跟踪文件 +1290／−30）→ `git -c credential.helper=` 推 `exp/1.3.3`（`58eeb9e..cb9ed85`，`PUSH_EXIT=0`）→ `git ls-remote origin exp/1.3.3` 读回远端头**逐字 =** 本地 `cb9ed85b2f8927de306d412a7e78bcc2bdc56d8a` → `npm run build`（`BUILD_EXIT=0`，构建戳 `1.3.3 experimental b20261210-1746`，zip 2443.2 KB）→ `npm run release -- preview`（`PREVIEW_EXIT=0`，tag 落点判 `match` 且回读 ✓ 同一发；换附件走 `swapAsset()`：新字节先落暂存名 → 旧附件 2438.5 KB 删除 → 顶上 2443.2 KB，sha256 前缀 `0be04fcad829`；说明书附件摘要照旧 `4597d08c7f07…` 跳过）→ `npm run release -- verify preview`（`VERIFY_EXIT=0`，两附件 `state=uploaded`、`prerelease=true`、说明 6212 字与 `release-notes-preview.md` 逐字一致、`dist` 不早于任何进包源文件）。线上 `/releases/latest` 照旧 = `v1.3.2`，两条通道无交集。
 
 ### 批次 340 · 2026-12-09 · 队列 #132 收口：条目归属那张表现在有机器尺了
 
