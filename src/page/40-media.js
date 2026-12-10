@@ -14,8 +14,8 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（82 个）：
- *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
+ * 本段的方法（84 个）：
+ *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_unquarantineMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
  *   _siteUnplayableHit、_siteSaysUnplayable、_releaseMediaNotFound、
@@ -30,7 +30,7 @@
  *   _stopAudioKeepalive、_syncAudioKeepalive、_checkVideoStatus、
  *   _observePlayheadRewind、_mediaNodeToken、_markTimeWrite、_seekGateReadout、_noteMediaPlayedOut、
  *   _finishCurrentMedia、_isRateLockedAtOne、_isNinetyPercentVideo、
- *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_reloadMediaInPlace、
+ *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_jobMediaFault、_reloadMediaInPlace、
  *   _tryResumePlayback、_siteStartControlOf、_nudgeSiteStartControl、_getVideoEl、
  *   _videoEventHandle、_handleMediaError、_guessMediaMime、_evictOldestKeys、
  *   _maybeRepairMediaSource、_handleVideoEnded、_handleVideoLoaded、
@@ -127,6 +127,23 @@
         });
       }
       return true;
+    },
+
+
+    /** 解除元素级隔离。与 _isMediaQuarantined 到期那一支做同样的两件事，
+     *  少删一本账的话：放弃记录放出来了，这一枚元素照样挑不中。
+     *  ⛔ 不碰 _seekRevertedKeys —— 那本是站点的账（AGENTS §2 #17）。 */
+    _unquarantineMedia: function (media) {
+      try {
+        if (!media || !this._mediaQuarantine) return false;
+        if (!this._mediaQuarantine.get(media)) return false;
+        this._mediaQuarantine.delete(media);
+        var reloadKey = this._getMediaSeekKey(media);
+        if (reloadKey && this._mediaReloadKeys) delete this._mediaReloadKeys[reloadKey];
+        return true;
+      } catch (eUndo) {
+        return false;
+      }
     },
 
 
@@ -260,7 +277,11 @@
       // 界面绑定 + 策略区间，那些都由自检第 12 项守着，能复用就别新开面）。
       // ⚠️ 放手**不等于标记完成** —— `_clearMediaPendingState` 只清状态、不上报完成，
       //    真正的"这一节做完没"仍由平台的 `#isFinished` 说话。三次恢复耗尽时按精确元素
-      //    隔离并直接写入 24 小时放弃名单；外层四次计数在 pending 为真时结构上到不了。
+      //    隔离并直接写入 24 小时放弃名单。
+      //    ⚠️ 旧句「外层四次计数在 pending 为真时结构上到不了」按现场实测作废（队列 #138，12-09 量）：
+      //    环里 `media has no source, release pending` **5 条**、`media pipeline dead, release pending` **0 条**
+      //    —— 现场真在走的是上面那格「没有源」，它把 pending 放开后外层计数照旧攒满，
+      //    一次网络抖动就能把任务点写进 24 小时名单（宽限窗见 64 那片的 _mediaFaultGrace，读侧回收见 60 那片）。
       //    静默跳过用户的任务点是这个项目不许的事（AGENTS §2.7），所以这里必须留 warn，
       //    并把 code / message / 位置 / 是否重载过一起写进日志。
       var brokenCode = this._mediaErrorCode(media);
@@ -2323,6 +2344,42 @@
         return (code >= 1 && code <= 4) ? code : 0;
       } catch (e) {
         return 0;
+      }
+    },
+
+
+    /**
+     * 这一枚任务点**此刻是不是被媒体本身的故障挡着**，交回五格之一（永不抛）：
+     *   `'broken'`    播放器报了 `MediaError`（1 中止 / 2 网络 / 3 解码 / 4 源不支持）
+     *   `'no-source'` `readyState` 0 且 `duration` 拿不到 —— 压根没挂上源（断网最常见的一张脸）
+     *   `'loading'`   `networkState` 2 —— 正在下载，还没到能判断"推不推得动"的时刻
+     *   `''`          没有文档上下文 / 这一格没有媒体 / 媒体是健康的
+     *   `'unreadable'` 读字段本身抛了
+     *
+     * 为什么要这一格（队列 #138，现场 2026-12-09）：外层那四次「没进展就放弃」计数只看
+     * **整数秒有没有变**，一次网络抖动把视频按在原位时，它约 4 秒就把任务点写进 24 小时
+     * 放弃名单，表现成用户那句「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+     * 本来的设计保证是「媒体还 pending 时外层计数结构上到不了」（见本文件 `_isActiveMediaPending`
+     * 上面那段批注），但那一串窗口排在**早退之后** —— 刷新完页面 `_videoEl` / `_isPlaying` 都是空的，
+     * 于是两格 120 秒窗口一个字都没拨，而循环里那一发计数照跑。
+     * ⚠️ **纯只读**：不写账、不碰播放器、不改 pending。这一格只许**减少动手**（把放弃往后推），
+     *    永远不许由它**多出**一次动作（AGENTS §2 #17 同一族）。
+     * ⚠️ 形状判据与本文件 `_isActiveMediaPending` 里那两格**逐字同一份**（`noSourceShape` 的表达式），
+     *    别在这里发明第三种"坏了"的定义 —— 两处口径不同就是「同一件事三个来源」那一族。
+     * ⚠️ 顺序不能倒：`broken` 是最硬的证据，`no-source` 次之，`loading` 最弱（它只说明"还在动"）。
+     */
+    _jobMediaFault: function (job) {
+      try {
+        var doc = job && job.doc;
+        if (!doc || typeof doc.querySelector !== 'function') return '';
+        var media = doc.querySelector('video, audio');
+        if (!media) return '';
+        if (this._mediaErrorCode(media)) return 'broken';
+        if (Number(media.readyState) === 0 && !(Number(media.duration) > 0)) return 'no-source';
+        if (Number(media.networkState) === 2) return 'loading';
+        return '';
+      } catch (e) {
+        return 'unreadable';
       }
     },
 

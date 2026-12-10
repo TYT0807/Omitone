@@ -10556,7 +10556,13 @@ async function testVoteEndedParkPersistent() {
   var giveUpMap = buildFrom(loop, '_taskGiveUpMap', { localStorage: ls });
   var giveUpTtl = readProductConstant(read('src/page/00-shell-constants.js'), 'TASK_GIVEUP_TTL_MS');
   var isGivenUp = buildFrom(loop, '_isTaskGivenUp', { localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl });
-  var markGivenUp = buildFrom(loop, '_markTaskGivenUp', { localStorage: ls });
+  // 队列 #138 第二件：写侧现在会回收过期项，回收那一发是要说话的 —— 收集器留在建函数之前，
+  // 让后面每一发 markGivenUp 都走同一张嘴（各自 new 一份会把"说过几次"这件事测歪）。
+  var giveupPruneLogs = [];
+  var giveupPruneSay = function (level, message, meta) { giveupPruneLogs.push({ level: level, message: message, meta: meta }); };
+  var markGivenUp = buildFrom(loop, '_markTaskGivenUp', {
+    localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: giveupPruneSay
+  });
 
   var mkStore = function () {
     var box = { data: Object.create(null) };
@@ -10980,18 +10986,24 @@ async function testMediaRecoveryExhaustion() {
     JSON.stringify({ healthyReload: healthyReload, n: app._mediaReloadKeys[healthy.key].n,
       fourthHealthy: fourthHealthy, badReload: badReload, healthyLoads: healthy.loads }));
 
-  var firstAt = app._taskGiveUpMap()[readerKey].at;
+  // 裸读 `map[key].at` 会把「生产写不进盘」实现成崩溃而不是红 —— 那条断言就此没有证人（§5 批次 112）。
+  var map177a = app._taskGiveUpMap();
+  var has177a = Object.prototype.hasOwnProperty.call(map177a, readerKey);
+  var firstAt = has177a ? map177a[readerKey].at : '(记录没落盘)';
   var warnCount = logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).length;
   app._quarantineDeadMedia(bad, { job: job, reloadTimes: 3, currentTime: 99 });
-  var secondAt = app._taskGiveUpMap()[readerKey].at;
+  var map177b = app._taskGiveUpMap();
+  var has177b = Object.prototype.hasOwnProperty.call(map177b, readerKey);
+  var secondAt = has177b ? map177b[readerKey].at : '(记录没落盘)';
   var noKey = mkMedia('no-key-177', 'VIDEO', 2);
   app._quarantineDeadMedia(noKey, { reloadTimes: 3 });
   var noKeyLog = logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).pop();
-  check('177-6：重复耗尽不刷新放弃时刻、不重复说话，空任务键单独报 no-key',
-    firstAt === secondAt &&
+  check('177-6：重复耗尽不刷新放弃时刻、记录真落盘、不重复说话，空任务键单独报 no-key',
+    has177a && has177b && firstAt === secondAt &&
     logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).length === warnCount + 1 &&
     noKeyLog && noKeyLog.meta.giveUp === 'no-key' && !app._taskGiveUpMap()[''],
-    JSON.stringify({ firstAt: firstAt, secondAt: secondAt, noKey: noKeyLog && noKeyLog.meta.giveUp }));
+    JSON.stringify({ hasFirst: has177a, hasSecond: has177b, firstAt: firstAt, secondAt: secondAt,
+      noKey: noKeyLog && noKeyLog.meta.giveUp }));
 
   app._clearTaskGiveUp();
   var resetReload = app._reloadMediaInPlace(bad, 'reset');
@@ -11320,7 +11332,12 @@ async function testQuizSubmitNeverAccepted() {
   };
   var giveUpMapFn = buildFrom(loop, '_taskGiveUpMap', { localStorage: fakeLS });
   var isGivenUpFn = buildFrom(loop, '_isTaskGivenUp', { TASK_GIVEUP_TTL_MS: TTL });
-  var markGivenUpFn = buildFrom(loop, '_markTaskGivenUp', { localStorage: fakeLS });
+  // 队列 #138 第二件：写侧回收过期项时会说一句话，这里接住它（不接就是 ReferenceError 顶掉整段）。
+  var giveupPruneLogs = [];
+  var giveupPruneSay = function (level, message, meta) { giveupPruneLogs.push({ level: level, message: message, meta: meta }); };
+  var markGivenUpFn = buildFrom(loop, '_markTaskGivenUp', {
+    localStorage: fakeLS, TASK_GIVEUP_TTL_MS: TTL, emitRuntimeLog: giveupPruneSay
+  });
   var forceSkipFn = buildFrom(quiz, '_setQuizForceSkip', {});
   var givenUpJobIdFn = buildFrom(quiz, '_getQuizGiveUpJobId', {});
   var domCtl = { sel: [], button: { clicked: 0, click: function () { this.clicked++; } } };
@@ -14058,7 +14075,14 @@ async function testQuizSubmitRecoveryWiring() {
     setItem: function (k, v) { markStore[k] = String(v); },
     getItem: function (k) { return Object.prototype.hasOwnProperty.call(markStore, k) ? markStore[k] : null; }
   };
-  var markTaskFn = method(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS });
+  // 队列 #138 第二件：写侧现在会回收过期项，那一发要说话、也要问 TTL —— 两枚都不注入就是
+  // ReferenceError 顶掉整段（这段是 fail-fast 之外的 check，红法不一样，宁可先接住）。
+  var markTaskLogs = [];
+  var markTaskSay = function (level, message, meta) { markTaskLogs.push({ level: level, message: message, meta: meta }); };
+  var giveUpTtlB1 = readProductConstant(fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8'), 'TASK_GIVEUP_TTL_MS');
+  var markTaskFn = method(loopSrc, '_markTaskGivenUp', {
+    localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtlB1, emitRuntimeLog: markTaskSay
+  });
   var markTaskApp = { _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } };
   var markTaskOk = typeof markTaskFn === 'function' ? markTaskFn.call(markTaskApp, 'job:9', { leaf: 'cur9' }) : false;
   var savedGiveUp = {};
@@ -14067,7 +14091,9 @@ async function testQuizSubmitRecoveryWiring() {
     markTaskOk === true && !!savedGiveUp['job:9'] && savedGiveUp['job:9'].leaf === 'cur9',
     JSON.stringify({ ok: markTaskOk, saved: savedGiveUp }));
   var failLS = { setItem: function () { throw new Error('quota'); }, getItem: function () { return null; } };
-  var failMarkFn = method(loopSrc, '_markTaskGivenUp', { localStorage: failLS });
+  var failMarkFn = method(loopSrc, '_markTaskGivenUp', {
+    localStorage: failLS, TASK_GIVEUP_TTL_MS: giveUpTtlB1, emitRuntimeLog: markTaskSay
+  });
   var failMarkOk = typeof failMarkFn === 'function'
     ? failMarkFn.call({ _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } }, 'job:9', {})
     : true;
@@ -16313,6 +16339,737 @@ async function testRateEpochAbandon() {
       says: spoke67('auto playback rate detected').length, saysAfterNew: saysAfterNew }));
 }
 
+async function testMediaFaultGraceAndGiveUpPrune() {
+  console.log('\n[68] 一次网络抖动不再把视频判成「不会」，放弃名单写侧自回收（批次 341 / 队列 #138）');
+  // 片段自己读，段内助手自己配（§5「read 是段内局部量」：跨段抄 idioms 会把整段顶掉）。
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var loopSrc = readSlice('64-tasks-loop.js');
+  var mediaSrc = readSlice('40-media.js');
+  var consSrc = readSlice('00-shell-constants.js');
+  var detectSrc = readSlice('60-tasks-detect.js');
+  var libsSrc = fs.readFileSync(path.join(ROOT, 'libs/runtime-policy.js'), 'utf8').replace(/\r\n/g, '\n');
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    if (at < 0) return { start: -1, end: -1 };
+    var fnAt = src.indexOf('function', at);
+    if (fnAt < 0) return { start: -1, end: -1 };
+    var start = src.slice(fnAt - 6, fnAt) === 'async ' ? fnAt - 6 : fnAt;
+    return { start: start, end: src.indexOf('\n    },', start) };
+  };
+  var body = function (src, name) {
+    var r = bounds(src, name);
+    return (r.start < 0 || r.end <= r.start) ? '' : src.slice(r.start, r.end);
+  };
+  // 注释不许进证据（§5）：静态 needle 一律先在剥过注释的文本上数。
+  var code = function (src, name) { return stripComments(body(src, name)); };
+  var build = function (src, name, inj) {
+    var text = body(src, name);
+    if (!text) return null;
+    var keys = Object.keys(inj || {});
+    var made = Reflect.construct(Function, keys.concat(['return (' + text + '\n    })']));
+    return made.apply(null, keys.map(function (k) { return inj[k]; }));
+  };
+  // 配置里的默认值写成 `NAME: 数字,`，readProductConstant 只认 `var NAME = ...;`，量不到这一族。
+  var confNum = function (src, name) {
+    var m = new RegExp('\\b' + name + ':\\s*(\\d+)\\s*,').exec(src);
+    return m ? Number(m[1]) : -1;
+  };
+  var giveUpTtl = readProductConstant(consSrc, 'TASK_GIVEUP_TTL_MS');
+  var graceMs = confNum(consSrc, 'documentSkipTimeoutMs');
+  var says = [];
+  var say = function (level, name, payload) { says.push({ level: level, name: name, payload: payload }); };
+  var spoke = function (name) { return says.filter(function (r) { return r.name === name; }); };
+  var quiet = function () { says.length = 0; };
+  var GRACE_LOG = 'task point stuck on a media fault, grace started';
+  var RETRY_LOG = 'task point stuck, will retry';
+  var GIVEUP_LOG = 'task point given up (stuck without progress)';
+  var PRUNE_LOG = 'give-up list pruned';
+  var STORE_KEY = 'omitone:task-giveup';
+  var store = Object.create(null);
+  var storeBoom = false;
+  var fakeLS = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem: function (k, v) { if (storeBoom) { throw new Error('QuotaExceededError'); } store[k] = String(v); },
+    removeItem: function (k) { delete store[k]; }
+  };
+  var disk = function () { try { return JSON.parse(store[STORE_KEY] || '{}'); } catch (e) { return null; } };
+  var seed = function (obj) { store[STORE_KEY] = JSON.stringify(obj); };
+
+  var fErr = build(mediaSrc, '_mediaErrorCode', {});
+  var fFault = build(mediaSrc, '_jobMediaFault', {});
+  var fSnap = build(loopSrc, '_taskProgressSnapshot', {});
+  var fCell = build(loopSrc, '_mediaFaultCell', {});
+  var fGrace = build(loopSrc, '_mediaFaultGrace', {});
+  var fKey = build(loopSrc, '_taskPointKey', {});
+  var fMap = build(loopSrc, '_taskGiveUpMap', { localStorage: fakeLS });
+  var fAlive = build(loopSrc, '_isTaskGivenUp', { TASK_GIVEUP_TTL_MS: giveUpTtl });
+  var fMark = build(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say });
+  var fClear = build(loopSrc, '_clearTaskGiveUp', { localStorage: fakeLS });
+  var fCount = build(loopSrc, '_countTaskIncomplete', { emitRuntimeLog: say });
+  var kit = {
+    _mediaErrorCode: fErr, _jobMediaFault: fFault, _taskProgressSnapshot: fSnap, _mediaFaultCell: fCell,
+    _mediaFaultGrace: fGrace, _taskPointKey: fKey, _taskGiveUpMap: fMap, _isTaskGivenUp: fAlive,
+    _markTaskGivenUp: fMark, _clearTaskGiveUp: fClear, _countTaskIncomplete: fCount
+  };
+  var unbuilt = Object.keys(kit).filter(function (n) { return !kit[n]; });
+  check('68-0 十一件套都能从片段里切出来，两把常数都读得回（切不出等于改名而断言恒绿）',
+    unbuilt.length === 0 && giveUpTtl > 0 && graceMs > 0,
+    JSON.stringify({ unbuilt: unbuilt, ttl: giveUpTtl, graceMs: graceMs }));
+  if (unbuilt.length || giveUpTtl <= 0 || graceMs <= 0) return;
+
+  var mkMedia = function (o) {
+    var m = { currentTime: 12, duration: 600, readyState: 4, networkState: 1, error: null };
+    var src = o || {};
+    for (var k in src) { if (Object.prototype.hasOwnProperty.call(src, k)) m[k] = src[k]; }
+    return m;
+  };
+  // 'unreadable' 那一格唯一可达路径：readyState 的 getter 自己抛（快照只读 currentTime，门照旧开着）。
+  var mkDeadMedia = function () {
+    var m = mkMedia();
+    Object.defineProperty(m, 'readyState', {
+      configurable: true,
+      get: function () { throw new Error('detached'); }
+    });
+    return m;
+  };
+  var mkDoc = function (media, scroll, boomQs) {
+    var s = scroll || { scrollHeight: 800, clientHeight: 600, scrollTop: 40 };
+    return {
+      querySelector: function () { if (boomQs) { throw new Error('cross-origin'); } return media || null; },
+      scrollingElement: s, documentElement: s
+    };
+  };
+  var mkJob = function (id, doc, otherInfo) {
+    return {
+      jobid: id, name: '队列138-' + id, doc: doc,
+      attachment: { property: { module: 'insertvideo' }, otherInfo: otherInfo || '' }
+    };
+  };
+  var mkApp = function (opt) {
+    opt = opt || {};
+    var cfg = { taskGiveUpAttempts: opt.attempts || 4 };
+    if (opt.graceMs !== undefined) cfg.documentSkipTimeoutMs = opt.graceMs;
+    return {
+      configs: cfg, _taskAttempts: Object.create(null), _taskProgress: null, _taskFaultSince: null,
+      _taskGiveUpStoreKey: STORE_KEY,
+      _mediaErrorCode: fErr, _jobMediaFault: fFault, _taskProgressSnapshot: fSnap, _mediaFaultCell: fCell,
+      _mediaFaultGrace: fGrace, _taskPointKey: fKey, _taskGiveUpMap: fMap, _isTaskGivenUp: fAlive,
+      _markTaskGivenUp: fMark, _clearTaskGiveUp: fClear,
+      _safeJsonParse: function (raw, dflt) { try { return JSON.parse(raw); } catch (e) { return dflt; } },
+      _scanForeignExtensionArtifacts: function () { return { state: 'none', ids: [] }; },
+      _noteForeignExtensionHint: function () {}
+    };
+  };
+  var app0 = mkApp();
+  var cellOf = function (app, job) { return fCell.call(app, job); };
+  var faultOf = function (app, job) { return fFault.call(app, job); };
+  var resetStore = function () { storeBoom = false; for (var kk in store) { delete store[kk]; } };
+
+  // —— A：`_jobMediaFault` 五格各占一格，纯只读 ——
+  check('68-A1 没有文档（null／undefined／无 doc 键）都交空串而不抛',
+    faultOf(app0, null) === '' && faultOf(app0, undefined) === '' &&
+    faultOf(app0, { jobid: 'A1' }) === '' && faultOf(app0, { doc: {} }) === '',
+    JSON.stringify([faultOf(app0, null), faultOf(app0, { jobid: 'A1' }), faultOf(app0, { doc: {} })]));
+  check('68-A2 文档里压根没有媒体元素交空串（这一格是「不是媒体」，不是「坏了」）',
+    faultOf(app0, mkJob('A2', mkDoc(null))) === '',
+    'got: ' + faultOf(app0, mkJob('A2', mkDoc(null))));
+  var brokenAll = [1, 2, 3, 4].map(function (c) {
+    return faultOf(app0, mkJob('A3' + c, mkDoc(mkMedia({ error: { code: c } }))));
+  }).join(',');
+  check('68-A3 error.code 一到四（ABORT／NETWORK／DECODE／SRC）都读成 broken',
+    brokenAll === 'broken,broken,broken,broken', 'codes: ' + brokenAll);
+  var noSrcBoth = [
+    faultOf(app0, mkJob('A4a', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 3 })))),
+    faultOf(app0, mkJob('A4b', mkDoc(mkMedia({ readyState: 0, duration: NaN, networkState: 3 }))))
+  ].join(',');
+  check('68-A4 挂不上源（readyState 0 且时长不是正数，0 与 NaN 都算）读成 no-source',
+    noSrcBoth === 'no-source,no-source', 'both: ' + noSrcBoth);
+  var loadingBoth = [
+    faultOf(app0, mkJob('A5a', mkDoc(mkMedia({ readyState: 0, duration: 300, networkState: 2 })))),
+    faultOf(app0, mkJob('A5b', mkDoc(mkMedia({ readyState: 2, duration: 300, networkState: 2 }))))
+  ].join(',');
+  check('68-A5 还在取流（networkState 2）读成 loading，时长已知的 readyState 0 不落 no-source',
+    loadingBoth === 'loading,loading', 'both: ' + loadingBoth);
+  check('68-A6 健康的媒体交空串 —— 这一格必须开闸放行，不许顺手按住',
+    faultOf(app0, mkJob('A6', mkDoc(mkMedia()))) === '',
+    'got: ' + faultOf(app0, mkJob('A6', mkDoc(mkMedia()))));
+  check('68-A7 顺序不能倒：解码器死了优先于「没源」与「还在取流」（broken 最硬）',
+    faultOf(app0, mkJob('A7', mkDoc(mkMedia({ error: { code: 2 }, readyState: 0, duration: 0, networkState: 2 })))) === 'broken',
+    'got: ' + faultOf(app0, mkJob('A7', mkDoc(mkMedia({ error: { code: 2 }, readyState: 0, duration: 0, networkState: 2 })))));
+  check('68-A8 「没源」优先于「还在取流」（readyState 0 + 时长 0 + networkState 2）',
+    faultOf(app0, mkJob('A8', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 2 })))) === 'no-source',
+    'got: ' + faultOf(app0, mkJob('A8', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 2 })))));
+  var deadSay = 0;
+  try {
+    deadSay = faultOf(app0, mkJob('A9', mkDoc(mkDeadMedia())));
+  } catch (e) { deadSay = 'THREW:' + e.message; }
+  check('68-A9 元素被摘走（读 readyState 就抛）读成 unreadable，异常不外溢打断这一拍',
+    deadSay === 'unreadable', 'got: ' + deadSay);
+  check('68-A10 error.code 越界（9）不算 broken，落回它真实的形状 no-source',
+    faultOf(app0, mkJob('A10', mkDoc(mkMedia({ error: { code: 9 }, readyState: 0, duration: 0 })))) === 'no-source',
+    'got: ' + faultOf(app0, mkJob('A10', mkDoc(mkMedia({ error: { code: 9 }, readyState: 0, duration: 0 })))));
+  var faultCode = code(mediaSrc, '_jobMediaFault');
+  var impure = ['localStorage', 'emitRuntimeLog', '_taskFaultSince', '_taskAttempts', '.play(', '.pause(', '.setAttribute(', '.src =', 'querySelectorAll(']
+    .filter(function (needle) { return faultCode.indexOf(needle) >= 0; });
+  check('68-A11 探伤是纯只读：不写盘、不说话、不动播放器、不碰那三本账（只许减少动手）',
+    impure.length === 0 && faultCode.indexOf('querySelector(') >= 0,
+    JSON.stringify({ offenders: impure, hasQuery: faultCode.indexOf('querySelector(') >= 0 }));
+  var pendingCode = code(mediaSrc, '_isActiveMediaPending');
+  var shapeExpr = 'Number(media.readyState) === 0 && !(Number(media.duration) > 0)';
+  check('68-A12 「没源」的形状判据与认领那一份逐字同一句（两处各写一份必然各自漂移）',
+    faultCode.indexOf(shapeExpr) >= 0 && pendingCode.indexOf(shapeExpr) >= 0,
+    JSON.stringify({ inFault: faultCode.indexOf(shapeExpr), inPending: pendingCode.indexOf(shapeExpr) }));
+
+  // —— B：`_mediaFaultCell` 那道门 ——
+  check('68-B1 没有文档的活（刷新前那一族）落 not-media，门不开',
+    cellOf(app0, mkJob('B1', null)) === 'not-media' && cellOf(app0, { jobid: 'B1b', name: 'x' }) === 'not-media',
+    JSON.stringify([cellOf(app0, mkJob('B1', null)), cellOf(app0, { jobid: 'B1b', name: 'x' })]));
+  var scrollDoc = mkDoc(null, { scrollHeight: 3000, clientHeight: 600, scrollTop: 120 });
+  check('68-B2 翻页类任务点（没有媒体、能滚 2400）落 not-media —— 宽限窗不许管它',
+    cellOf(app0, mkJob('B2', scrollDoc)) === 'not-media',
+    'snap: ' + fSnap.call(app0, mkJob('B2', scrollDoc)));
+  check('68-B3 既没媒体也滚不动（一屏装得下）落 not-media',
+    cellOf(app0, mkJob('B3', mkDoc(null, { scrollHeight: 600, clientHeight: 600, scrollTop: 0 }))) === 'not-media',
+    'got: ' + cellOf(app0, mkJob('B3', mkDoc(null, { scrollHeight: 600, clientHeight: 600, scrollTop: 0 }))));
+  check('68-B4 媒体健康时交空串（不是 not-media）—— 门开着，由它去把旧账删掉',
+    cellOf(app0, mkJob('B4', mkDoc(mkMedia()))) === '',
+    'got: ' + JSON.stringify(cellOf(app0, mkJob('B4', mkDoc(mkMedia())))));
+  check('68-B5 解码器死了这一格从门里读回 broken',
+    cellOf(app0, mkJob('B5', mkDoc(mkMedia({ error: { code: 4 } })))) === 'broken',
+    'got: ' + cellOf(app0, mkJob('B5', mkDoc(mkMedia({ error: { code: 4 } })))));
+  check('68-B6 摘走的元素从门里读回 unreadable',
+    cellOf(app0, mkJob('B6', mkDoc(mkDeadMedia()))) === 'unreadable',
+    'got: ' + cellOf(app0, mkJob('B6', mkDoc(mkDeadMedia()))));
+  check('68-B7 querySelector 自己抛（跨域那一族）仍落 not-media —— 门只认 media: 前缀，读不出不许当故障',
+    cellOf(app0, mkJob('B7', mkDoc(mkMedia(), null, true))) === 'not-media',
+    'got: ' + cellOf(app0, mkJob('B7', mkDoc(mkMedia(), null, true))));
+
+  // —— C：`_mediaFaultGrace` 的账 ——
+  var appC = mkApp();
+  var keyC = 'job:C1';
+  fGrace.call(appC, keyC, 'broken');
+  var armed = Number(appC._taskFaultSince[keyC] || 0) > 0;
+  var rC1 = fGrace.call(appC, keyC, '');
+  check('68-C1 空串那一格把时间戳交回（健康的一拍负责清账），并说不许按住',
+    armed && rC1.held === false && !Object.prototype.hasOwnProperty.call(appC._taskFaultSince, keyC),
+    JSON.stringify({ armed: armed, held: rC1.held, still: Object.prototype.hasOwnProperty.call(appC._taskFaultSince, keyC) }));
+  var rC2 = fGrace.call(mkApp(), 'job:C2', 'broken');
+  check('68-C2 窗口沿用现成配置键 documentSkipTimeoutMs 的读数，没为宽限窗新开一枚',
+    rC2.windowMs === graceMs && code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0,
+    JSON.stringify({ cell: rC2.windowMs, source: graceMs }));
+  var appC3 = mkApp();
+  var rC3 = fGrace.call(appC3, 'job:C3', 'unreadable');
+  check('68-C3 unreadable 既不拨表也不按住 —— 「读不出」不许白送一段宽限',
+    rC3.held === false && rC3.first === false && !Object.prototype.hasOwnProperty.call(appC3._taskFaultSince || {}, 'job:C3'),
+    JSON.stringify({ held: rC3.held, first: rC3.first, book: Object.keys(appC3._taskFaultSince || {}) }));
+  var appC4 = mkApp();
+  var rC4 = fGrace.call(appC4, 'job:C4', 'broken');
+  check('68-C4 抖动第一拍：held 且 first（只在这一拍出日志），时间戳落在盘上',
+    rC4.held === true && rC4.first === true && rC4.ageMs === 0 && Number(appC4._taskFaultSince['job:C4']) > 0,
+    JSON.stringify({ held: rC4.held, first: rC4.first, ageMs: rC4.ageMs }));
+  var rC5 = fGrace.call(appC4, 'job:C4', 'broken');
+  check('68-C5 同一枚第二拍仍在窗内：held 但不再 first（日志不重复刷）',
+    rC5.held === true && rC5.first === false,
+    JSON.stringify({ held: rC5.held, first: rC5.first, ageMs: rC5.ageMs }));
+  var appC6 = mkApp();
+  var staleAt = Date.now() - (graceMs + 5000);
+  appC6._taskFaultSince = Object.create(null);
+  appC6._taskFaultSince['job:C6'] = staleAt;
+  var rC6 = fGrace.call(appC6, 'job:C6', 'broken');
+  check('68-C6 到点了交 held=false，且时间戳留着（清掉它等于把计数无限往后推）',
+    rC6.held === false && rC6.first === false && rC6.ageMs > graceMs && appC6._taskFaultSince['job:C6'] === staleAt,
+    JSON.stringify({ held: rC6.held, ageMs: rC6.ageMs, kept: appC6._taskFaultSince['job:C6'] === staleAt }));
+  var rC7 = fGrace.call(mkApp({ graceMs: 500 }), 'job:C7', 'broken');
+  check('68-C7 窗口有下限 1000 毫秒（配成 500 也不许变成「当场就到期」）',
+    rC7.windowMs === 1000 && rC7.held === true,
+    JSON.stringify({ windowMs: rC7.windowMs, held: rC7.held }));
+  var rC8 = fGrace.call(mkApp(), 'job:C8', 'broken');
+  check('68-C8 配置里没这一枚时兜底值等于源码默认（不是拍的常数）',
+    rC8.windowMs === graceMs && graceMs === 120000,
+    JSON.stringify({ windowMs: rC8.windowMs, source: graceMs }));
+  var appC9 = mkApp();
+  fGrace.call(appC9, 'job:C9a', 'broken');
+  var c9b = fGrace.call(appC9, 'job:C9b', 'no-source');
+  check('68-C9 两枚任务点各记各的账（一枚卡住不许替另一枚免掉动手）',
+    c9b.first === true && Object.keys(appC9._taskFaultSince).length === 2,
+    JSON.stringify({ keys: Object.keys(appC9._taskFaultSince), firstB: c9b.first }));
+
+  // —— D：`_countTaskIncomplete` 不再把抖动数成「不会」 ——
+  quiet();
+  var appD1 = mkApp();
+  fCount.call(appD1, mkJob('D1', mkDoc(mkMedia())), 'stuck-no-progress');
+  check('68-D1 媒体好好的：照常计数，原话一个字不改（凭空多出的话就是假证据）',
+    appD1._taskAttempts['job:D1'] === 1 && spoke(RETRY_LOG).length === 1 &&
+    spoke(RETRY_LOG)[0].payload.reason === 'stuck-no-progress' && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD1._taskAttempts['job:D1'], reason: spoke(RETRY_LOG)[0] ? spoke(RETRY_LOG)[0].payload.reason : '(没有重试日志)', grace: spoke(GRACE_LOG).length }));
+  quiet();
+  var appD2 = mkApp();
+  var jobD2 = mkJob('D2', mkDoc(mkMedia({ error: { code: 2 } })));
+  fCount.call(appD2, jobD2, 'stuck-no-progress');
+  var g2 = spoke(GRACE_LOG);
+  check('68-D2 第一次网络抖动：不加计数，只说一句宽限开始，并带上故障格与窗口',
+    (appD2._taskAttempts['job:D2'] || 0) === 0 && g2.length === 1 &&
+    g2[0].payload.cell === 'broken' && g2[0].payload.windowMs === graceMs && spoke(RETRY_LOG).length === 0,
+    JSON.stringify({ attempts: appD2._taskAttempts['job:D2'] || 0, grace: g2.length, cell: g2[0] && g2[0].payload.cell, retry: spoke(RETRY_LOG).length }));
+  quiet();
+  fCount.call(appD2, jobD2, 'stuck-no-progress');
+  check('68-D3 窗内第二拍：不再重复说话，也仍不计数（日志不是心跳）',
+    (appD2._taskAttempts['job:D2'] || 0) === 0 && spoke(GRACE_LOG).length === 0 && spoke(RETRY_LOG).length === 0,
+    JSON.stringify({ attempts: appD2._taskAttempts['job:D2'] || 0, grace: spoke(GRACE_LOG).length, retry: spoke(RETRY_LOG).length }));
+  quiet();
+  var appD4 = mkApp();
+  appD4._taskFaultSince = Object.create(null);
+  appD4._taskFaultSince['job:D4'] = Date.now() - (graceMs + 5000);
+  fCount.call(appD4, mkJob('D4', mkDoc(mkMedia())), 'stuck-no-progress');
+  var staleKept = Object.prototype.hasOwnProperty.call(appD4._taskFaultSince, 'job:D4');
+  fCount.call(appD4, mkJob('D4', mkDoc(mkMedia({ error: { code: 2 } }))), 'stuck-no-progress');
+  check('68-D4 旧时刻必须被健康那一拍清掉：否则下一次抖动直接读成过期、宽限形同不存在',
+    staleKept === false && spoke(GRACE_LOG).length === 1 && (appD4._taskAttempts['job:D4'] || 0) === 1,
+    JSON.stringify({ staleKept: staleKept, grace: spoke(GRACE_LOG).length, attempts: appD4._taskAttempts['job:D4'] }));
+  quiet();
+  var appD5 = mkApp();
+  appD5._taskFaultSince = Object.create(null);
+  appD5._taskFaultSince['job:D5'] = Date.now() - (graceMs + 5000);
+  fCount.call(appD5, mkJob('D5', mkDoc(mkMedia({ error: { code: 2 } }))), 'stuck-no-progress');
+  var r5 = spoke(RETRY_LOG);
+  check('68-D5 宽限到点才加计数，并把「到期」补进原话（谁挡的读得回来）',
+    appD5._taskAttempts['job:D5'] === 1 && r5.length === 1 &&
+    /,media-fault-grace-expired$/.test(r5[0].payload.reason) && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD5._taskAttempts['job:D5'], reason: r5[0] && r5[0].payload.reason }));
+  quiet();
+  var appD6 = mkApp();
+  fCount.call(appD6, mkJob('D6', null), 'stuck-no-progress');
+  check('68-D6 没有文档的活（e2e 那页的形状）照旧计数且不带任何故障后缀',
+    appD6._taskAttempts['job:D6'] === 1 && spoke(RETRY_LOG)[0].payload.reason === 'stuck-no-progress' && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD6._taskAttempts['job:D6'], reason: spoke(RETRY_LOG)[0] && spoke(RETRY_LOG)[0].payload.reason }));
+  quiet();
+  var appD7 = mkApp();
+  fCount.call(appD7, mkJob('D7', mkDoc(mkDeadMedia())), 'stuck-no-progress');
+  var r7 = spoke(RETRY_LOG);
+  check('68-D7 读不出的那一格：加计数但点名 media-unreadable，且不拨宽限（读不出不是卡住）',
+    appD7._taskAttempts['job:D7'] === 1 && r7.length === 1 && /,media-unreadable$/.test(r7[0].payload.reason) && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD7._taskAttempts['job:D7'], reason: r7[0] && r7[0].payload.reason, grace: spoke(GRACE_LOG).length }));
+  quiet();
+  var appD8 = mkApp();
+  var jobD8 = mkJob('D8', mkDoc(mkMedia()), 'x nodeId_888 y');
+  for (var i8 = 0; i8 < 4; i8++) { fCount.call(appD8, jobD8, 'stuck-no-progress'); }
+  var w8 = spoke(GIVEUP_LOG);
+  var rec8 = disk()['job:D8'];
+  check('68-D8 四次真的没进展才放弃，名单落盘带 leaf，且没被宽限误挡一次',
+    w8.length === 1 && w8[0].payload.attempts === 4 && !!rec8 && rec8.leaf === 'cur888' &&
+    rec8.reason === 'stuck-no-progress' && w8[0].payload.foreign === undefined && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ gives: w8.length, attempts: w8[0] && w8[0].payload.attempts, rec: rec8 || null, grace: spoke(GRACE_LOG).length }));
+  quiet();
+  appD8._taskFaultSince = { 'job:D8': Date.now() };
+  fClear.call(appD8);
+  check('68-D9 控制台 clearTaskGiveUp 把三本账一起交回（只清名单等于宽限窗还堵着）',
+    appD8._taskFaultSince === null && Object.keys(appD8._taskAttempts).length === 0 && appD8._taskProgress === null,
+    JSON.stringify({ fault: appD8._taskFaultSince, attempts: Object.keys(appD8._taskAttempts).length, progress: appD8._taskProgress === null }));
+  var detectCode = stripComments(detectSrc);
+  var posAttempts = detectCode.indexOf('delete self._taskAttempts[jobKey]');
+  var posProgress = detectCode.indexOf('delete self._taskProgress[jobKey]');
+  var posFault = detectCode.indexOf('delete self._taskFaultSince[jobKey]');
+  check('68-D10 完成那一支真的把故障时间戳一起交回（三条 delete 挨在一起，缺第三行就是假过期）',
+    posAttempts >= 0 && posProgress >= 0 && posFault >= 0 &&
+    Math.abs(posFault - posAttempts) < 400 && Math.abs(posFault - posProgress) < 400,
+    JSON.stringify({ attempts: posAttempts, progress: posProgress, fault: posFault }));
+  var countCode = code(loopSrc, '_countTaskIncomplete');
+  var posGraceCall = countCode.indexOf('_mediaFaultGrace(');
+  var posBump = countCode.indexOf('this._taskAttempts[key] = (');
+  check('68-D11 判据顺序钉住：先问宽限，再动计数（反了就是抖动照旧烧额度）',
+    posGraceCall >= 0 && posBump >= 0 && posGraceCall < posBump,
+    JSON.stringify({ graceAt: posGraceCall, bumpAt: posBump }));
+
+  // —— E：`_markTaskGivenUp` 写侧自回收 ——
+  resetStore();
+  quiet();
+  var nowE = Date.now();
+  seed({
+    'job:old': { at: nowE - giveUpTtl - 1000, name: '过期', reason: 'r', attempts: 4, leaf: 'cur1' },
+    'job:fresh': { at: nowE - 1000, name: '新的', reason: 'r', attempts: 4, leaf: 'cur2' },
+    'job:noAt': { name: '没时刻' },
+    'job:zeroAt': { at: 0, name: '零时刻' },
+    'job:NaNAt': { at: 'abc', name: '读不出的时刻' }
+  });
+  var eOk = fMark.call(app0, 'job:brand', { name: '本轮', reason: 'r', attempts: 4, leaf: 'cur9' });
+  var afterE = disk();
+  var plE = spoke(PRUNE_LOG);
+  check('68-E1 写一枚新的就把过期的清掉：盘上留着新鲜的与本轮这枚，过期的那枚没了',
+    eOk === true && !!afterE['job:fresh'] && !!afterE['job:brand'] && !afterE['job:old'],
+    JSON.stringify({ ok: eOk, keys: Object.keys(afterE).sort().join(',') }));
+  check('68-E2 时刻读不出的三种形状（没写／为零／非数字）一并回收 —— 它们永远算不出「还在 24 小时内」',
+    !afterE['job:noAt'] && !afterE['job:zeroAt'] && !afterE['job:NaNAt'],
+    'keys: ' + Object.keys(afterE).sort().join(','));
+  check('68-E3 回收话只说一句，掉的与留下的都对得上盘上那份',
+    plE.length === 1 && plE[0].payload.dropped === 4 && plE[0].payload.kept === Object.keys(afterE).length,
+    JSON.stringify({ says: plE.length, pl: plE[0] ? plE[0].payload : null, disk: Object.keys(afterE).length }));
+  resetStore();
+  quiet();
+  seed({ 'job:keep': { at: Date.now() - 1000, name: '还在窗内', reason: 'r', attempts: 4, leaf: '' } });
+  fMark.call(app0, 'job:new2', { name: '另一枚', reason: 'r', attempts: 4, leaf: '' });
+  check('68-E4 没有过期项时一个字都不说（回收日志不许变成每写必报的噪声）',
+    spoke(PRUNE_LOG).length === 0 && Object.keys(disk()).length === 2,
+    JSON.stringify({ says: spoke(PRUNE_LOG).length, keys: Object.keys(disk()).sort().join(',') }));
+  resetStore();
+  quiet();
+  seed({ 'job:solo': { at: Date.now() - 1000, name: '独苗', reason: 'r', attempts: 4, leaf: '' } });
+  var blobBefore = store[STORE_KEY];
+  storeBoom = true;
+  var eFail = fMark.call(app0, 'job:boom', { name: '写不进去', reason: 'r', attempts: 4, leaf: '' });
+  storeBoom = false;
+  check('68-E5 存储写不进去（配额／隐身）返回 false 且盘上那份逐字节没动 —— 调用方据此不回执',
+    eFail === false && store[STORE_KEY] === blobBefore && spoke(PRUNE_LOG).length === 0,
+    JSON.stringify({ ok: eFail, same: store[STORE_KEY] === blobBefore, keys: Object.keys(disk()).join(',') }));
+  resetStore();
+  quiet();
+  seed({
+    'job:old6': { at: Date.now() - giveUpTtl - 1, name: '过期', reason: 'r', attempts: 4, leaf: '' },
+    'job:fresh6': { at: Date.now() - 2000, name: '新鲜', reason: 'r', attempts: 4, leaf: '' }
+  });
+  fMark.call(app0, 'job:new6', { name: '本轮', reason: 'r', attempts: 4, leaf: '' });
+  var aliveTriple = [fAlive.call(app0, 'job:new6'), fAlive.call(app0, 'job:old6'), fAlive.call(app0, 'job:fresh6')].join('|');
+  check('68-E6 回收之后读侧与盘上完全一致（新写的算放弃、被清的与没写的都不算）',
+    aliveTriple === 'true|false|true',
+    'alive: ' + aliveTriple + ' disk: ' + Object.keys(disk()).sort().join(','));
+  var markCode = code(loopSrc, '_markTaskGivenUp');
+  check('68-E7 回收这一手确实坐在写侧那一句里（读侧清账救不了只增不减）',
+    markCode.indexOf('dropped') >= 0 && markCode.indexOf('TASK_GIVEUP_TTL_MS') >= 0 && markCode.indexOf(PRUNE_LOG) >= 0,
+    JSON.stringify({ dropped: markCode.indexOf('dropped'), ttl: markCode.indexOf('TASK_GIVEUP_TTL_MS'), log: markCode.indexOf(PRUNE_LOG) }));
+  var posLoop = markCode.indexOf('for (var mapKey in map)');
+  var posWrite = markCode.indexOf('map[key] = {');
+  check('68-E8 顺序钉住：先写这一枚再扫账（先扫会把本轮额度当过期清掉，leaf 那一行也跟着漂）',
+    posWrite >= 0 && posLoop > posWrite,
+    JSON.stringify({ writeAt: posWrite, loopAt: posLoop }));
+
+  // —— F：单一归属 ——
+  var owners = fs.readdirSync(path.join(ROOT, 'src/page'))
+    .filter(function (n) { return /\.js$/.test(n) && stripComments(readSlice(n)).indexOf('_taskFaultSince') >= 0; })
+    .sort().join(',');
+  check('68-F1 那本时间戳账只有一个记账人加一个交回人（再多一处就是第二份口径）',
+    owners === '60-tasks-detect.js,64-tasks-loop.js',
+    'owners: ' + owners);
+  var cellCode = code(loopSrc, '_mediaFaultCell');
+  check('68-F2 not-media 这一格两侧都写着：门里产出、门外消费（只有一边写等于门是假的）',
+    cellCode.indexOf("'not-media'") >= 0 && countCode.indexOf("'not-media'") >= 0,
+    JSON.stringify({ producer: cellCode.indexOf("'not-media'"), consumer: countCode.indexOf("'not-media'") }));
+  check('68-F3 宽限窗没有新立配置键（那枚键名读不出，且代码只读现成那一枚）',
+    confNum(consSrc, 'taskMediaFaultGraceMs') === -1 &&
+    code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0 &&
+    libsSrc.indexOf('taskMediaFaultGraceMs') < 0,
+    JSON.stringify({
+      newKey: confNum(consSrc, 'taskMediaFaultGraceMs'),
+      usesExisting: code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0,
+      inPolicy: libsSrc.indexOf('taskMediaFaultGraceMs')
+    }));
+
+  // —— G：读侧回收（队列 #138 第二件）——
+  // 「写进 24 小时名单」早就有机检，**「视频后来好了却再也放不出来」以前一格都没有**。
+  // 现场那句「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」断的就是这一族：
+  // 名单有两把锁（记录 + 元素级隔离），只放记录的那一半等于没放。
+  var REL_LOG = 'task point released from give-up list';
+  var fSeek = build(mediaSrc, '_getMediaSeekKey', {});
+  var fPath = build(mediaSrc, '_mediaStablePath', {});
+  var fUnq = build(mediaSrc, '_unquarantineMedia', {});
+  var fRel = build(loopSrc, '_releaseTaskGiveUp', { localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say });
+  var fRelIf = build(loopSrc, '_releaseGivenUpIfRecovered', {});
+  // 「读不出」与「写不进」是三种不同的现场，各自要一枚独立的袋子（共用 `store` 就分不开谁挡的）。
+  var mkLS = function (opt) {
+    var o = opt || {};
+    var bag = Object.create(null);
+    return {
+      bag: bag,
+      getItem: function (k) { if (o.getBoom) { throw new Error('SecurityError'); } return Object.prototype.hasOwnProperty.call(bag, k) ? bag[k] : null; },
+      setItem: function (k, v) { if (o.setBoom) { throw new Error('QuotaExceededError'); } if (o.lie) { return; } bag[k] = String(v); },
+      removeItem: function (k) { delete bag[k]; }
+    };
+  };
+  var lsBoom = mkLS({ getBoom: true });
+  var lsSet = mkLS({ setBoom: true });
+  var lsLie = mkLS({ lie: true });
+  var injRel = function (ls) { return { localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say }; };
+  var fRelBoom = build(loopSrc, '_releaseTaskGiveUp', injRel(lsBoom));
+  var fRelSet = build(loopSrc, '_releaseTaskGiveUp', injRel(lsSet));
+  var fRelLie = build(loopSrc, '_releaseTaskGiveUp', injRel(lsLie));
+  var gUnbuilt = ['_getMediaSeekKey', '_mediaStablePath', '_unquarantineMedia', '_releaseTaskGiveUp', '_releaseGivenUpIfRecovered']
+    .filter(function (n) { return !build(n === '_releaseTaskGiveUp' ? loopSrc : (n === '_releaseGivenUpIfRecovered' ? loopSrc : mediaSrc), n, {}); });
+  check('68-G0 读侧回收那五件套都能从片段里切出来（切不出等于改名，而下面的格子会恒绿）',
+    gUnbuilt.length === 0 && !!fRel && !!fRelBoom && !!fRelSet && !!fRelLie,
+    JSON.stringify({ unbuilt: gUnbuilt }));
+  if (gUnbuilt.length || !fRel || !fRelBoom || !fRelSet || !fRelLie) return;
+
+  var mkG = function (opt) {
+    var o = opt || {};
+    var app = mkApp({});
+    app._getMediaSeekKey = fSeek;
+    app._mediaStablePath = fPath;
+    app._unquarantineMedia = fUnq;
+    app._releaseTaskGiveUp = o.rel || fRel;
+    app._releaseGivenUpIfRecovered = fRelIf;
+    app._mediaQuarantine = o.noMap ? undefined : new WeakMap();
+    app._mediaReloadKeys = Object.create(null);
+    app._taskGiveUpLogged = Object.create(null);
+    app._givenUpMediaPaused = Object.create(null);
+    app._taskFaultSince = Object.create(null);
+    if (o.mapBoom) {
+      app._taskGiveUpMap = function () { throw new Error('SecurityError'); };
+    }
+    return app;
+  };
+  var mkMediaG = function (o) {
+    var m = mkMedia(o);
+    m.currentSrc = 'https://s1.cldisk.com/vod/a/b.mp4?at_=1700000000000&ak_=k&ad_=x';
+    m.__plays = 0;
+    m.__pauses = 0;
+    m.play = function () { m.__plays++; };
+    m.pause = function () { m.__pauses++; };
+    return m;
+  };
+  var STABLE = 'https://s1.cldisk.com/vod/a/b.mp4';
+  var nowMs = function () { return Date.now(); };
+  var rec = function (over) {
+    var r = { name: '队列138-视频', reason: 'media-recovery-exhausted', attempts: 4, at: nowMs() - 120 * 60000 };
+    var o = over || {};
+    for (var k in o) { if (Object.prototype.hasOwnProperty.call(o, k)) r[k] = o[k]; }
+    return r;
+  };
+
+  // —— G1/G2/G3：第二把锁 ——
+  var g1 = mkG();
+  var m1 = mkMediaG();
+  g1._mediaQuarantine.set(m1, { job: { jobid: 'G1' }, quarantined: nowMs(), at: nowMs() });
+  var k1 = fSeek.call(g1, m1);
+  g1._mediaReloadKeys[k1] = 3;
+  var unq1 = fUnq.call(g1, m1);
+  check('68-G1 解除隔离同时删两本账（只删 WeakMap 那一本，下一拍重载计数还是「试过 3 次」）',
+    unq1 === true && !g1._mediaQuarantine.get(m1) && !Object.prototype.hasOwnProperty.call(g1._mediaReloadKeys, k1) &&
+    k1 === STABLE && fPath.call(g1, m1.currentSrc) === STABLE,
+    JSON.stringify({ unq: unq1, stillInMap: !!g1._mediaQuarantine.get(m1), reloadKeys: Object.keys(g1._mediaReloadKeys), key: k1 }));
+  var g2 = mkG({ noMap: true });
+  var m2 = mkMediaG();
+  var g2c = mkG();
+  var unq2 = [fUnq.call(g2, m2), fUnq.call(g2, null), fUnq.call(g2c, m2)].join(',');
+  check('68-G2 三种「没在隔离」一律交 false，且绝不为了解封而凭空造一本 WeakMap',
+    unq2 === 'false,false,false' && g2._mediaQuarantine === undefined && Object.keys(g2._mediaReloadKeys).length === 0,
+    JSON.stringify({ cells: unq2, conjured: g2._mediaQuarantine !== undefined, touched: Object.keys(g2._mediaReloadKeys).length }));
+  var unqCode = code(mediaSrc, '_unquarantineMedia');
+  check('68-G3 解封这一手不碰站点那本账（`_seekRevertedKeys` 在方法里 0 处，整片里找得到——否则这是一条空守卫）',
+    unqCode.indexOf('_seekRevertedKeys') < 0 && stripComments(mediaSrc).indexOf('_seekRevertedKeys') >= 0,
+    JSON.stringify({ inMethod: unqCode.indexOf('_seekRevertedKeys'), inSlice: stripComments(mediaSrc).indexOf('_seekRevertedKeys') >= 0 }));
+
+  // —— G4～G7：`_releaseTaskGiveUp` 的五个格子 ——
+  resetStore();
+  var raw4 = JSON.stringify({ 'k4': rec() });
+  lsBoom.bag[STORE_KEY] = raw4;
+  quiet();
+  var g4 = mkG({ rel: fRelBoom });
+  var cell4 = [fRelBoom.call(g4, ''), fRelBoom.call(g4, null)].join(',');
+  check('68-G4 「没有钥匙」排在读存储之前（顺序倒了：拿不到钥匙被读成「存储读不出」，而现场根本没问）',
+    cell4 === 'no-key,no-key' && lsBoom.bag[STORE_KEY] === raw4 && Object.keys(lsBoom.bag).length === 1,
+    JSON.stringify({ cells: cell4, untouched: lsBoom.bag[STORE_KEY] === raw4, bagKeys: Object.keys(lsBoom.bag) }));
+  resetStore();
+  seed({ 'k5': rec(), 'n5': rec({ at: nowMs() - 60000 }) });
+  var before5 = store[STORE_KEY];
+  quiet();
+  var g5 = mkG();
+  var cell5 = fRel.call(g5, 'k5x', mkMediaG(), { jobid: 'j5' });
+  check('68-G5 名单里没这一枚记成 not-listed，盘上那份逐字没动、一句话都不说',
+    cell5 === 'not-listed' && store[STORE_KEY] === before5 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: cell5, same: store[STORE_KEY] === before5, logs: spoke(REL_LOG).length }));
+  resetStore();
+  lsBoom.bag[STORE_KEY] = JSON.stringify({ 'k6': rec() });
+  var g6 = mkG({ rel: fRelBoom });
+  var cell6a = fRelBoom.call(g6, 'k6', mkMediaG(), {});
+  resetStore();
+  store[STORE_KEY] = '{';
+  var g6b = mkG();
+  var cell6b = fRel.call(g6b, 'k6', mkMediaG(), {});
+  check('68-G6 「读不出」有两种脸（getItem 抛 / JSON 坏），都不写盘、都不放人（§2 #12 不许塌进 released）',
+    cell6a === 'unreadable' && cell6b === 'unreadable' && Object.keys(lsBoom.bag).length === 1 && store[STORE_KEY] === '{' &&
+    spoke(REL_LOG).length === 0,
+    JSON.stringify({ threw: cell6a, corrupt: cell6b, bag: Object.keys(lsBoom.bag), raw: store[STORE_KEY] }));
+  resetStore();
+  lsSet.bag[STORE_KEY] = JSON.stringify({ 'k7': rec() });
+  var g7 = mkG({ rel: fRelSet });
+  g7._taskAttempts.k7 = 4;
+  g7._taskFaultSince.k7 = nowMs();
+  g7._taskGiveUpLogged.j7 = true;
+  g7._givenUpMediaPaused.k7 = nowMs();
+  quiet();
+  var cell7a = fRelSet.call(g7, 'k7', mkMediaG(), { jobid: 'j7' });
+  var books7 = [g7._taskAttempts.k7, g7._taskFaultSince.k7, g7._taskGiveUpLogged.j7, g7._givenUpMediaPaused.k7].every(function (v) { return v !== undefined; });
+  resetStore();
+  lsLie.bag[STORE_KEY] = JSON.stringify({ 'k7b': rec() });
+  var g7b = mkG({ rel: fRelLie });
+  g7b._taskGiveUpLogged.j7b = true;
+  quiet();
+  var cell7b = fRelLie.call(g7b, 'k7b', mkMediaG(), { jobid: 'j7b' });
+  check('68-G7 「写了但没落盘」有两种脸（配额抛 / setItem 说谎），两格都叫 still-listed 且那四本账一个字不动',
+    cell7a === 'still-listed' && cell7b === 'still-listed' && books7 &&
+    !!g7b._taskGiveUpLogged.j7b && spoke(REL_LOG).length === 0,
+    JSON.stringify({ quota: cell7a, lying: cell7b, booksKept: books7, loggedKept: !!g7b._taskGiveUpLogged.j7b, logs: spoke(REL_LOG).length }));
+
+  // —— G8/G9/G10/G11：真放出来那一格 ——
+  resetStore();
+  seed({
+    'k8': rec(),
+    fresh8: rec({ at: nowMs() - 60000 }),
+    stale8: rec({ at: nowMs() - giveUpTtl - 120000 })
+  });
+  quiet();
+  var g8 = mkG();
+  var cell8 = fRel.call(g8, 'k8', mkMediaG(), { jobid: 'j8' });
+  var d8 = disk();
+  check('68-G8 released 由读回来那一份证明（本轮钥匙没了、新鲜邻居留着、过期邻居顺手清掉）',
+    cell8 === 'released' && !Object.prototype.hasOwnProperty.call(d8, 'k8') &&
+    !!d8.fresh8 && !Object.prototype.hasOwnProperty.call(d8, 'stale8'),
+    JSON.stringify({ cell: cell8, keys: Object.keys(d8) }));
+  var g9 = mkG();
+  resetStore();
+  seed({ 'k9': rec(), other9: rec({ at: nowMs() - 60000 }) });
+  g9._taskAttempts.k9 = 4;
+  g9._taskFaultSince.k9 = nowMs();
+  g9._taskGiveUpLogged = { j9: true, other: true };
+  g9._givenUpMediaPaused = { k9: nowMs(), other: 1 };
+  quiet();
+  var cell9 = fRel.call(g9, 'k9', mkMediaG(), { jobid: 'j9' });
+  var shape9 = !g9._taskAttempts.k9 && !g9._taskFaultSince.k9 && !g9._taskGiveUpLogged.j9 && !g9._givenUpMediaPaused.k9 &&
+    !!g9._taskGiveUpLogged.other && g9._givenUpMediaPaused.other === 1;
+  check('68-G9 两本「只报一次 / 30 秒一次」的账钥匙形状不同（拿同一枚清两本，另一本永久按住那句话）',
+    cell9 === 'released' && shape9,
+    JSON.stringify({ cell: cell9, attempts: !!g9._taskAttempts.k9, fault: !!g9._taskFaultSince.k9, logged: !!g9._taskGiveUpLogged.j9, paused: !!g9._givenUpMediaPaused.k9, neighbours: [!!g9._taskGiveUpLogged.other, g9._givenUpMediaPaused.other] }));
+  var g10 = mkG();
+  var m10 = mkMediaG();
+  resetStore();
+  seed({ 'k10': rec({ name: '队列138-第十格' }) });
+  g10._mediaQuarantine.set(m10, { quarantined: nowMs(), at: nowMs() });
+  g10._mediaReloadKeys[STABLE] = 3;
+  quiet();
+  fRel.call(g10, 'k10', m10, { jobid: 'j10' });
+  var said10 = spoke(REL_LOG)[0] || {};
+  var p10 = said10.payload || {};
+  check('68-G10 放人那句的四个读数都来自记录本身（不是现编的），并把隔离那一格如实报成 true',
+    p10.reason === 'media-recovery-exhausted' && p10.attempts === 4 && p10.ageMinutes === 120 &&
+    p10.unquarantined === true && p10.name === '队列138-第十格',
+    JSON.stringify(p10));
+  quiet();
+  var again11 = fRel.call(g10, 'k10', m10, { jobid: 'j10' });
+  check('68-G11 同一枚钥匙再问一次记成 not-listed 且不再说话（放两次等于把「已释放」刷进日志环）',
+    again11 === 'not-listed' && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: again11, logs: spoke(REL_LOG).length }));
+
+  // —— G12～G18：探针 `_releaseGivenUpIfRecovered` ——
+  var probeCode = code(loopSrc, '_releaseGivenUpIfRecovered');
+  var g12 = mkG();
+  resetStore();
+  seed({ 'k12': rec() });
+  var m12 = mkMediaG();
+  g12._mediaQuarantine.set(m12, { quarantined: nowMs(), at: nowMs() });
+  quiet();
+  var cell12 = fRelIf.call(g12, 'k12', mkDoc(m12), { jobid: 'j12' });
+  check('68-G12 探针全程不碰播放器（写侧那半会 pause，回收这一路多一次动作就是替站点按下暂停键）',
+    cell12 === 'released' && m12.__plays === 0 && m12.__pauses === 0 &&
+    probeCode.indexOf('.play(') < 0 && probeCode.indexOf('_clearMediaPendingState') < 0 &&
+    probeCode.indexOf('_quarantineDeadMedia') < 0,
+    JSON.stringify({ cell: cell12, plays: m12.__plays, pauses: m12.__pauses, play: probeCode.indexOf('.play('), clear: probeCode.indexOf('_clearMediaPendingState') }));
+  var g13 = mkG();
+  resetStore();
+  seed({ 'k13': rec() });
+  quiet();
+  var cells13 = [
+    fRelIf.call(g13, '', mkDoc(mkMediaG()), {}),
+    fRelIf.call(g13, 'absent13', mkDoc(mkMediaG()), {}),
+    fRelIf.call(g13, 'k13', null, {}),
+    fRelIf.call(g13, 'k13', mkDoc(null), {})
+  ].join(',');
+  var d13 = disk();
+  check('68-G13 四道早退各占一格（no-key/not-listed/no-doc/media-absent），谁都不许提前写成 released',
+    cells13 === 'no-key,not-listed,no-doc,media-absent' && !!d13.k13 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cells: cells13, stillListed: !!d13.k13, logs: spoke(REL_LOG).length }));
+  var g14 = mkG();
+  resetStore();
+  seed({ 'k14': rec({ reason: 'submit-hung' }) });
+  quiet();
+  var cell14 = fRelIf.call(g14, 'k14', mkDoc(mkMediaG()), {});
+  check('68-G14 只有媒体成因的记录才翻得动（弹题/投票/平台跳过的放弃，一支能播的视频推翻不了）',
+    cell14 === 'not-media-record' && !!disk().k14 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: cell14, stillListed: !!disk().k14, logs: spoke(REL_LOG).length }));
+  var g15 = mkG();
+  resetStore();
+  seed({ 'k15': rec() });
+  var m15 = mkMediaG({ readyState: 0, duration: 0, networkState: 3 });
+  quiet();
+  var cell15 = fRelIf.call(g15, 'k15', mkDoc(m15), {});
+  var fault15 = fFault.call(g15, mkJob('G15', mkDoc(m15)));
+  check('68-G15 顺序钉住：readyState<1 排在读门牌之前，所以「挂不上源」在探针里被 not-ready 挡住（不是漏了一格）',
+    cell15 === 'not-ready' && fault15 === 'no-source' && probeCode.indexOf("'still-' + cell") > probeCode.indexOf('readyState') &&
+    spoke(REL_LOG).length === 0,
+    JSON.stringify({ probe: cell15, door: fault15, gateFirst: probeCode.indexOf("'still-' + cell") > probeCode.indexOf('readyState') }));
+  var g16 = mkG();
+  resetStore();
+  seed({ 'k16a': rec(), 'k16b': rec() });
+  quiet();
+  var cells16 = [
+    fRelIf.call(g16, 'k16a', mkDoc(mkMediaG({ error: { code: 4 } })), {}),
+    fRelIf.call(g16, 'k16b', mkDoc(mkMediaG({ readyState: 2, duration: 300, networkState: 2 })), {})
+  ].join(',');
+  var d16 = disk();
+  check('68-G16 还在坏 / 还在加载各占一格（still-broken、still-loading），记录照旧留着',
+    cells16 === 'still-broken,still-loading' && !!d16.k16a && !!d16.k16b && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cells: cells16, kept: [!!d16.k16a, !!d16.k16b] }));
+  var g17 = mkG();
+  resetStore();
+  seed({ 'k17': rec() });
+  quiet();
+  var cell17a = fRelIf.call(g17, 'k17', mkDoc(mkDeadMedia()), {});
+  var g17b = mkG({ mapBoom: true });
+  var cell17b = [fRelIf.call(g17b, '', mkDoc(mkMediaG()), {}), fRelIf.call(g17b, 'k17', mkDoc(mkMediaG()), {})].join(',');
+  check('68-G17 字段自己抛之后由外层兜成 unreadable（不是 still-unreadable）；同一份坏账下「没钥匙」仍与「读不出」分得开',
+    cell17a === 'unreadable' && cell17b === 'no-key,unreadable' && spoke(REL_LOG).length === 0,
+    JSON.stringify({ throwing: cell17a, keyVsRead: cell17b }));
+  var g18 = mkG();
+  var m18 = mkMediaG();
+  resetStore();
+  seed({ 'k18': rec() });
+  g18._mediaQuarantine.set(m18, { quarantined: nowMs(), at: nowMs() });
+  g18._mediaReloadKeys[STABLE] = 3;
+  g18._taskAttempts.k18 = 4;
+  g18._taskGiveUpLogged.j18 = true;
+  quiet();
+  var cell18 = fRelIf.call(g18, 'k18', mkDoc(m18), { jobid: 'j18' });
+  check('68-G18 端到端：媒体健康之后两把锁一起松开，_isTaskGivenUp 从此读回 false（这就是用户那句「点开始它还会重新暂停」的正解）',
+    cell18 === 'released' && !Object.prototype.hasOwnProperty.call(disk(), 'k18') &&
+    fAlive.call(g18, 'k18') === false && !g18._mediaQuarantine.get(m18) &&
+    Object.keys(g18._mediaReloadKeys).length === 0 && !g18._taskGiveUpLogged.j18,
+    JSON.stringify({ cell: cell18, alive: fAlive.call(g18, 'k18'), quarantined: !!g18._mediaQuarantine.get(m18), reload: Object.keys(g18._mediaReloadKeys) }));
+
+  // —— G19/G20：接线与归属 ——
+  var detectCode = stripComments(detectSrc);
+  var atHold = detectCode.indexOf('this._isTaskGivenUp(giveUpTaskKey)');
+  var atProbe = detectCode.indexOf('if (giveUpHolds && this._releaseGivenUpIfRecovered');
+  var atIf = detectCode.indexOf('if (giveUpHolds) {');
+  var probeCalls = detectCode.split('this._releaseGivenUpIfRecovered(').length - 1;
+  check('68-G19 读侧回收只接在「已经按停」之后那一拍（问在 _isTaskGivenUp 与 if (giveUpHolds) 中间，且全场只此一处）',
+    atHold >= 0 && atProbe > atHold && atIf > atProbe && probeCalls === 1,
+    JSON.stringify({ hold: atHold, probe: atProbe, gate: atIf, calls: probeCalls }));
+  var hitsOf = function (needle) {
+    return fs.readdirSync(path.join(ROOT, 'src/page'))
+      .filter(function (n) { return /\.js$/.test(n) && stripComments(readSlice(n)).indexOf(needle) >= 0; })
+      .sort().join(',');
+  };
+  check('68-G20 三只手各只有一个归属人（多一处调用就是第二份口径，而它不报错、只表现成"有时放不出来"）',
+    hitsOf('this._releaseTaskGiveUp(') === '64-tasks-loop.js' &&
+    hitsOf('this._releaseGivenUpIfRecovered(') === '60-tasks-detect.js' &&
+    hitsOf('this._unquarantineMedia(') === '64-tasks-loop.js',
+    JSON.stringify({
+      rel: hitsOf('this._releaseTaskGiveUp('),
+      probe: hitsOf('this._releaseGivenUpIfRecovered('),
+      unq: hitsOf('this._unquarantineMedia(')
+    }));
+  resetStore();
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -16398,6 +17155,7 @@ async function main() {
   await testAutoplayMuteSingleDoor();
   await testCardSwitchHeldSpeaking();
   await testRateEpochAbandon();
+  await testMediaFaultGraceAndGiveUpPrune();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——
@@ -16450,3 +17208,4 @@ async function main() {
 }
 
 main();
+

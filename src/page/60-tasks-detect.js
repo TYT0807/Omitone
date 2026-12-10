@@ -1813,7 +1813,13 @@
             // 不可翻页，或者本身不计分。反复重试只会耗时间（尤其是反复回到同一章时）。
             // 名单 24 小时自动过期，控制台 xxtAI.clearTaskGiveUp() 也能立刻清掉。
             var giveUpTaskKey = this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName });
-            if (this._isTaskGivenUp(giveUpTaskKey)) {
+            // 现场（队列 #138，2026-12-09）：一次网络抖动就能把视频写进 24 小时名单，
+            // 而**读侧从不回收** —— 视频后来好好的，这一拍还是被按停，表现成用户那句
+            // 「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+            // 所以进来先问一句「媒体是不是已经好了」，好了就把这一枚放出来再走正常链路。
+            var giveUpHolds = this._isTaskGivenUp(giveUpTaskKey);
+            if (giveUpHolds && this._releaseGivenUpIfRecovered(giveUpTaskKey, doc, { jobid: targetJobId, name: jobName, attachment: attachment }) === 'released') giveUpHolds = false;
+            if (giveUpHolds) {
               if (!this._taskGiveUpLogged) this._taskGiveUpLogged = Object.create(null);
               var giveUpKey = String(targetJobId || jobName);
               if (!this._taskGiveUpLogged[giveUpKey]) {
@@ -2182,6 +2188,9 @@
                 if (jobKey) {
                   if (self._taskAttempts) delete self._taskAttempts[jobKey];
                   if (self._taskProgress) delete self._taskProgress[jobKey];
+                  // 完成的那一枚把故障时间戳一起交回：宽限窗只在卡住那一拍才清账，
+                  // 不删的话这枚的旧时刻会一直躺在内存里，撞上同名重排就成了假过期。
+                  if (self._taskFaultSince) delete self._taskFaultSince[jobKey];
                 }
               } else if (jobKey) {
                 var snapshot = self._taskProgressSnapshot(job);

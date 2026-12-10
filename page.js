@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '437dfdea85';
+var OMITONE_CODE_REV = 'a96ec71989';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -2430,6 +2430,23 @@ var OMITONE_CODE_REV = '437dfdea85';
     },
 
 
+    /** 解除元素级隔离。与 _isMediaQuarantined 到期那一支做同样的两件事，
+     *  少删一本账的话：放弃记录放出来了，这一枚元素照样挑不中。
+     *  ⛔ 不碰 _seekRevertedKeys —— 那本是站点的账（AGENTS §2 #17）。 */
+    _unquarantineMedia: function (media) {
+      try {
+        if (!media || !this._mediaQuarantine) return false;
+        if (!this._mediaQuarantine.get(media)) return false;
+        this._mediaQuarantine.delete(media);
+        var reloadKey = this._getMediaSeekKey(media);
+        if (reloadKey && this._mediaReloadKeys) delete this._mediaReloadKeys[reloadKey];
+        return true;
+      } catch (eUndo) {
+        return false;
+      }
+    },
+
+
     _isActiveMediaPending: function (reason) {
       // 有些播放器在切换清晰度/广告后会悄悄重置内部状态，把 _isPlaying 清掉，
       // 于是 tick 以为「没有任务」→ 每 5 秒搜一次 → `study no runnable job` 刷屏
@@ -2560,7 +2577,11 @@ var OMITONE_CODE_REV = '437dfdea85';
       // 界面绑定 + 策略区间，那些都由自检第 12 项守着，能复用就别新开面）。
       // ⚠️ 放手**不等于标记完成** —— `_clearMediaPendingState` 只清状态、不上报完成，
       //    真正的"这一节做完没"仍由平台的 `#isFinished` 说话。三次恢复耗尽时按精确元素
-      //    隔离并直接写入 24 小时放弃名单；外层四次计数在 pending 为真时结构上到不了。
+      //    隔离并直接写入 24 小时放弃名单。
+      //    ⚠️ 旧句「外层四次计数在 pending 为真时结构上到不了」按现场实测作废（队列 #138，12-09 量）：
+      //    环里 `media has no source, release pending` **5 条**、`media pipeline dead, release pending` **0 条**
+      //    —— 现场真在走的是上面那格「没有源」，它把 pending 放开后外层计数照旧攒满，
+      //    一次网络抖动就能把任务点写进 24 小时名单（宽限窗见 64 那片的 _mediaFaultGrace，读侧回收见 60 那片）。
       //    静默跳过用户的任务点是这个项目不许的事（AGENTS §2.7），所以这里必须留 warn，
       //    并把 code / message / 位置 / 是否重载过一起写进日志。
       var brokenCode = this._mediaErrorCode(media);
@@ -4623,6 +4644,42 @@ var OMITONE_CODE_REV = '437dfdea85';
         return (code >= 1 && code <= 4) ? code : 0;
       } catch (e) {
         return 0;
+      }
+    },
+
+
+    /**
+     * 这一枚任务点**此刻是不是被媒体本身的故障挡着**，交回五格之一（永不抛）：
+     *   `'broken'`    播放器报了 `MediaError`（1 中止 / 2 网络 / 3 解码 / 4 源不支持）
+     *   `'no-source'` `readyState` 0 且 `duration` 拿不到 —— 压根没挂上源（断网最常见的一张脸）
+     *   `'loading'`   `networkState` 2 —— 正在下载，还没到能判断"推不推得动"的时刻
+     *   `''`          没有文档上下文 / 这一格没有媒体 / 媒体是健康的
+     *   `'unreadable'` 读字段本身抛了
+     *
+     * 为什么要这一格（队列 #138，现场 2026-12-09）：外层那四次「没进展就放弃」计数只看
+     * **整数秒有没有变**，一次网络抖动把视频按在原位时，它约 4 秒就把任务点写进 24 小时
+     * 放弃名单，表现成用户那句「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+     * 本来的设计保证是「媒体还 pending 时外层计数结构上到不了」（见本文件 `_isActiveMediaPending`
+     * 上面那段批注），但那一串窗口排在**早退之后** —— 刷新完页面 `_videoEl` / `_isPlaying` 都是空的，
+     * 于是两格 120 秒窗口一个字都没拨，而循环里那一发计数照跑。
+     * ⚠️ **纯只读**：不写账、不碰播放器、不改 pending。这一格只许**减少动手**（把放弃往后推），
+     *    永远不许由它**多出**一次动作（AGENTS §2 #17 同一族）。
+     * ⚠️ 形状判据与本文件 `_isActiveMediaPending` 里那两格**逐字同一份**（`noSourceShape` 的表达式），
+     *    别在这里发明第三种"坏了"的定义 —— 两处口径不同就是「同一件事三个来源」那一族。
+     * ⚠️ 顺序不能倒：`broken` 是最硬的证据，`no-source` 次之，`loading` 最弱（它只说明"还在动"）。
+     */
+    _jobMediaFault: function (job) {
+      try {
+        var doc = job && job.doc;
+        if (!doc || typeof doc.querySelector !== 'function') return '';
+        var media = doc.querySelector('video, audio');
+        if (!media) return '';
+        if (this._mediaErrorCode(media)) return 'broken';
+        if (Number(media.readyState) === 0 && !(Number(media.duration) > 0)) return 'no-source';
+        if (Number(media.networkState) === 2) return 'loading';
+        return '';
+      } catch (e) {
+        return 'unreadable';
       }
     },
 
@@ -8029,7 +8086,13 @@ var OMITONE_CODE_REV = '437dfdea85';
             // 不可翻页，或者本身不计分。反复重试只会耗时间（尤其是反复回到同一章时）。
             // 名单 24 小时自动过期，控制台 xxtAI.clearTaskGiveUp() 也能立刻清掉。
             var giveUpTaskKey = this._taskPointKey({ jobid: targetJobId, attachment: attachment, name: jobName });
-            if (this._isTaskGivenUp(giveUpTaskKey)) {
+            // 现场（队列 #138，2026-12-09）：一次网络抖动就能把视频写进 24 小时名单，
+            // 而**读侧从不回收** —— 视频后来好好的，这一拍还是被按停，表现成用户那句
+            // 「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+            // 所以进来先问一句「媒体是不是已经好了」，好了就把这一枚放出来再走正常链路。
+            var giveUpHolds = this._isTaskGivenUp(giveUpTaskKey);
+            if (giveUpHolds && this._releaseGivenUpIfRecovered(giveUpTaskKey, doc, { jobid: targetJobId, name: jobName, attachment: attachment }) === 'released') giveUpHolds = false;
+            if (giveUpHolds) {
               if (!this._taskGiveUpLogged) this._taskGiveUpLogged = Object.create(null);
               var giveUpKey = String(targetJobId || jobName);
               if (!this._taskGiveUpLogged[giveUpKey]) {
@@ -8398,6 +8461,9 @@ var OMITONE_CODE_REV = '437dfdea85';
                 if (jobKey) {
                   if (self._taskAttempts) delete self._taskAttempts[jobKey];
                   if (self._taskProgress) delete self._taskProgress[jobKey];
+                  // 完成的那一枚把故障时间戳一起交回：宽限窗只在卡住那一拍才清账，
+                  // 不删的话这枚的旧时刻会一直躺在内存里，撞上同名重排就成了假过期。
+                  if (self._taskFaultSince) delete self._taskFaultSince[jobKey];
                 }
               } else if (jobKey) {
                 var snapshot = self._taskProgressSnapshot(job);
@@ -11048,7 +11114,26 @@ var OMITONE_CODE_REV = '437dfdea85';
           // 「没有可做的」—— 否则 P2 会反复点回同一枚已放弃的小节（现场 2026-11-28）。
           leaf: String((info && info.leaf) || '').slice(0, 40)
         };
-        localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
+        // 队列 #138 第二件：写侧只覆盖单个键，过期项从不回收 —— 盘上那本账只增不减。
+        // 刚写的那条 at 是当下，必然留在清过的结果里；at 读不出的算过期（没有时刻就无法证明它还活着）。
+        var nowTs = Date.now();
+        var droppedCount = 0;
+        var keptCount = 0;
+        var pruned = Object.create(null);
+        for (var mapKey in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, mapKey)) continue;
+          var atTs = Number((map[mapKey] && map[mapKey].at) || 0);
+          if (atTs > 0 && nowTs - atTs < TASK_GIVEUP_TTL_MS) {
+            pruned[mapKey] = map[mapKey];
+            keptCount++;
+          } else {
+            droppedCount++;
+          }
+        }
+        localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(pruned));
+        if (droppedCount > 0) {
+          emitRuntimeLog('info', 'give-up list pruned', { dropped: droppedCount, kept: keptCount });
+        }
         // 返回“真的落盘了”而不是“函数跑完了”：调用方要靠它决定能不能回执 SW。
         var saved = JSON.parse(localStorage.getItem(this._taskGiveUpStoreKey) || '{}');
         return !!(saved && Object.prototype.hasOwnProperty.call(saved, key));
@@ -11062,8 +11147,98 @@ var OMITONE_CODE_REV = '437dfdea85';
       try { localStorage.removeItem(this._taskGiveUpStoreKey); } catch (e) {}
       this._taskAttempts = {};
       this._taskProgress = null;
+      this._taskFaultSince = null;
       this._mediaQuarantine = new WeakMap();
       this._mediaReloadKeys = {};
+    },
+
+    /**
+     * 按**一枚**任务点把放弃记录放出来（`_clearTaskGiveUp` 是全清，代价太大：
+     * 那些真该放弃的防拖拽视频会被重新试一遍）。
+     * 五格各说话：`no-key / not-listed / still-listed / released / unreadable` ——
+     * ⚠️ 写盘的证明是"读回来这一枚不在了"，不是"setItem 没抛"（AGENTS §2 #12）。
+     * ⚠️ 只清这一枚 key 名下的账，全场账一律不碰（§2 #13：跨轮记账不许被顺手抹平）。
+     */
+    _releaseTaskGiveUp: function (key, media, info) {
+      try {
+        if (!key) return 'no-key';
+        var target = String(key);
+        var raw = null;
+        try { raw = localStorage.getItem(this._taskGiveUpStoreKey); } catch (eGet) { return 'unreadable'; }
+        var map = raw ? this._safeJsonParse(raw, null) : {};
+        if (!map || typeof map !== 'object') return 'unreadable';
+
+        var nowTs = Date.now();
+        var removed = null;
+        var kept = Object.create(null);
+        for (var mk in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, mk)) continue;
+          var rec = map[mk] || {};
+          if (mk === target) { removed = rec; continue; }
+          var atTs = Number(rec.at || 0);
+          if (atTs > 0 && nowTs - atTs < TASK_GIVEUP_TTL_MS) kept[mk] = rec;
+        }
+        if (!removed) return 'not-listed';
+
+        try {
+          localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(kept));
+        } catch (eSet) {
+          return 'still-listed';
+        }
+        var backRaw = null;
+        try { backRaw = localStorage.getItem(this._taskGiveUpStoreKey); } catch (eBack) { return 'unreadable'; }
+        var back = backRaw ? this._safeJsonParse(backRaw, null) : {};
+        if (!back || typeof back !== 'object') return 'unreadable';
+        if (Object.prototype.hasOwnProperty.call(back, target)) return 'still-listed';
+
+        var meta = info || {};
+        // ⚠️ 那两本「只报一次 / 30 秒一次」的账**各有各的记法**（`60-tasks-detect.js` 里
+        //    日志账用 `jobid||name`，按停账用**任务点钥匙**）。拿同一枚钥匙清两本，
+        //    等于只清掉一本，另一本永久按住那句话 —— 不报错，只表现成"放出来之后不再说话"。
+        var loggedKey = String(meta.jobid || meta.name || target);
+        var pausedKey = String(target || loggedKey);
+        if (this._taskAttempts) delete this._taskAttempts[target];
+        if (this._taskFaultSince) delete this._taskFaultSince[target];
+        if (this._givenUpMediaPaused) delete this._givenUpMediaPaused[pausedKey];
+        if (this._taskGiveUpLogged) delete this._taskGiveUpLogged[loggedKey];
+        var unquarantined = this._unquarantineMedia(media);
+
+        emitRuntimeLog('info', 'task point released from give-up list', {
+          name: String(removed.name || meta.name || '').slice(0, 60),
+          reason: String(removed.reason || '').slice(0, 80),
+          attempts: Number(removed.attempts || 0),
+          ageMinutes: Math.round((nowTs - Number(removed.at || 0)) / 60000),
+          unquarantined: unquarantined
+        });
+        return 'released';
+      } catch (e) {
+        return 'unreadable';
+      }
+    },
+
+    /**
+     * 「这一枚已放弃的任务点，媒体现在是不是好了」—— 好了才放账。
+     * 只读 + 至多一次写：绝不调 `play()`，绝不碰 pending（真去播交给下一拍正常链路）。
+     * ⚠️ 只放**媒体成因**的记录：`submit-hung` / `vote-ended` / 平台跳过这些不是
+     *    "视频能播了"可以翻案的，翻了就是把别的裁决当媒体问题处理。
+     * ⚠️ `_jobMediaFault` 交空串才是健康；`readyState>=1` 这一手只加严不放宽。
+     */
+    _releaseGivenUpIfRecovered: function (key, doc, info) {
+      try {
+        if (!key) return 'no-key';
+        var record = this._taskGiveUpMap()[String(key)];
+        if (!record) return 'not-listed';
+        if (String(record.reason || '').indexOf('media') < 0) return 'not-media-record';
+        if (!doc || typeof doc.querySelector !== 'function') return 'no-doc';
+        var media = doc.querySelector('video, audio');
+        if (!media) return 'media-absent';
+        if (Number(media.readyState) < 1) return 'not-ready';
+        var cell = this._jobMediaFault({ doc: doc });
+        if (cell) return 'still-' + cell;
+        return this._releaseTaskGiveUp(key, media, info);
+      } catch (e) {
+        return 'unreadable';
+      }
     },
 
     _taskGiveUpList: function () {
@@ -11136,15 +11311,82 @@ var OMITONE_CODE_REV = '437dfdea85';
     },
 
     /**
+     * 「这一枚卡住的任务点此刻是被媒体本身挡着吗」—— 只对快照带 `media:` 的任务点问。
+     * 门就压在那一格里：_taskProgressSnapshot 只有在文档里真有 video/audio 时才给这个前缀，
+     * 所以滚动类与无文档的任务点结构上走不到探伤，也不可能被它按住。
+     * 交回的是 _jobMediaFault 的五格（空串 = 媒体是健康的）；`not-media` 不是第六种"坏了"，
+     * 它是「这道门没开」，永远不许当成故障去记账，也不许当成健康去清账。
+     */
+    _mediaFaultCell: function (job) {
+      if (String(this._taskProgressSnapshot(job) || '').indexOf('media:') !== 0) return 'not-media';
+      return this._jobMediaFault(job) || '';
+    },
+
+    /**
+     * 媒体故障的宽限窗：同一枚任务点第一次探到故障时记下时刻，窗口内**不计**「没进展」。
+     * 交回 { held, first, ageMs, windowMs }（三格故障之外一律 held:false）。
+     *
+     * 为什么要这一格（队列 #138，现场 2026-12-09）：外层那四次计数只看**整数秒有没有变**，
+     * 一次网络抖动把视频按在原位时约 4 秒就能写进 24 小时放弃名单，表现成用户那句
+     * 「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+     * ⚠️ **到点不许清时间戳**：清了下一发故障又重新宽限一整窗，等于把计数无限往后推；
+     *    只有「这一轮媒体是健康的」（cell 为空）才删账 —— 宽限有界，坏到底的媒体照样会被放手。
+     * ⚠️ `unreadable` 照旧计数：读不出不等于在等价待，按住它只是把误判换成永久不动（AGENTS §2 #12）。
+     * ⚠️ 窗口复用 documentSkipTimeoutMs，**不新开配置键**（加一个键要动三份默认值 + 界面绑定 + 策略区间）。
+     */
+    _mediaFaultGrace: function (key, cell) {
+      var windowMs = Math.max(1000, Number(this.configs.documentSkipTimeoutMs) || 120000);
+      if (!this._taskFaultSince) this._taskFaultSince = Object.create(null);
+      if (!cell) {
+        delete this._taskFaultSince[key];
+        return { held: false, first: false, ageMs: 0, windowMs: windowMs };
+      }
+      if (cell === 'unreadable') {
+        return { held: false, first: false, ageMs: 0, windowMs: windowMs };
+      }
+      var now = Date.now();
+      var since = Number(this._taskFaultSince[key] || 0);
+      if (!since) {
+        this._taskFaultSince[key] = now;
+        return { held: true, first: true, ageMs: 0, windowMs: windowMs };
+      }
+      var ageMs = now - since;
+      return { held: ageMs < windowMs, first: false, ageMs: ageMs, windowMs: windowMs };
+    },
+
+    /**
      * 记录一次"派发了但没完成"。
      *
      * ⚠️ 调用方必须已经确认"确实卡住"（见 _taskProgressSnapshot 的说明）。
      * 达到上限就记入放弃列表。
+     * ⚠️ 媒体自己正坏着时先走宽限窗，**且必须排在自增之前** —— 计数已经涨上去再按住，
+     *    窗口一过剩下的那一发就直接放弃，宽限等于没给（队列 #138）。
      */
     _countTaskIncomplete: function (job, reason) {
       var key = this._taskPointKey(job);
       if (!key) return;
       if (!this._taskAttempts) this._taskAttempts = Object.create(null);
+
+      var faultCell = this._mediaFaultCell(job);
+      if (faultCell !== 'not-media') {
+        // 门开着就要走这一格 —— 连"媒体这一轮是健康的"也要走，因为它负责把旧账删掉。
+        // 只在故障时才调用，等于让第一次故障留下的时间戳永久生效：第二次抖动直接被判过期。
+        var grace = this._mediaFaultGrace(key, faultCell);
+        if (grace.held) {
+          if (grace.first) {
+            emitRuntimeLog('info', 'task point stuck on a media fault, grace started', {
+              name: String(job.name || '').slice(0, 40),
+              cell: faultCell,
+              windowMs: grace.windowMs
+            });
+          }
+          return;
+        }
+        // 只有真故障才改名：媒体好好的却标一句"宽限到期"，取证里凭空多出一条没发生的事。
+        if (faultCell) {
+          reason = (reason || '') + (faultCell === 'unreadable' ? ',media-unreadable' : ',media-fault-grace-expired');
+        }
+      }
 
       this._taskAttempts[key] = (this._taskAttempts[key] || 0) + 1;
       var attempts = this._taskAttempts[key];
