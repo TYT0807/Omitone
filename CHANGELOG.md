@@ -20,6 +20,7 @@
 - **登记面自纠**：新落的专节原本自己抄了一遍「八格／五格／六枚／四枚」—— 一把管"格数不许手抄"的尺，登记页不能抄第二份（§2 #23）。三发改写脚本 `t158-denumer{,-2,-3}-1fd1c8df.js` 之后，专节现读 **0 处**手抄数量词（探针与尺同口径：「一格」是惯用语，不在射程）。
 - **计数与回填**：工程自检 **47 项**（本轮真新增一枚，46 → 47，不是改口径），回填 `HANDOVER.md` §0.6 那张表现读那一行；集成 **1242** / worker **149** / e2e **174 场景 · 1885 项** 本轮未动（无浏览器行为改动，e2e 未跑）。历轮台账里批次 356 那两处「46 项」按史实**不回改**，只在行尾成对补历史计数标记（`HANDOVER.md` 批次 356 那一行、本页批次 356「计数与回填」那一行）。
 - **`AGENTS.md` 一个字没动**：体量尺现读余量仍 52 字（`node tools/check-agents-bloat.js`），而这条规矩现在由 `npm run check` 第 47 项自己挡 —— 守则再写死一枚没人数的「N 格」，套件当场点名。
+- **发布线（收口 ⑥）**：本地提交 `61990ca` 之后，`npm run release -- push` 的**写**那一发走 REST 成功（`远端 exp/1.3.3 = 8007762` → `提交 → dde2062` → `exp/1.3.3 → dde2062`），而 `EXIT=1` 红在写完之后的**对齐**那一步 —— `git fetch origin exp/1.3.3` 连不上 `github.com:443`（队列 **#161** 这一轮现场复现，日志 `.workbuddy/t156-push-1fd1c8df.log`）。本地对齐延后前先证内容：**本地那发的 tree 与远端 `dde2062` 的 tree 逐字同一枚**（`.workbuddy/t156-treeparity-1fd1c8df.js` 经 `api.github.com` 比对，打印 `TREE-PARITY ok 字节等价`）——「盘上这发 == 线上这发」已成立，差的只是 REST 重签出来的提交号。预览包已发并核验：`npm run release -- preview` 判 `reflow`（号不同、树相同 —— 正是那一族，非致命），`verify preview` 全绿：tag `preview` = 远端 `exp/1.3.3`、两枚附件都 `state=uploaded`、Release 说明与 `release-notes-preview.md` 逐字一致、正式通道 `/releases/latest` 仍指 `v1.3.2`（日志 `.workbuddy/t160-preview-1fd1c8df.log` / `.workbuddy/t160-verify-1fd1c8df.log`）。⚠️ **预览说明页一个字没加**：本轮进包 0 处，对用户那句「怎么升级」的答案是"下到的包与上一发同字节"，写进去就是把过程当症状（§3.6）。
 
 ### 批次 356 · 2026-12-11 · 队列 #155 收口：`push` 推到哪一条线从此现读，站在支线上也能把台账写对
 
