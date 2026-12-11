@@ -3782,8 +3782,17 @@ function checkE2eExprParsable() {
       }).join('\n      '));
     return;
   }
+  // 「含 5 格阴性对照」原先手抄在文案里，而且口径也不对：5 是**夹具总枚数**，含那一格「全对所以不许误报」的阳性对照
+  // （两份数各说各的，谁也没被钉住）。现在都从表里算回来，且少任何一枚都当场红——一枚空表不许打印成通过。
+  var mustReport = CASES.filter(function (t) { return t.problems > 0; }).length;
+  if (mustReport < 1 || CASES.length - mustReport < 1) {
+    fail('页面脚本串守卫的夹具表空了：' + CASES.length + ' 枚里要报 ' + mustReport + ' 格、不许误报 '
+      + (CASES.length - mustReport) + ' 格 —— 任一为零，这套对照就没有内容');
+    return;
+  }
   pass('e2e 页面脚本串可解析（' + FILES.join(' + ') + '：' + total + ' 处入口，折叠解析 ' + checked +
-    ' 条纯字面串，' + skipped + ' 条含变量/模板串由真函数 toString() 保证；含 5 格阴性对照）');
+    ' 条纯字面串，' + skipped + ' 条含变量/模板串由真函数 toString() 保证；含 ' + CASES.length + ' 格对照（' +
+    mustReport + ' 格要报、' + (CASES.length - mustReport) + ' 格不许误报））');
 }
 
 // ---------------------------------------------------------------------------
@@ -3971,7 +3980,19 @@ function checkSwitchBudgetClaim() {
   });
   // 掩码不许是空操作，也不许改变行数／列宽：围栏与 HTML 注释里的错数必须真被挖掉，
   // 而报出来的行号与原文对得上（否则夹具第一条就是假绿）
+  // 「N 格掩码形状自证」原先手抄在每一族的 pass 文案里：那几格住在**调用点**上、不住在任何夹具表里，
+  // 枚数既不在数组也不在工具自报里。所以给它装一枚计数，每一族打印前把「这一族真调了几次」数回来
+  //（maskCells 顺手挪指针，五族共用）。⚠️ 一枚都没扫到 ⇒ 单独说话，不许塌进「0 格也算对上」（AGENTS §2 #12）。
+  var maskShapeCalls = 0;
+  var maskShapeMark = 0;
+  function maskCells(label) {
+    var n = maskShapeCalls - maskShapeMark;
+    maskShapeMark = maskShapeCalls;
+    if (n < 1) fail(label + '那一族的「掩码形状自证」一枚都没扫到 —— 掩码夹具被删时这一项正在"少查一处还打印全绿"');
+    return n;
+  }
   function checkMaskShape(label, raw, isHtml, visibleLine, sink) {
+    maskShapeCalls++;
     var bad2 = sink || bad;
     var masked = audit.maskInvisible(raw, isHtml);
     var a = raw.split('\n');
@@ -4015,10 +4036,12 @@ function checkSwitchBudgetClaim() {
       '\n      CHANGELOG 里的历史条目**按史实不扫**，也不要顺手回改');
     return;
   }
+  var mkSwitch = maskCells('换课上限');
+  if (!mkSwitch) return;
   pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
     '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length +
     ' 格对照（' + mustCells + ' 格要报、' + quietCells + ' 格不报：其中 ' + xCells +
-    ' 格是跨族不许误报）+ 2 格掩码形状自证）');
+    ' 格是跨族不许误报）+ ' + mkSwitch + ' 格掩码形状自证）');
 
   // ---- 第 30 项的**第二把尺**：倍速问价「一支最多问三发」（会话任务 #209 / 批次 151）----
   //   同一族漂移的形状在 2026-11-21 实测到"文档 7 处、代码 1 处、**尺 0 条**"：批次 146 改了那一族的行为、
@@ -4079,7 +4102,7 @@ function checkSwitchBudgetClaim() {
         'README.md': '- 同一道最多问 9 发（= 3×「最多问几次」，弹题的账）。\n- 一支最多问三发。\n',
         'HANDOVER.md': '弹题那一族：同一节里同一道最多问 9 发，到顶就本地选。\n倍速问不到连问三发才收手。\n'
       },
-      problems: 0, claims: 2, needle: ''
+      problems: 0, claims: 2, needle: '', xfamily: true
     },
     {
       name: '探针那一族「一轮最多问 40 门」不许被抓（与第 31 项互不越界）',
@@ -4087,7 +4110,7 @@ function checkSwitchBudgetClaim() {
         'README.md': '- 换课前那一读一轮最多问 40 门；一支最多问三发。\n',
         'HANDOVER.md': '那一读最多问 40 门；倍速问不到连问三发才收手。\n'
       },
-      problems: 0, claims: 2, needle: ''
+      problems: 0, claims: 2, needle: '', xfamily: true
     }
   ];
   var rbad = [];
@@ -4169,9 +4192,17 @@ function checkSwitchBudgetClaim() {
       '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
     return;
   }
+  var mkRate = maskCells('倍速问价');
+  if (!mkRate) return;
+  // 跨族那两格原先靠文案写「其中两格」；现在拿 `xfamily` 旗标现数 —— 旗标掉一枚当场红（不许误报的证人少了没人说）。
+  var rXfam = RCASES.filter(function (t) { return t.xfamily; }).length;
+  if (rXfam < 2) {
+    fail('倍速问价的跨族阴性对照只剩 ' + rXfam + ' 格（要 ≥2：弹题的「道…发」与探针的「问…门」）—— 少一枚就是没人盯误报');
+    return;
+  }
   pass('倍速问价发数文档对账（代码 ' + rateLimit + ' 发；文档 ' + rreal.claims.length + ' 处逐个相等，' +
     '分布在 ' + new Set(rreal.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    '含 7 格夹具对照（其中两格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ 1 格掩码形状自证；' +
+    '含 ' + RCASES.length + ' 格夹具对照（其中 ' + rXfam + ' 格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ ' + mkRate + ' 格掩码形状自证；' +
     '工具自带 ' + rateSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第三把尺**：弹题问价「放手 3 次 / 预算 6 发」（会话任务 #205 剩下的那半 / 批次 157）----
@@ -4365,11 +4396,13 @@ function checkSwitchBudgetClaim() {
       '与两格"真源各读不出"尤其承重');
     return;
   }
+  var mkQuiz = maskCells('弹题问价');
+  if (!mkQuiz) return;
   pass('弹题问价发数文档对账（代码放手 ' + quizA + ' 次 × 倍率 ' + quizMult + ' = 预算 ' + quizA * quizMult +
     ' 发；文档 ' + qreal.claims.length + ' 处逐个对上，分布在 ' +
     new Set(qreal.claims.map(function (c) { return c.file; })).size + ' 份，其中分不出档的 ' + qreal.unclassified +
     ' 处按两档之一核；含 ' + QCASES.length + ' 格夹具对照（其中 '
-    + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ 1 格掩码形状自证；' +
+    + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkQuiz + ' 格掩码形状自证；' +
     '工具自带 ' + quizSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第四把尺**：夹具表那句「全表 N 页」（会话任务 #187）----
@@ -4526,11 +4559,13 @@ function checkSwitchBudgetClaim() {
       '自报接线断了两格）尤其承重 —— 真源读错时整套对账都是空的');
     return;
   }
+  var mkFix = maskCells('夹具页数');
+  if (!mkFix) return;
   pass('夹具页数文档对账（代码 MOCK_PAGES 去重 ' + fxSrc.pages + ' 页、文本键数 ' + fxSrc.textual +
     ' 无重复；文档 ' + freal.claims.length + ' 处逐个对上，分布在 ' +
     new Set(freal.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + FCASES.length +
     ' 格夹具对照（其中 ' + FCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）' +
-    ' + 1 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
+    ' + ' + mkFix + ' 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第五把尺**：换课起账窗口那句「六小时重新起账」（会话任务 #226 / 队列 #65）----
   //   同一族漂移第五次：批次 85/86 换课上限、批次 146/150 倍速问价、批次 157 弹题问价、批次 168 夹具页数、这一族。
@@ -4716,11 +4751,13 @@ function checkSwitchBudgetClaim() {
       '多处窗口要抛、那句原话与常数不同档要抛）尤其承重 —— 真源读错时整套对账都是空的');
     return;
   }
+  var mkWin = maskCells('起账窗口');
+  if (!mkWin) return;
   pass('换课起账窗口文档对账（代码 ' + wa.SOURCE + ':' + waSrc.line + ' = ' + waSrc.hours +
     ' 小时，运行时原话「' + waSrc.sentence + '」同数；文档 ' + wreal.claims.length + ' 处逐个对上，分布在 ' +
     new Set(wreal.claims.map(function (c) { return c.file; })).size + ' 份、认不出 ' + wreal.unknown.length +
     ' 处；含 ' + WCASES.length + ' 格夹具对照（其中 ' +
-    WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ 2 格掩码形状自证 + ' +
+    WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkWin + ' 格掩码形状自证 + ' +
     wFence.length + ' 格围栏／注释对照（其中两格是"摘掉掩码这一手当场就会红"的反面证人）；' +
     '工具自带 ' + wSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 }
@@ -4754,7 +4791,7 @@ function checkCourseProbeClaims() {
     bad.push('探针对账自己另写了一份掩码 —— 第 30 项的掩码形状自证就此盖不住这一族，改一处另一处会静默过期');
   }
 
-  // 下面这几格的期望条数**写在 check.js 里**，不吃审计自带的十三格自证：
+  // 下面这几格的期望条数**写在 check.js 里**，不吃审计自带的逐格自证（格数由审计自己打印那一行读回来）：
   // 只改审计里的 `expect` 不能把这道闸蒙过去（口径同第 24 项自带九格期望表）。
   // ⚠️ 夹具与锚点的数字**一律从真源算**（`cleanFixture(consts)` + `rightValues(consts)`）——
   //    原先这里写死 24 / 34 / 40，于是批次 97 反向验证 E2 把代码里的 `COURSE_PROBE_ASK_MS`
@@ -4764,6 +4801,11 @@ function checkCourseProbeClaims() {
   var R = audit.rightValues(consts);
   var W = { defer: audit.wrongValue('defer', R), bridge: audit.wrongValue('bridge', R), limit: audit.wrongValue('limit', R) };
   var clean = audit.cleanFixture(consts);
+  // 第六格原先住在 CASES **之外**（一段 inline 的 `halfConsts` 对照），所以文案那句「含 6 格」谁也没数到它 ——
+  // 数不到任何单一数组的枚数就是手抄。收进表里之后枚数才算得回来；期望条数与点名串是**实测**回来的
+  // （抽掉 `fresh` → 报 1 条、点到「代码侧的探针常量有读不齐的」）。
+  var halfConsts = {};
+  Object.keys(consts).forEach(function (k) { if (k !== 'fresh') halfConsts[k] = consts[k]; });
   var CASES = [
     { name: '干净夹具（数字全对 + 围栏/注释/script 里的错数不算）', docs: clean, problems: 0, coverMin: 7 },
     {
@@ -4785,12 +4827,22 @@ function checkCourseProbeClaims() {
       name: '句式被整体改写（把「最多问 ' + R.limit + ' 门」换成「最少 30 门」）要点名那句消失了',
       docs: audit.mutate(clean, '最多问 ' + R.limit + ' 门', '最少 30 门'),
       problems: 1, needle: '一句都没有'
+    },
+    {
+      name: '把 fresh 那一格从真源里抽掉（代码侧少读一个常量不许降级成"那就不用核这一格"）',
+      docs: clean, consts: halfConsts, problems: 1, needle: '代码侧的探针常量有读不齐的'
     }
   ];
+  var pMust = CASES.filter(function (t) { return t.problems > 0; }).length;
+  if (pMust < 1 || CASES.length - pMust < 1) {
+    fail('探针数字对账的夹具表空了：' + CASES.length + ' 枚里要报 ' + pMust + ' 格、不报 ' + (CASES.length - pMust) +
+      ' 格 —— 任一为零，这套对照就没有内容');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try {
-      res = audit.audit({ docs: t.docs, consts: consts });
+      res = audit.audit({ docs: t.docs, consts: t.consts || consts });
     } catch (e3) {
       bad.push(t.name + '：审计本身抛了 ' + String((e3 && e3.message) || e3));
       return;
@@ -4805,22 +4857,16 @@ function checkCourseProbeClaims() {
         '）—— "0 问题"可能是空扫');
     }
   });
-  // 代码侧少读一个常量不许降级成"那就不用核这一格"
-  var halfConsts = {};
-  Object.keys(consts).forEach(function (k) { if (k !== 'fresh') halfConsts[k] = consts[k]; });
-  var halfRes = audit.audit({ docs: clean, consts: halfConsts });
-  if (!halfRes.problems.some(function (p) { return p.indexOf('代码侧的探针常量有读不齐的') >= 0; })) {
-    bad.push('把 fresh 那一格从真源里抽掉，审计没点名「常量有读不齐的」—— 读不出会被当成通过');
-  }
-  // 审计自带的十三格自证照跑（判据在审计里，期望另有一份在上面）；
-  // ⚠️ 还要求**格数没被人删**：自证掉格只少打几行，谁都不会发现（AGENTS §5「名字里的清单要和谓词对应」）
+  // 审计自带的逐格自证照跑。这里**原来写死 `Number(sc.total) !== 13`** —— 那一枚是判据不是文案，
+  // 专门盯「自证被人删格」，所以不许一删了之：它现在由审计里的**序号台账**代证（尾部圈号登记在
+  // `TAIL_IDS`，少跑一枚、重号、跳号都会让 `sc.ok` 当场红，上面那一格把它传到这条闸）。
+  // 这里只补原来缺的那一格：格数读不出时不许塌进"跑过了"（AGENTS §2 #12）。
   var sc = audit.selfCheck();
   if (!sc.ok) {
     bad.push('审计自带的自证有 ' + sc.bad.length + ' 格红：' + sc.bad.join('；').slice(0, 400));
   }
-  if (Number(sc.total) !== 13) {
-    bad.push('审计自带的自证是 ' + sc.total + ' 格，而文档（HANDOVER 批次 97 那一行 / 本件那句 [ok]）' +
-      '承诺的是 13 格 —— 自证格子被删了要连文档一起改');
+  if (!(Number(sc.total) >= 1)) {
+    bad.push('审计自带的自证格数读不出（total=' + JSON.stringify(sc.total) + '）—— 读不出不是"没有格"，也不能当"跑过了"');
   }
   if (bad.length) {
     fail('探针数字对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
@@ -4851,8 +4897,8 @@ function checkCourseProbeClaims() {
   pass('探针数字文档对账（代码 ' + Object.keys(audit.CONSTANT_SPECS).length + ' 个常量：一轮 ' + consts.limit +
     ' 门 / 整轮 ' + consts.budget + ' 秒 / 桥 ' + consts.bridge + ' 秒 / 页面 ' + consts.ask + ' 秒 / 为它等 ' +
     consts.defer + ' 秒；文档 ' + real.claims.length + ' 处逐个相等，分布在 ' +
-    new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 6 格阴性对照 + 审计自带 ' +
-    sc.total + ' 格自证）');
+    new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length + ' 格对照（' + pMust + ' 格要报、' + (CASES.length - pMust) + ' 格不报）+ 审计自带 ' +
+    sc.total + ' 格自证（序号台账闭合）');
 }
 
 // 32. 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句（正反两向）

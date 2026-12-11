@@ -47,7 +47,7 @@
  * 用法：
  *   node tools/audit-course-probe-claims.js            # 核真文档，有问题退出 1
  *   node tools/audit-course-probe-claims.js --json     # 同上，机器可读
- *   node tools/audit-course-probe-claims.js --selftest # 十三格自证，不过退出 2
+ *   node tools/audit-course-probe-claims.js --selftest # 逐格自证（格数由它自己打印的那一行报，不在注释里手抄），不过退出 2
  */
 'use strict';
 
@@ -299,8 +299,11 @@ function mutate(files, from, to) {
   return out;
 }
 
+/** 自证格子的圈号表：`TAIL_IDS` 与序号台账都从这串里取，别在别处再抄一份枚数。 */
+var CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+
 /**
- * 十三格自证的**判据本体**。返回 `{ ok, bad, lines }`：
+ * 自证的**判据本体**。返回 `{ ok, bad, lines, total, seq }`（`total` = `grid` + 登记的 `TAIL_IDS`）：
  * `--selftest` 只负责把 `lines` 打印出来，`npm run check` 第 31 项直接吃 `bad` ——
  * 两处吃同一份，才不会发生"改了打印那一份、判据那份静默过期"。
  * ⚠️ 真源读不出时**不许**返回 ok：那是"没跑"，不是"跑了没问题"。
@@ -308,7 +311,11 @@ function mutate(files, from, to) {
 function selfCheck() {
   var lines = [];
   var bad = [];
+  // 每一格跑回来都把自己的**圈号**登记一次；函数尾的序号台账拿它与登记的总数互证。
+  var seen = [];
   function record(label, isOk, detail) {
+    var mm = /[①-⑳]/.exec(label);
+    seen.push(mm ? mm[0] : '（没有圈号）');
     lines.push((isOk ? '  [ok]   ' : '  [FAIL] ') + label + (detail ? ' → ' + detail : ''));
     if (!isOk) bad.push(label + '：' + detail);
   }
@@ -356,8 +363,12 @@ function selfCheck() {
         '单页最多 ' + right.fetch + ' 分钟'), expect: 1,
       mustMatch: '这几种句式在用户看得见的那几页里一句都没有' }
   ];
-  var TOTAL = grid.length + 3;
-  lines.push('十三格自证（真源：一轮 ' + consts.limit + ' 门 · defer ' + consts.defer + ' 秒 · 桥 ' +
+  // 尾部那三格不住在 `grid` 里（是 inline 的 `record()`）。原先这里写 `grid.length + 3`、打印那句写「十三格」、
+  // `check.js` 第 31 项再写第三份 13 —— 三处手抄，**删掉最后一格谁都不会发现**（编号既连着也不跳号）。
+  // 现在只登记尾部的**圈号**：序号台账拿登记的编号与真跑回来的互证，格数由下面那一行自己打印。
+  var TAIL_IDS = ['⑪', '⑫', '⑬'];
+  var TOTAL = grid.length + TAIL_IDS.length;
+  lines.push(TOTAL + ' 格自证（真源：一轮 ' + consts.limit + ' 门 · defer ' + consts.defer + ' 秒 · 桥 ' +
     consts.bridge + ' 秒 · 页面 ' + consts.ask + ' 秒）');
   grid.forEach(function (g) {
     if (g.throwOnly) {
@@ -423,7 +434,27 @@ function selfCheck() {
     neighborReds.length === 0 && neighbors.claims.length >= 7,
     '数字不符 ' + neighborReds.length + ' 条 / 命中 ' + neighbors.claims.length + ' 处（期望 0 条 / ≥7 处）' +
     (neighborReds.length ? '：' + neighborReds.join(' | ').slice(0, 220) : ''));
-  return { ok: bad.length === 0, bad: bad, lines: lines, total: TOTAL };
+  // ---- 序号台账：① 起连续 `TOTAL` 枚圈号，必须一枚不多、一枚不少、不重号地跑回来 ----
+  //   这一族替掉的是 `check.js` 第 31 项里那枚写死的 13。它看得见的：删掉任何一格（含**最后一格**——
+  //   纯连续数会漏的那种）、重号、圈号写错。看不见的：把 `TAIL_IDS` 与表一起改小的有意改动，
+  //   那要在 diff 里点名动登记，与「改格数要连文档一起改」是同一件事，不由这枚尺装看不见。
+  var want = CIRCLED.slice(0, TOTAL).split('');
+  var seqBad = [];
+  if (seen.length !== TOTAL) seqBad.push('真跑 ' + seen.length + ' 枚、登记 ' + TOTAL + ' 枚');
+  want.forEach(function (ch) {
+    var n = seen.filter(function (s) { return s === ch; }).length;
+    if (n !== 1) seqBad.push(ch + ' 跑回 ' + n + ' 次');
+  });
+  seen.filter(function (s) { return want.indexOf(s) === -1; }).forEach(function (s) { seqBad.push('多出编号 ' + s); });
+  // 登记的尾部编号也要真跑回来 —— 只拿 `TOTAL` 推连续性的话，把 `TAIL_IDS` 里的编号写错这一手看不见
+  TAIL_IDS.forEach(function (ch) { if (seen.indexOf(ch) === -1) seqBad.push('登记了 ' + ch + ' 却没跑回来'); });
+  if (seqBad.length) {
+    bad.push('自证的序号台账不闭合：' + seqBad.join('；') +
+      '（掉格只少打一行、不会有人发现；要改格数就连 `TAIL_IDS` 与文档一起改）');
+  }
+  lines.push((seqBad.length ? '  [FAIL] ' : '  [ok]   ') + '序号台账：登记 ' + TOTAL + ' 枚圈号' +
+    (seqBad.length ? ' 不闭合（' + seqBad.join('；') + '）' : ' 一一对上（不占格，占格就要再抄一份枚数）'));
+  return { ok: bad.length === 0, bad: bad, lines: lines, total: TOTAL, seq: { seen: seen, bad: seqBad } };
 }
 
 /** `--selftest` 的打印壳：判据全在 `selfCheck()` 里，`npm run check` 第 31 项吃同一个函数。 */
@@ -477,7 +508,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  console.log('[ok] 探针数字文档对账通过（' + r.claims.length + ' 处承诺逐个等于真源；判据自身的十三格自证跑 `--selftest`）');
+  console.log('[ok] 探针数字文档对账通过（' + r.claims.length + ' 处承诺逐个等于真源；判据自身的逐格自证跑 `--selftest`（格数由那一步自己打印））');
   process.exitCode = 0;
 }
 
