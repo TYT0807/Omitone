@@ -3800,6 +3800,15 @@ function checkBrowserOnlyClaim() {
 
   var bad = [];
   var N = audit.LOCATIONS.length;
+  // 夹具清点**参与红绿**，不是印着好看：一格"不报"都没有 ⇒ 误报那一维没人盯着；
+  // 一格"要报"都没有 ⇒ 这一族根本没在核东西，全绿是空转（AGENTS §5「判据自指 = 永远绿的空尺」）。
+  var mustCells = CASES.filter(function (t) { return t.problems !== 0; }).length;
+  var quietCells = CASES.filter(function (t) { return t.problems === 0; }).length;
+  if (!mustCells || !quietCells) {
+    fail('装机口径这一族的夹具数不齐：' + CASES.length + ' 枚里要报的 ' + mustCells + ' 枚、不报的 ' +
+      quietCells + ' 枚 —— 少一类就说明有一维没人盯着，这一项正在空转');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try { res = audit.audit(t.files); }
@@ -3831,7 +3840,8 @@ function checkBrowserOnlyClaim() {
     return;
   }
   pass('装机口径四处一致（' + N + ' 处位置逐处点名 × ' + real.families + ' 族字样，' +
-    '说明书封面 / §7 / §9.2 / README 门面全部传达；含 5 格阴性对照）');
+    '说明书封面 / §7 / §9.2 / README 门面全部传达；含 ' + CASES.length + ' 格对照（' + mustCells +
+    ' 格要报、' + quietCells + ' 格不报））');
 }
 
 // 30. 换课上限那个数字：文档写的必须就是代码里的那一个
@@ -3879,10 +3889,20 @@ function checkSwitchBudgetClaim() {
       files: Object.assign({}, clean, {
         'README.md': '- 一轮连续刷课**最多换 30 门**；换课前那一读一轮最多问 40 门。\n'
       }),
-      problems: 0, claims: 4, needle: ''
+      problems: 0, claims: 4, needle: '', xfamily: true
     }
   ];
   var bad = [];
+  // 同第 29 项那一族：三样清点都从 CASES 现读、都参与红绿 —— 一句「含 N 格」手抄在文案里，
+  // 谁删了一格都不会响（批次 352 量到第 29 项那句写 5 而夹具是 6 枚，正是这一族）。
+  var mustCells = CASES.filter(function (t) { return t.problems !== 0; }).length;
+  var quietCells = CASES.filter(function (t) { return t.problems === 0; }).length;
+  var xCells = CASES.filter(function (t) { return t.xfamily; }).length;
+  if (!mustCells || !quietCells || !xCells) {
+    fail('换课上限这一族的夹具数不齐：' + CASES.length + ' 枚里要报的 ' + mustCells + ' 枚、不报的 ' +
+      quietCells + ' 枚、跨族不许误报的 ' + xCells + ' 枚 —— 少一类就说明有一维没人盯着，这一项正在空转');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try {
@@ -3949,7 +3969,9 @@ function checkSwitchBudgetClaim() {
     return;
   }
   pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
-    '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 6 格阴性对照（其中一格是跨族不许误报）+ 2 格掩码形状自证）');
+    '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length +
+    ' 格对照（' + mustCells + ' 格要报、' + quietCells + ' 格不报：其中 ' + xCells +
+    ' 格是跨族不许误报）+ 2 格掩码形状自证）');
 
   // ---- 第 30 项的**第二把尺**：倍速问价「一支最多问三发」（会话任务 #209 / 批次 151）----
   //   同一族漂移的形状在 2026-11-21 实测到"文档 7 处、代码 1 处、**尺 0 条**"：批次 146 改了那一族的行为、
