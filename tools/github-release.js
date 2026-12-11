@@ -17,7 +17,7 @@
  *   远端 sha 必然 ≠ 本地 sha，顺序反了会撞 `422 Object does not exist`。
  *
  * 子命令：
- *   push    --message-file <文件> <文件...>   把改动提交到 main（走 API；备选方案，见上）
+ *   push    --message-file <文件> [--branch=<目标>] <文件...>       提交到**你现在站的这一条**（目标现读，#155）
  *   release <tag> --notes-file <文件>         打 tag + 建 Release + 传两个附件
  *   preview                                   把**实验支线**那份构建发到独立的预览口（见下方通道闸）
  *   notes   <tag> --notes-file <文件>         **只改 Release 那一页的说明**，不动 tag、不动附件
@@ -98,6 +98,9 @@ var channelGate = require('./channel-gate.js');
 var OWNER = 'TYT0807';
 var REPO = 'Omitone';
 var API = 'https://api.github.com';
+// ⚠️ 这一枚是**发布线**（Release 的 `target_commitish` 与核验时的基准分支），不是「代码提交到哪」。
+//     `push` 曾经也用它，于是站在支线上跑一发就把台账写上了 main（2026-12-11 现场撞过，队列 #155）；
+//     提交的目标分支现在从 `resolvePushTarget()` 现读，别再往这一枚上接。
 var BRANCH = 'main';
 
 /**
@@ -442,13 +445,107 @@ function parseArgs(argv) {
 }
 
 // ---------------------------------------------------------------------------
-// push：把工作区的改动提交到 main
+// 提交目标分支的判定（队列 #155）
+//
+// 为什么要有这一格，而不是在文档里写一句「推支线时记得带分支」：
+//   2026-12-11 站在 `exp/1.3.3` 上跑 `npm run release -- push …`（三份台账 + `tools/check.js`），
+//   日志首行 `远端 main = …`、末行 `main → …`，**全程没说它在写发布线**，通道闸也放行
+//   （那一族按「提交代码不属于提供下载」划在不受影响里 —— 对，但它没料到 `push` 只有一个落点）。
+//   事故不是"少打了一行字"，是**默认值指错了方向**，所以默认值必须改，光加提示没用。
+// ---------------------------------------------------------------------------
+
+/** 站在别的分支上时唯一允许推到发布线的那一份（AGENTS §3.8：`main` 只动 `README.md`）。 */
+var CROSS_ALLOWED = ['README.md'];
+
+/**
+ * 现在站在那一条分支 —— 三态各占一格（§2 #12）：`branch` / `detached` / `unreadable`。
+ * 后两态不许塌进「没有分支」，更不许因此挑一条默认值：那正是这一族出事的形状。
+ */
+function currentRef() {
+  var out;
+  try {
+    out = String(git(['rev-parse', '--abbrev-ref', 'HEAD'], true) || '').trim();
+  } catch (e) {
+    return { state: 'unreadable', name: '', why: String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 120) };
+  }
+  if (!out) return { state: 'unreadable', name: '', why: '回包是空的' };
+  if (out === 'HEAD') return { state: 'detached', name: 'HEAD', why: '分离头指针，读不出分支名' };
+  return { state: 'branch', name: out, why: '' };
+}
+
+/**
+ * 纯函数：`--branch` 的原值 + 当前分支 + 本次要动的文件 → 该推到哪一条。
+ * 返回 `{ ok, target, cross, problems }`；`ok === false` 时调用方必须**一个字节都不发**。
+ * 不碰网络、不读令牌，所以能离线逐格对照（出口：`push-selftest`）。
+ */
+function resolvePushTarget(o) {
+  var cur = o.cur || { state: 'unreadable', name: '', why: '没交当前分支的读数' };
+  var raw = o.flagBranch;
+  var problems = [];
+  var target = '';
+
+  if (raw === true) {
+    problems.push('`--branch` 后面没带值 —— 空目标不等于"那就用默认"，猜一条正是这一族出事的地方');
+  } else if (typeof raw === 'string' && raw.trim()) {
+    target = String(raw).trim().replace(/^refs\/heads\//, '');
+  } else if (cur.state === 'branch') {
+    target = cur.name;
+  } else {
+    problems.push(cur.state === 'detached'
+      ? '现在是分离头指针，没有分支名可以当默认目标 —— 要推哪一条请写 `--branch=`'
+      : '当前分支读不出（' + (cur.why || '没有读数') + '）—— 读不出不是"没有分支"，更不能挑一条默认的');
+  }
+
+  if (target && (/[\s]/.test(target) || /^[-~^:]/.test(target))) {
+    problems.push('目标分支名「' + target + '」带着空白或以 `-~^:` 开头 —— 这一串要进 ref 路径，不猜它想写什么');
+    target = '';
+  }
+
+  // 跨分支：只许「把门面推到发布线」这一种，且动的文件必须全在门面那一族里（含 --delete）
+  var cross = !!target && target !== cur.name;
+  if (cross) {
+    if (target !== BRANCH) {
+      problems.push('跨分支只许推到发布线 ' + BRANCH + '，这次要写的是 ' + target +
+        '（站在 ' + (cur.name || '（读不出）') + ' 上）');
+    }
+    var touched = (o.files || []).concat(o.deletions || []).map(function (p) {
+      return String(p).replace(/\\/g, '/');
+    });
+    var off = touched.filter(function (p) { return CROSS_ALLOWED.indexOf(p) < 0; });
+    if (off.length) {
+      problems.push('跨分支只放门面那一族（' + CROSS_ALLOWED.join(' / ') + '），这次带了 ' +
+        off.length + ' 份不是：' + off.slice(0, 6).join(' / ') + (off.length > 6 ? ' …' : ''));
+    }
+  }
+
+  return { ok: problems.length === 0 && !!target, target: target, cross: cross, problems: problems };
+}
+
+// ---------------------------------------------------------------------------
+// push：把工作区的改动提交到「现在站的这一条」分支（`--branch=` 可换，见上）
 //
 // API 提交会被 GitHub 重新签名（页面上显示 Verified），远端 sha 必然 ≠ 本地 sha，
 // 所以提交完必须 fetch + reset --hard 把本地对齐过去 —— 否则下一次提交的
 // parent 会对不上，越走越乱。
 // ---------------------------------------------------------------------------
-async function cmdPush(files, messageFile, deletions) {
+async function cmdPush(files, messageFile, deletions, flagBranch) {
+  // ⚠️ 目标分支排在**读文件与发请求之前**：不合格就一个字节都不发，连提交信息都不必读（队列 #155）
+  var cur = currentRef();
+  var want = resolvePushTarget({ flagBranch: flagBranch, cur: cur, files: files, deletions: deletions });
+  if (!want.ok) {
+    console.error('目标分支这一格没过，本次一个字节都没发出去：');
+    want.problems.forEach(function (p) { console.error('  · ' + p); });
+    console.error('现在读到：当前 ' + (cur.name || '（读不出）') + '（' + cur.state + '） / 目标 ' +
+      (want.target || '（没定下来）'));
+    console.error('规矩：默认推到你**现在站的这一条**；跨分支只许把门面 ' + CROSS_ALLOWED.join(' / ') +
+      ' 推到发布线 ' + BRANCH + '（AGENTS §3.8）。');
+    console.error('逐格对照：node tools/github-release.js push-selftest');
+    throw new Error('目标分支没对上，本次没有提交任何东西');
+  }
+  var target = want.target;
+  console.log('目标分支 ' + target + ' ← 你现在在 ' + (cur.name || '（读不出）') +
+    (want.cross ? '（跨分支：只放了门面那一族）' : ''));
+
   if (!files.length && !deletions.length) throw new Error('push 需要至少一个文件路径或 --delete');
   if (!messageFile) throw new Error('push 需要 --message-file');
 
@@ -465,10 +562,10 @@ async function cmdPush(files, messageFile, deletions) {
     throw new Error('提交信息不合格，本次没有提交任何东西');
   }
 
-  var ref = await api('GET', base + '/git/ref/heads/' + BRANCH);
+  var ref = await api('GET', base + '/git/ref/heads/' + target);
   var parentSha = ref.object.sha;
   var parent = await api('GET', base + '/git/commits/' + parentSha);
-  console.log('远端 ' + BRANCH + ' = ' + parentSha.slice(0, 7));
+  console.log('远端 ' + target + ' = ' + parentSha.slice(0, 7));
 
   var tree = [];
   for (var i = 0; i < files.length; i++) {
@@ -503,13 +600,222 @@ async function cmdPush(files, messageFile, deletions) {
   console.log('  提交 → ' + commit.sha.slice(0, 7) + '  ' + commit.message.split('\n')[0]);
 
   // force 必须带：本地与远端的历史已经分叉，不加会 422 not a fast forward
-  var upd = await api('PATCH', base + '/git/refs/heads/' + BRANCH, { sha: commit.sha, force: true });
-  console.log('  ' + BRANCH + ' → ' + upd.object.sha.slice(0, 7));
+  var upd = await api('PATCH', base + '/git/refs/heads/' + target, { sha: commit.sha, force: true });
+  console.log('  ' + target + ' → ' + upd.object.sha.slice(0, 7));
+
+  // ⚠️ 跨分支那一发**不许对齐本地**：`reset --hard` 挪的是「当前这条」分支的指针，
+  //    站在支线上把门面推上发布线之后跟着 reset，等于把支线指针扔到发布线上去 —— 那不是对齐，是串线。
+  if (want.cross) {
+    console.log('\n（这一发改的是 ' + target + '，你还站在 ' + (cur.name || '（读不出）') +
+      ' 上，所以本地一个字没动；要那份字节进本地请单独 `git fetch origin ' + target + '`）');
+    return;
+  }
 
   console.log('\n对齐本地（不要 push，代价见 AGENTS.md §7.3）...');
-  git(['fetch', 'origin', BRANCH], true);
+  git(['fetch', 'origin', target], true);
   git(['reset', '--hard', commit.sha], true);
   console.log('  本地已重置到 ' + commit.sha.slice(0, 7));
+}
+
+/** 自测格的圈号表：编号从这一串里取，枚数由那一步自己打印，别在别处再抄一份（口径同批次 355）。 */
+var CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+/** 尾号锚：最后一格整格被删时「按格数推连续」看不见，所以把它单独登记回来（不是枚数副本）。 */
+var LAST_CELL_ID = '⑳';
+
+// ---------------------------------------------------------------------------
+// push-selftest：提交目标分支的逐格对照（队列 #155）
+//
+// **离线**：不联网、不读令牌、不动任何分支 —— 真跑那三格把 `fetch` 桩成一发 404，
+// 任何请求都到不了服务端，所以它敢在 `npm test` 里跑。
+// 用法：node tools/github-release.js push-selftest
+// ---------------------------------------------------------------------------
+async function cmdPushBranchSelftest() {
+  var cells = [];
+  function cell(id, label, ok, detail) {
+    cells.push({ id: id, name: id + ' ' + label, ok: !!ok, detail: String(detail) });
+  }
+  function na(id, label, detail) {
+    cells.push({ id: id, name: id + ' ' + label, ok: true, na: true, detail: String(detail) });
+  }
+
+  var RELEASE = BRANCH;            // 发布线那枚常量，自测里不另抄 'main'
+  var BR = 'exp/1.3.3';
+  function on(name) { return { state: 'branch', name: name, why: '' }; }
+
+  // ---- 判据本体（纯表：任何机器上结论都一样） ----
+  var T = [
+    { id: '①', label: '站支线不带 --branch：目标就是你站的这一条，不是发布线',
+      cur: on(BR), files: ['tools/check.js'], target: BR, cross: false },
+    { id: '②', label: '--branch 与当前分支同名：放行，且不算跨分支（闸不许误伤自己那条线）',
+      cur: on(BR), flag: BR, files: ['tools/check.js'], target: BR, cross: false },
+    { id: '③', label: '跨到发布线只带门面：放行并标出 cross',
+      cur: on(BR), flag: RELEASE, files: ['README.md'], target: RELEASE, cross: true },
+    { id: '④', label: '跨到不是发布线的那一条：拒',
+      cur: on(BR), flag: 'someone/else', files: ['README.md'], needle: '只许推到发布线' },
+    { id: '⑤', label: '跨到发布线却带了非门面：拒且点名那一份',
+      cur: on(BR), flag: RELEASE, files: ['README.md', 'tools/check.js'], needle: 'tools/check.js' },
+    { id: '⑥', label: '--delete 也算动字节：删非门面同样点名拒',
+      cur: on(BR), flag: RELEASE, dels: ['legacy/background-core.js'], needle: 'legacy/background-core.js' },
+    { id: '⑦', label: '--branch 后面没带值：拒，不许猜一条默认',
+      cur: on(BR), flag: true, needle: '没带值' },
+    { id: '⑧', label: '分离头指针不带 --branch：拒（说得出是分离的）',
+      cur: { state: 'detached', name: 'HEAD', why: '分离头指针，读不出分支名' }, needle: '没有分支名可以当默认目标' },
+    { id: '⑨', label: '当前分支读不出不带 --branch：拒（与⑧各占一格，§2 #12）',
+      cur: { state: 'unreadable', name: '', why: 'ENOENT git' }, needle: '更不能挑一条默认的' },
+    { id: '⑩', label: '分离头指针 + 显式 --branch=发布线 + 只门面：放行（门面那条路不能被自己堵死）',
+      cur: { state: 'detached', name: 'HEAD', why: '分离头指针，读不出分支名' }, flag: RELEASE,
+      files: ['README.md'], target: RELEASE, cross: true },
+    { id: '⑪', label: '比的是反斜杠归一后的形：src\\..\\README.md 不在门面名单里，拒',
+      cur: on(BR), flag: RELEASE, files: ['src\\..\\README.md'], needle: 'src/../README.md' },
+    { id: '⑫', label: 'refs/heads/ 前缀归一：站同一条分支写全 ref 也不算跨分支',
+      cur: on(BR), flag: 'refs/heads/' + BR, files: ['tools/check.js'], target: BR, cross: false },
+    { id: '⑬', label: '分支名带空白：拒（这一串要进 ref 路径，不猜）',
+      cur: on(BR), flag: 'two words', needle: '空白' },
+    { id: '⑭', label: '文件名单是空的也照样定出目标：没东西可提交归 cmdPush 那一格管',
+      cur: on(BR), files: [], dels: [], target: BR, cross: false }
+  ];
+  T.forEach(function (t) {
+    var r = resolvePushTarget({ flagBranch: t.flag, cur: t.cur, files: t.files, deletions: t.dels });
+    if (t.target) {
+      cell(t.id, t.label, r.ok && r.target === t.target && r.cross === t.cross,
+        'ok=' + r.ok + ' target=' + (r.target || '（没定下来）') + ' cross=' + r.cross +
+        (r.problems.length ? ' 拒因=' + r.problems[0].slice(0, 40) : ''));
+    } else {
+      var text = r.problems.join(' / ');
+      cell(t.id, t.label, !r.ok && r.problems.length > 0 && text.indexOf(t.needle) >= 0,
+        'ok=' + r.ok + ' 问题数=' + r.problems.length + ' 现读=' + (text || '（一条都没说）').slice(0, 70) +
+        ' 要找「' + t.needle + '」');
+    }
+  });
+
+  // ---- ⑮ 空尺禁令：两类都不许为空（全放行=拦不住，全拒=门面那条路断了） ----
+  var nBlock = T.filter(function (t) { return !t.target; }).length;
+  var nOpen = T.length - nBlock;
+  cell('⑮', '表里「要拒」与「要放行」两类都在场', nBlock >= 1 && nOpen >= 1,
+    '拒 ' + nBlock + ' 格 / 放行 ' + nOpen + ' 格 —— 少一类这一尺就在空转');
+  // ---- ⑯ 两态不许互冒充：⑧ 与 ⑨ 的拒因必须落在不同的句子上 ----
+  var whyDetached = resolvePushTarget({ cur: { state: 'detached', name: 'HEAD', why: '分离头指针，读不出分支名' } }).problems.join(' ');
+  var whyUnreadable = resolvePushTarget({ cur: { state: 'unreadable', name: '', why: 'ENOENT git' } }).problems.join(' ');
+  // ⚠️ 针脚只钉句子里**不靠插值**的那半截：`cur.why` 自己就写着「分离头指针」，拿它当证人等于让被检的那句话自证（反向验证 K4 撞出来的）。
+  cell('⑯', '「分离头指针」与「读不出」各说各的，没塌成一格',
+    whyDetached.indexOf('没有分支名可以当默认目标') >= 0 && whyUnreadable.indexOf('更不能挑一条默认的') >= 0 &&
+    whyDetached !== whyUnreadable, 'detached=「' + whyDetached.slice(0, 40) + '」 unreadable=「' + whyUnreadable.slice(0, 40) + '」');
+
+  // ---- ⑰~⑲ 真跑 cmdPush：证接线，不只证纯函数 ----
+  var realFetch = globalThis.fetch;
+  var realSleep = sleep;
+  var realHeaders = _headers;
+  var realToken = token;
+  var realLog = console.log;
+  var calls = [];
+  var printed = [];
+  var errLines = [];
+  var realErr = console.error;
+  var tokenCalls = 0;
+  var tmpDir = '';
+  var madeDir = '';
+  try {
+    _headers = { 'Authorization': 'Bearer selftest-stub' };
+    token = function () { tokenCalls++; return 'selftest-stub'; };
+    sleep = function () { return Promise.resolve(); };
+    console.log = function () { printed.push(Array.prototype.slice.call(arguments).join(' ')); };
+    // 任何一发都不给成功：这一族要证的是"该拒的拒在发之前"与"默认那一发问的是哪条 ref"，
+    // 让它跑完就会去建提交 —— 404 是最便宜的「到此为止」（GET 不在重试那一族，当场交出来）。
+    globalThis.fetch = async function (url, init) {
+      var u = new URL(url);
+      calls.push(String((init && init.method) || 'GET').toUpperCase() + ' ' + u.pathname);
+      return { ok: false, status: 404, text: async function () { return '{"message":"selftest stop"}'; } };
+    };
+    console.error = function () { errLines.push(Array.prototype.slice.call(arguments).join(' ')); };
+    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-push-'));
+    var msgFile = path.join(tmpDir, 'msg.txt');
+    fs.writeFileSync(msgFile, '自测用的提交主题\n', 'utf8');
+    var cur = currentRef();
+
+    calls.length = 0;
+    printed.length = 0;
+    if (cur.state !== 'branch') {
+      na('⑰', '默认那一发问的 ref == 你现在站的这一条', '不适用：当前分支读不到（' + cur.state + '），纯表 ① 仍盯着默认值');
+    } else {
+      var e17 = '';
+      try { await cmdPush(['README.md'], msgFile, [], undefined); } catch (e) { e17 = String(e.message || e); }
+      var asked = base + '/git/ref/heads/' + cur.name;
+      var patched = calls.filter(function (c) { return c.indexOf('PATCH') === 0; }).length;
+      cell('⑰', '默认那一发问的 ref == 你现在站的这一条，且日志首行说了目标分支',
+        calls[0] === 'GET ' + asked && patched === 0 &&
+        printed.join('\n').indexOf('目标分支 ' + cur.name) === 0,
+        '首=' + (calls[0] || '（一发都没发）') + ' PATCH=' + patched + ' 日志=「' +
+        String(printed[0] || '（没打印）').slice(0, 46) + '」 err=「' + e17.slice(0, 30) + '」');
+    }
+
+    calls.length = 0;
+    errLines.length = 0;
+    var bogus = 'selftest-no-such-ref-155';
+    var e18 = '';
+    try { await cmdPush(['README.md'], null, [], bogus); } catch (e) { e18 = String(e.message || e); }
+    cell('⑱', '跨到一条不存在的 ref：拒在发任何请求之前（0 发），且 stderr 说了"一个字节都没发"',
+      e18.indexOf('目标分支没对上') >= 0 && calls.length === 0 &&
+      errLines.join('\n').indexOf('一个字节都没发出去') >= 0,
+      '发了 ' + calls.length + ' 发 err=「' + e18.slice(0, 40) + '」 stderr=「' +
+      String(errLines[0] || '（没出声）').slice(0, 30) + '」');
+
+    calls.length = 0;
+    if (cur.name === RELEASE) {
+      na('⑲', '站支线把非门面写上发布线：拒且 0 发', '不适用：你现在就站在发布线上，这一发不算跨分支（纯表 ⑤ 盯着）');
+    } else {
+      var e19 = '';
+      try { await cmdPush(['tools/check.js'], null, [], RELEASE); } catch (e) { e19 = String(e.message || e); }
+      cell('⑲', '站支线把非门面写上发布线：拒且 0 发（事故那一发的形状）',
+        e19.indexOf('目标分支没对上') >= 0 && calls.length === 0,
+        '当前=' + cur.name + ' 发了 ' + calls.length + ' 发 err=「' + e19.slice(0, 40) + '」');
+    }
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    madeDir = tmpDir;
+    tmpDir = '';
+  } finally {
+    globalThis.fetch = realFetch;
+    sleep = realSleep;
+    _headers = realHeaders;
+    token = realToken;
+    console.log = realLog;
+    console.error = realErr;
+    if (tmpDir) { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {} }
+  }
+
+  // ⑳ 只能打在**交回真桩之后**：跑在 try 里量到的是"还桩着"，那一格永远是假的（口径同第 42 项末格）。
+  cell('⑳', '整轮没读用户的令牌文件、临时目录跑完就清、三样桩都还原了',
+    tokenCalls === 0 && !!madeDir && !fs.existsSync(madeDir) &&
+    globalThis.fetch === realFetch && token === realToken && console.log === realLog && console.error === realErr,
+    'token 被调=' + tokenCalls + ' 临时目录=' + (madeDir || '（没建）') +
+    ' 还在盘上=' + (madeDir ? fs.existsSync(madeDir) : '（没建）') +
+    ' 桩回位=' + (globalThis.fetch === realFetch && token === realToken));
+
+  // ---- 序号台账：登记 '①' 起连续 N 枚圈号，一枚不多、一枚不少、不重号 ----
+  var got = cells.map(function (c) { return c.id; });
+  var want = CIRCLED.slice(0, got.length).split('');
+  var seqBad = [];
+  if (got.length > CIRCLED.length) seqBad.push('格数 ' + got.length + ' 超出圈号表 ' + CIRCLED.length + ' 枚');
+  want.forEach(function (ch) {
+    var n = got.filter(function (s) { return s === ch; }).length;
+    if (n !== 1) seqBad.push(ch + ' 跑回 ' + n + ' 次');
+  });
+  got.filter(function (s) { return want.indexOf(s) < 0; }).forEach(function (s) { seqBad.push('多出编号 ' + s); });
+  if (got.indexOf(LAST_CELL_ID) < 0) seqBad.push('登记了尾号 ' + LAST_CELL_ID + ' 却没跑回来（整格被删时按格数推连续性看不见）');
+
+  var fails = cells.filter(function (c) { return !c.ok; });
+  if (seqBad.length) fails.push({ name: '序号台账', detail: seqBad.join('；') });
+  var nas = cells.filter(function (c) { return c.na; });
+  fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+  if (seqBad.length) console.log('  [FAIL] 序号台账不闭合 → ' + seqBad.join('；'));
+  if (fails.length) {
+    console.log('\n提交目标分支自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+    process.exitCode = 1;
+    return;
+  }
+  console.log('自测通过（共 ' + cells.length + ' 格' +
+    (nas.length ? '，其中 ' + nas.length + ' 格按当前分支状态不适用（已单独说话）' : '') +
+    '）—— 目标分支的判定不联网即可核对；序号台账闭合，尾号 ' + LAST_CELL_ID);
 }
 
 // ---------------------------------------------------------------------------
@@ -2263,7 +2569,7 @@ async function cmdVerify(tag) {
     var dels = rest.flags['delete'] && rest.flags['delete'] !== true
       ? String(rest.flags['delete']).split(',').map(function (s) { return s.trim(); }).filter(Boolean)
       : [];
-    await cmdPush(rest.positional, rest.flags['message-file'], dels);
+    await cmdPush(rest.positional, rest.flags['message-file'], dels, rest.flags['branch']);
   }
   else if (cmd === 'release') await cmdRelease(rest.positional[0], rest.flags['notes-file']);
   else if (cmd === 'preview') await cmdPreview();
@@ -2275,9 +2581,11 @@ async function cmdVerify(tag) {
   else if (cmd === 'retry-selftest') await cmdRetrySelftest();
   else if (cmd === 'preview-selftest') cmdPreviewSelftest();
   else if (cmd === 'swap-selftest') await cmdSwapSelftest();
+  else if (cmd === 'push-selftest') await cmdPushBranchSelftest();
   else {
     console.log('用法:');
-    console.log('  node tools/github-release.js push --message-file <文件> [--delete a,b] <文件...>');
+    console.log('  node tools/github-release.js push --message-file <文件> [--branch=<目标>] [--delete a,b] <文件...>');
+    console.log('        # 目标分支默认＝你现在站的这一条；跨分支只许把 README.md 推到 ' + BRANCH + '（#155）');
     console.log('  node tools/github-release.js release <tag> --notes-file <文件>');
     console.log('  node tools/github-release.js preview             # 实验支线发预览包（只动 tag preview / omitone-preview.zip）');
     console.log('  node tools/github-release.js notes <tag> [--notes-file <文件>]   # 只改那一页的说明（默认读 release-notes-<版本>.md）');
@@ -2288,6 +2596,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js retry-selftest      # 只核对退避重试那张表（不联网、不读令牌，#104）');
     console.log('  node tools/github-release.js preview-selftest    # 只核对预览 tag 落点四态（不联网、不读令牌，#106）');
     console.log('  node tools/github-release.js swap-selftest       # 只核对附件「先传新再删旧」的先后（不联网、不读令牌，#136）');
+    console.log('  node tools/github-release.js push-selftest        # 只核对提交目标分支的判定（不联网、不读令牌、不动分支，#155）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }

@@ -9421,6 +9421,143 @@ function checkCommentStripper() {
 }
 
 // ---------------------------------------------------------------------------
+// 第 46 项 —— 提交目标分支不许写死成发布线（批次 356，队列 #155）
+//
+// 现场起因（批次 353 记的那发运营事故）：站在 `exp/1.3.3` 上跑 `npm run release -- push …`，
+// 日志首行 `远端 main = …`、末行 `main → …`，**全程没说它在写发布线** —— 目标分支是写死的常量，
+// 而通道闸刻意不管 `push`（「提交代码不属于提供下载」）。三份支线台账带着 `force: true` 上了 main，
+// 事后靠读回那发的唯一父提交才还原。
+//
+// 这一项不复核那 20 格行为（那是 `push-selftest` 自己的事），只钉四件"工具会静默坏掉"的事：
+// 自测真跑且格数没缩水、判据真的接在 `cmdPush` 身上（而不是躺在文件里没人调）、
+// 调用点真的把 `--branch` 交了下去、以及登记面指得到出口。
+// ⚠️ 与第 42 项 e 格的口径不同：**不要求 AGENTS.md 指这一族** —— 那份文件含 CR 只剩五十字上下的余量
+//    （尺 `node tools/check-agents-bloat.js`），而这条规矩现在是**工具自己挡**、不再依赖人记得；
+//    出口落在 `tools/README.md` 与 `HANDOVER.md` 那两处命令示例里。
+// ---------------------------------------------------------------------------
+function checkPushBranchGuard() {
+  var bad = [];
+  var TOOL = 'tools/github-release.js';
+  var MIN_CELLS = 20;
+  var src = '';
+  try {
+    src = fs.readFileSync(path.join(__dirname, '..', TOOL), 'utf8');
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来：' + String((e && e.message) || e) + ' —— 尺读不到源码时不许当成通过');
+  }
+
+  // ---- a. 逐格对照真跑一次，格数从它自己打印的那行读回来（不许手抄，同批次 142/151/353）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error(TOOL + ' 源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'push-selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    if (rr.error) selfErr = rr.error;
+    else if (rr.status !== 0) {
+      selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+        JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格/);
+      if (!mc) {
+        selfErr = new Error('没打印那句「自测通过（共 N 格」，末行=' +
+          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else selfCells = Number(mc[1]);
+    }
+  }
+  // ⚠️ 这一格**不许早退**（反向验证 K7/K8 撞出来的）：原先 `return` 让 b/c/d 四格在自测红时根本没跑，
+  //    于是"判据没接上线"永远只能靠自测那一头报警；而自测的活格在分离头指针／分支读不出时会退成 na，那一发就没人盯着了。
+  if (selfErr) {
+    bad.push('提交目标分支的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮推上去过"就打印通过');
+  } else if (selfCells < MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+      '「默认取当前分支」「跨分支只放门面」「分离头指针与读不出各占一格」三族尤其承重');
+  }
+
+  // ---- b. 判据真接在 cmdPush 身上，且"写死发布线"那一形不许回来 ----
+  var cpAt = src.indexOf('async function cmdPush(');
+  var cpBody = '';
+  if (cpAt < 0) {
+    bad.push('切不出 `cmdPush()` 的签名（那一行改了）—— 下面两格失去证人，不许静默跳过');
+  } else {
+    var cpAfter = src.slice(cpAt);
+    // ⚠️ 先按 CRLF 现读找顶格收口：拿 '\n}\n' 去切这份文件永远切不到（批次 353 撞过同一发）
+    var cpEnd = cpAfter.search(/\r?\n\}\r?\n/);
+    if (cpEnd < 0) bad.push('`cmdPush()` 的函数体收不了口 —— 切不出来就当读不出');
+    else cpBody = cpAfter.slice(0, cpEnd);
+  }
+  if (cpBody) {
+    ['currentRef(', 'resolvePushTarget('].forEach(function (fn) {
+      if (cpBody.indexOf(fn) < 0) {
+        bad.push('`cmdPush()` 不再调用 `' + fn.slice(0, -1) + '` —— 判据从函数外面看等于没接，' +
+          '推完照样打印成功，只是写到了哪一条线上没人知道');
+      }
+    });
+    if (cpBody.indexOf("'/git/ref/heads/' + BRANCH") >= 0) {
+      bad.push('`cmdPush()` 里又把目标分支接回了发布线常量（`+ BRANCH`）—— 这正是批次 353 那发事故的形状');
+    }
+    if (cpBody.indexOf('一个字节都没发出去') < 0) {
+      bad.push('`cmdPush()` 的拒绝路径不再说「一个字节都没发出去」—— 这一句是"拒在请求之前"唯一的现场证人');
+    }
+  }
+
+  // ---- c. 调用点真把 `--branch` 交下去（纯函数写得再好，没人传参等于没有）----
+  // ⚠️ 锚点挑**分发那一发**的形状：`await cmdPush(` 在自测里也有（那几发是故意喂参数进去的），
+  //    拿第一枚命中当证人会把自测读成接线（第 42 项 d 格同一族：needle 只出现在散文/夹具里就等于没证人）。
+  var callAt = src.indexOf('cmdPush(rest.positional');
+  var callLine = callAt < 0 ? '' : String(src.slice(callAt).split(/\r?\n/)[0]);
+  if (callAt < 0) bad.push('找不到分发处那发 `cmdPush(rest.positional…` —— 接线读不出，不许当成通过');
+  else if (callLine.indexOf("rest.flags['branch']") < 0) {
+    bad.push('分发那一发没把 `--branch` 传下去（现在是「' + callLine.slice(0, 70) + '」）—— 参数收在 parseArgs 里却没人用，' +
+      '默认值那一格照样写死');
+  }
+
+  // ---- d. 跨分支那一族的关键判定还在源码里（needle 挑只在代码行出现的拼接形状，同第 42 项 d 格）----
+  ['只许推到发布线', '只放门面那一族', "var CROSS_ALLOWED = ['README.md']"].forEach(function (needle) {
+    if (src.indexOf(needle) < 0) {
+      bad.push('源码里少了「' + needle + '」—— 该格被删后，跨分支把支线台账写上发布线不会再有人挡');
+    }
+  });
+
+  // ---- e. 登记面：出口要指得到（工具页 + 交接稿那两处命令示例）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf('push-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `push-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比发版日志');
+    }
+    if (toolsReadme.indexOf('第 46 项') < 0) {
+      bad.push('tools/README.md 没把「第 46 项」与目标分支对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(__dirname, '..', 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else {
+    var pushLines = handover.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('release -- push') >= 0 || l.indexOf('github-release.js push') >= 0;
+    });
+    if (!pushLines.length) bad.push('HANDOVER.md 里没有一处写 `push` 的命令示例 —— 那正是下一轮照着敲的那一行');
+    else if (!pushLines.some(function (l) { return l.indexOf('--branch') >= 0; })) {
+      bad.push('HANDOVER.md 那几行 `push` 示例没提 `--branch` —— 示例本身会把人带回"它推到哪一条"这个盲区');
+    }
+  }
+
+  if (bad.length) {
+    fail('提交目标分支不许写死 不成立（症状：某处又把 `push` 接回发布线，或判据接不上线）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份接线与那一页的示例，不是放宽 `push-selftest` 的夹具与下限');
+    return;
+  }
+
+  pass('提交目标分支不许写死（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '判据接在 cmdPush、调用点交了 --branch、跨分支只放门面那三条判定都在；工具页与交接稿两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -9470,6 +9607,7 @@ checkReleaseRetryBackoff();
 checkLivePointers();
 checkTokenPolicy();
 checkCommentStripper();
+checkPushBranchGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });

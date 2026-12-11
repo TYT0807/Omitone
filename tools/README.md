@@ -28,7 +28,7 @@
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；五条离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`）见下方专节 |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
 | `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
@@ -1386,7 +1386,8 @@ npm run manual
 ## github-release.js
 
 ```bash
-npm run release -- push --message-file <提交信息文件> <改动文件...>
+npm run release -- push --message-file <提交信息文件> <改动文件...>   # 目标分支默认＝你现在站的这一条
+npm run release -- push --branch main --message-file <文件> README.md   # 跨分支只许把门面这样写（第 46 项）
 npm run release -- release <tag> --notes-file <Release说明文件>
 npm run release -- notes <tag>                    # 只改那一页的说明，不动 tag、不动附件
 npm run release -- verify  <tag>
@@ -1395,7 +1396,22 @@ npm run release -- check-msg <提交信息文件>      # 只校验提交信息�
 npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
 npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
 npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
+npm run release -- push-selftest                # 只核对提交目标分支的判定，不联网也不读令牌（第 46 项）
 ```
+
+**为什么 `push` 的目标分支要现读**（批次 356，队列 #155）：以前它吃的是写死的常量
+`var BRANCH = 'main'`（那一枚是**发布线**，
+本该只给 Release 的 `target_commitish` 与核验基准用）。于是站在实验支线上跑一发 `push`，日志首行印
+`远端 main = …`、末行印 `main → …`，**全程没说它在写发布线**，通道闸也不管这一族
+（`push` 属于「提交代码」，不属于「提供下载」—— 划得对，但它没料到 `push` 只有一个落点）。
+现场撞过一次：三份支线台账带着 `force: true` 写上 main，事后靠读回那发的唯一父提交才还原（取证在 `CHANGELOG.md` 批次 353）。
+现在的口径：**默认推到你现在站的这一条**（`git rev-parse --abbrev-ref HEAD` 现读），要跨分支只许把门面那一份
+（`README.md`）推到发布线，带了别的文件就**在发起任何请求之前**拒掉、一个字节都不发；
+跨分支那一发也**不对齐本地**（`reset --hard` 挪的是当前分支的指针，站在支线上跟着 reset 等于把支线扔到发布线上去）。
+分离头指针与「当前分支读不出」各占一格，不许塌成"没有分支"再挑一条默认值（AGENTS §2 #12）。
+出口：`npm run release -- push-selftest` —— 判据本体的逐格对照 + 真跑 `cmdPush` 那三格（把 `fetch` 桩成一发 404，
+所以敢在 `npm test` 里跑），格数由它自己打印那一行读回来、本页不抄数；`npm run check` 第 46 项钉住
+「自测真跑」「判据接在 `cmdPush` 身上」「分发那一发真交了 `--branch`」「跨分支三条判定都在」「两处登记都在」。
 
 **为什么会有 `replace-asset`**：tag 打完之后，main 上仍可能落**会影响安装包**的改动
 （`page.js` / `content.js` / 说明书）。这时线上附件就是旧的 —— 用户点下载拿到的是修复前的版本，
