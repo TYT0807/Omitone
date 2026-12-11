@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const sourceFp = require('./source-fingerprint.js'); // 批次 354（队列 #153）：计数账的源码身份真源，名单不许另写一份
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 let passed = 0;
@@ -462,6 +463,34 @@ async function main() {
   const secretProbe = badProjection.context.OmitonePolicy.publicConfig(badProjection.local.config, 'study');
   assert.throws(() => assert.equal(secretProbe.apiKey, undefined), assert.AssertionError);
   check('negative control detects credential projection leak', secretProbe.apiKey === 'secret-key');
+  // 落盘断言总数，供 `npm run check` 第 22 项核对文档里写的「worker 单测 N 项」（批次 354，队列 #153）。
+  // 为什么只能由这一趟自己交：check() 的调用点有在循环里的，静态数出来不等于跑出来的。
+  // 只有全绿那一趟才落账 —— check() 一抛就走 main().catch，中途的 passed 是半截数，
+  // 写进账本会把「这一趟废了」伪装成「worker 条数变少了」。
+  let bgLedger;
+  try {
+    bgLedger = sourceFp.collect(['tools/background-test.js']);
+  } catch (eFp) {
+    bgLedger = null;
+    console.log('  计数账的指纹算不出来：' + (eFp && eFp.message ? eFp.message : eFp) +
+      ' —— 本次账本不带「跑的是哪一份源码」，文档核对只能当旧账读。');
+  }
+  try {
+    fs.writeFileSync(path.join(root, '.workbuddy', 'bg-counts.json'), JSON.stringify({
+      assertions: passed,
+      failed: 0,
+      passed: true,
+      at: new Date().toISOString(),
+      fp: bgLedger ? bgLedger.fp : '',
+      fpFiles: bgLedger ? bgLedger.count : 0,
+      fpOf: 'tools/background-test.js',
+      parts: bgLedger ? sourceFp.shortParts(bgLedger.parts) : {}
+    }, null, 2));
+  } catch (eLedger) {
+    console.log('  计数账没写成：' + (eLedger && eLedger.message ? eLedger.message : eLedger) +
+      ' —— check 第 22 项那一族只能继续拿上一份旧账核文档，这一趟当失败收口。');
+    process.exitCode = 1;
+  }
   console.log('\n' + passed + ' background assertions passed.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

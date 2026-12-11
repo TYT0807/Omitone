@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * 两本计数账本的「跑的是哪一份源码」指纹（批次 274，队列 #75）。
+ * 三本计数账本的「跑的是哪一份源码」指纹（批次 274，队列 #75；批次 354 加了 worker 那一本）。
  *
  * 要拦的事：`tools/check.js` 第 9 项拿 `.workbuddy/{itest,e2e}-counts.json` 去核
- * 文档里承诺的「集成 N 项」「e2e M 项」。这两本账是**上一次跑测试时**留下的读数，
+ * 文档里承诺的「集成 N 项」「e2e M 项」「worker N 项」。这三本账是**上一次跑测试时**留下的读数，
  * 而项目里 90% 的改动都不重跑测试 —— 于是「文档写 1016、账本写 1016」这句绿，
  * 证明的是**那一份旧源码**，改过的断言数一条都没被量到，红的是文档、文档一字没错。
  *
@@ -23,7 +23,7 @@ var crypto = require('crypto');
 var ROOT = path.join(__dirname, '..');
 
 // 参与指纹的文件：跑一次测试真正依赖的那批字节。
-// runtime-log-store.js 也在名单里 —— 集成层从它的原文读日志环的格数，改了它两本账就该判旧。
+// runtime-log-store.js 也在名单里 —— 集成层从它的原文读日志环的格数，改了它三本账就该判旧。
 // 顺序固定（对象键序在 V8 里按插入序），所以同一棵树两次算出来的指纹逐字相同。
 var LOOSE_FILES = ['manifest.json', 'background.js', 'content.js', 'page.js', 'runtime-log-store.js'];
 var LOOSE_DIRS = [

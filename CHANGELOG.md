@@ -8,6 +8,22 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 354 · 2026-12-11 · 队列 #153 收口：AGENTS.md 里那枚手抄的「worker 单测（149 项）」从此有尺盯着，计数账从两本变三本
+
+- **门面**：不用补（**纯工具轮** —— 改的是 `tools/background-test.js` 的交账段与 `tools/check.js` 第 22 项那一族，外加 `AGENTS.md` / `tools/source-fingerprint.js` / `tools/README.md` 三份台账的口径对账；扩展运行时、`src/page/`、`page.js`、`libs/`、`popup/`、说明书、README 门面那一页一个字都没动，进包字节零改动。判据现读 `git show --stat HEAD`）。
+- **这一枚的来历**：批次 353 复量把原判据（「没有任何脚本打印得出来」）证否了 —— 真源末行就打印总数；剩下的那一小块是真的：AGENTS.md 里那枚 149 是手抄，而**全仓没有一把尺比过盘**。本轮**没走**「把 `audit-doc-selftest-counts.js` 的扫描面扩到 AGENTS.md」那条路 —— 那把尺数的是**表格里**的枚数，形状不同；仓库里管「文档写的测试条数 vs 实测」并且**已经带源码身份**的形状只有一套，就是那几本计数账。同一件事只许有一种写法（§2 #18），所以补第三本，不另立第二把尺。
+- **第三本账由 runner 自己交**：`tools/background-test.js` 只在**全绿那一趟**把条数落 `.workbuddy/bg-counts.json`（`assertions` / `at` / `fp` / `fpFiles` / `fpOf` / `parts`，与另两本账逐字同形）。为什么只能它自己交：`check()` 的调用点有在循环里的，静态数出来 ≠ 跑出来的；而中途一抛就走 `main().catch`，那时的 `passed` 是**半截数** —— 落进账本会把「这一趟废了」伪装成「worker 条数变少了」。写失败当场 `process.exitCode = 1`，指纹算不出来就明说「本次账本不带源码身份」，不许静默写成空账。
+- **尺长在 `tools/check.js` 第 22 项**：新增第五族（关键词 `worker`、间隔封顶 6 字符且中间不许出现数字，判据逐字照「集成」那族），比对 AGENTS.md / README.md / `tools/README.md` / HANDOVER.md 的现行面 + CHANGELOG 最新段；`workerPairHits === 0` 单独报红（§2 #21「会误报的守卫和没有守卫一样害人」、§5 空尺禁令）。`fpBooks` 加第三行 ⇒「改完没重跑」从此有**三本**会响；`pass` 句新增那一格，注入前当时现读 `worker 条数与实测一致（在检 6 处，且跑的是当前源码（43 份摘要对上））`。
+- ⚠️ **`workerChecked` / `workerFpNote` 必须声明在校验块之前** —— `tools/check.js` 里那条「这两个标志必须声明在**所有**用到它们的代码块之前」的老教训（落点现读 `grep -n "必须声明在" tools/check.js`），本轮是第三次踩同一枚形状；声明与集成／e2e 那两个标志放在同一处，否则 `pass` 句那一格永远读成「未校验」。
+- **口径对账（两本 → 三本）**：4 份文件 9 处现行句子改完，复量残留「两本」全域 **0** 枚 —— 落点是 AGENTS §1 那句、§1.1 六件套 ④、`check.js` 两处注释、`source-fingerprint.js` 文件头与两处正文、`tools/README.md` 两处（含把 `background-test.js` 那一行补上「全绿那一趟落账」的说明）。带日期的历史句子**一个字没动**（append-only，与批次 299、§7.11 同一族）。脚本 `.workbuddy/t153-prose-3books-1fd1c8df.js`：动手前逐串命中数必须恰好 1，**且每份文件「两本」枚数与登记名单逐份相等**（多一枚 = 有处没登记，少一枚 = 判据过期），改完复量行尾形状（`source-fingerprint.js` 是纯 LF，另三份 CRLF）。
+- **反向验证四刀**（每刀「基线 sha 落盘 → 注入 → 跑 `node tools/check.js` → 还原 → 复量逐字相同」；日志 `.workbuddy/t153-reverse-1fd1c8df.log`、`.workbuddy/t153-reverse3-1fd1c8df.log`）：**①** 只把 AGENTS 那枚改成比账本少 1 ⇒ 尺响，红名**逐文件**点名被改的那一份（证逐条比对真在动手，不是在场尺）；
+  **②** 只改账本 `assertions` 为 999、文档一个字不碰 ⇒ 红 6 处点名（AGENTS 1 / HANDOVER 2 / CHANGELOG 最新段 3），证**数以账本为准**、文档不再自证；
+  **③** 现行声称整面遮掉（该族原始命中 87 行：AGENTS 1 / HANDOVER 28 / CHANGELOG 58，全遮）⇒ 红**只**落在「这一族一条都没扫到」那一格，`ok` 行不再替它说话，且逐文件复量声称真清零（证这不是恒绿的在场尺，§5 批次 315 同一族）；
+  **④** 只给 `tools/background-test.js` 加一行注释、**不重跑** ⇒ 红名是「worker账本比源码旧」，而集成、e2e 那两本的同类判据**没响**（证第三行名单各自只多带自己那一枚 runner，不是一把连坐尺）。四刀跑完尺回绿、`在检 N 处` 那一格仍在、`git status` 只含本轮该动的文件。
+- ⚠️ **两把我自己写的尺先错了，红的是尺不是盘**（按 §5 记进台账）：**a** 刀③ 第一版拿「本文件里还有没有该族声称」当残留判据，而那是**原始行计数** —— 尺自己只看 `liveOnly()` 掩码后的现行面；HANDOVER 有一行同时带着两枚该族声称，非全局 `replace` 只吃掉第一枚，于是「原始口径说还有残留、现行口径其实已清零」。正解是逐行**全局**替换，判据换成**尺自己的红名**而不是「我数到的行数」。**b** 交账段第一版用两次顺序 `splice` 的**原数组下标**插进 `tools/background-test.js`，块落在了最后一枚 `check()` **之前**：屏幕打印的是全量，账本落的是半截 —— 这正是这一族最坏的那种错（半截数冒充实测数），靠「账本 json 与 stdout 对一遍」才抓到，**不是靠绿灯**。
+- **回归读数**：`npm test` **EXIT=0** —— `npm run check` 自检通过（2 项告警 = 历轮那两条，非本轮新增）、集成 **1242 项**（1242／1242）、worker 单测 **149 项**、暴力 9 项、小游戏 123 项、更新提示 17 项、`check-agents-bloat 通过（7 格）`、`audit-doc-selftest-counts 通过（5 格）`；**没跑 `npm run e2e`（174 场景 / 1885 项未动）** —— 本轮跟踪文件只有 `tools/background-test.js`、`tools/check.js` 与 4 份台账，构建输入与扩展运行时零改动，与批次 352 / 353 同一处置。版本号不升（§3.7 不到五条 bug）。
+- **队尾**：#153 交回（`owner=none`）；新排 **#156** —— AGENTS.md 那一族「状态格数」实测有 **4 枚**注入 `+1` 之后 `node tools/check.js` 仍 EXIT=0，而同族里唯一响的是「判定分七格」（红名来自起手闸门那一族，第 33 项钉着）。取证脚本 `.workbuddy/t153-probe-statecells-1fd1c8df.js`（一次只改一枚、当场还原并复量 sha：起点 `141e450d3c9f` ＝ 收尾）。⚠️ 本地对齐仍欠一发：`github.com` 通道单独不通（api / uploads / codeload / raw 四个主机全通），照批次 353 末段那句处置。
+
 ### 批次 353 · 2026-12-11 · 队列 #152 收口：`check.js` 第 29 / 第 30 项那句「含 N 格」改成从夹具现读，第 29 项写 5 而夹具是 6 枚这件事从此响得出来
 
 - **门面**：不用补（**纯工具轮** —— 改的是 `tools/check.js` 自己的 `pass` 文案加一道夹具清点闸；扩展运行时、`src/page/`、`page.js`、说明书、README 门面那一页一个字都没动。判据现读 `git show --stat HEAD`，只看得到 `tools/check.js`）。

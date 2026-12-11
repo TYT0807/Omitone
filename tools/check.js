@@ -911,6 +911,9 @@ function checkTestCounts() {
   var ledgerAt = '', e2eFpNote = '';      // 批次 274（队列 #75）：账本「跑的是哪一份源码」那一格的措辞
   var itestChecked = false, itestFpNote = '';
   var itestPairHits = 0;
+  // 批次 354（队列 #153）：worker 那一族的同一条教训 —— 声明必须在校验块之前。
+  var workerChecked = false, workerFpNote = '';
+  var workerPairHits = 0;
   var selfCheckChecked = false;
   // ⚠️ 同上一条教训：这两格也必须声明在所有用到它的代码块之前（下面「N 场景 / M 项」那一段才置位）。
   var scenePairChecked = false;
@@ -1055,6 +1058,43 @@ function checkTestCounts() {
   }
 
 
+  // ---- worker 单测条数：同样由测试自己落盘（`.workbuddy/bg-counts.json`）----
+  // 批次 354（队列 #153）：AGENTS §1 那一行里，「集成 N 项」有上面那族盯着、「N 场景 / M 项」有 e2e
+  // 那族盯着，**只有 worker 那一枚全仓没有任何尺比过盘** —— 手抄的数漂了不会响，而读它的人拿假基线
+  // 判断「这一轮 worker 是不是少跑了」。判据形状逐字照上面「集成」那族，同一件事只许有一种写法（§2 #18）。
+  //
+  // ⚠️ 关键词 `worker`，间隔封顶 6 字符且中间不许出现数字：整行扫会把同行的「集成 1242 项」读成 worker
+  //   条数（§2 #21 同一族）。这一族也是「一处都没扫到就单独说话」那格的下场，见块尾那条红名。
+  var bgFile = path.join(ROOT, '.workbuddy', 'bg-counts.json');
+  if (fs.existsSync(bgFile)) {
+    try {
+      var bgCounts = JSON.parse(fs.readFileSync(bgFile, 'utf8'));
+      var actualWorker = Number(bgCounts.assertions);
+      if (actualWorker > 0) {
+        workerChecked = true;
+        targets.forEach(function (t) {
+          var wfile = t[0], wtext = t[1];
+          if (wtext === null) { try { wtext = read(wfile); } catch (e) { return; } }
+          if (!wtext) return;
+          wtext.split(/\r?\n/).forEach(function (line) {
+            var mw = line.match(/worker[^。\n\d]{0,6}(\d+)\**\s*项/i);
+            if (!mw) return;
+            workerPairHits++;
+            var nw = Number(mw[1]);
+            if (nw !== actualWorker) {
+              problems.push(wfile + ' 写的是「worker ' + nw + ' 项」，worker 单测实测是 ' + actualWorker + ' 项');
+            }
+          });
+        });
+        if (workerPairHits === 0) {
+          problems.push('「worker N 项」这一族一条都没扫到（当前 ' + actualWorker + ' 项）—— ' +
+            '要么那一族的写法被整体改写、这条尺已等于不存在，要么数字与「worker」被拆到两句说话；' +
+            '请把它俩写回同一处且间隔不超过 6 字符（AGENTS §2 #21：会误报的守卫和没有守卫一样害人）');
+        }
+      }
+    } catch (e) {}
+  }
+
   // ---- 自检项数：直接数 check.js **执行段**里的 checkXxx() 调用 ----
   //
   // ⚠️ 判据与上面两条**不同**，这里用「`自检` 紧跟着 `数字 + 项`」的**正向匹配**，
@@ -1178,7 +1218,7 @@ function checkTestCounts() {
     } catch (e) {}
   }
 
-  // ---- 批次 274（队列 #75）：这两本账各自「跑的是哪一份源码」----
+  // ---- 批次 274（队列 #75）：这三本账各自「跑的是哪一份源码」（批次 354 起了 worker 那本）----
   // 要拦的是现场那类**假过期**：跑完测试之后又改了 `src/page/` 或文档，本项还在拿上一趟的
   // 读数核文档 —— 于是「文档写 1016、账本写 1016」这句绿证明的是**那份旧源码**，而红出来的
   // 那句听起来像"文档写错了"，真相是账本旧。原先没有任何一格能把这两件事分开。
@@ -1205,7 +1245,12 @@ function checkTestCounts() {
       anchor: "fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json')",
       claims: '「N 场景 / M 项」并排承诺与 e2e 实测项数', rerun: 'npm run e2e',
       get: function () { return typeof counts === 'undefined' ? null : counts; },
-      note: function (n) { e2eFpNote = n; } }
+      note: function (n) { e2eFpNote = n; } },
+    { label: 'worker', file: '.workbuddy/bg-counts.json', runner: 'tools/background-test.js',
+      anchor: "fs.writeFileSync(path.join(root, '.workbuddy', 'bg-counts.json')",
+      claims: '「worker N 项」', rerun: 'node tools/background-test.js',
+      get: function () { return typeof bgCounts === 'undefined' ? null : bgCounts; },
+      note: function (n) { workerFpNote = n; } },
   ];
   fpBooks.forEach(function (book) {
     var c = null;
@@ -1237,6 +1282,8 @@ function checkTestCounts() {
                       : '（并排的场景数未校验：还没跑过 e2e 交账）') +
     (itestChecked ? '；集成条数与实测一致（在检 ' + itestPairHits + ' 处' + itestFpNote + '）'
                       : '（集成条数未校验：还没跑过 itest，跑一次即可）') +
+    (workerChecked ? '；worker 条数与实测一致（在检 ' + workerPairHits + ' 处' + workerFpNote + '）'
+                      : '（worker 条数未校验：还没跑过 background-test，跑一次即可）') +
     (selfCheckChecked ? '；自检项数与实际一致' : '（自检项数未校验：守卫失效）') +
     '（CHANGELOG 只查最新一段，历史记录不查）';
 
@@ -1337,7 +1384,7 @@ function braceBlockAfter(code, from, needle) {
 }
 
 // 记账块得是「失败会出声」的形状（批次 267），且写账那一发要带上源码身份（批次 274）。
-// 钉行为不钉实现；两本账各走一次，读不到目标单独说话，不许当通过。
+// 钉行为不钉实现；三本账各走一次，读不到目标单独说话，不许当通过。
 function ledgerBookGuard(book, probs) {
   var code = '';
   try { code = stripComments(read(book.runner)); } catch (e) {
