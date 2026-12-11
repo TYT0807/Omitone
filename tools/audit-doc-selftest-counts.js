@@ -32,6 +32,10 @@
  *      再往下找第一枚顶层 `function `。映射表一抄就会烂，现读烂不了；
  *   ④ 「一处都没扫到就单独说话」（批次 315 的空尺禁令）：表里 0 行、正文 0 处都各占一格报出来，
  *      不许塌进"通过" —— 否则把整张表删掉这一尺会**更绿**。
+ *   ⑤ 禁形（队列 #158）：表行里不许出现「（格数）掉到 N 以下」—— 地板只许写在 `check.js` 那一族的
+ *      `*_SELF_MIN_CELLS` 常数里，红名那句「下限 N」也从同一枚读。同一枚数字抄三处，抬地板时漏改哪一处
+ *      都得到一句自相矛盾的红话。⚠️ 禁形的**正控不能靠"0 命中"**（正则写坏也是 0）—— 由自测 ⑤a 注入一枚
+ *      必须红、⑤b 注入非表格行必须不红，两半一起才成立。
  *
  * ⚠️ 这一族**量不到**的，写在下面免得被当成核过了（§2 #12）：
  *   `tools/README.md` 里还有三处「它**自带 N 格**阴性对照 / N 格对照（6 格要报、8 格不报）」
@@ -49,7 +53,7 @@
  *   node tools/audit-doc-selftest-counts.js --selftest   纯内存自测，不落盘、不 spawn 任何工具
  *   node tools/audit-doc-selftest-counts.js --json       机器读
  *   node tools/audit-doc-selftest-counts.js --no-spawn   只量第 ② 类（第 ① 类整族跳过并单独说话）
- *   退出码：0 放行 / 1 **真漂了**（文档的数与盘上的数对不上）/ 2 **读不出或空转**（目标读不到、
+ *   退出码：0 放行 / 1 **真漂了**（文档的数与盘上的数对不上，或表行里出现了 ⑤ 那一枚禁形）/ 2 **读不出或空转**（目标读不到、
  *   某族一枚都没扫到、或那把尺自己打印的总格数读不出来）。⚠️ 这两态必须分得开：
  *   「没扫到」与「对不上」处置方式不同 —— 前者去修尺面，后者去改文档。
  */
@@ -212,6 +216,26 @@ function maskClaim(lines, fromIdx) {
   return { state: 'not-found' };
 }
 
+// ---- ⑤ 禁形：索引表行里手抄「（格数）掉到 N 以下」----
+// 地板（防删格那层）只许有一个落点：`check.js` 里那一族的 `*_SELF_MIN_CELLS` 常数。
+// 表里再抄一枚数字，抬地板时漏改这一处就得到一句自相矛盾的红话（队列 #158：同一枚抄了三处）。
+// ⚠️ **只扫表行**（`` `xxx.js` `` 开头那一族，口径同 `tableClaims`）：正文里「掉到 X 以下」说的是别的东西
+//    （如日志名对账那句「不许掉到下限以下」压根没数字），扫进去会把不相干的一族一起顶红。
+// ⚠️ `掉到` 后面那枚空格是真实的：盘上原本写的就是「掉到 13 以下」。**少了 `\\s*` 这把尺会恒绿**——
+//    自测 ⑤ 第一枚（阿拉伯数字）当场抓到，正是"禁形的 0 命中不能自证"那一格的用处。
+const RE_ROW_FLOOR = new RegExp('掉到\\s*' + NUM + '\\s*以下');
+function floorCopies(lines) {
+  const out = [];
+  lines.forEach((line, i) => {
+    const mt = line.match(RE_ROW_TOOL);
+    if (!mt) return;
+    const m = line.match(RE_ROW_FLOOR);
+    if (!m) return;
+    out.push({ ln: i + 1, tool: mt[1], raw: m[1], n: num(m[1]) });
+  });
+  return out;
+}
+
 // ---- 量 ----
 function measure(opts) {
   opts = opts || {};
@@ -369,16 +393,27 @@ function measure(opts) {
   cell('scanned', '④ 两族尺面都真扫到了东西、且每一枚都落了格', zero.length === 0,
     zero.length ? zero.join('；') : ('表 ' + rows.length + ' 枚 / 正文 ' + claims.length + ' 处，逐枚都有归属'));
 
+  // ⑤ 禁形：表行手抄地板格数（队列 #158）
+  const floors = floorCopies(docLines);
+  const fBlind = floors.filter(f => f.n == null).length;
+  detail.push('⑤ 表行手抄地板格数（禁形）' + floors.length + ' 枚 —— 地板只写在 `check.js` 那枚常数里，文档不抄' +
+    (floors.length ? '：' + floors.map(f => '第 ' + f.ln + ' 行 `' + f.tool + '`「掉到 ' + f.raw + ' 以下」').join(' / ') : '') +
+    (fBlind ? '（其中 ' + fBlind + ' 枚的数写法认不出来，但命中就是命中，不因此放行）' : ''));
+  cell('floor', '⑤ 索引表行里没有手抄的「格数掉到 N 以下」', floors.length === 0,
+    '现扫 ' + docLines.length + ' 行 → 表行命中 ' + floors.length + ' 枚（要 0）' +
+    (floors.length ? ' —— 把数字挪回 `check.js` 的常数，红名那句让它自己从常数读' : ' —— 正控在自测 ⑤a：禁形不能靠"0 命中"自证'));
+
   const red = cells.filter(c => !c.pass);
   // ⚠️ 退出码三态必须分得开：**真漂了**（文档的数与盘上的数对不上）与**读不出／空转**是两件事。
   //   写成「有格红就 1、读不出才 2」会让 2 那条分支永远走不到 —— 读不出必然伴随一格红。
-  const mismatch = aBad + bBad + cBad;
+  // ⑤ 的命中算「真漂了」（文档写了不该写的数字），不算「读不出」—— 它不需要跑任何东西就能定。
+  const mismatch = aBad + bBad + cBad + floors.length;
   const unread = (aUnread + bUnread + cUnread) > 0 || rows.length === 0 || claims.length === 0 || red.length > 0;
   return {
     ok: red.length === 0, cells: cells, detail: detail,
     exit: mismatch > 0 ? 1 : (red.length ? 2 : 0),
     mismatch: mismatch, unread: unread ? 1 : 0,
-    tally: { a: [aOk, aBad, aUnread], b: [bOk, bBad, bUnread], c: [cOk, cBad, cUnread], rows: rows.length, claims: claims.length },
+    tally: { a: [aOk, aBad, aUnread], b: [bOk, bBad, bUnread], c: [cOk, cBad, cUnread], rows: rows.length, claims: claims.length, floors: floors.length },
   };
 }
 
@@ -539,6 +574,33 @@ function selftest() {
   const r5 = measure({ docOverride: goodDoc, checkOverride: goodChk, runSelftest: () => ({ state: 'no-file' }) });
   t('红：表里点名的工具盘上没有 ⇒ ① 报出来（不当成"对上了"）',
     cellOf(r5, 'table').pass === false && /盘上没有这个文件/.test(r5.detail.join('\n')));
+
+  // ⑤ 禁形：地板格数不许抄进索引表（队列 #158）
+  const F_ROW = '| `zeta.js` | `node tools/zeta.js`（`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**）；' +
+    '且第 30 项当场验那批格子（退出码非 0、或格数掉到 13 以下都报红） | 乙 |';
+  t('⑤ 表行里的「掉到 13 以下」收得进来', floorCopies([F_ROW]).length === 1 && floorCopies([F_ROW])[0].tool === 'zeta.js');
+  t('⑤ 中文数字那一种也收（「掉到十三以下」同样是手抄）',
+    floorCopies([F_ROW.replace('掉到 13 以下', '掉到十三以下')]).length === 1);
+  t('⑤ 非表格行不收（正文那句「掉到 20 以下」说的是别的族，扫进来会把不相干的一起顶红）',
+    floorCopies(['    并钉它报回的格数不许掉到 20 以下']).length === 0);
+  t('⑤ 「掉到下限以下」这种没数字的句式不收（禁的是手抄那枚数，不是这句话）',
+    floorCopies(['| `a.js` | 不许掉到下限以下 | 甲 |']).length === 0);
+  t('⑤ 数写法认不出来也算命中（禁形不看能不能算出数，§2 #12 只影响红话怎么印）',
+    floorCopies(['| `a.js` | 或格数掉到九九以下都报红 | 甲 |']).length === 1 &&
+    floorCopies(['| `a.js` | 或格数掉到九九以下都报红 | 甲 |'])[0].n === null);
+  // ⚠️ 正控：禁形的「0 命中」永远不能自证 —— 正则写坏也是 0。必须注入一枚看它红。
+  const r6 = measure({
+    docOverride: goodDoc + '\n\n' + F_ROW + '\n', checkOverride: goodChk, runSelftest: fake2,
+  });
+  t('⑤ 正控（注入）：表行手抄一枚地板 ⇒ ⑤ 红、退出码 1（不是 2：这是文档缺陷，不是读不出）',
+    cellOf(r6, 'floor').pass === false && r6.exit === 1);
+  t('⑤ 正控（注入）：红的那一格只红 ⑤ —— ① ② ③ ④ 都还绿，说明数字不是从别处误伤来的',
+    cellOf(r6, 'table').pass === true && cellOf(r6, 'prose').pass === true &&
+    cellOf(r6, 'mask').pass === true && cellOf(r6, 'scanned').pass === true);
+  t('⑤ 红话点名到行号、工具名与那一枚数字（不是只说"不对"）',
+    /zeta\.js/.test(r6.detail.join('\n')) && /掉到 13 以下/.test(r6.detail.join('\n')));
+  t('⑤ 基线：注入前的 goodDoc 一枚都没有 ⇒ 放行（配合上面 ⑤ 正控才不是空尺）',
+    cellOf(r1, 'floor').pass === true && r1.exit === 0);
 
   const n = cases.length, bad = cases.filter(c => !c.pass).length;
   cases.forEach(c => console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label));

@@ -4161,6 +4161,9 @@ function checkSwitchBudgetClaim() {
   // 工具自带的那批逐格对照**在这里真跑一次**，不当"另由人手跑"的承诺：
   // 那批格子改坏了、被删了，只靠"`node tools/xxx.js --selftest` 记得跑"就等于没有（口径同第 33 / 34 项）。
   // 格数从它自己打印的那一行读回来 —— 不许在 check.js 或文档里手抄一个数当判据（批次 142 那一族）。
+  // ⚠️ **地板写在常数里，红名那句「下限 N」也从同一个常数读**（口径同下面夹具那一族，队列 #158）：
+  //    以前比较裸写一枚、红名再手写一枚、`tools/README.md` 又抄一枚 —— 抬地板时漏改哪一处都得到一句自相矛盾的红话。
+  var RATE_SELF_MIN_CELLS = 13;
   var rateSelfCells = null;
   var rateSelfErr = null;
   for (var rattempt = 0; rattempt < 2; rattempt++) {
@@ -4187,8 +4190,8 @@ function checkSwitchBudgetClaim() {
       '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
     return;
   }
-  if (rateSelfCells < 13) {
-    fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 13）—— ' +
+  if (rateSelfCells < RATE_SELF_MIN_CELLS) {
+    fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '）—— ' +
       '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
     return;
   }
@@ -4364,6 +4367,7 @@ function checkSwitchBudgetClaim() {
       + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
     return;
   }
+  var QUIZ_SELF_MIN_CELLS = 14;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）
   var quizSelfCells = null;
   var quizSelfErr = null;
   for (var qattempt = 0; qattempt < 2; qattempt++) {
@@ -4390,8 +4394,8 @@ function checkSwitchBudgetClaim() {
       '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
     return;
   }
-  if (quizSelfCells < 14) {
-    fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 14）—— ' +
+  if (quizSelfCells < QUIZ_SELF_MIN_CELLS) {
+    fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '）—— ' +
       '有格被跳过或删掉时，"全绿"这两个字就没有内容；三格跨族阴性对照（倍速的「支…发」、探针的「问…门」、量词的「一次／两次」）' +
       '与两格"真源各读不出"尤其承重');
     return;
