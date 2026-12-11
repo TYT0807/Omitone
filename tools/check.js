@@ -9558,6 +9558,158 @@ function checkPushBranchGuard() {
 }
 
 // ---------------------------------------------------------------------------
+// 47. AGENTS.md 里写死的「N 格」必须有真源证人（真源 tools/audit-agents-cell-claims.js）
+//     现场来历（批次 357 / 队列 #156）：批次 356 那枚只读探针量到，把 §2 #15、§2 #17、§7.7、
+//     §7.9b 那四句里的数量词各 +1（五→六、八→九），本文件**照样全绿** —— 守则拿「分几格」当判据写着，
+//     却没有任何一尺回去数过真源。最坏的方向不是数字漂，是假绿：某轮把 `no-script` 并进 `unreadable`，
+//     守则还写着「八格」，人照着八格去数现场日志，数到第七格就以为扩展坏了（§2 #12 禁的那一形）。
+//     三面承重：① 它自己的逐格对照（正向全绿 + 每枚注入必红）；② 当场真跑一次对账，红格必须为 0；
+//     ③ 名册自己得是硬货（witness 枚数下限、真源在盘、现场把数量词 +1 后**必须**变红 —— 这一发
+//     才是"不是 presence 尺"的证人，§5 批次 315）。
+// ---------------------------------------------------------------------------
+function checkAgentsCellClaims() {
+  var bad = [];
+  var TOOL = 'audit-agents-cell-claims.js';
+  var MIN_CELLS = 24;        // 它自己打印的逐格对照枚数下限（现读 27）—— 有格被跳过或删掉时"全绿"就没有内容
+  var MIN_WITNESS = 4;       // 名册里"本尺亲自数真源"的那几枚，一步都不许退成只查句子在不在
+  var ROOT = path.join(__dirname, '..');
+  var toolPath = path.join(__dirname, TOOL);
+  var src = '';
+  try { src = fs.readFileSync(toolPath, 'utf8'); } catch (e) { src = ''; }
+  if (!src) bad.push('tools/' + TOOL + ' 读不出来：尺本身不在盘上，第 47 项不许打印通过');
+
+  // ---- a. 逐格对照真跑一次，格数从它自己打印的那行读回来（不许手抄，同批次 142/151/353）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error('源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    var rr = spawnSync(process.execPath, [toolPath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
+    if (rr.error) selfErr = rr.error;
+    else if (rr.status !== 0) {
+      selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+        JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格/);
+      if (!mc) {
+        selfErr = new Error('没打印那句「自测通过（共 N 格」，末行=' +
+          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else selfCells = Number(mc[1]);
+    }
+  }
+  // ⚠️ 这一格**不许早退**（第 46 项 K7/K8 撞出来的同一族）：自测红时 b/c/d 更要跑，
+  //    否则"判据根本没接线"永远只有自测那一头能报。
+  if (selfErr) {
+    bad.push('状态格数对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮对过账"就打印通过');
+  } else if (selfCells < MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+      '「注入必红」与「读不出各占一格」两族尤其承重');
+  }
+
+  // ---- b. 当场真跑一次对账：红格必须为 0，读数形状也得对得上 ----
+  var live = null;
+  var liveErr = null;
+  if (!src) liveErr = new Error('源码没读回来，对账也不跑');
+  else {
+    var rl = spawnSync(process.execPath, [toolPath], { encoding: 'utf8', timeout: 60000 });
+    if (rl.error) liveErr = rl.error;
+    else {
+      var mm = String(rl.stdout || '').match(/CELLS-CLAIMS sites=(\d+) rows=(\d+) red=(\d+)/);
+      if (!mm) {
+        liveErr = new Error('没打印机器读数那行（CELLS-CLAIMS …），退出码 ' + rl.status + '，末行=' +
+          JSON.stringify(String(rl.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        live = { sites: Number(mm[1]), rows: Number(mm[2]), red: Number(mm[3]), status: rl.status };
+      }
+    }
+  }
+  if (liveErr) bad.push('现场对账跑不成：' + String(liveErr));
+  else if (live.status !== 0 || live.red !== 0) {
+    bad.push('守则里那句「N 格」与真源不同步（红 ' + live.red + ' 格 / 退出码 ' + live.status + '）—— ' +
+      '要么同轮把另一头改齐，要么往名册补证人；⛔ 不许把守则改成含糊说法（§1 不许删判据）');
+  } else if (live.rows < live.sites) {
+    bad.push('对账只报了 ' + live.rows + ' 行，名册却有 ' + live.sites + ' 枚 —— 没出行等于没审，这一格不许算过');
+  }
+
+  // ---- c. 名册自己得硬：witness 枚数下限、真源在盘、数量词现场 +1 后**必须**变红 ----
+  var mod = null;
+  try { mod = require('./' + TOOL); } catch (e) { mod = null; }
+  if (!mod || !Array.isArray(mod.SITES) || typeof mod.audit !== 'function') {
+    bad.push('tools/' + TOOL + ' 没把 SITES / audit 交回来 —— 本项只能薄委托真源，不许自己重抄一份判据');
+  } else {
+    var wit = mod.SITES.filter(function (s) { return s.kind === 'witness'; });
+    if (wit.length < MIN_WITNESS) {
+      bad.push('名册里只剩 ' + wit.length + ' 枚 witness（下限 ' + MIN_WITNESS + '）—— 退成"只查句子在不在"就是空尺');
+    }
+    var goneFiles = wit.filter(function (s) { return !fs.existsSync(path.join(ROOT, s.file)); }).map(function (s) { return s.file; });
+    if (goneFiles.length) {
+      bad.push('这些 witness 的真源不在盘上：' + goneFiles.join(' / ') + ' —— 数不到东西时只能报读不出，不许报通过');
+    }
+    var agentsTxt = '';
+    try { agentsTxt = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8'); } catch (e) { agentsTxt = ''; }
+    if (!agentsTxt) bad.push('AGENTS.md 读不出来 —— 反向对照没有地基，这一格不许跳过');
+    else {
+      var silent = [];
+      wit.forEach(function (s) {
+        var lines = String(agentsTxt).split(/\r?\n/);
+        var hits = [];
+        for (var i = 0; i < lines.length; i++) if (lines[i].indexOf(s.anchor) >= 0) hits.push(i);
+        if (hits.length !== 1) { silent.push(s.sec + '（锚句现读 ' + hits.length + ' 处）'); return; }
+        var m = s.numRe.exec(lines[hits[0]]);
+        if (!m) { silent.push(s.sec + '（数量词那一形读不出）'); return; }
+        var word = mod.num2cn(mod.cn2num(m[1]) + 1);
+        if (!word) { silent.push(s.sec + '（+1 之后写不出数量词）'); return; }
+        lines[hits[0]] = lines[hits[0]].replace(m[1], word);
+        var bumped = lines.join('\n');
+        var r = mod.audit({
+          agents: bumped,
+          read: function (rel) {
+            try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+          }
+        });
+        if (!r || r.red === 0) silent.push(s.sec + '（「' + m[1] + '」→「' + word + '」之后仍然全绿）');
+      });
+      if (silent.length) {
+        bad.push('反向对照抓不住这一族：' + silent.join(' / ') +
+          ' —— 数量词漂了却没人红，就是 §5 批次 315 禁的那把自指空尺');
+      }
+    }
+  }
+
+  // ---- d. 登记面：出口要指得到（工具页 + 交接稿）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf('audit-agents-cell-claims') < 0) {
+      bad.push('tools/README.md 没登记 `audit-agents-cell-claims.js` —— 出口没人知道，下一轮照样拿眼睛数守则那几句');
+    }
+    if (toolsReadme.indexOf('第 47 项') < 0) {
+      bad.push('tools/README.md 没把「第 47 项」与状态格数对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(ROOT, 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else if (handover.indexOf('audit-agents-cell-claims') < 0) {
+    bad.push('HANDOVER.md 里没有一处写 `audit-agents-cell-claims` —— 那正是下一轮接手的人要找的那一行出口');
+  }
+
+  if (bad.length) {
+    fail('AGENTS 状态格数不许没有证人 不成立（症状：守则那句「N 格」与真源对不上，或尺/名册/登记断了）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份接线与另一头的句子，不是放宽 `--selftest` 的夹具与下限');
+    return;
+  }
+
+  pass('AGENTS 状态格数与真源逐格对上（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '现场对账红 0 / 名册 ' + (mod ? mod.SITES.filter(function (s) { return s.kind === 'witness'; }).length : 0) +
+    ' 枚 witness 的真源都在盘上、数量词 +1 全部当场变红；工具页与交接稿两处登记都在）');
+}
+
+
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -9608,6 +9760,7 @@ checkLivePointers();
 checkTokenPolicy();
 checkCommentStripper();
 checkPushBranchGuard();
+checkAgentsCellClaims();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
