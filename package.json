@@ -46,6 +46,8 @@
     "theme": "node tools/audit-dark-theme.js",
     "theme:selftest": "node tools/audit-dark-theme.js --selftest",
     "concurrency:selftest": "node tools/check-concurrency.js --selftest",
+    "restore:audit": "node tools/restore-hygiene.js --audit=tools",
+    "restore:selftest": "node tools/restore-hygiene.js --selftest",
     "test:all": "npm test && npm run e2e",
     "build": "node tools/build.js",
     "manual": "node tools/manual-pdf.js",

@@ -2163,6 +2163,28 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 0.90 「我还原了」这句话从此有复量尺：`git checkout --` 会把纯 LF 的尺切成 CRLF（批次 360，队列 #159，主会话）
+
+- **盘上事实（现读，别背这里的数）**：`git config core.autocrlf` = `true`；仓库**没有 `.gitattributes`**
+  （`git check-attr text eol crlf -- <任一文件>` 三样全 `unspecified`）；`tools/` 那 57 枚跟踪件两种行尾并存
+  —— 用 `npm run restore:audit` 量，纯 LF 与 CR==LF 各几枚每轮都会变。
+- **机制与最阴的一格**：blob 存的是清洗过的 LF，`git checkout -- <path>` 落盘走 smudge ⇒ 纯 LF 的文件被写成 CRLF；
+  而**清洗回去就是同一枚 blob，`git status` 干净** —— 所以「盘上回到了起点」这句话不能拿 git 的判断当判据。
+  反方向那一发同样反直觉：按 `git show HEAD:<path>` 的字节手写回盘（内容逐字等于基线、`git hash-object` 与
+  `git rev-parse HEAD:<path>` 两枚相同），`git status` 却仍报 ` M` 而 `git diff --stat` 是空的 —— 那是**索引 stat
+  缓存过期**，`git update-index --really-refresh -- <path>` 一发就清；判据认两枚哈希，不认 `git status` 那一行。
+- **出口（只读，退码 0/1/2 三态不压两态）**：尺在 `tools/restore-hygiene.js`；`node tools/restore-hygiene.js --compare=<基线> --against=<盘上>`
+  走 `identical / eol-drift / content-drift / unreadable` 四态，`--audit=<路径或目录>` 走盘上那形 vs blob 那形
+  那七格，`npm run restore:selftest` 跑十四格纯内存对照。红话会点名「字节差恰好等于 CR 差 ⇒ 这是 autocrlf
+  那一刀，不是有人改了内容」—— 只看字节数会把 smudge 读成"内容被改了"，只看"文件在不在"会漏掉真被改坏的那一发。
+- ⚠️ **往后每一轮反向验证的还原步都要走它**：还原完先 `--compare` 再谈「回到起点」；要真回到起点，按
+  `git show HEAD:<path>` 的字节重写，**别再对同一枚文件 `git checkout --`**（那只会再切一刀）。
+- **本轮还量到两发差点把自己骗过的**：① 对**本来就等于 HEAD**的文件跑 `git checkout --`，git 判断 stat 没变
+  就**根本不重写**，量不到任何漂移 —— 必须先注入一行让它真脏着；② `docs/AGENTS-why.md` 里那句「行尾统一为 LF」
+  写的正是这份文件本身，而它盘上现读已是纯 CRLF —— 档案自己就是证据。
+- **门面**：`AGENTS.md` §7 已留那一行指针 `### 7.12 「还原」要复量 CR 与 LF 两枚（why §7.12）`；落完体量尺只剩
+  **10 字**余量，下一轮再往守则加任何一行都会红那条预算格 —— 要继续写规矩只能先按 §0 下沉别轮判据（见 §7.12 末段）。
+
 ### 0.89 考试的闸门上了真浏览器证人，发布线版本号从此有尺（批次 279，队列 #79 / #89 / #90，主会话）
 
 - **补的那两处零覆盖**（队列 #79，全在 `tools/browser-e2e.js`，本轮**零运行时文件**）：

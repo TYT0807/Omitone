@@ -2190,6 +2190,39 @@ HANDOVER §7.2 那句「端口只保证"我不抢别人"」只做了半件事：
 
 - ⚠️ **同族第二次（批次 316 现场）：比抄读数更容易被照抄出口的是对端段落里的「状态句」**。本轮照那句「#119 已收口成批次 316、本地提交 `d5f8c31`」去签收，三发读数**全不成立**：`git cat-file -t d5f8c31` 回 `Not a valid object name`、`grep -n '^### 批次 316'` 在 `CHANGELOG.md` / `HANDOVER.md` / 本板各 **0 命中**、HEAD 仍是上一轮的 sha 且工作树干净。**「落在另一个工作树」那一支可排除**：worktree 共享同一份对象库，`cat-file` 在这台机器读不到就是全场都没有；剩下「压根没写」与「写了又被并发改写掉」两种成因盘上分不开（本门腿 2 对 gitignore 区的板结构性失明，见上一条），**读不出就说读不出，不许替它挑一个**（§2 #12）。判据：**任何"谁已提交／已收口／已推上远端"的句子，说出口之前先三发复量** —— `git cat-file -t <sha>`（提交在不在）＋ `grep -n '^### 批次 N' CHANGELOG.md`（账落没落）＋ 带令牌读一次远端 ref（远端头在哪）；三发合计两秒，比把一句假状态转述出去再作废便宜一个量级。
 
+
+### 7.12 `core.autocrlf=true` 让**「还原」这一步自己造成行尾漂移** —— 「我还原了」要复量 CR 与 LF 两枚计数（12-11，批次 360 / 队列 #159）
+
+前提三条，都在本仓库盘上量到过：`git config core.autocrlf` = `true`；仓库**没有 `.gitattributes`**
+（`git check-attr text eol crlf -- <任一文件>` 三样全 `unspecified`）；`tools/` 里 57 枚跟踪件**两种形并存**
+（纯 LF 39 / CR==LF 18，现读 `node tools/restore-hygiene.js --audit=tools`）。
+
+- **机制**：blob 存的是清洗过的 LF，`git checkout -- <path>` 落盘时走 smudge ⇒ 纯 LF 的文件被写成 CRLF。
+  批次 355 现场 `tools/audit-course-probe-claims.js` 31,586 → 32,088 字节；批次 360 现场
+  `tools/audit-doc-selftest-counts.js` 40,746 → 41,377 字节、CR 0 → 631，**字节差恰好等于 CR 差**。
+- **最阴的一格**：`checkout` 之后 `git status` 干净 —— 清洗回去就是同一枚 blob，git 完全没意见。
+  所以"盘上回到了起点"这句话**不能拿 git 的判断当判据**，只能自己量 CR/LF 两枚计数（或比 sha256）。
+- **同族第二发（本轮量到）**：`git checkout --` 之后再用 `git show HEAD:<path>` 的字节手写回盘，
+  内容逐字等于基线，`git status` 却仍报 ` M` —— 那是**索引 stat 缓存过期**，`git diff --stat` 当场是空的、
+  `git update-index --really-refresh` 一发就清。判据要认 `git hash-object -- <path>` 与
+  `git rev-parse HEAD:<path>` 两枚相同，而不是认 `git status` 那一行。
+- **还有一发跨会话现场**：`npm run release -- push` 写远端时，git 自己印了一句
+  `warning: in the working copy of '…', LF will be replaced by CRLF the next time Git touches it` ——
+  同一件事的第三种表现（提交/对账时按清洗形算，盘上原始字节永远比 blob 多一整枚 CR 数）。
+- **判据落成尺**：`tools/restore-hygiene.js`（只读）。`--compare` 四态 `identical/eol-drift/content-drift/unreadable`，
+  `--audit` 七格；退码 0/1/2 三态不压两态。要真正回到起点，走 `git show HEAD:<path>` 的字节重写，
+  **别再对同一枚文件用 `git checkout --`**（那只会再切一刀）。
+- **本档自己就是证据**：`## §7 现场工序与运维叙述` 那块开头写着「行尾统一为 LF（`AGENTS.md` 在
+  `core.autocrlf=true` 下检出成 CRLF）」，而这份文件盘上现读已是 CR==LF 的**纯 CRLF**（现读
+  `node tools/restore-hygiene.js --audit=docs/AGENTS-why.md`）—— 写下那一形与现在那一形之间隔的正是 checkout。
+- **门面那一行指针落得进（实测更正）**：`AGENTS.md` §7 已留 `### 7.12 「还原」要复量 CR 与 LF 两枚（why §7.12）`。
+  体量尺动手前读回含 CR 11,948 / 上限 12,000 ⇒ 余 52；这一枚按尺的口径（正文 + 行尾算 2 字符）连前面那枚空行
+  共占 42 ⇒ **落完余 10**。⚠️ 本轮草稿一度写「最短的一行指针要 53 字、落不进」—— 那是拿**一枚具体候选**算完就当
+  了下限，没穷举就不许说「最短」（AGENTS §2 #12 同一族：读数没量到的东西不能当结论）。
+- ⚠️ **落完这一行，门面只剩 10 字余量**：往后任何一轮再往 `AGENTS.md` 加一行都会当场红那条预算格。要继续写规矩，
+  只能先按 §0 把别轮已有的判据整段下沉进本档（同编号下逐字落档、原位留一行指针占号），那是单独一件事，
+  不许顺手塞进别的收口轮 —— 第 42 项 e 格那句注释「那份文件含 CR 只剩五十字上下的余量」正是从这里量出来的。
+
 ## AGENTS.md 第二批搬出的完整原文（12-11，队列 #145）
 
 > 下面是 `AGENTS.md` 在队列 #145 瘦身**之前**那四个区间的整段原文，逐字未改（含标点与粗体），按区间顺序排列。
