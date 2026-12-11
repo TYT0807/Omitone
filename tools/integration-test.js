@@ -14570,7 +14570,7 @@ async function testCourseHomeDiscussionCell() {
 }
 
 async function testPlayheadRewindAttribution() {
-  console.log('\n[61] 播放头回拨归因尺：六种成因各占一格、换支那格一个字不说，且整尺不动手（队列 #69，批次 269）');
+  console.log('\n[61] 播放头回拨归因尺：六种成因各占一格、换支那格一个字不说；除 `site` 那一档动手写回之外整尺不动手（队列 #69 立尺 / #146 动手，批次 269）');
 
   var read = function (rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -14631,6 +14631,7 @@ async function testPlayheadRewindAttribution() {
   var inj = { emitRuntimeLog: say, Date: FakeDate };
 
   var observe = buildFrom(media, '_observePlayheadRewind', inj);
+  var revive = buildFrom(media, '_revivePlayheadToMax', inj);
   var token = buildFrom(media, '_mediaNodeToken', {});
   var mark = buildFrom(media, '_markTimeWrite', inj);
   var evict = buildFrom(media, '_evictOldestKeys', {});
@@ -14648,12 +14649,17 @@ async function testPlayheadRewindAttribution() {
   var logWin = firstNum(media, /_PLAYHEAD_REWIND_LOG_MS:\s*(\d+)/);
   var cap = firstNum(media, /_PLAYHEAD_LEDGER_CAP:\s*(\d+)/);
   var outCap = firstNum(media, /_PLAYED_OUT_CAP:\s*(\d+)/);
+  // #146 动手那一格的三枚尺同样只从源码读回来（写死一份，生产改了数断言照旧跑 = 假绿）
+  var restMin = firstNum(media, /_PLAYHEAD_RESTORE_MIN_MS:\s*(\d+)/);
+  var restTries = firstNum(media, /_PLAYHEAD_RESTORE_MAX_TRIES:\s*(\d+)/);
+  var restMargin = firstNum(media, /_PLAYHEAD_RESTORE_END_MARGIN:\s*([\d.]+)/);
 
-  check('① 本体十件都取得出来、六档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
-    [observe, token, mark, evict, getKey, stablePath, resetState, gate, noteOut, finishMedia].every(function (f) { return typeof f === 'function'; }) &&
-    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0 && outCap > 0,
-    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, noteOut: typeof noteOut, finish: typeof finishMedia, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap, outCap: outCap }));
-  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate || !noteOut || !finishMedia) return;
+  check('① 本体十一件都取得出来、九档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
+    [observe, revive, token, mark, evict, getKey, stablePath, resetState, gate, noteOut, finishMedia].every(function (f) { return typeof f === 'function'; }) &&
+    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0 && outCap > 0 &&
+    restMin > 0 && restTries > 0 && restMargin >= 0,
+    JSON.stringify({ observe: typeof observe, revive: typeof revive, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, noteOut: typeof noteOut, finish: typeof finishMedia, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap, outCap: outCap, restMin: restMin, restTries: restTries, restMargin: restMargin }));
+  if (!observe || !revive || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate || !noteOut || !finishMedia) return;
 
   var SRC_A = 'https://ananas.chaoxing.com/video/910000001/at_1700000000000.mp4';
   var SRC_B = 'https://ananas.chaoxing.com/video/910000002/at_1700000000000.mp4';
@@ -14673,6 +14679,7 @@ async function testPlayheadRewindAttribution() {
       _getMediaSeekKey: getKey, _mediaStablePath: stablePath,
       _mediaNodeToken: token, _markTimeWrite: mark, _evictOldestKeys: evict,
       _observePlayheadRewind: observe, _seekGateReadout: gate,
+      _revivePlayheadToMax: revive,
       _lastChapterKey: chapter === undefined ? 'CH_1' : chapter,
       _activeJobId: '',
       // 五档数挂在 app 上（生产也是），假对象没有它们时 `Number(undefined)` = NaN，
@@ -14682,7 +14689,11 @@ async function testPlayheadRewindAttribution() {
       _PLAYHEAD_LEDGER_CAP: cap,
       // ⑱ 的播到尾账：钥匙、淘汰、假时钟全部走真源。假 app 缺这两样时 `_noteMediaPlayedOut`
       // 会在 `Number(undefined)` 那一格把封顶读成 NaN，账照旧长但淘汰永不发生 —— 红得莫名其妙。
-      _PLAYED_OUT_CAP: outCap, _noteMediaPlayedOut: noteOut
+      _PLAYED_OUT_CAP: outCap, _noteMediaPlayedOut: noteOut,
+      // 假 app 缺这三枚同样不会报错，只会让「间隔／上限／收尾线」三格静默失效（NaN 比大小
+      // 恒为 false）—— 那正是「夹具缺字段冒充判据通过」那一族，所以 㒒㒓 各钉一档。
+      _PLAYHEAD_RESTORE_MIN_MS: restMin, _PLAYHEAD_RESTORE_MAX_TRIES: restTries,
+      _PLAYHEAD_RESTORE_END_MARGIN: restMargin
     };
   };
   // 读数帮手：夹具本身缺格时要交一个明显不是合法读数的值，而不是把整段断言抛死
@@ -14883,22 +14894,24 @@ async function testPlayheadRewindAttribution() {
     return allLines.slice(at, at + 2).join(' ').indexOf('_markTimeWrite') < 0;
   });
   check('⑪ 尺挂在 `_isActiveMediaPending` 里（现场两种页形都走这一格），且 40 片段里每一处 currentTime 写点都登记了自己（漏一处 = 那一族的回拨永远被归给站点）',
-    pendingBody.indexOf('this._observePlayheadRewind(') >= 0 && writerLines.length >= 4 && unmarked.length === 0,
+    pendingBody.indexOf('this._observePlayheadRewind(') >= 0 && writerLines.length >= 5 && unmarked.length === 0,
     JSON.stringify({ hook: pendingBody.indexOf('this._observePlayheadRewind(') >= 0, writers: writerLines.length, unmarked: unmarked.length }));
 
-  // ---- ⑫ 只诊断不动手（AGENTS §2 #17/#12 的机器版边界：尺多做一个动作就是越界）----
+  // ---- ⑫ 归因尺本体只诊断不动手（AGENTS §2 #17/#12 的机器版边界：尺多做一个动作就是越界）----
+  // ⚠️ 12-11 起这一句只覆盖归因尺本体：`site` 那一档的动手搬去了隔壁 `_revivePlayheadToMax`，
+  //    由 ㉑㒓 单独钉「只有 site 动手」与「动手有上限」—— 搬邻居不等于放宽尺（⑯ 同族）。
   var obsBody = bodyOf(media, '_observePlayheadRewind');
-  var clean = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
+  var clean = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit', '_markTimeWrite(']
     .filter(function (needle) { return obsBody.indexOf(needle) >= 0; });
-  check('⑫ 归因尺整段不碰播放器、不写任何一笔动作账：只读 currentTime／不新增延时（尺一旦开始动手，"少动手"就变成"永不试"）',
+  check('⑫ 归因尺本体不碰播放器、不写任何一笔动作账、也不登记自己动过手（动手住在隔壁 `_revivePlayheadToMax`，那一格由 ㉑ 单独钉）',
     clean.length === 0 && obsBody.indexOf('emitRuntimeLog(') >= 0 && obsBody.indexOf('setTimeout') < 0,
     JSON.stringify({ dirty: clean.join(','), says: obsBody.indexOf('emitRuntimeLog(') >= 0, delay: obsBody.indexOf('setTimeout') >= 0 }));
 
-  // ---- ⑬ 复位函数里不许出现这三格的名字（行为断言之外的第二把尺：防止有人顺手加清账）----
+  // ---- ⑬ 复位函数里不许出现这五格的名字（行为断言之外的第二把尺：防止有人顺手加清账）----
   var resetBody = bodyOf(shell, '_resetRuntimeState');
-  var wiped = ['_playheadSample', '_playheadRewindAt', '_lastTimeWrite', '_mediaNodeIds']
+  var wiped = ['_playheadSample', '_playheadRewindAt', '_lastTimeWrite', '_mediaNodeIds', '_playheadMaxSeen']
     .filter(function (name) { return resetBody.indexOf(name) >= 0; });
-  check('⑬ `_resetRuntimeState` 本体里没有这四格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"）',
+  check('⑬ `_resetRuntimeState` 本体里没有这五格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"；已见最大被抹掉 = 换节那一拍正好把动手的依据弄没）',
     resetBody.length > 200 && wiped.length === 0,
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped.join(',') }));
 
@@ -15084,6 +15097,164 @@ async function testPlayheadRewindAttribution() {
     JSON.stringify({ first: firstRow, silent: firstSilent, next1: next1, clear1: clear1, second: secondMeta,
       gateOut: gateOutCell, noKey: noKeyRow, noKeyLogs: noKeyLogs, third: third.length, nextAll: f1.calls.next,
       clearAll: f1.calls.clear, size: outSize, cap: outCap, act: outAct.join(',') }));
+
+  // ================= 队列 #146：`cause:site` 那一档从此多一次动手 =================
+  // 现场那发 `cause:"site"`（14.8 秒被拽回去）今天只落一句 warn；用户裁「读到就写回已见最大位置」。
+  // 这一族的尺全在盘上现读（`firstNum`），断言里一枚毫秒数都不写死。
+
+  // ---- ⑲ 真路径：站点拽回 → 写回这一支已见最大，且读数与登记同时在场 ----
+  logs.length = 0;
+  var a19 = mkApp(), m19 = mkMedia({ t: 300, src: 'https://ananas.chaoxing.com/video/910000146/at_1700000000000.mp4' });
+  beat(a19, m19, 300);
+  beat(a19, m19, 900);                        // 前进：已见最大抬到 900
+  var log19 = beat(a19, m19, 60);             // 站点把它拽回 60 → 同一支同一节点同一节 → site
+  var meta19 = metaOf(log19);
+  var wrote19 = a19._lastTimeWrite || {};
+  check('⑲ `cause:site` 那一发当场写回已见最大：日志里的 `seenMax` 就是落点、`revive` 是 done、`reviveTries` 数到 1、`reviveLast`/`reviveAgeMs` 同拍读得回，播放头真回到了 ' + Math.round(900) + '，且那一发登记带了 `rev:site`（不登记 = 下一拍把站点的手认成我们的手）',
+    meta19.cause === 'site' && meta19.revive === 'done' && meta19.seenMax === 900 &&
+    meta19.reviveTries === 1 && meta19.reviveLast === 'done' && meta19.reviveAgeMs === 0 &&
+    Number(m19.currentTime) === 900 && Number(wrote19.to) === 900 && wrote19.rev === 'site',
+    JSON.stringify({ cause: meta19.cause, revive: meta19.revive, seenMax: meta19.seenMax, tries: meta19.reviveTries,
+      last: meta19.reviveLast, age: meta19.reviveAgeMs, head: m19.currentTime, wrote: { to: wrote19.to, rev: wrote19.rev } }));
+
+  // ---- ⑳ 我们写回之后紧接着又被拽：成因仍是 site，且间隔那把尺先挡一手 ----
+  // 这一格是本轮最容易写坏的地方：`_markTimeWrite` 一登记，`ours` 就把我们自己的写回当成
+  // "是我们把播放头放低的"。窗口内的回拨全被记成 ours 之后，`throttledCauses` 那本账就会
+  // 把站点拽的那几发从 site 挪到 ours —— 计数被自己的动手吃掉（现场看不到，只在账上串档）。
+  logs.length = 0;
+  var key19 = a19._getMediaSeekKey(m19) || '(no-key)';
+  beat(a19, m19, 30);                         // 距上一次写回 1.5 秒：窗口内、间隔未到 → 只落账不说话
+  var headSpaced20 = Number(m19.currentTime);
+  var quiet20 = logs.length;
+  // 账要趁说话那一发把它清掉之前读：交回时节流本会整格复位（⑮ 钉的就是这件事），事后读必然是空
+  var dropsSpaced20 = ((a19._playheadRewindAt || {})[key19] || {}).drops || {};
+  nowMs += logWin + 1000;                     // 过节流窗口（顺带越过 restMin）→ 下一发自己说话
+  var log20 = beat(a19, m19, 20);
+  var meta20 = metaOf(log20);
+  check('⑳ 写回之后它又掉下来：间隔未到那一发**只落账不动手**（头仍留在被拽到的 30、日志零条），账上记的是 site:1 而不是 ours:1（把头写高不可能把它写低）；到点那一发 cause 仍是 site、`reviveWriteMs` 在场、头回到 ' + Math.round(900),
+    headSpaced20 === 30 && quiet20 === 0 && dropsSpaced20.site === 1 && !dropsSpaced20.ours &&
+    meta20.cause === 'site' && meta20.throttled === 1 && meta20.throttledCauses === 'site:1' &&
+    meta20.revive === 'done' && meta20.reviveTries === 2 && Number(m19.currentTime) === 900 &&
+    meta20.reviveWriteMs >= 0,
+    JSON.stringify({ headSpaced: headSpaced20, logsAfterSpaced: quiet20, dropsSpaced: dropsSpaced20,
+      cause: meta20.cause, throttled: meta20.throttled, causes: meta20.throttledCauses,
+      revive: meta20.revive, tries: meta20.reviveTries, writeAgeMs: meta20.writeAgeMs,
+      reviveWriteMs: meta20.reviveWriteMs, head: m19.currentTime, seenMax: meta20.seenMax }));
+
+  // ---- ㉑ 另外四档一个字都不碰播放器（写回不许外溢）----
+  var quiet21 = [];
+  var probe21 = function (label, prep, useAltNode) {
+    logs.length = 0;
+    var app = mkApp(), el = mkMedia({ t: 900, src: SRC_A });
+    nowMs += logWin + 1000;
+    app._observePlayheadRewind(el, 'pending');     // 先立高位样本（900）
+    prep(app, el);
+    nowMs += 2000;
+    var target = useAltNode ? mkMedia({ t: 100, src: SRC_A }) : el;   // 同一支、另一枚节点
+    if (!useAltNode) target.currentTime = 100;
+    app._observePlayheadRewind(target, 'pending');
+    var meta = metaOf(rewindLogs()[0]);
+    var head = Number(target.currentTime);
+    if (!meta || meta.cause !== label || meta.revive !== 'off' || head !== 100) {
+      quiet21.push(label + '→' + (meta ? meta.cause + '/' + meta.revive + '/' + head : 'nolog'));
+    }
+  };
+  probe21('ours', function (app, el) { app._markTimeWrite(el, 900, nowMs); });   // 我们主动放过位置
+  probe21('unknown', function (app, el) { delete el.currentSrc; });              // 认不出这一支是谁
+  probe21('chapter', function (app, el) { app._lastChapterKey = 'CH_OTHER'; });  // 换节
+  probe21('remount', function () {}, true);                                      // 站点重建了播放器
+  check('㉑ ours／unknown／chapter／remount 四档各占各的、`revive` 全是 off、播放头一律留在被拽到的 100（把写回推广到别的成因＝拿我们的手替站点说话，AGENTS §2 #12）',
+    quiet21.length === 0, JSON.stringify({ shape: quiet21.join(' | ') }));
+
+  // ---- 㒒 动手那一格的每一档"不做"都单独占一格（含一张表不恒真的阴性对照）----
+  var bad22 = [];
+  var cmp22 = function (bag, label, want, got) {
+    if (String(got) !== String(want)) bag.push(label + '：应读 ' + want + '，实读 ' + got);
+  };
+  var app22 = mkApp();
+  var m22 = mkMedia({ t: 100, src: SRC_A });
+  var tok22 = app22._mediaNodeToken(m22);
+  var mNoCur22 = mkMedia({ throwing: true });
+  var tokNoCur22 = app22._mediaNodeToken(mNoCur22);
+  var mErr22 = mkMedia({ t: 100, src: SRC_A });
+  Object.defineProperty(mErr22, 'currentTime', {
+    get: function () { return 100; },
+    set: function () { throw new Error('ReadOnlyError'); },
+    configurable: true
+  });
+  var tokErr22 = app22._mediaNodeToken(mErr22);
+  var row22 = function (o) {
+    var r = { t: 900, at: nowMs, node: tok22, dur: 1800, tries: 0, lastAt: 0, lastResult: '', lastTo: 0 };
+    for (var k in o) r[k] = o[k];
+    app22._playheadMaxSeen = Object.create(null);
+    app22._playheadMaxSeen.K = r;
+    return r;
+  };
+  row22(); cmp22(bad22, 'kind 不点名', 'off', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, ''));
+  row22(); cmp22(bad22, '成因不是 site', 'off', app22._revivePlayheadToMax(m22, 'K', 'chapter', nowMs, 'site'));
+  app22._playheadMaxSeen = Object.create(null);
+  cmp22(bad22, '账上没这一支', 'no-max', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 0 }); cmp22(bad22, '最大是 0', 'no-max', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ at: nowMs - maxGap - 1 }); cmp22(bad22, '样本过期', 'stale', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tok22 + 77 }); cmp22(bad22, '节点换了', 'other-node', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tokNoCur22 }); cmp22(bad22, '现头读不出', 'no-cur', app22._revivePlayheadToMax(mNoCur22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 100 + slack / 2 }); cmp22(bad22, '差值不够一尺', 'tiny', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 1800 - restMargin / 2 }); cmp22(bad22, '贴到收尾线', 'near-end', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ lastAt: nowMs - 1000 }); cmp22(bad22, '距上次太近', 'spaced', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ tries: restTries }); cmp22(bad22, '次数花完', 'cap', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tokErr22 }); cmp22(bad22, '赋值抛了', 'err', app22._revivePlayheadToMax(mErr22, 'K', 'site', nowMs, 'site'));
+  var rowDone22 = row22();
+  var gotDone22 = app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site');
+  cmp22(bad22, '该动手时', 'done', gotDone22);
+  cmp22(bad22, '动手落在已见最大', '900', String(m22.currentTime));
+  cmp22(bad22, '动手记了tries', '1', String(rowDone22.tries));
+  cmp22(bad22, '动手记了lastResult', 'done', String(rowDone22.lastResult));
+  // 阴性对照：同一张表拿错的期望喂它必须报红，且「次数没花完」那一行不许读成 cap
+  // （否则上面那一串可能只是恒真 —— 表自己不会发现自己瞎了）。
+  var neg22 = [];
+  m22.currentTime = 100;                      // 把头按回低位：这一行要红在"次数没花完"，不许顺带红在 tiny
+  row22({ tries: 0 });
+  cmp22(neg22, '故意拿 cap 比新鲜行', 'cap', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  var negWorks22 = neg22.length === 1;
+
+  check('㒒 动手那一格十档各占各的（off／no-max／stale／other-node／no-cur／tiny／near-end／spaced／cap／err），该动手时真写到位并把 tries 与 lastResult 记上；阴性对照一格：拿 cap 的期望比"次数没花完"那一行必须报红（表不恒真）',
+    bad22.length === 0 && negWorks22,
+    JSON.stringify({ mismatched: bad22.join(' / '), negative: neg22.join(' / ') }));
+
+  // ---- 㒓 上限与封顶：同一支最多动手 restTries 次，账本身过淘汰尺 ----
+  var app23 = mkApp(), m23 = mkMedia({ t: 100, src: SRC_A }), tok23 = app23._mediaNodeToken(m23);
+  app23._playheadMaxSeen = Object.create(null);
+  app23._playheadMaxSeen.K = { t: 900, at: nowMs, node: tok23, dur: 1800, tries: 0, lastAt: 0, lastResult: '', lastTo: 0 };
+  var seq23 = [];
+  for (var i23 = 0; i23 < restTries + 2; i23++) {
+    m23.currentTime = 100;                     // 站点每次都拽回同一个低位
+    var step23 = nowMs + i23 * (restMin + 1000);
+    app23._playheadMaxSeen.K.at = step23;      // 只测上限：样本新鲜度那一格由 㒒 单独管
+    seq23.push(app23._revivePlayheadToMax(m23, 'K', 'site', step23, 'site'));
+  }
+  var acts23 = seq23.filter(function (x) { return x === 'done'; }).length;
+  var afterCap23 = seq23.slice(restTries);
+  // 已见最大那本账也过同一把封顶尺（不封顶 = 长会话里每支都留一行，内存跟着课程数涨）
+  var app24 = mkApp();
+  app24._PLAYHEAD_LEDGER_CAP = 4;
+  for (var i24 = 0; i24 < 6; i24++) {
+    var m24 = mkMedia({ t: 100 + i24, src: 'https://ananas.chaoxing.com/video/9100002' + i24 + '/at_1700000000000.mp4' });
+    nowMs += 1200;
+    app24._observePlayheadRewind(m24, 'pending');
+  }
+  var maxLedgerSize24 = app24._playheadMaxSeen ? Object.keys(app24._playheadMaxSeen).length : -1;
+  // 静态：动手只此一处、且写完就登记（`⑪` 管全书写点，这一格管这一族自己别再长第二处）
+  var reviveCode = codeOf(bodyOf(media, '_revivePlayheadToMax'));
+  var writes23 = (reviveCode.match(/\.currentTime\s*=[^=]/g) || []).length;
+  var dirty23 = ['.play(', '.pause(', '.load(', '.muted', '.playbackRate', 'setTimeout', 'emitRuntimeLog(',
+    '_seekRevertedKeys', '_seekTriedKeys', '_courseGuardHit', '_noteSeekSkip'].filter(function (n) { return reviveCode.indexOf(n) >= 0; });
+  var maxEvictInObs = bodyOf(media, '_observePlayheadRewind').indexOf('_evictOldestKeys(maxLedger, Number(this._PLAYHEAD_LEDGER_CAP))') >= 0;
+
+  check('㒓 同一支最多动手 ' + restTries + ' 次（第 ' + (restTries + 1) + ' 次起只读成 cap，一次都不多写）；已见最大那本账过 `_PLAYHEAD_LEDGER_CAP` 封顶（6 支只留 4 行）；动手格本体只有一处 currentTime 且紧跟登记，其余动作者的名字一个都不出现（按剥掉注释的本体比）',
+    acts23 === restTries && afterCap23.length === 2 && afterCap23.every(function (x) { return x === 'cap'; }) &&
+    maxLedgerSize24 > 0 && maxLedgerSize24 <= 4 && writes23 === 1 && dirty23.length === 0 && maxEvictInObs,
+    JSON.stringify({ seq: seq23.join(','), acts: acts23, capTries: restTries, ledgerSize: maxLedgerSize24,
+      ledgerCap: app24._PLAYHEAD_LEDGER_CAP, writes: writes23, dirty: dirty23.join(',') }));
 }
 
 /**

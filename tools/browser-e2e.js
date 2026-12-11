@@ -15773,6 +15773,95 @@ SCENARIOS.push({
   }
 });
 
+/** ---- 队列 #146（12-11 用户裁）：`cause:site` 那一发从此动手，另外四成因一个字不碰 ----
+ *  集成层 [61] ⑲–㒒 用假 app 对象钉过十档口径，这一场要的是**真实 DOM 元素 + 真实日志桥**走一遍：
+ *  ① 写回真的落在元素上（`currentTime` 回到已见最大，且是这一轮**唯一**一次写），
+ *  ② 那几枚新读数真的穿过 `postMessage` 桥读得回，
+ *  ③ 站点紧接着再拽一次：间隔那把尺先挡一手（只落账、头不动），
+ *  ④ 换成另外四成因或「没点名 site」一律 `off` 且头不动。
+ *  ⚠️ 日志走 postMessage = 宏任务：每发之后 `tick()` 让出一拍，否则「读了个空缓冲」与「生产没发日志」一模一样。 */
+SCENARIOS.push({
+  name: '站点把播放头拽回去：写回已见最大，另外四成因一个字不碰',
+  path: '/blank',
+  run: async function (ctx) {
+    var res = JSON.parse(await ctx.client.evaluate(
+      '(async function(){' +
+      'var app=window._xxtApp,seen=[];' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(m&&m.source==="xxt_app"&&m.type==="runtime_log")seen.push({message:m.message,meta:m.meta||{}});});' +
+      'function snap(){var s=seen.slice();seen.length=0;return s;}' +
+      'function only(s){return s.filter(function(x){return x.message==="playhead moved backwards";});}' +
+      'function tick(){return new Promise(function(r){setTimeout(r,260);});}' +
+      'app.configs=Object.assign({},app.configs,{enableMedia:true});' +
+      'try{app._clearTickLoop();}catch(e){}' +
+      'var v=document.createElement("video");' +
+      'v.src="https://ananas.chaoxing.com/video/910000146/at_1700000146.mp4";' +
+      'document.body.appendChild(v);' +
+      'Object.defineProperty(v,"duration",{configurable:true,get:function(){return 1800;}});' +
+      'Object.defineProperty(v,"seekable",{configurable:true,get:function(){' +
+      '  return {length:1,start:function(){return 0;},end:function(){return 1800;}};}});' +
+      'var writes=[];' +
+      'Object.defineProperty(v,"currentTime",{configurable:true,' +
+      '  get:function(){return this.__ct==null?0:this.__ct;},' +
+      '  set:function(n){this.__ct=n;writes.push(n+(window.__own?"(own)":"(app)"));}});' +
+      // 夹具自己设位置要标出来 —— 这一格钉的是「整轮只有 app 那一次动过播放头」，
+      // 把夹具那几发也算进去就等于拿我自己的手替生产代码作证。
+      'function put(n){window.__own=1;v.currentTime=n;window.__own=0;}' +
+      // 两拍把「已见最大」抬到 900（这两拍不是回拨，一条日志都不该有），第三拍站点把它拽回 60
+      'put(300);app._observePlayheadRewind(v,"completion-check");' +
+      'put(900);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var warm=snap().length;' +
+      'put(60);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var L1=only(snap());' +
+      'var m1=L1.length===1?L1[0].meta:{};' +
+      'var wrote1=app._lastTimeWrite||{};' +
+      'var headEl=Number(v.currentTime);' +
+      // 它紧接着又掉下来：20 秒日志窗内不说话、15 秒间隔尺先挡一手 —— 头必须留在被拽到的 30
+      'put(30);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var quiet=only(snap()).length;' +
+      'var headSpaced=Number(v.currentTime);' +
+      // 另外四成因 + 「没点名 site 那一档」：一律 off，播放头一个字都不许动
+      'var key=app._getMediaSeekKey(v),now=Date.now(),off={},headAtOff=Number(v.currentTime);' +
+      '["ours","unknown","chapter","remount"].forEach(function(c){' +
+      '  off[c]=app._revivePlayheadToMax(v,key,c,now,"site");});' +
+      'off["not-site-kind"]=app._revivePlayheadToMax(v,key,"site",now,"");' +
+      'var headAfterOff=Number(v.currentTime);' +
+      'return JSON.stringify({key:key,node:app._mediaNodeToken(v),dur:Number(v.duration),' +
+      '  warm:warm,cause:m1.cause,revive:m1.revive,seenMax:m1.seenMax,tries:m1.reviveTries,' +
+      '  last:m1.reviveLast,age:m1.reviveAgeMs,wroteRev:wrote1.rev,wroteTo:Number(wrote1.to),' +
+      '  headEl:headEl,writes:writes.join(","),quiet:quiet,headSpaced:headSpaced,' +
+      '  appW:writes.filter(function(w){return w.indexOf("(app)")>=0;}).join(","),' +
+      '  off:off,headAtOff:headAtOff,headAfterOff:headAfterOff});})()'
+    ));
+
+    check('夹具自证：这一支真的认得出来（钥匙非空、节点有编号、时长读得回），且抬位置那两拍一条日志都没产',
+      String(res.key).length > 0 && Number(res.node) >= 1 && Number(res.dur) === 1800 && res.warm === 0,
+      JSON.stringify({ key: res.key, node: res.node, dur: res.dur, warm: res.warm }));
+
+    check('站点把它拽回去那一发**当场写回已见最大**：日志里的 `cause:site`／`seenMax=900`／`revive=done` 都在，' +
+      '播放头真回到了 900，而且那一发登记带 `rev:site`（不登记 = 下一拍把站点的手认成我们的手）',
+      res.cause === 'site' && res.revive === 'done' && Number(res.seenMax) === 900 &&
+      Number(res.tries) === 1 && res.last === 'done' && Number(res.age) >= 0 &&
+      res.wroteRev === 'site' && Number(res.wroteTo) === 900 && Number(res.headEl) === 900,
+      JSON.stringify({ cause: res.cause, revive: res.revive, seenMax: res.seenMax, tries: res.tries,
+        last: res.last, age: res.age, wrote: { rev: res.wroteRev, to: res.wroteTo }, headEl: res.headEl }));
+
+    check('写回是这一轮**唯一**一次动播放头：整支元素上只有 app 那一发写（夹具自己设位置标 own，不算它的证）',
+      res.appW === '900(app)' && res.writes.indexOf('900(app)') >= 0,
+      JSON.stringify({ writes: res.writes, appWrites: res.appW }));
+
+    check('它紧接着又掉下来：日志窗内一句话都不说，间隔那把尺先挡一手 —— 头留在被拽到的 30（不是被写回 900）',
+      res.quiet === 0 && Number(res.headSpaced) === 30,
+      JSON.stringify({ quiet: res.quiet, headSpaced: res.headSpaced }));
+
+    check('另外四成因与「没点名 site 那一档」一律 `off`，播放头一个字没动 —— 动手这一格只许长在读到 `cause:site` 上',
+      res.off.ours === 'off' && res.off.unknown === 'off' && res.off.chapter === 'off' &&
+      res.off.remount === 'off' && res.off['not-site-kind'] === 'off' &&
+      Number(res.headAtOff) === 30 && Number(res.headAfterOff) === 30,
+      JSON.stringify({ off: res.off, headAtOff: res.headAtOff, headAfterOff: res.headAfterOff }));
+  }
+});
+
 /** ---- 批次 173（会话任务 #199）：「试过一回就整门课别再试」这账要活过一次整页导航 ----
  *  集成层那一段用**假存储**覆盖了账的口径，这一场要的是真实浏览器里那一族跨导航的字节：
  *  `sessionStorage` 在同源同一枚标签页里活得过一次整页刷新，而内存里那枚 `app._courseGuard` 必死 ——

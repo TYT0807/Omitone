@@ -14,7 +14,7 @@
  *    所以它每轮都调 `this._tickProgress(...)` 刷心跳。**改动这个循环时别把心跳删掉**，
  *    删了会让正常的长任务被误判成卡死的 tick，从而放锁并起第二个 tick 并行操作同一任务点。
  *
- * 本段的方法（84 个）：
+ * 本段的方法（85 个）：
  *   _clearMediaPendingState、_isMediaQuarantined、_quarantineDeadMedia、_unquarantineMedia、_isActiveMediaPending、_pickMedia、_isVisibleMedia、
  *   _findMediaInDocument、_waitForMediaInDocument、_mediaStablePath、_getMediaSeekKey、_noteSeekSkip、
  *   _siteConditionNoDrag、_readSiteSeekCondition、_siteSeekCondition、_siteSaysNoDrag、
@@ -28,7 +28,7 @@
  *   _readRateMenuMax、_tryRateOnce、_noteRateUnreadable、_waitRateSettle、
  *   _startVideoMonitoring、_clearCheckInterval、_rearmMediaGuardIfLost、_startAudioKeepalive、
  *   _stopAudioKeepalive、_syncAudioKeepalive、_checkVideoStatus、
- *   _observePlayheadRewind、_mediaNodeToken、_markTimeWrite、_seekGateReadout、_noteMediaPlayedOut、
+ *   _observePlayheadRewind、_revivePlayheadToMax、_mediaNodeToken、_markTimeWrite、_seekGateReadout、_noteMediaPlayedOut、
  *   _finishCurrentMedia、_isRateLockedAtOne、_isNinetyPercentVideo、
  *   _shouldAdvanceAtNinetyPercent、_noteNinetyHeldBack、_mediaErrorCode、_jobMediaFault、_reloadMediaInPlace、
  *   _tryResumePlayback、_siteStartControlOf、_nudgeSiteStartControl、_getVideoEl、
@@ -1903,8 +1903,14 @@
     // 出事那一窗已经拿不回来了：现场当前这支（时长 1725.696 秒）严格 1x 单调推进，盘上也没有别的尺
     // 能追认那一刻（批次 188 只修了探针形状，没修这条判据）。所以这一轮**只做尺**，不改任何动作。
     //
-    // ⚠️ 三条边界一条都不许松：
+    // ⚠️ 四条边界一条都不许松：
     //   1) **只诊断不动手**：这一族永远不碰播放器、不改判定、不新增动作（AGENTS §2 #17 同族）。
+    //      ⚠️ 这一条从 12-11 起**只对除 `site` 以外的四成因成立**（用户裁：「读到 cause:site 的拽回就把
+    //      播放头写回已见最大位置」）：`site` 那一支现在多一次动手，走 `_revivePlayheadToMax`，
+    //      写回失败/不做都占一格读数（`revive`），绝不静默。`ours`／`unknown`／`chapter`／`remount`
+    //      照旧一个字都不碰播放器 —— 把写回推广到别的成因，就是拿我们的手替站点说话（§2 #12），
+    //      尤其 `unknown`（认不出这一支是谁）动手等于对陌生元素乱写 currentTime。
+    //      ⛔ 更不写 `_seekRevertedKeys`：那一本是站点的地盘，我们写进去就是拿别枚的账给自己作证。
     //   2) **样本不许被复位抹掉**：`_resetRuntimeState`（10-config-state.js）不清这几格 ——
     //      换章节那一拍正是回拨最像异常的时刻，抹掉样本等于替站点把话说圆（AGENTS §2 #13）。
     //   3) **认不出单独占一格**：拿不到媒体钥匙时交 `unknown`，绝不猜成 `site`（AGENTS §2 #12）；
@@ -1919,6 +1925,10 @@
     _PLAYHEAD_REWIND_LOG_MS: 20000,   // 每一支的回拨日志节流；压掉那几发的成因落账，窗口到点随下一发读回
     _PLAYHEAD_LEDGER_CAP: 300,        // 节流账的条数上限，与 `_seekTriedKeys` 同族
     _PLAYED_OUT_CAP: 300,             // 播到尾账的条数上限，与 `_PLAYHEAD_LEDGER_CAP` 同族
+    // —— 以下三枚只服务 `cause:site` 那一格动手（#146，12-11 用户裁），别的成因一个都不读它们 ——
+    _PLAYHEAD_RESTORE_MIN_MS: 15000,  // 同一支两次写回的最小间隔：站点反复拽时不跟它逐拍抢方向盘
+    _PLAYHEAD_RESTORE_MAX_TRIES: 3,   // 同一支整轮最多写回几次，超了就只说话不动手（认不出也落账）
+    _PLAYHEAD_RESTORE_END_MARGIN: 3,  // 秒：离尾这么近不写回，免得把「拽回去」变成「直接算播完」
 
     // 元素身份：站点把同一支视频**重建成新节点**时，钥匙（src 稳定路径）不变而节点换了。
     // WeakMap 按元素发一个自增号，节点被回收即随之释放；拿不到号交 `-1`（「读不出」那一格，
@@ -1943,14 +1953,21 @@
       }
     },
 
-    // 我们动过播放头的**唯一**登记处：本文件四处 `currentTime =` 写点各调一次
-    // （`_trySeekToEnd` 首发与重试、重载后补位置、坏源修复后补位置）。只记账，不改行为。
-    _markTimeWrite: function (el, value) {
+    // 我们动过播放头的**唯一**登记处：本文件五处 `currentTime =` 写点各调一次
+    // （`_trySeekToEnd` 首发与重试、重载后补位置、坏源修复后补位置、`cause:site` 拽回后的写回）。
+    // 只记账，不改行为。⚠️ 新增写点必须同时进这里 —— 漏一处，回拨成因那一格就会把站点的手
+    // 认成我们的手（`ours` 的口径就是「窗口内我们写过」，它没有别的证人）。
+    _markTimeWrite: function (el, value, atNow, kind) {
       try {
         this._lastTimeWrite = {
-          at: Date.now(),
+          at: Number(atNow) || Date.now(),
           node: this._mediaNodeToken(el),
-          to: Number(value) || 0
+          to: Number(value) || 0,
+          // 动手的种类：不传 = 「我们主动把播放头放过去」（seek 到结尾／补位置），
+          // `site` = 「站点把它拽走之后我们写回去」。归因那一格只认前者 —— 我们把头写**高**了，
+          // 随后掉下去不可能是那一发的手；把这类回拨记成 `ours` 等于站点每拽一次我们就自证一次
+          // 「不是它拽的」，拽回风暴的计数会被自己的动手吃掉（AGENTS §2 #12）。
+          rev: String(kind || '')
         };
       } catch (eMark) {}
     },
@@ -2061,6 +2078,8 @@
     // 每拍一次的播放头样本 → 判「有没有往回走」，并把归因写成读得回来的一格。
     // 归因顺序本身就是判据（前面成立就不往后走）：
     //   ours     —— 窗口内我们真对**这一枚**元素写过 currentTime
+    //               （12-11 起多一格排除：被拽回之后我们写回的那一发不算，`rev:site` 单独认 ——
+    //                把头写高之后它掉下去不是那一发的手，否则站点每拽一次我们就自证一次清白）
     //   unknown  —— 认不出这一支是谁（钥匙为空）⇒ **不猜**
     //   other-clip —— 钥匙变了：正常换支，静默重采样，不出日志
     //   chapter  —— 章节键变了：那是换节，新节从头播不算回拨
@@ -2071,6 +2090,8 @@
     // 节流窗口内被压掉的回拨不是丢了：成因按档落进 `_playheadRewindAt` 的账里
     //（`n` 总数 + `drops` 按成因各数各的），窗口到点下一发说话时一并交出
     //（`throttled` / `throttledCauses`），交完清零重新数 —— 队列 #87。
+    // 12-11 起 `site` 那一档多一次动手（队列 #146，用户裁）：写回**这一支已见最大位置**，
+    // 结果逐档挂同一发的 `revive` 上；其余五档照旧只说话、一个字都不碰播放器。
     _observePlayheadRewind: function (media, reason) {
       try {
         if (!media) return;
@@ -2087,6 +2108,24 @@
           at: now, t: t, key: key, node: node,
           dur: Number(media.duration) || 0, chapter: chapter
         };
+        // **已见最大位置**按支记（#146 写回的尺）：每拍都抬，只在同一支里累计，
+        // 换支不复用上一支的数（钥匙变了指向就是另一段视频，沿用旧数等于拿别处的进度
+        // 替这一支说话，§2 #12）。回拨那一拍头已经掉下来，所以它只会「读到」不会「抬高」。
+        var bucketKey = key || '(no-key)';
+        var maxLedger = this._playheadMaxSeen || (this._playheadMaxSeen = Object.create(null));
+        var maxEntry = maxLedger[bucketKey] || null;
+        var maxPrev = maxEntry ? Number(maxEntry.t) : NaN;
+        if (!maxEntry || !isFinite(maxPrev) || t > maxPrev) {
+          maxLedger[bucketKey] = {
+            t: t, at: now, node: node, dur: Number(media.duration) || 0,
+            tries: maxEntry ? Number(maxEntry.tries) || 0 : 0,
+            lastAt: maxEntry ? Number(maxEntry.lastAt) || 0 : 0,
+            lastResult: maxEntry ? String(maxEntry.lastResult || '') : '',
+            lastTo: maxEntry ? Number(maxEntry.lastTo) || 0 : 0
+          };
+          this._evictOldestKeys(maxLedger, Number(this._PLAYHEAD_LEDGER_CAP));
+        }
+        var maxRow = maxLedger[bucketKey];
         if (!prev || typeof prev.t !== 'number' || !isFinite(prev.t)) return;
         var back = Number(prev.t) - t;
         if (!(back > Number(this._PLAYHEAD_BACK_SLACK))) return;
@@ -2097,9 +2136,15 @@
         var writeAge = w ? now - (Number(w.at) || 0) : -1;
         var writeNode = w ? Number(w.node) : -1;
         var prevNode = Number(prev.node);
+        // 我们自己把头写**高**、随后它又掉下来 —— 那一发不是我们拽的。认「这一发是我们写的回」
+        // 要三样同时对上：登记带了 `rev:site`、落点正是这一支的已见最大、且还在同一枚节点上
+        // （§2 #12 不许塌格；只认 `rev` 会把上一次别的支的写回算到这一支头上）。
+        var reviveWriteAge = (w && String(w.rev) === 'site' && maxRow
+          && Math.abs(Number(w.to) - Number(maxRow.t)) <= Number(this._PLAYHEAD_BACK_SLACK)
+          && Number(w.node) >= 0 && Number(w.node) === prevNode) ? writeAge : -1;
         var cause = '';
         if (writeAge >= 0 && writeAge <= Number(this._PLAYHEAD_WRITE_WINDOW_MS)
-          && writeNode >= 0 && prevNode >= 0 && writeNode === prevNode) {
+          && writeNode >= 0 && prevNode >= 0 && writeNode === prevNode && reviveWriteAge < 0) {
           cause = 'ours';
         } else if (!key || !prev.key) {
           cause = 'unknown';
@@ -2114,8 +2159,16 @@
         }
         if (cause === 'other-clip') return;
 
+        // —— 动手那一格（队列 #146）：只喂 `site`，且放在节流 return **之前** ——
+        // 站点拽回来的位置不因为我们压日志而变，写回不该等那 20 秒的窗口。
+        var revive = this._revivePlayheadToMax(media, bucketKey, cause, now, 'site');
+        var reviveRow = maxRow;
+        var reviveMax = reviveRow ? Number(reviveRow.t) : NaN;
+        var reviveTries = reviveRow ? Number(reviveRow.tries) || 0 : 0;
+        var reviveLast = reviveRow ? String(reviveRow.lastResult || '') : '';
+        var reviveAgeMs = (reviveRow && Number(reviveRow.lastAt) > 0) ? (now - Number(reviveRow.lastAt)) : -1;
+
         var ledger = this._playheadRewindAt || (this._playheadRewindAt = Object.create(null));
-        var bucketKey = key || '(no-key)';
         var entry = ledger[bucketKey] || null;
         var lastAt = entry ? Number(entry.at) || 0 : 0;
         if (lastAt && now - lastAt <= Number(this._PLAYHEAD_REWIND_LOG_MS)) {
@@ -2147,11 +2200,74 @@
           // 只读拼出来的门禁现状（上面那个助手）：下一轮现场照这一格才分得开
           // 「预算还没花」与「被某道闸挡住了」，不必再靠推。
           seekGate: this._seekGateReadout(key),
+          // #146 动手那一格的读数：`seenMax` 是这一支已见最大（读不出交 -1），`revive` 是
+          // 本拍的口径（十档，含「不做」的每一档），`reviveTries` 是这一支已写过回几次，
+          // `reviveLast` 上一次动手的结果、`reviveAgeMs` 距那次多久（没动过手交 -1）。
+          seenMax: isFinite(reviveMax) ? Math.round(reviveMax * 10) / 10 : -1,
+          revive: revive,
+          reviveTries: reviveTries,
+          reviveLast: reviveLast,
+          reviveAgeMs: reviveAgeMs,
+          // 站点在我们写回之后立刻又拽 —— 那一发的成因仍落 `site`（我们把头写高了，随后掉下去
+          // 不可能是那一发的手），靠这一格才读得出「第几次被拽回来」：它是 `_lastTimeWrite.at`
+          // 的年龄，读不出交 -1。与 `writeAgeMs` 分家，后者照旧只证「窗口内我们主动放过位置」。
+          reviveWriteMs: reviveWriteAge,
           reason: reason || '',
           throttled: heldN,
           throttledCauses: heldDrops ? Object.keys(heldDrops).sort().map(function (k) { return k + ':' + heldDrops[k]; }).join(' ') : ''
         });
       } catch (eObs) {}
+    },
+
+    // #146 动手那一格：只有站点拽回（`cause:site`）才把播放头写回**这一支已见最大位置**，
+    // 别的成因一律 `off`。返回恒为字符串，每一种「不做」单独占一格（AGENTS §2 #12），
+    // 挂同一发日志的 `revive` 上：
+    //   `off` 非站点成因／`no-max` 没有可信的已见最大／`stale` 那一格样本过期／
+    //   `other-node` 手上这枚元素已不是被拽那一枚（重挂）／`no-cur` 现头读不出／
+    //   `tiny` 差值不够一尺（同 `_PLAYHEAD_BACK_SLACK`，别为取整抖一下就去抢）／
+    //   `near-end` 已见最大贴到收尾线（写回去等于把「拽回」变成「直接算播完」）／
+    //   `spaced` 距上一次写回太近／`cap` 同一支超过上限，从此只说话／`err` 赋值抛了／
+    //   `done` 写回成功。
+    // ⚠️ 只吃 `_playheadMaxSeen` 里现成的账，不爬文档、不调试拖、不写 `_seekRevertedKeys`。
+    _revivePlayheadToMax: function (media, bucketKey, cause, now, kind) {
+      try {
+        // 只有 `kind` 与成因两头都点名的那一档才动手：现场喂进来的只有 `site`。
+        // 把写回推广到别的成因，就是拿我们的手替站点说话（上面四条边界第 1 条）。
+        if (kind !== 'site' || cause !== 'site') return 'off';
+        var ledger = this._playheadMaxSeen;
+        var entry = ledger ? ledger[bucketKey] : null;
+        var maxT = entry ? Number(entry.t) : NaN;
+        if (!entry || !isFinite(maxT) || !(maxT > 0)) return 'no-max';
+        var age = (Number(now) || 0) - (Number(entry.at) || 0);
+        if (!(age >= 0 && age <= Number(this._PLAYHEAD_SAMPLE_MAX_MS))) return 'stale';
+        if (Number(entry.node) >= 0 && entry.node !== this._mediaNodeToken(media)) return 'other-node';
+        var cur = NaN;
+        try { cur = Number(media && media.currentTime); } catch (eCur) { return 'no-cur'; }
+        if (!isFinite(cur)) return 'no-cur';
+        if (!(maxT - cur >= Number(this._PLAYHEAD_BACK_SLACK))) return 'tiny';
+        // 时长读不出（跨帧元素属性一碰就抛）不许把整格读成 err：退回账上那份，都没有就当无上限
+        var dur = 0;
+        try { dur = Number(media.duration) || 0; } catch (eDur) { dur = 0; }
+        if (!(dur > 0)) dur = Number(entry.dur) || 0;
+        if (dur > 0 && maxT > dur - Number(this._PLAYHEAD_RESTORE_END_MARGIN)) return 'near-end';
+        var lastAt = Number(entry.lastAt) || 0;
+        if (lastAt && (Number(now) || 0) - lastAt < Number(this._PLAYHEAD_RESTORE_MIN_MS)) return 'spaced';
+        if ((Number(entry.tries) || 0) >= Number(this._PLAYHEAD_RESTORE_MAX_TRIES)) return 'cap';
+        try {
+          media.currentTime = maxT;
+          this._markTimeWrite(media, maxT, now, kind);
+        } catch (eW) {
+          entry.lastResult = 'err';
+          return 'err';
+        }
+        entry.tries = (Number(entry.tries) || 0) + 1;
+        entry.lastAt = Number(now) || 0;
+        entry.lastResult = 'done';
+        entry.lastTo = maxT;
+        return 'done';
+      } catch (eRev) {
+        return 'err';
+      }
     },
 
 
