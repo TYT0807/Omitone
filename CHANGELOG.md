@@ -31,6 +31,9 @@
 - `npm run release -- preview` **EXIT=0**：tag 落点判 **`match`**（本地头 == 远端 `exp/1.3.3` == `10919f4`），`preview` 移上去并回读同一发；新字节先落暂存名 `omitone-preview.zip.omitone-pending`（sha256 `5999236e8799…`）、证到位才删旧；`Omitone-manual-preview.pdf` 按摘要 `4597d08c7f07…` 跳过。
 - `npm run release -- verify preview` **EXIT=0**：tag `10919f4a7a6bc…` == 远端 `exp/1.3.3`、两枚附件都 `state=uploaded`（zip 2449.7 KB / pdf 2284.4 KB）、说明 6429 字与 `release-notes-preview.md` 逐字一致、`/releases/latest` 仍 `v1.3.2` 且两条通道无交集。⚠️ **预览说明页一个字没加**：进包 0 处、不到五条 bug（§3.7）—— 写进去就是把过程当症状（§3.6）。
 - ⚠️ **台账这一发（只动 `CHANGELOG.md` 与任务板）在预览之后推**：`tools/` 与 `*.md` 都不在 `tools/build.js` 的 `INCLUDE` 里 ⇒ **tag 不再挪**（口径同批次 362／363）；`verify` 是在 tag 与支线头同一发那一刻读回来的，别拿它去核补完台账之后的头。
+- ⚠️ **台账那一发自己也被掐断，且这是本轮最后一个读数**：`npm run release -- push --message-file … CHANGELOG.md` **PUSH_EXIT=0** —— A 账「已写成 `b106cc0`，1 份逐枚比过，整棵树 `375ac86`」，B 账仍是**没对齐**，而且比第一发更硬：`git fetch` 直接 `Failed to connect to github.com:443`（收尾那一发 90 秒上限掐断，随后单独补跑两发 fetch + 一发 `ls-remote` 全部连不上 —— git 通道整条不通，`api.github.com` 一路 200，批次 361／362 记过的那一形）。本地先落一发同名提交把树收干净（COMMIT2_EXIT=0），再按 §7.12 的顺序"先证内容一致才 `reset`"：**内容证不了**（拿不到 `FETCH_HEAD`），所以**没有跑 `reset --hard`** —— 推不出来的东西不当作已发生。
+- **远端那一发改从 API 读回来**（git 通道不通时唯一还能读的路）：再跑一发只读 `npm run release -- verify preview` **EXIT=0** —— `远端 exp/1.3.3 = b106cc025d8f…`、`tag preview = 10919f4a7a6b…`（**没挪**，正是 §3.8 那句「tag 不再挪」），工具自己把那一发归类：「tag 之后 exp/1.3.3 多了 1 个提交，改动 1 个文件：`CHANGELOG.md [不影响]` ⇒ 改动都不进包，用户下载到的东西与 tag 一致」；两枚附件照旧 `state=uploaded`、说明仍 6429 字逐字一致。
+- **B 账这一格留给下一轮**：本地头停在台账提交（与远端 `b106cc0` 内容同、sha 不同 —— REST 重签的机制账），等一次 git 通道通再补对齐。**不许为把它读绿去改判据**，也不许据此怀疑本轮内容没推上去：A 账与 API 读回是两回事，都已成立。
 - **下一件事（队首）**：**#164** —— 「某一整项**整段不出声**而 `npm test` 照旧打印`自检通过`」目前没有尺。之后 #165（余下 4 枚同款早退）、在册的两枚表形缺陷 #166（`audit-safedoc.js` 同名两行）与 #167（第 65–70 行落错那张表）。
 
 ### 批次 363 · 2026-12-12 · 队列 #162 收口：工具索引那张表从此有尺 —— 被 `check.js` 点名的件必须登记，且摘掉一行必须让判定翻面
