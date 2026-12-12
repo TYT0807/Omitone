@@ -2163,6 +2163,14 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 0.99 一处报红不再遮住后面的独立检查（批次 369，队列 #168）
+
+- **范围**：三枚顶部真源加载失败、剥注释真源自证、发布线段中收口、换课阴控，共六处。入口号现读 `grep -n "function checkLivePointers\|function checkTokenPolicy\|function checkCommentStripper\|function checkReleaseLineClaims\|function checkSwitchBudgetClaim" tools/check.js`。
+- **真假分开**：真源读不出记入 `bad`，真页调用有空源守卫，接线与登记仍跑；段尾有坏项就不许通过。发布线只留段尾收口。换课阴控红只跳本族真页，结清 `maskCells` 游标后再看其他子尺。
+- **形状见证**：共用 `assertEarlyExitShape`（号现读 `grep -n "function assertEarlyExitShape" tools/check.js`），源码、函数、判定块读不出各自报红；早退复生与记账被摘也报红，不靠名字在场当通过。
+- **反证**：18 步六落点对照，加后族不能借前族掩码计数 1 步，均符合预期；两份证据为 `.workbuddy/t168-rv-first18-1fd1c8df.log` 和 `.workbuddy/t168-rv-edge-1fd1c8df.log`，收尾逐字节还原与工程自检均通过。
+- **更正旧取证**：`bad.push` 子串会误收 `rbad/qbad/fbad/wbad`；旧基线严格口径为段中 1／段尾 27，换课后面的 20 不是同一本 `bad`。控制流的遮挡仍成立，不能照抄那个错数。
+- **验证**：完整 `npm test` EXIT=0；仅工具与文档改动，进包 0 处，真实浏览器本轮未跑；后续按板序 #169、#170，不顺手扩面。
 ### 0.98 `tools/` 的件落在别的表底下也算没登记：索引表从此认「表头归属」（批次 368，队列 #167，主会话）
 
 - **漏在哪**：第 48 项数登记只按**行首反引号**扫全页，所以一枚 `tools/` 的件被 append 到「根目录还有一批独立测试入口」那张表底下时，尺面照样印「全覆盖」—— 而接手的人从顶上那张名册找不到它。现场 14 枚（入口表 18 行里只有 4 行是它该登记的根目录入口）。

@@ -4042,36 +4042,37 @@ function checkSwitchBudgetClaim() {
   checkMaskShape('围栏代码块', '```\n最多 8 门\n```\n', false, 3);
   checkMaskShape('HTML 注释与 script',
     '<p>最少 30 门</p>\n<!-- 最少 8 门 -->\n<script>a="最少 5 门";</script>\n', true, 0);
+  // 阴控失效时不判本族真页，但不遮住后面的独立尺。
   if (bad.length) {
     fail('换课上限对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
-    return;
+    maskCells('换课上限');
+  } else {
+    var docs = {};
+    var missing = [];
+    audit.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) docs[f] = fs.readFileSync(p, 'utf8');
+      else missing.push(f);
+    });
+    var real = audit.audit({ docs: docs, limit: limit });
+    if (missing.length) {
+      fail('换课上限对账有 ' + missing.length + ' 份文档没读进来：' + missing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
+    }
+    if (real.problems.length) {
+      fail('换课上限对账有 ' + real.problems.length + ' 条要说：\n      ' + real.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 `_COURSE_SWITCH_LIMIT` 现在写的数（' + limit + '），别改判据迁就现状；' +
+        '\n      CHANGELOG 里的历史条目**按史实不扫**，也不要顺手回改');
+      return;
+    }
+    var mkSwitch = maskCells('换课上限');
+    if (!mkSwitch) return;
+    pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
+      '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length +
+      ' 格对照（' + mustCells + ' 格要报、' + quietCells + ' 格不报：其中 ' + xCells +
+      ' 格是跨族不许误报）+ ' + mkSwitch + ' 格掩码形状自证）');
   }
-
-  var docs = {};
-  var missing = [];
-  audit.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) docs[f] = fs.readFileSync(p, 'utf8');
-    else missing.push(f);
-  });
-  var real = audit.audit({ docs: docs, limit: limit });
-  if (missing.length) {
-    fail('换课上限对账有 ' + missing.length + ' 份文档没读进来：' + missing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (real.problems.length) {
-    fail('换课上限对账有 ' + real.problems.length + ' 条要说：\n      ' + real.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 `_COURSE_SWITCH_LIMIT` 现在写的数（' + limit + '），别改判据迁就现状；' +
-      '\n      CHANGELOG 里的历史条目**按史实不扫**，也不要顺手回改');
-    return;
-  }
-  var mkSwitch = maskCells('换课上限');
-  if (!mkSwitch) return;
-  pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
-    '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length +
-    ' 格对照（' + mustCells + ' 格要报、' + quietCells + ' 格不报：其中 ' + xCells +
-    ' 格是跨族不许误报）+ ' + mkSwitch + ' 格掩码形状自证）');
 
   // ---- 第 30 项的**第二把尺**：倍速问价「一支最多问三发」（会话任务 #209 / 批次 151）----
   //   同一族漂移的形状在 2026-11-21 实测到"文档 7 处、代码 1 处、**尺 0 条**"：批次 146 改了那一族的行为、
@@ -4794,6 +4795,11 @@ function checkSwitchBudgetClaim() {
     WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkWin + ' 格掩码形状自证 + ' +
     wFence.length + ' 格围栏／注释对照（其中两格是"摘掉掩码这一手当场就会红"的反面证人）；' +
     '工具自带 ' + wSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
+  var switchShapeSource = '';
+  try { switchShapeSource = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { switchShapeSource = ''; }
+  var switchShapeBad = [];
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(bad\.length\) \{([\s\S]*?)^  \}/m, '换课阴控', false);
+  if (switchShapeBad.length) fail(switchShapeBad.join('\n      '));
 }
 
 // 31. 换课前"问一轮课程首页进度"承诺的那几个数字：文档写的必须就是代码里的那九个
@@ -8411,6 +8417,28 @@ function checkScratchDirHygiene() {
 // 真源是 AGENTS.md 那一节的**形状**（不是行号），从盘上读回；只判与真源**反着说**的那一族，
 // 带「旧那句／的口径／叫停／按史实」的引述句只登记不判（盘上实测那两处都是这种形状）。
 // ---------------------------------------------------------------------------
+function assertEarlyExitShape(bad, source, fnName, blockPattern, label, requirePush) {
+  if (!source) {
+    bad.push(label + '：源码读不回，早退形状没有证人，不许读成通过');
+    return;
+  }
+  var clean = stripComments(source).replace(/\r\n/g, '\n');
+  var start = clean.indexOf('function ' + fnName + '() {');
+  if (start < 0) {
+    bad.push(label + '：函数起点读不出，早退形状没有证人');
+    return;
+  }
+  var end = clean.indexOf('\nfunction check', start + 1);
+  var tail = clean.slice(start, end < 0 ? clean.length : end);
+  var block = tail.match(blockPattern);
+  if (!block) {
+    bad.push(label + '：判定块读不出，不许当成已经不早退');
+    return;
+  }
+  if (/^\s*return\b/m.test(block[1])) bad.push(label + '：判定块里又有 return，后面的独立判据会被静音');
+  if (requirePush && !/^\s*bad\.push\(/m.test(block[1])) bad.push(label + '：判定块不再 bad.push，段尾收不到这一格');
+}
+
 function checkReleaseLineClaims() {
   var bad = [];
   var TOOL = 'tools/audit-release-line-claims.js';
@@ -8514,13 +8542,6 @@ function checkReleaseLineClaims() {
     }
   }
 
-  if (bad.length) {
-    fail('发布线版本号文档对账不成立（症状：文档写着某个版本号，git 里早已不是那一份，而一条测试都不红）：\n      ' +
-      bad.join('\n      ') +
-      '\n      改法：把文档那一处改成 git／盘上真有的那个数（`git show main:manifest.json` 与工作树各读一次），别改判据迁就现状');
-    return;
-  }
-
   // ---- d. 工具自带的逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来 ----
   // 不许在 check.js 或文档里手抄一个数当判据（批次 142 / 151 那一族）。
   var selfCells = null;
@@ -8581,6 +8602,8 @@ function checkReleaseLineClaims() {
       // ⚠️ 只割本函数那一段（口径同第 43 项 e 格；不封顶会读到后面几族的判定块）
       var shEnd41 = shSrc41.indexOf('\nfunction check', shF41 + 1);
       var shTail41 = shSrc41.slice(shF41, shEnd41 < 0 ? shSrc41.length : shEnd41);
+      var collectors41 = stripComments(shTail41).match(/^  if \(bad\.length\) \{$/gm) || [];
+      if (collectors41.length !== 1) bad.push('发布线收口必须只在段尾一处 —— 读到 ' + collectors41.length + ' 处，段中收口会静音后面的独立判据，零处则连段尾也失去证人');
       var shAt41 = shTail41.search(/^  if \(selfErr\) \{$/m);
       if (shAt41 < 0) {
         bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
@@ -8602,7 +8625,9 @@ function checkReleaseLineClaims() {
   }
 
   if (bad.length) {
-    fail('发布线对账不成立（症状：逐格对照那一格整轮没跑，或尺还在跑却没人知道它存在（登记面断了），而它照样打印通过）：\n      ' + bad.join('\n      '));
+    fail('发布线对账不成立（症状：文档写着某个版本号而 git 里早已不是那一份、逐格对照那一格整轮没跑、或尺还在跑却没人知道它存在（登记面断了），而它照样打印通过）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：把文档那一处改成 git／盘上真有的那个数（`git show main:manifest.json` 与工作树各读一次），别改判据迁就现状');
     return;
   }
 
@@ -8996,16 +9021,14 @@ function checkReleaseRetryBackoff() {
 // ---------------------------------------------------------------------------
 function checkLivePointers() {
   var TOOL = 'audit-live-pointers.js';
+  var bad = [];
   var mod = null;
   try {
     mod = require(path.join(__dirname, TOOL));
   } catch (e) {
-    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
-      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
-    return;
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
   }
-
-  var bad = [];
 
   // ---- a. 逐格对照**当场真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
   var cells = null;
@@ -9057,14 +9080,18 @@ function checkLivePointers() {
 
   // ---- b. 真页当场对账（不许只信工具的退出码：这一格要拿到识别数，防止"扫不到所以绿"）----
   var res = null;
-  try {
-    res = mod.auditFiles({
-      pages: mod.readRealPages(),
-      lineCountOf: mod.lineCountFromDisk,
-      trackedOf: mod.trackedFromGit
-    });
-  } catch (e) {
-    bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  if (mod) {
+    try {
+      res = mod.auditFiles({
+        pages: mod.readRealPages(),
+        lineCountOf: mod.lineCountFromDisk,
+        trackedOf: mod.trackedFromGit
+      });
+    } catch (e) {
+      bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("活指针真页对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
   }
   if (res) {
     if (!res.ok) {
@@ -9170,6 +9197,7 @@ function checkLivePointers() {
       }
     }
   }
+  assertEarlyExitShape(bad, selfSrc43, 'checkLivePointers', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '活指针顶部真源', true);
   if (bad.length) {
     fail('活指针对账不成立（症状：台账里的 `文件:行号` 上面插了一行就漂，而漂了没有任何东西会红）：\n      ' +
       bad.join('\n      ') +
@@ -9199,16 +9227,14 @@ function checkLivePointers() {
 // ---------------------------------------------------------------------------
 function checkTokenPolicy() {
   var TOOL = 'audit-token-policy.js';
+  var bad = [];
   var mod = null;
   try {
     mod = require(path.join(__dirname, TOOL));
   } catch (e) {
-    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
-      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
-    return;
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
   }
-
-  var bad = [];
 
   // ---- a. 逐格对照当场真跑，格数从它自己打印那行读回来（不许手抄，同批次 142/151）----
   var cells = null;
@@ -9263,10 +9289,14 @@ function checkTokenPolicy() {
 
   // ---- b. 真页当场对账（不许只信工具退出码：这一格要拿到识别数，防"扫不到所以绿"）----
   var res = null;
-  try {
-    res = mod.auditPages({ pages: mod.readRealPages() });
-  } catch (e) {
-    bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  if (mod) {
+    try {
+      res = mod.auditPages({ pages: mod.readRealPages() });
+    } catch (e) {
+      bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("令牌真页对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
   }
   if (res) {
     if (!res.ok) {
@@ -9361,6 +9391,7 @@ function checkTokenPolicy() {
       }
     }
   }
+  assertEarlyExitShape(bad, shSrc44, 'checkTokenPolicy', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '令牌顶部真源', true);
   if (bad.length) {
     fail('令牌口径跨页对账不成立（症状：某一页还在教人"用完立刻 revoke 并删掉"，而口径早已改成有效期内直接复用）：\n      ' +
       bad.join('\n      ') +
@@ -9403,9 +9434,8 @@ function checkCommentStripper() {
   try {
     mod = require(path.join(__dirname, TOOL));
   } catch (e) {
-    fail(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
-      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）');
-    return;
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
   }
 
   // 只有"起不来"值得重试（口径同第 44 项 a 格）
@@ -9426,11 +9456,10 @@ function checkCommentStripper() {
   var cssCells = 0;
   var srcOut = runTool([SRC_PATH, '--selftest']);
   if (srcOut.err || srcOut.status !== 0) {
-    fail('剥注释真源的逐格自证没跑成或本身是红的：' +
+    bad.push('剥注释真源的逐格自证没跑成或本身是红的：' +
       String(srcOut.err || ('退出码 ' + srcOut.status + '，末行=' +
         JSON.stringify(srcOut.out.trim().split(/\r?\n/).pop()))) +
-      '\n      读不出当失败 —— 全部偏移换算都踩在这份字节上，它坏了后面每一条都不可信');
-    return;
+      '\n      读不出当失败 —— 全部偏移换算都踩在这份字节上，它坏了后面每一条都不可信；这一格不早退，后面的独立判据照跑');
   }
   var srcJson = runTool([SRC_PATH, '--json']);
   var parsed = null;
@@ -9515,10 +9544,14 @@ function checkCommentStripper() {
 
   // ---- c. 真盘对账（不许只信工具退出码：这一格要拿到普查数，防"扫不到所以绿"）----
   var res = null;
-  try {
-    res = mod.auditCommentStripper();
-  } catch (e) {
-    bad.push('真盘对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+  if (mod) {
+    try {
+      res = mod.auditCommentStripper();
+    } catch (e) {
+      bad.push('真盘对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("剥注释真盘对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
   }
   if (res) {
     if (res.reds.length) {
@@ -9639,6 +9672,8 @@ function checkCommentStripper() {
   }
 
 
+  assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '剥注释顶部真源', true);
+  assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  if \(srcOut\.err \|\| srcOut\.status !== 0\) \{([\s\S]*?)^  \}/m, '剥注释真源自证', true);
   if (bad.length) {
     fail('剥注释只有一把尺 不成立（症状：某处又长出一份自己的实现，或真源断了却没人说话）：\n      ' +
       bad.join('\n      ') +
