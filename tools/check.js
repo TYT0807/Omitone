@@ -9797,6 +9797,167 @@ function checkAgentsCellClaims() {
 }
 
 
+// 48. 工具索引表不许漏登 `check.js` 真点名的审计真源（真源 tools/audit-tool-index-coverage.js）
+//     现场来历（批次 363 / 队列 #162）：`tools/README.md` 顶上那张表是另外两把尺的扫描面 ——
+//     `audit-doc-selftest-counts.js` 的 `RE_ROW_TOOL` 只认表里那枚反引号，表里没行，那把尺自报的逐格数
+//     就一直没有被登记面接住（批次 358 就是这么撞到的）。可当时**没有任何一尺问过「check.js 用的那些件
+//     是不是都在表里」**：批次 358 现场量回 25 枚 `require` 里 4 枚没有行，本轮把口径放宽到「剥完注释后
+//     源码里点名的文件名」（`spawnSync` + `path.join(__dirname,'x.js')` 那一族同样是"被调用"）量到
+//     43 枚射程里 **7 枚**没有行。最坏的方向不是"文档少一行"，是腐烂往低可见度那一侧走：一把没人登记的
+//     尺被改坏了，下一轮既不会有人从索引里找到它，也没有尺替他喊一声。
+//     四面承重，判据全在真源那一侧，本项只薄委托读数、不重抄一条：① 它自己的逐格对照真跑；
+//     ② **打印格数 == 源码里 `cell(` 调用点**（等式，不是手抄下限 —— 队列 #163 那笔债不再续）；
+//     ③ 现场对账必须 `covered` 且射程/登记两枚读数都 >0，`unreadable` 与 `empty-scope` 各说各的话（§2 #12）；
+//     ④ 活体翻面：拿**盘上真表**逐枚摘行，摘完必须让判定变红 —— 夹具全绿不等于真链不是恒真（§5 批次 315）。
+// ---------------------------------------------------------------------------
+function checkToolIndexCoverage() {
+  var bad = [];
+  var TOOL = 'audit-tool-index-coverage.js';
+  var toolPath = path.join(__dirname, TOOL);
+  var src = '';
+  try { src = fs.readFileSync(toolPath, 'utf8'); } catch (e) { src = ''; }
+  if (!src) {
+    fail('工具索引登记覆盖 不成立（症状：`tools/README.md` 那张表漏登了 `check.js` 真点名的件）：\n      ' +
+      'tools/' + TOOL + ' 读不出来 —— 尺本身不在盘上，第 48 项不许打印通过');
+    return;
+  }
+
+  // ---- a+b. 逐格对照真跑：格数从它自己打印那一行读回来，再与源码里的 `cell(` 调用点比等式 ----
+  var sa = spawnSync(process.execPath, [toolPath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  var selfOut = String((sa && sa.stdout) || '');
+  var selfCells = null;
+  if (sa.error) bad.push('逐格对照没跑成：' + String(sa.error));
+  else if (sa.status !== 0) {
+    bad.push('逐格对照本身是红的：退出码 ' + sa.status + '，末行=' +
+      JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  } else {
+    var ma = selfOut.match(/自测通过（共 (\d+) 格/);
+    if (!ma) bad.push('没打印那句「自测通过（共 N 格」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+    else selfCells = Number(ma[1]);
+  }
+  var callSites = -1;
+  var fnAt = src.indexOf('function buildSelftest(');
+  if (fnAt < 0) bad.push('读不出 `buildSelftest()` 那一段 —— 「打印格数 == `cell(` 调用点」这根等式没有右值');
+  else {
+    var tail48 = src.slice(fnAt);
+    var fnEnd48 = tail48.search(/\r?\n\}\r?\n/);
+    if (fnEnd48 < 0) bad.push('`buildSelftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail48.slice(0, fnEnd48).match(/\bcell\('/g) || []).length;
+  }
+  if (selfCells !== null && callSites >= 0) {
+    if (selfCells !== callSites) {
+      bad.push('逐格对照打印 ' + selfCells + ' 格，源码里却有 ' + callSites + " 个 `cell(` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (selfCells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  }
+  // 承重的**族**必须真跑到（名字维度，不抄数）：摘掉任意一族，第 48 项就退成"只看有没有行"
+  var famSeen = {};
+  selfOut.split(/\r?\n/).forEach(function (l) {
+    if (l.indexOf('[ok]') < 0) return;
+    var mf = l.match(/\(([^)]+)\)/);
+    if (mf) famSeen[mf[1]] = (famSeen[mf[1]] || 0) + 1;
+  });
+  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控'];
+  if (sa.status === 0) {
+    var missFam = FAM_WANT.filter(function (f) { return !famSeen[f]; });
+    if (missFam.length) {
+      bad.push('逐格对照里这些族一格都没走到：' + missFam.join(' / ') + ' —— 射程口径、读不出分格、' +
+        '反方向悬空、两维同坏、空尺正控是这根尺的五根柱子，塌一族就退成 presence 尺');
+    }
+  }
+
+  // ---- c. 现场对账真跑一次：判定与两枚读数都要落地，四态各归各 ----
+  var sc = spawnSync(process.execPath, [toolPath], { encoding: 'utf8', timeout: 60000 });
+  var liveOut = String((sc && sc.stdout) || '');
+  var live = null;
+  if (sc.error) bad.push('现场对账跑不成：' + String(sc.error));
+  else {
+    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+)/);
+    if (!mc2) {
+      bad.push('现场对账没打印机器读数那行（TOOL-IDX state=… scope=… ），退出码 ' + sc.status + '，末行=' +
+        JSON.stringify(liveOut.trim().split(/\r?\n/).pop()));
+    } else {
+      live = {
+        state: mc2[1], scope: Number(mc2[2]), rows: Number(mc2[3]),
+        missing: Number(mc2[4]), dangling: Number(mc2[5]), status: sc.status
+      };
+    }
+  }
+  var namesOf = function (re) { var m = liveOut.match(re); return m ? m[1].trim() : '（名单没印出来）'; };
+  if (live) {
+    if (live.state === 'unreadable') {
+      bad.push('现场对账读不出（scope=' + live.scope + '）—— 读不出单独占一格，既不许读成"全覆盖"，也不许读成"没有工具"（§2 #12）');
+    } else if (live.state === 'empty-scope') {
+      bad.push('现场对账射程或登记面为空（scope=' + live.scope + ' rows=' + live.rows + '）—— 那是尺自己空了，不是"都登记了"');
+    } else if (live.missing > 0) {
+      bad.push('索引表漏登 ' + live.missing + ' 枚 `check.js` 真点名的件：' + namesOf(/没登记 \d+ 枚：([^\r\n]+)/) +
+        ' —— 补的是表里那一行，不是把射程口径改窄');
+    } else if (live.dangling > 0) {
+      bad.push('索引表有 ' + live.dangling + ' 行指向盘上不存在的那枚文件：' + namesOf(/悬空登记 \d+ 枚：([^\r\n]+)/) +
+        ' —— 改名或删件的那一轮没回来收表，指向不存在的尺与没登记同害');
+    } else if (live.scope <= 0 || live.rows <= 0) {
+      bad.push('判定是 covered 却报射程 ' + live.scope + ' / 登记 ' + live.rows + ' —— 一边数不到东西就不许说全覆盖');
+    } else if (live.status !== 0) {
+      bad.push('判定 covered 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
+    }
+  }
+
+  // ---- d. 活体翻面：拿盘上真表逐枚摘行，摘完必须让判定翻面 ----
+  var sf = spawnSync(process.execPath, [toolPath, '--flip'], { encoding: 'utf8', timeout: 120000 });
+  var flipOut = String((sf && sf.stdout) || '');
+  var flip = null;
+  if (sf.error) bad.push('摘行翻面跑不成：' + String(sf.error));
+  else {
+    var mf2 = flipOut.match(/TOOL-IDX-FLIP tested=(\d+) stubborn=(\d+)/);
+    if (!mf2) {
+      bad.push('摘行翻面没打印机器读数那行（TOOL-IDX-FLIP …），退出码 ' + sf.status + '，末行=' +
+        JSON.stringify(flipOut.trim().split(/\r?\n/).pop()));
+    } else flip = { tested: Number(mf2[1]), stubborn: Number(mf2[2]), status: sf.status };
+  }
+  if (flip) {
+    if (flip.tested === 0) {
+      bad.push('摘行翻面一处都没走成（tested=0）—— 那是"没得测"，不许读成"每一行都承重"');
+    } else if (flip.stubborn > 0 || flip.status !== 0) {
+      var mflip = flipOut.match(/尺是空的）：([^\r\n]+)/);
+      bad.push('这些登记从盘上真表里摘掉之后判定纹丝不动（' + flip.stubborn + ' / ' + flip.tested + ' 枚）：' +
+        (mflip ? mflip[1].trim() : '（名单没印出来，末行=' + JSON.stringify(flipOut.trim().split(/\r?\n/).pop()) + '）') +
+        ' —— 第 48 项就退成了 §5 批次 315 禁的那把自指空尺');
+    }
+  }
+
+  // ---- e. 登记面：出口要指得到（工具页 + 交接稿）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf(TOOL) < 0) {
+      bad.push('tools/README.md 没登记 `' + TOOL + '` —— 这张表本身就是被核的东西，自己不在表里就是最讽刺的那一形');
+    }
+    if (toolsReadme.indexOf('第 48 项') < 0) {
+      bad.push('tools/README.md 没把「第 48 项」与索引表覆盖写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(__dirname, '..', 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else if (handover.indexOf(TOOL) < 0) {
+    bad.push('HANDOVER.md 里没有一处写 `' + TOOL + '` —— 那正是下一轮接手的人要找的那一行出口');
+  }
+
+  if (bad.length) {
+    fail('工具索引登记覆盖不许没有尺 不成立（症状：表里漏行 / 悬空行 / 尺与真源断了 / 尺是空的）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那张表与另一头的接线，不是放宽 `--selftest` 的夹具或摘掉翻面那一发');
+    return;
+  }
+
+  pass('工具索引表与 check.js 的射程对上（逐格对照 ' + selfCells + ' 格 == 源码 ' + callSites +
+    ' 个 `cell(` 调用点、五根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0；' +
+    '盘上真表逐枚摘行 ' + flip.tested + ' 枚全部翻面；工具页与交接稿两处登记都在）');
+}
+
 // ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
@@ -9849,6 +10010,7 @@ checkTokenPolicy();
 checkCommentStripper();
 checkPushBranchGuard();
 checkAgentsCellClaims();
+checkToolIndexCoverage();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
