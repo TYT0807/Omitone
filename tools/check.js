@@ -10095,12 +10095,12 @@ function checkToolIndexCoverage() {
     var mf = l.match(/\(([^)]+)\)/);
     if (mf) famSeen[mf[1]] = (famSeen[mf[1]] || 0) + 1;
   });
-  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形', '表归属'];
+  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形', '表归属', '反向表归属'];
   if (sa.status === 0) {
     var missFam = FAM_WANT.filter(function (f) { return !famSeen[f]; });
     if (missFam.length) {
       bad.push('逐格对照里这些族一格都没走到：' + missFam.join(' / ') + ' —— 射程口径、读不出分格、' +
-        '反方向悬空、两维同坏、空尺正控、同名两行禁形、行归属落错表是这根尺的七根柱子，塌一族就退成 presence 尺');
+        '反方向悬空、两维同坏、空尺正控、同名两行禁形、双向行归属落错表是这根尺的八根柱子，塌一族就退成 presence 尺');
     }
   }
 
@@ -10137,7 +10137,7 @@ function checkToolIndexCoverage() {
     // 行归属同样是**独立的一维**（队列 #167）：一枚件落错表不影响它"有没有被登记"，所以它不挤进下面那条 else-if 链。
     if (live.mis > 0) {
       bad.push('索引表落错表 ' + live.mis + ' 枚：' + namesOf(/落错表 \d+ 枚：([^\r\n]+)/) +
-        ' —— `tools/` 的件只登记在页面顶上那张主索引表里；挪进别的表底下，登记面照样绿，读名册的人却找不到它');
+        ' —— tools/ 件只登记主索引表，根目录独有入口只登记独立入口表；应在的表由真盘身份决定，不许删行过关');
     } else if (live.mis < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
       bad.push('现场对账判 ' + live.state + ' 却读不出行归属那一格（mis=' + live.mis + '）—— 读不出不许塌进「没有落错表」（§2 #12）');
     } else if (live.state === 'misfiled') {
@@ -10217,7 +10217,7 @@ function checkToolIndexCoverage() {
   }
 
   pass('工具索引表与 check.js 的射程对上（逐格对照 ' + selfCells + ' 格 == 源码 ' + callSites +
-    ' 个 `cell(` 调用点、七根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0、落错表 0；' +
+    ' 个 `cell(` 调用点、八根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0、落错表 0；' +
     '盘上真表逐枚摘行 ' + flip.tested + ' 枚全部翻面；工具页与交接稿两处登记都在）');
 }
 

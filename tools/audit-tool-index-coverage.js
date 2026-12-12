@@ -34,7 +34,7 @@
  *      现场那一发是 14 枚 `tools/` 件被历轮 append 到「根目录还有一批独立测试入口」那张表底下 —— 那行引言明写
  *      「不依赖 tools/」，登记表里却全是 tools/ 的件。它与 ③b 一样**骗过登记面**：`rowsOf` 只按行首反引号扫全页，
  *      所以名字照样"有登记"，而"接手的人从顶上那张名册找不到它"这件事是真的。
- *      ⛔ 反方向（根目录那批入口混进主索引表）本轮没有现场、不在射程内，已排进队尾，不许顺手扩面。
+ *      根目录独有的入口反过来混进主索引表也算落错表；两处同名时 tools/ 的身份优先。
  *   ④ 读不出永远单独占一格（§2 #12）：`check.js` 读不回来、README 读不回来、剥完注释**一处都没扫到**、
  *      表里**一行文件名都没有** —— 四样各占各的格子，一律红，**绝不许塌进"通过"或"没有这种东西"**。
  *   ⑤ 空尺禁令（§5 批次 315）：正反两向都做 —— 每格都要求"注入之后必须变红"，正向对照与反向注入两向都过才立尺。
@@ -149,17 +149,20 @@ function tablesOf(readmeText) {
  * 现场那一发是 14 枚 `tools/` 件被历轮 append 到「根目录还有一批独立测试入口」那张表底下 —— 那行引言明写
  * 「不依赖 tools/」，登记表却全是 tools/ 的件；`rowsOf` 只按行首反引号扫全页，所以**登记面照样绿**，
  * 而「这枚尺在页面上找不到」这件事对读索引的人是真的。
- * ⚠️ 只判 tools→主表 这一向；反方向（根目录那批入口混进主索引表）本轮没有现场，另排队尾（§1.0 不顺手扩面）。
+ * 根目录独有入口混进主索引表同样判落错表；两处同名时以 tools/ 为准，不猜文件身份。
  */
-function misfiledOf(readmeText, disk) {
+function misfiledOf(readmeText, disk, rootFiles) {
+  if (!disk || !rootFiles) return null;
   var ts = tablesOf(readmeText);
   if (!ts.length) return null;
   var by = {}, order = [];
   ts.forEach(function (t) {
-    if (t.primary) return;
     t.rows.forEach(function (r) {
-      if (!disk || !disk.has(r.name)) return;
-      if (!by[r.name]) { by[r.name] = { name: r.name, lns: [], headLn: t.headLn, head: t.head }; order.push(r.name); }
+      var isTool = disk.has(r.name);
+      var isRoot = !isTool && rootFiles.has(r.name);
+      if (t.primary ? !isRoot : !isTool) return;
+      var target = t.primary ? 'root' : 'tools';
+      if (!by[r.name]) { by[r.name] = { name: r.name, lns: [], headLn: t.headLn, head: t.head, target: target }; order.push(r.name); }
       by[r.name].lns.push(r.ln);
     });
   });
@@ -178,6 +181,7 @@ function compare(input) {
   if (input.checkText == null) out.why.push('读不回 `tools/check.js`');
   if (input.readmeText == null) out.why.push('读不回 `tools/README.md`');
   if (!input.disk) out.why.push('数不出 `tools/` 目录');
+  if (!input.rootFiles) out.why.push('数不出仓库根目录 —— 根目录入口身份读不出，不许当成没有');
   if (!stripMod) out.why.push('剥注释真源读不回来（射程会含注释，不敢判）');
   if (out.why.length) { out.state = 'unreadable'; return out; }
 
@@ -186,7 +190,7 @@ function compare(input) {
   out.rows = rowList.map(function (r) { return r.name; });
   out.counts = { refs: out.refs.length, rows: rowList.length };
   out.dupRows = dupRowsOf(input.readmeText);
-  out.misfiled = misfiledOf(input.readmeText, input.disk);
+  out.misfiled = misfiledOf(input.readmeText, input.disk, input.rootFiles);
   if (!out.refs.length) { out.state = 'empty-scope'; out.why.push('剥完注释一处 tools 文件名都没扫到 —— 射程空了，不是"全登记了"'); return out; }
   if (!rowList.length) { out.state = 'empty-scope'; out.why.push('索引表里一行带扩展名的文件名都没有 —— 登记面空了，不是"没有工具"'); return out; }
   // 表结构认不出（全页没有一张「表头 + 分隔行」的表）：行归属这一维**读不出**，单独占一格 ——
@@ -224,7 +228,8 @@ function dupRoster(v) {
 /** 落错表那份名单的唯一写法（同上：红与"被顶掉"两支共用一串）。 */
 function misRoster(v) {
   return '落错表 ' + v.misfiled.length + ' 枚：' + v.misfiled.map(function (d) {
-    return d.name + '(第 ' + d.lns.join('、') + ' 行 → 落在第 ' + d.headLn + ' 行那张表)';
+    return d.name + '(第 ' + d.lns.join('、') + ' 行 → 落在第 ' + d.headLn + ' 行那张表；应在' +
+      (d.target === 'root' ? '根目录独立入口表' : 'tools/ 主索引表') + ')';
   }).join(', ');
 }
 
@@ -297,7 +302,7 @@ function runCheck() {
   if (v.state !== 'covered') {
     if (v.missing.length) console.log('  补法：往 `tools/README.md` 那张表加行（首格反引号包住文件名）；⛔ 不许在行里手抄自测格数（队列 #163 那笔债）');
     if (v.dupRows && v.dupRows.length) console.log('  补法：同名两行**收成一行**（一枚件一行）—— ⛔ 不许把这一格删掉让歧义过关，那是把"按哪一行做事"留给下一个读表的人');
-    if (v.misfiled && v.misfiled.length) console.log('  补法：把那一行**搬进页面顶上那张主索引表**（`tools/` 的件只登记在那里）—— ⛔ 不许删行过关，也不许把"另一张表也算登记"写进判据（那是把落错表合法化，队列 #167）');
+    if (v.misfiled && v.misfiled.length) console.log('  补法：按名单把行搬回所属表 —— tools/ 件进页面顶上主索引表，根目录独有入口进独立入口表；不许删行过关，也不许把落错表合法化');
     process.exit(exitCodeOf(v.state));
   }
   process.exit(0);
@@ -366,7 +371,7 @@ function cmdFlip() {
 
 var CELLS = [];
 var CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
-var EXTRA = '㉑㉒㉓㉔㉕㉖㉗㉘㉙㉚';
+var EXTRA = '㉑㉒㉓㉔㉕㉖㉗㉘㉙㉚㉛㉜㉝㉞㉟㊱㊲㊳㊴㊵';
 function lastGlyph() {
   var n = CELLS.length;
   return n < CIRCLED.length ? CIRCLED[n] : (EXTRA[n - CIRCLED.length] || ('#' + (n + 1)));
@@ -387,6 +392,9 @@ function tableOf(names) {
 function twoTableOf(mainNames, extraNames) {
   return tableOf(mainNames) + '\n\n| 入口 | 命令 | 是什么 |\n| --- | --- | --- |\n' +
     extraNames.map(function (n) { return '| `' + n + '` | `npm run y` | 夹具二表 |'; }).join('\n') + '\n';
+}
+function rootTableOf(mainNames, extraNames) {
+  return twoTableOf(mainNames, extraNames).replace(/\n\| `omitone-regression.cjs` \| `npm run regression` \|[^\n]+/, '');
 }
 function srcOf(inline, spawn, comment) {
   var s = "'use strict';\n";
@@ -552,7 +560,7 @@ function buildSelftest() {
     return null;
   });
 
-  cell('表归属', '反方向不许误伤：根目录那批 `.cjs` 入口落在第二张表不算落错表（判据只认 `tools/` 下真存在的那枚件）', function () {
+  cell('表归属', '反方向不许误伤：根目录那批 `.cjs` 入口落在第二张表不算落错表（根目录身份来自真实清单）', function () {
     var roots = new Set(['omitone-regression.cjs', 'e2e.cjs', 'itest.cjs', 'bench.cjs']);
     var v = compare({ checkText: srcOf(true, true, true), readmeText: twoTableOf(['a.js', 'b.js', 'spawn-me.js'],
       ['e2e.cjs', 'itest.cjs', 'bench.cjs']), disk: DISK, rootFiles: roots });
@@ -593,6 +601,56 @@ function buildSelftest() {
     if (!/落错表 1 枚/.test(txt)) return '落错表名单没同屏：' + txt;
     var line = machineLine(mis);
     return /mis=1$/.test(line) ? null : '判定被顶掉时 `mis` 也跟着说谎：' + line;
+  });
+
+
+  cell('反向表归属', '根目录独有入口挪进主索引表翻红，搬回独立入口表翻绿，名字与应在的表必须同屏', function () {
+    var root = 'omitone-regression.cjs', src = srcOf(true, true, false);
+    var moved = compare({ checkText: src, readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js', root], []), disk: DISK, rootFiles: ROOTFILES });
+    var home = compare({ checkText: src, readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js'], [root]), disk: DISK, rootFiles: ROOTFILES });
+    var hit = (moved.misfiled || []).filter(function (d) { return d.name === root; });
+    return moved.state === 'misfiled' && exitCodeOf(moved.state) === 1 && hit.length === 1 && hit[0].target === 'root' &&
+      /应在根目录独立入口表/.test(verdictText(moved)) && home.state === 'covered' && home.misfiled.length === 0 &&
+      moved.counts.rows === home.counts.rows ? null : '反向搬行没双向翻面：' + verdictText(moved) + ' ／ ' + verdictText(home);
+  });
+
+  cell('反向表归属', '根目录清单读不出与清单确实为空分开：前者 unreadable 且 mis=-1，后者按真实缺失判悬空', function () {
+    var input = { checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js'], ['omitone-regression.cjs']), disk: DISK };
+    var blind = compare(Object.assign({}, input, { rootFiles: null }));
+    var empty = compare(Object.assign({}, input, { rootFiles: new Set() }));
+    return blind.state === 'unreadable' && exitCodeOf(blind.state) === 2 && /根目录/.test(blind.why.join(' ')) &&
+      /mis=-1$/.test(machineLine(blind)) && empty.state === 'dangling' && empty.dangling.length === 1 &&
+      misfiledOf(input.readmeText, DISK, null) === null ? null : '清单读不出被压成没有：' + machineLine(blind) + ' ／ ' + machineLine(empty);
+  });
+
+  cell('反向表归属', '两个方向同坏时两枚名单同屏，各自指出正确的表，mis=2 不许压成一向', function () {
+    var v = compare({ checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'spawn-me.js', 'omitone-regression.cjs'], ['b.js']), disk: DISK, rootFiles: ROOTFILES });
+    var txt = verdictText(v);
+    return v.state === 'misfiled' && v.misfiled.length === 2 && /应在根目录独立入口表/.test(txt) && /应在tools\/ 主索引表/.test(txt) &&
+      /mis=2$/.test(machineLine(v)) ? null : '有一向名单失声：' + txt + ' ／ ' + machineLine(v);
+  });
+
+  cell('反向表归属', '反向落错表与漏登、同名两行同坏：判 uncovered 也必须把三份名单都打印', function () {
+    var v = compare({ checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'a.js', 'spawn-me.js', 'omitone-regression.cjs'], []), disk: DISK, rootFiles: ROOTFILES });
+    var txt = verdictText(v);
+    return v.state === 'uncovered' && /没登记 1 枚：b\.js/.test(txt) && /同名两行 1 枚/.test(txt) && /落错表 1 枚：omitone-regression\.cjs/.test(txt) &&
+      /ambig=1 mis=1$/.test(machineLine(v)) ? null : '某份名单被第一句顶掉：' + txt + ' ／ ' + machineLine(v);
+  });
+
+  cell('反向表归属', '判定被顶成 covered 时，反向落错表仍有名字与目标表，mis=1 不能冒充全覆盖', function () {
+    var v = compare({ checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js', 'omitone-regression.cjs'], []), disk: DISK, rootFiles: ROOTFILES });
+    v.state = 'covered';
+    var txt = verdictText(v);
+    return /判定说全覆盖/.test(txt) && /omitone-regression\.cjs/.test(txt) && /应在根目录独立入口表/.test(txt) &&
+      /mis=1$/.test(machineLine(v)) ? null : '判定顶掉名单：' + txt + ' ／ ' + machineLine(v);
+  });
+
+  cell('反向表归属', '同名同时在 tools 与根目录时 tools 身份优先：主表不误伤，挪入独立入口表仍须翻红', function () {
+    var disk = new Set(Array.from(DISK).concat(['omitone-regression.cjs']));
+    var home = compare({ checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js', 'omitone-regression.cjs'], []), disk: disk, rootFiles: ROOTFILES });
+    var moved = compare({ checkText: srcOf(true, true, false), readmeText: rootTableOf(['a.js', 'b.js', 'spawn-me.js'], ['omitone-regression.cjs']), disk: disk, rootFiles: ROOTFILES });
+    return home.state === 'covered' && moved.state === 'misfiled' && moved.misfiled.length === 1 && moved.misfiled[0].target === 'tools'
+      ? null : '同名身份没有收敛：' + verdictText(home) + ' ／ ' + verdictText(moved);
   });
 
   cell('空尺正控', '同一份源码：摘掉一行登记必须让判定翻面（证这条尺不是恒真）', function () {

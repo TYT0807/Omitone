@@ -2163,6 +2163,15 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 1.00 工具索引行归属从此双向：根目录入口也不许混进主表（批次 370，队列 #169）
+
+- **旧形**：根目录入口真搬进主索引表时，旧尺仍 covered／mis=0；纯内存探针已自证落点，见 `.workbuddy/t169-probe-1fd1c8df.log`。
+- **现行**：`misfiledOf(readmeText, disk, rootFiles)` 双向认真实目录清单；tools 件只在主表，根目录独有入口只在独立入口表，两目录同名时 tools 优先。函数号现读 `grep -n "function misfiledOf" tools/audit-tool-index-coverage.js`。
+- **读不出单列**：根目录清单读失败为 unreadable／mis=-1，不等于清单确空；确空按不存在的登记判悬空。
+- **名单与补法**：每枚错行都指出应在的表，禁止删行过关；第48项的独立mis支与退码、读数一致性闸不分方向，判定被顶掉也仍印名字。
+- **证据**：六格新自测族独立要求在场，格数由工具自己打印；七刀13步真盘反证通过，三份逐字节还原，收尾自检0红（`.workbuddy/t169-rv-out-1fd1c8df.log`）。
+- **验证**：完整npm test EXIT=0；纯工具轮，进包0处，真实浏览器本轮未跑。之后按板序 #170，不顺手删整库早退。
+
 ### 0.99 一处报红不再遮住后面的独立检查（批次 369，队列 #168）
 
 - **范围**：三枚顶部真源加载失败、剥注释真源自证、发布线段中收口、换课阴控，共六处。入口号现读 `grep -n "function checkLivePointers\|function checkTokenPolicy\|function checkCommentStripper\|function checkReleaseLineClaims\|function checkSwitchBudgetClaim" tools/check.js`。
