@@ -22,7 +22,15 @@
 - **第三发假红是台架用错了工具**：hoist 脚本末尾 `new Function(back)` 报 `[语法-红] Invalid or unexpected token` —— `tools/check.js` 第一行是 shebang，`new Function` 天生不吃。真语法闸 `node --check tools/check.js` 退码 **0**，源码一格没为此改动。**红话看着像"我把文件写坏了"的时候，先证明那把台架尺能不能读这一份文件**。
 - **`⚠️ } else if` 那一格（插桩位置不是随便挑的）**：12 族里有几族的比较长在 `} else if (...)` 上，常数不能压在它自己那一行之前（语法上无处落），只能落在 **if/else 链的起点** —— 口径同批次 359 那一族。施工脚本先断言「插桩点不是注释也不是空行」、再断言「12 族不许共用同一枚行」，然后按行号**从大到小**插，内存里改完一次写盘（`.workbuddy/t163-hoist-1fd1c8df.js`）。
 - **计数与回填**：自检 **48 项**（本轮一格都没新开）；改后现读 `grep -nE "下限 [0-9]" tools/check.js` = **1** 处（注释那一枚）、好形 **29** 行（改前 17 枚）。链尾那把尺自己：`--selftest` → 自测通过（共 **54** 格）（改前 41，本轮 +13：⑥×5／⑦×7／⑥⑦ 同轮×1），现场 `node tools/audit-doc-selftest-counts.js` → 通过（**8** 格）（改前 6）。三本账一条没动：集成 **1242 项**、worker **149 项**、小游戏规则 **123 项**（本轮没有新增运行时断言）；进包 0 处 ⇒ 那套真浏览器验收本轮未跑。`node tools/check.js` 退码 **0**（0 红 / 2 告警，两枚都是旧告警）。
-- **发布线（收口 ⑥）**：待本轮推完回填。
+- **发布线（收口 ⑥）**：`npm run release -- push` **PUSH_EXIT=0** ⇒ 远端 `exp/1.3.3 = 10919f4`（本地那两发 `7b7bb06` + 台账前置的 `73c82d7` 被 API 重签成一发，§7.3 的机制）。**A 账绿**：「已写成 `10919f4` —— 5 份逐枚比过，整棵树 `fa2c6e3`」。
+- ⚠️ **B 账第一发是红的，且红得对**：`cmdPush` 收尾那发裸 `git fetch origin exp/1.3.3` 到点被掐断（硬上限 90 秒，git 通道单独不通那一族 —— 批次 361／362 记过同一形），工具当场印「fetch 那一发没成 ⇒ reset 不跑」并让**退码由 A 账定**（0）。批次 362 那一轮读到的是 `已对齐`，这一轮退回 `没对齐` —— **这一格本来就是会来回的**，两本账分开的意义正在这。
+- **补对齐单独跑，且先证内容零差异再动 `reset --hard`**：带令牌 URL 的 `git -c credential.helper= fetch … exp/1.3.3` FETCH_EXIT=0 → `FETCH_HEAD = 10919f4`；`git diff --name-only FETCH_HEAD` 读回**空**（盘上与远端那份逐字节相同，远端 blob 是 LF 归一形、检出按 autocrlf 换回各自那一形）⇒ 才 `git reset --hard 10919f4`（RESET_EXIT=0）。⚠️ 顺序不许倒：先 diff 后 reset，否则那一句「内容一样」是推的。
+- **对齐之后五份重量（§7.12 两枚都量，按文件自己那一形记）**：`tools/check.js` 636,068 B / CR 10,039 == LF 10,039；`tools/README.md` 218,865 B / CR 1,781 == LF 1,781；`tools/audit-doc-selftest-counts.js` 51,501 B / **CR 0 / LF 760**（pure-LF，没被 reset 切成 CRLF）；`CHANGELOG.md` 2,234,043 B / CR 17,589 == LF 17,589；`HANDOVER.md` 791,585 B / CR 3,335 == LF 3,335。
+- **`main` 合进支线这一格从远端读回来**：`ls-remote` 读回远端 `main = 220de90`（与本地同名）且 `git merge-base --is-ancestor 220de90 HEAD` 退码 **0** ⇒ **无需合并**；本轮门面不补（进包 0 处），所以那一句不是 `unreadable`。
+- `npm run build` **EXIT=0**：135 个文件 / zip **2449.7 KB** —— 与批次 360／361／362／363 同尺寸，「进包 0 处」这一句有读数撑着，不是推断。
+- `npm run release -- preview` **EXIT=0**：tag 落点判 **`match`**（本地头 == 远端 `exp/1.3.3` == `10919f4`），`preview` 移上去并回读同一发；新字节先落暂存名 `omitone-preview.zip.omitone-pending`（sha256 `5999236e8799…`）、证到位才删旧；`Omitone-manual-preview.pdf` 按摘要 `4597d08c7f07…` 跳过。
+- `npm run release -- verify preview` **EXIT=0**：tag `10919f4a7a6bc…` == 远端 `exp/1.3.3`、两枚附件都 `state=uploaded`（zip 2449.7 KB / pdf 2284.4 KB）、说明 6429 字与 `release-notes-preview.md` 逐字一致、`/releases/latest` 仍 `v1.3.2` 且两条通道无交集。⚠️ **预览说明页一个字没加**：进包 0 处、不到五条 bug（§3.7）—— 写进去就是把过程当症状（§3.6）。
+- ⚠️ **台账这一发（只动 `CHANGELOG.md` 与任务板）在预览之后推**：`tools/` 与 `*.md` 都不在 `tools/build.js` 的 `INCLUDE` 里 ⇒ **tag 不再挪**（口径同批次 362／363）；`verify` 是在 tag 与支线头同一发那一刻读回来的，别拿它去核补完台账之后的头。
 - **下一件事（队首）**：**#164** —— 「某一整项**整段不出声**而 `npm test` 照旧打印`自检通过`」目前没有尺。之后 #165（余下 4 枚同款早退）、在册的两枚表形缺陷 #166（`audit-safedoc.js` 同名两行）与 #167（第 65–70 行落错那张表）。
 
 ### 批次 363 · 2026-12-12 · 队列 #162 收口：工具索引那张表从此有尺 —— 被 `check.js` 点名的件必须登记，且摘掉一行必须让判定翻面
