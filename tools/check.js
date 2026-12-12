@@ -10006,6 +10006,7 @@ function checkAgentsCellClaims() {
 //     ② **打印格数 == 源码里 `cell(` 调用点**（等式，不是手抄下限 —— 队列 #163 那笔债不再续）；
 //     ③ 现场对账必须 `covered` 且射程/登记两枚读数都 >0，`unreadable` 与 `empty-scope` 各说各的话（§2 #12）；
 //     ④ 活体翻面：拿**盘上真表**逐枚摘行，摘完必须让判定变红 —— 夹具全绿不等于真链不是恒真（§5 批次 315）。
+//     ⑤ 同名两行（登记面歧义）单独一支判红，与「漏登／悬空」互不顶掉 —— 三份名单同屏才叫病历完整（队列 #166）。
 // ---------------------------------------------------------------------------
 function checkToolIndexCoverage() {
   var bad = [];
@@ -10056,12 +10057,12 @@ function checkToolIndexCoverage() {
     var mf = l.match(/\(([^)]+)\)/);
     if (mf) famSeen[mf[1]] = (famSeen[mf[1]] || 0) + 1;
   });
-  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控'];
+  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形'];
   if (sa.status === 0) {
     var missFam = FAM_WANT.filter(function (f) { return !famSeen[f]; });
     if (missFam.length) {
       bad.push('逐格对照里这些族一格都没走到：' + missFam.join(' / ') + ' —— 射程口径、读不出分格、' +
-        '反方向悬空、两维同坏、空尺正控是这根尺的五根柱子，塌一族就退成 presence 尺');
+        '反方向悬空、两维同坏、空尺正控、同名两行禁形是这根尺的六根柱子，塌一族就退成 presence 尺');
     }
   }
 
@@ -10071,19 +10072,27 @@ function checkToolIndexCoverage() {
   var live = null;
   if (sc.error) bad.push('现场对账跑不成：' + String(sc.error));
   else {
-    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+)/);
+    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+) ambig=(-?\d+)/);
     if (!mc2) {
       bad.push('现场对账没打印机器读数那行（TOOL-IDX state=… scope=… ），退出码 ' + sc.status + '，末行=' +
         JSON.stringify(liveOut.trim().split(/\r?\n/).pop()));
     } else {
       live = {
         state: mc2[1], scope: Number(mc2[2]), rows: Number(mc2[3]),
-        missing: Number(mc2[4]), dangling: Number(mc2[5]), status: sc.status
+        missing: Number(mc2[4]), dangling: Number(mc2[5]), ambig: Number(mc2[6]), status: sc.status
       };
     }
   }
   var namesOf = function (re) { var m = liveOut.match(re); return m ? m[1].trim() : '（名单没印出来）'; };
   if (live) {
+    // 歧义**不挤进**下面那条 else-if 链：它与「漏登／悬空」是两维，谁都不许顶掉谁 —— 批次 366 量过
+    // 那一族：老形状不是假绿，缺的是红因完整性。`ambig=-1` 只有在判定本身读不出时才合理，否则单独红（§2 #12）。队列 #166。
+    if (live.ambig > 0) {
+      bad.push('索引表同名两行 ' + live.ambig + ' 枚：' + namesOf(/同名两行 \d+ 枚：([^\r\n]+)/) +
+        ' —— 一枚件一行：两行互相矛盾时读表的人按哪一行做事都可能错，而登记枚数按名字去重，「这里有歧义」在尺面上压根不印');
+    } else if (live.ambig < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
+      bad.push('现场对账判 ' + live.state + ' 却读不出歧义那一格（ambig=' + live.ambig + '）—— 读不出不许塌进「没有同名两行」（§2 #12）');
+    }
     if (live.state === 'unreadable') {
       bad.push('现场对账读不出（scope=' + live.scope + '）—— 读不出单独占一格，既不许读成"全覆盖"，也不许读成"没有工具"（§2 #12）');
     } else if (live.state === 'empty-scope') {
@@ -10094,6 +10103,10 @@ function checkToolIndexCoverage() {
     } else if (live.dangling > 0) {
       bad.push('索引表有 ' + live.dangling + ' 行指向盘上不存在的那枚文件：' + namesOf(/悬空登记 \d+ 枚：([^\r\n]+)/) +
         ' —— 改名或删件的那一轮没回来收表，指向不存在的尺与没登记同害');
+    } else if (live.state === 'ambiguous') {
+      // 名单上面那一支已经点过名了，这一支只管「退码与判定一致」—— 不许让它掉进链尾那句「判定 covered 却退了」，
+      // 那是假红因：判定明明是 ambiguous，抄给下游的话会把人送去改退码而不是改表。队列 #166。
+      if (live.status !== 1) bad.push('判定 ambiguous 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
     } else if (live.scope <= 0 || live.rows <= 0) {
       bad.push('判定是 covered 却报射程 ' + live.scope + ' / 登记 ' + live.rows + ' —— 一边数不到东西就不许说全覆盖');
     } else if (live.status !== 0) {
@@ -10151,7 +10164,7 @@ function checkToolIndexCoverage() {
   }
 
   pass('工具索引表与 check.js 的射程对上（逐格对照 ' + selfCells + ' 格 == 源码 ' + callSites +
-    ' 个 `cell(` 调用点、五根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0；' +
+    ' 个 `cell(` 调用点、六根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0；' +
     '盘上真表逐枚摘行 ' + flip.tested + ' 枚全部翻面；工具页与交接稿两处登记都在）');
 }
 

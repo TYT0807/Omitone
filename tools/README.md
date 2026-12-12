@@ -1,6 +1,6 @@
 # tools/ — 开发脚本
 
-全部零依赖，只用 Node 内置模块。Node >= 18。
+全部零依赖，只用 Node 内置模块。Node >= 18。 **一张表里一枚件只占一行** —— 同名两行＝登记面有歧义（两行常互相矛盾，读表的人按哪一行做事都可能错），`npm run check` 第 48 项当场点名（队列 #166）。
 
 | 脚本 | 命令 | 作用 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | `fixture-parse-guard.js` | 被 `check.js` 与 `browser-e2e.js` 调用 | 夹具可解析守卫：把夹具 HTML 里每一段程序（内联 `<script>` 体、`javascript:` 协议的 `src` / `href`）用 `vm.Script` 试解析，解析不了就点名到"第几段"。**零依赖、不起浏览器** —— 因为这一族**实测没有任何断言抓得住**（批次 47/48） |
 | `e2e-expr-guard.js` | `node tools/e2e-expr-guard.js [文件]`；被 `check.js` 第 28 条调用 | 页面脚本串守卫：把测试台里那些**拼成字符串、再交给页面执行**的纯字面串折出来，逐条 `vm.Script` 试解析。**零依赖、不起浏览器** —— 这一族的错在字符串**内容**，`node --check` 与夹具守卫都量不到（见下方第 28 条）。覆盖面自己报数：认到几处入口、折叠解析几条、几条因含变量而跳过 |
 | `audit-browser-only.js` | `node tools/audit-browser-only.js`（`--report` 逐处打印每一族字样在不在、`--selftest` 跑九格自证）；被 `check.js` 第 29 条调用 | 装机口径审计：按**位置**逐个点名（说明书封面红框 / §7 那一行 / §9.2 那一行 / README 封面警示），每处都要求传达齐「电脑浏览器」「客户端」「手机」「装不了」「地址栏」「chaoxing.com」这几件事。**只认可见正文**（注释与 `script` 里的出现不算）、**别处出现不能替这一处交差**、**锚点认不出算一条问题**（位置数恒钉 4，不许缩成 3 还打印「0 条问题」）。要拦的是第 27 条管不到的**方向性断言**：删掉封面那句，集成、真实浏览器、界面字样三项全绿，只有拿去装客户端的新用户会发现装不了 |
-| `audit-safedoc.js` | `node tools/audit-safedoc.js`（`--json` 出机器可读）；被 `check.js` 第 24 项调用 | 跨域裸读审计：扫 `src/page/*.js`，逐字符判每一处 `.contentDocument` / `.contentWindow.document` **当下**在不在 try 体内。先跑 9 格自证再出结论：自证不过退出 2（结论作废），有裸奔退出 1，干净退出 0。`catch` / `finally` 体不算保护 |
+| `audit-safedoc.js` | `node tools/audit-safedoc.js`（`--json` 出机器可读）；被 `check.js` 第 24 项调用 | 跨域裸读审计：扫 `src/page/*.js`，逐字符判每一处 `.contentDocument` / `.contentWindow.document` **当下**在不在 try 体内。先跑 9 格自证再出结论：自证不过退出 2（结论作废），有裸奔退出 1，干净退出 0。`catch` / `finally` 体不算保护（见下方专节） |
 | `audit-md-tables.js` | `node tools/audit-md-tables.js`（`--json` 出机器可读）；被 `check.js` 第 25 项调用 | 公开文档表格审计：扫全部跟踪中的 md 文件（排除 legacy 目录），逐行**按 GFM 的切法数格子**（行首竖线之前、行尾竖线之后那两格是空格子，丢掉），与表头格数不符就点名到文件行号。**四族都报**：格里有未转义竖线溢成多一列、**句子写在收尾竖线之外**（旧口径数竖线根数，规整行「格数 + 1 根」与这种行「格数根」相等，于是对它恒绿）、**缺行首竖线把表截断**、**围栏到文末没闭合**（一发孤立的三个反引号把后面整篇变成一坨代码，标题表格列表全不再是 markup —— 批次 296 现场就有那样一发）。先跑 14 格对照（6 格要报、8 格不报：转义、围栏代码块、合法省略行尾竖线、表后散文提到竖线、格数对得上但表没接着写、围栏成对都不报）再出结论：对照不过退出 2，有不一致退出 1，干净退出 0。**格数由 `cellCensus()` 读回来，`check.js` 第 25 项拿它对账本文件这两句手抄数** |
 | `audit-slice-stats.js` | `node tools/audit-slice-stats.js`（`--json` 出机器可读、`--selftest` 跑十格自证）；被 `check.js` 第 26 项调用 | 片段快照审计：核 `src/page/README.md` 里逐段手抄的「*N 行 / M 方法（+ K 状态字段）*」与合计句，和 `src/page/*.js` 的实际值（与第 15 项同一把尺）比对得上；形状不认识、少一段、多一段、合计句三个数不对都点名。先跑十格自证再出结论：自证不过退出 2，有不一致退出 1，干净退出 0 |
 | `audit-manual-ui-labels.js` | `node tools/audit-manual-ui-labels.js`（`--json` 出机器可读、`--selftest` 跑十七格自证）；被 `check.js` 第 27 项调用 | 界面字样审计：真值从代码读**五份表**（`content.js` 的 `setStatusPanel` 徽标 `labels` + `popup/popup.js` 顶部状态那两个分支 + `content.js` 的 `jobKindLabel` 任务种类词 + `popup/popup.html` 里**每一枚 `role="switch"` 开关身上的字** + 同一份 html 里**白名单点名的按钮身上的字**（`TAUGHT_BUTTON_IDS`，#211）），逐个要求它出现在 `docs/manual.html` 的**可见正文**里（注释、`script`、`style` 里的出现不算；被行内标签切开算、被块级标签切开不算）。另做**键对账**：任务种类键清单也从代码读（`src/page/60-tasks-detect.js` 的 `fromDom = 'x'` 与兜底 `\|\| 'other'`），每个键必须在 `jobKindLabel` 有中文取值，缺一个就是面板直接打英文原词。开关那一族认两种形状：有 `<label for>` 配对的与没有 label、字写在身上 `<span>` 里的（顶部「精简 / 精美」分段开关是后一族的原型）；**枚数由审计现场从 html 数出来，文档不抄具体数字**（抄了必然过期，口径同第 26 项）。**一枚开关读不出任何字就报红**，配对数低于地板（8 枚）也报红；白名单里的按钮读不出字同样报红。读不出来（锚点丢失 / 命中多处 / 值为空串 / 键清单缩成一条）一律报红，不当成"没东西要核"。先跑十七格自证再出结论：自证不过退出 2，有不一致退出 1，干净退出 0 |
@@ -30,7 +30,6 @@
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
 | `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
-| `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
 | `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）/ `npm run e2e:unblock:named`（命名 profile 的**只读点名**，一个进程都不碰，误带 `--apply` 也只打印一句「被忽略」）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当「不知道」。**另一路 `--named` 是只读点名**（判断栏 12-09 裁的「只加只读识别 + dry 名单」）：按 `--user-data-dir` 把还占着端口的浏览器进程归到 `field-live / named-idle / temp-e2e` 三格，现场那台单列并标 ⛔「永远不许动」，盘上有目录却没监听的补 `disk-idle`；磁盘名单读不出走 `diskBlocked`、现场那台的路径读不出整份名单不跑走 `blocked` —— 这两种都不许读成「没有遗留」。现场那台的目录**只从 `tools/field-browser.js` 的 `profileDir` 读回来**（§2 #23 单一真源，抄第二份的漂移方向就是把带登录态那台读成可以动），机器可读那行恒带 `killed=0`（AGENTS §7.9b）。**读数预算**：`netstat -ano` 在本机常态就超 Node 默认 1 MiB（13:3x 量 46,506 行 / 3,580,676 字节，14:0x 复量 21,981 行 / 1,692,335 字节 —— 表随连接数涨跌，两个数都不是常数），超了拿到的是 `ENOBUFS` + **空 stdout**，于是三发大输出读取一律带 `maxBuffer: READ_BUF`（64 MiB，真源那枚常数号现读 `grep -n READ_BUF tools/clear-e2e-ports.js`），自证 ㊱（大表尾部认得到）与 ㊲（预算形状）各钉一格 |
@@ -75,7 +74,7 @@
 | `audit-diagnose-needles.js` | `node tools/audit-diagnose-needles.js`（`--selftest` 逐格对照） | 本地自愈「医生」`libs/diagnose.js` 规则表里每一条 needle 必须是代码里真发出去过的那句日志：needle 写错不抛、不红、不留日志，只让那一条规则一辈子不触发。复用第 32 项的取法但**不复用**它的 `[a-z]` 形状筛 —— 整句中文的日志名会被那道筛静默丢掉。被 `check.js` 第 35 项调用 |
 | `field-browser.js` | `npm run field-browser [url]`（`--selftest` 由 `check.js` 第 37 项每轮 spawn） | 起一台「装了本仓库扩展 + 登着真实学习通」的 Edge 做现场排查与挂刷课。与那套真浏览器验收台架的差别只有一个但决定性：这里**不做任何域名映射**，跑真页面真账号真 DOM。profile 固定在 `.workbuddy/real-edge-profile`（登录态只在那一份里，换目录等于让用户重新扫码）；`profileDir` / `fieldPort` 是现场路径的唯一真源，别处抄第二份由第 33 项点名 |
 | `publish-audit.js` | `npm run audit:publish`（`--all` 才连未跟踪件一起看） | 发布前审查公开面：疑似密钥、本机绝对路径、邮箱手机号、大文件。私有信息推到 GitHub 上**删了提交历史也不算彻底删除**（GH Archive / fork / 搜索引擎缓存都可能留着），所以赶在 push 之前扫一遍。`check.js` 第 21 项把它列在「自带解释的文件」名单里读取 —— 那份名单里的正则本来就会在自己的注释里出现，不豁免就自己抓自己 |
-| `audit-tool-index-coverage.js` | `node tools/audit-tool-index-coverage.js`（`--selftest` 逐格对照；被 `check.js` 第 48 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**本页顶上这张索引表**：`tools/check.js` 剥完注释后真点名的 `tools/` 件是否每一枚都有行；反方向（表里有行而盘上没有那枚文件）也钉。拦的是腐烂往低可见度那一侧走 —— 一把没人登记的尺被改坏了，下一轮既不会有人从索引找到它，也没有尺替他喊一声。射程先剥注释（薄委托 `strip-comments.js` 唯一真源）是为了不把散文里提过的名字算成接线；`covered` / `uncovered` / `dangling` / `mixed` 各占一格，读不出与射程为空另占两格，谁都不许塌进「通过」或「没有这种东西」 |
+| `audit-tool-index-coverage.js` | `node tools/audit-tool-index-coverage.js`（`--selftest` 逐格对照；被 `check.js` 第 48 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**本页顶上这张索引表**：`tools/check.js` 剥完注释后真点名的 `tools/` 件是否每一枚都有行；反方向（表里有行而盘上没有那枚文件）也钉。拦的是腐烂往低可见度那一侧走 —— 一把没人登记的尺被改坏了，下一轮既不会有人从索引找到它，也没有尺替他喊一声。射程先剥注释（薄委托 `strip-comments.js` 唯一真源）是为了不把散文里提过的名字算成接线；`covered` / `uncovered` / `dangling` / `mixed` / `ambiguous` 各占一格，读不出与射程为空另占两格，谁都不许塌进「通过」或「没有这种东西」。**同名两行是第三根柱子**（队列 #166）：一枚件在表里占两行＝登记面有歧义（`audit-safedoc.js` 就占过两行、还互相矛盾），判 `ambiguous` 退 1 并点名它占的每一行，与「漏登／悬空」互不顶掉；机器读数那一行由纯函数 `machineLine()` 独造，读不出印 `ambig=-1` 而不是 0 —— 下游只信那一行，行说什么整轮就是什么。⚠️ **结论那句与名单不许分头说谎**：`verdictText()` 在 `covered` 那一支原本直接返回「全覆盖」，把梯子挪断（`state` 压根轮不到 `ambiguous`）时下游只拿得到 `ambig=1` 这个数、点不出是哪一枚（打印成「（名单没印出来）」）；现在那一支也走 `dupRoster()`，判定说干净而名单说不干净时同一行同时印出来，光秃秃的「全覆盖」在这一格不存在 |
 
 ---
 
@@ -640,20 +639,22 @@
 
 审计"裸读跨域 `.document`"这件事。`AGENTS.md` §2 第 1 条把它列为**最难查的一类 bug**
 （抛出的 `SecurityError` 会静默打断整个 tick 循环），但"有没有裸读"不能只靠 grep ——
-决定危不危险的是**它有没有被 `try` 包住**。这个脚本按行算大括号深度、
-标记每行是否落在 `try/catch` 区间内，然后给出结论。
+决定危不危险的是**它有没有被 `try` 包住**。这个脚本按**字符位置**算大括号深度、逐处标记它当下落没落在
+`try` 区间内，然后给出结论。（上一版按「行」算，把同行闭合的 `try { … } catch` 也报成危险、干净树照样退非 0 —— 见上面第 24 条）
 
 ```bash
 node tools/audit-safedoc.js     # 危险处 > 0 时退出码 1
 ```
 
-**为什么不进 `npm test`**：它需要一个"判 `/` 是正则还是除号"的词法启发式。
-第一版就栽在这里 —— `60-tasks-detect.js` 里一个**含引号的正则字面量**让它以为进了字符串，
-从此整份文件后面的行全被剥成空，那个文件里 4 处裸读**一处都没报出来**，
-而汇总行照样打印"没有保护 0 处"。现在脚本自带自校验（原文命中数 vs 剥注释后命中数对不上就报警），
-但一个启发式词法器不适合当"每次都跑"的硬门禁。**改 iframe / 跨域相关代码后手动跑一次。**
+**这里原本写的是「不进 `npm test`、改完手动跑一次」—— 那句话已经不成立，别再照它做事。** 它现在由
+`check.js` 第 24 项每轮真跑，是硬门禁。当年那句顾虑是真的：它需要一个"判 `/` 是正则还是除号"的词法启发式，
+第一版就栽在这里 —— `60-tasks-detect.js` 里一个**含引号的正则字面量**让它以为进了字符串，从此整份文件后面的
+行全被剥成空，那个文件里 4 处裸读**一处都没报出来**，而汇总行照样打印"没有保护 0 处"。接进自检的**前提**是
+那些假绿假红都各自有了格子：脚本自带逐格自证（对位不过就退 2、结论作废），第 24 项另存一份按 `pin` 索引的
+期望数字逐格复算，再加接线／走到／对位三道自证（口径见上面那条编号列表与本页顶部那一行）。
 
-**最近一次审计结论（2026-09-21）：16 处裸读全部在 `try` 块内，没有保护的 0 处。**
+**裸读处数不在本页抄**：每轮 `npm run check` 都真跑一次并印当下的读数，要此刻的数就 `node tools/audit-safedoc.js`
+—— 抄一个日期进来等于新立一条会腐烂的承诺（口径同「枚数由尺读回来、文档不抄第二份」那一族）。
 
 ## audit-fields.js
 

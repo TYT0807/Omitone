@@ -21,6 +21,14 @@
  *      免得 `| \`sky-twin\` |` 那种状态格行被算成工具行）。
  *   ③ 反方向也钉：**表里有行而盘上找不到那枚文件**（悬空登记）单独占一格 —— 一把指向不存在文件的尺
  *      与没登记同害，但它骗过的是"读文档的人"。
+ *   ③b **一枚件一行**（队列 #166）：同一枚文件名在这张表里占两个行 = 登记面有歧义，判 `ambiguous` 退 1。
+ *      现场那一发是 `audit-safedoc.js` 在本表占了两行，而且**两行互相矛盾** —— 一行写「被 `check.js`
+ *      第 24 项调用」、另一行写「**按需跑**」（那行是它接进自检之前留下的，接线那轮没回来收）。危害不止
+ *      是读表的人挑错一句：`rowsOf` 按名字去重，两行只算一枚登记，于是**登记枚数与表里真实行数不一致**
+ *      这件事在尺面上完全隐形。批次 363 现场 `--flip` 报 `stubborn=1：audit-safedoc.js` 之后只补了
+ *      "同名行**全摘**"（让翻面证人不再被第二行兜住），**重复登记本身一直没尺管** —— 那一发撞见的形状
+ *      直到本轮才有格子报它。歧义与漏登／悬空是**三根独立的柱子**：同时坏时三份
+ *      名单都要印出来，不许报第一个就吞第二个（红因完整性，批次 366 那一族）。
  *   ④ 读不出永远单独占一格（§2 #12）：`check.js` 读不回来、README 读不回来、剥完注释**一处都没扫到**、
  *      表里**一行文件名都没有** —— 四样各占各的格子，一律红，**绝不许塌进"通过"或"没有这种东西"**。
  *   ⑤ 空尺禁令（§5 批次 315）：正反两向都做 —— 每格都要求"注入之后必须变红"，正向对照与反向注入两向都过才立尺。
@@ -85,22 +93,37 @@ function rowsOf(readmeText) {
   readmeText.split(/\r?\n/).forEach(function (line, i) {
     var m = line.match(ROW_RE);
     if (!m) return;
-    if (seen[m[1]]) return;      // 同名重复行不算第二枚登记，也不该被算成"覆盖了两处"
+    if (seen[m[1]]) return;      // 同名重复行只算**一枚**登记（枚数不重复数），但歧义那一维由 dupRowsOf 单独报
     seen[m[1]] = 1;
     out.push({ name: m[1], ln: i + 1 });
   });
   return out;
 }
 
+/** 同名占了几行的登记表（一枚件一行的禁形）：只返回出现两次以上的名字与其全部行号。 */
+function dupRowsOf(readmeText) {
+  var by = {};
+  var order = [];
+  readmeText.split(/\r?\n/).forEach(function (line, i) {
+    var m = line.match(ROW_RE);
+    if (!m) return;
+    if (!by[m[1]]) { by[m[1]] = []; order.push(m[1]); }
+    by[m[1]].push(i + 1);
+  });
+  return order.filter(function (n) { return by[n].length > 1; }).map(function (n) {
+    return { name: n, lns: by[n] };
+  });
+}
+
 /* ------------------------------------------------------------------ 对账 */
 
 /**
- * 纯函数：拿三份文本 + 一枚"盘上存在的件"集合，算出六态与两份名单。
- * state ∈ covered / uncovered / dangling / mixed / unreadable / empty-scope
+ * 纯函数：拿三份文本 + 一枚"盘上存在的件"集合，算出七态与三份名单。
+ * state ∈ covered / uncovered / dangling / mixed / ambiguous / unreadable / empty-scope
  * （`unreadable` 与 `empty-scope` 各带 `why`，绝不被读成"通过"或"0 条"）
  */
 function compare(input) {
-  var out = { why: [], refs: [], rows: [], missing: [], dangling: [], dupRows: [] };
+  var out = { why: [], refs: [], rows: [], missing: [], dangling: [], dupRows: null };
   if (input.checkText == null) out.why.push('读不回 `tools/check.js`');
   if (input.readmeText == null) out.why.push('读不回 `tools/README.md`');
   if (!input.disk) out.why.push('数不出 `tools/` 目录');
@@ -111,6 +134,7 @@ function compare(input) {
   var rowList = rowsOf(input.readmeText);
   out.rows = rowList.map(function (r) { return r.name; });
   out.counts = { refs: out.refs.length, rows: rowList.length };
+  out.dupRows = dupRowsOf(input.readmeText);
   if (!out.refs.length) { out.state = 'empty-scope'; out.why.push('剥完注释一处 tools 文件名都没扫到 —— 射程空了，不是"全登记了"'); return out; }
   if (!rowList.length) { out.state = 'empty-scope'; out.why.push('索引表里一行带扩展名的文件名都没有 —— 登记面空了，不是"没有工具"'); return out; }
 
@@ -125,18 +149,33 @@ function compare(input) {
   if (out.missing.length && out.dangling.length) out.state = 'mixed';
   else if (out.missing.length) out.state = 'uncovered';
   else if (out.dangling.length) out.state = 'dangling';
+  else if (out.dupRows.length) out.state = 'ambiguous';
   else out.state = 'covered';
   return out;
+}
+
+/** 同名两行那份名单的唯一写法（判定红、判定被顶掉两支都要印同一串，下游 `check.js` 只按这一串抓名字）。 */
+function dupRoster(v) {
+  return '同名两行 ' + v.dupRows.length + ' 枚：' + v.dupRows.map(function (d) {
+    return d.name + '(第 ' + d.lns.join('、') + ' 行)';
+  }).join(', ');
 }
 
 function verdictText(v) {
   if (v.state === 'unreadable') return '读不出：' + v.why.join(' ／ ');
   if (v.state === 'empty-scope') return '射程为空：' + v.why.join(' ／ ');
   var head = '射程 ' + v.counts.refs + ' 枚（check.js 剥注释后点名的 tools 件）／ 登记 ' + v.counts.rows + ' 行';
-  if (v.state === 'covered') return head + ' —— 全覆盖';
+  if (v.state === 'covered') {
+    // 梯子被挪断（`state` 永远轮不到 ambiguous）才会走到这一支：判定说干净、名单说不干净。
+    // 这时也不许印成一句光秃秃的「全覆盖」—— 下游只信这一行，行闭上嘴，同名两行就在盘上彻底隐形（队列 #166 的 k6）。
+    if (v.dupRows && v.dupRows.length) return head + ' —— 判定说全覆盖，却仍有' + dupRoster(v) + ' —— 判据与名单不同向，这一行不是干净';
+    return head + ' —— 全覆盖';
+  }
   var bits = [];
   if (v.missing.length) bits.push('没登记 ' + v.missing.length + ' 枚：' + v.missing.join(', '));
   if (v.dangling.length) bits.push('悬空登记 ' + v.dangling.length + ' 枚：' + v.dangling.map(function (r) { return r.name + '(第 ' + r.ln + ' 行)'; }).join(', '));
+  // 三份名单各说各话：歧义不顶掉漏登，漏登也不顶掉歧义（红因完整性 —— 报第一个就吞第二个，下游只看到半张病历）
+  if (v.dupRows && v.dupRows.length) bits.push(dupRoster(v));
   return head + ' —— ' + bits.join(' ＋ ');
 }
 
@@ -144,6 +183,19 @@ function exitCodeOf(state) {
   if (state === 'covered') return 0;
   if (state === 'unreadable' || state === 'empty-scope') return 2;
   return 1;
+}
+
+/**
+ * 机器读数那一行的**唯一产地**（纯函数，自测钉得住）。
+ * 当初直接在 `runCheck` 里拼字符串，「判定 ambiguous 却印 `ambig=0`」这一形在尺面上完全隐形 ——
+ * 下游只信那一行，行说了什么，整轮就是什么。
+ */
+function machineLine(v) {
+  var na = v.counts ? v.counts.refs : -1;
+  var nr = v.counts ? v.counts.rows : -1;
+  var nd = v.dupRows ? v.dupRows.length : -1;
+  return 'TOOL-IDX state=' + v.state + ' scope=' + na + ' rows=' + nr +
+    ' missing=' + v.missing.length + ' dangling=' + v.dangling.length + ' ambig=' + nd;
 }
 
 /* ---------------------------------------------------------------- 真跑 */
@@ -159,13 +211,11 @@ function runCheck() {
   var v = compare({ checkText: checkText, readmeText: readmeText, disk: disk, rootFiles: rootFiles });
   console.log(verdictText(v));
   // 机器读数一行（`check.js` 第 48 项薄委托这里，不在它自己那重抄判据）。
-  // ⚠️ 读不出的那两态 `scope`/`rows` 印 **-1** 而不是 0 —— 0 会被下游读成"扫过了，没有"（§2 #12）。
-  var na = v.counts ? v.counts.refs : -1;
-  var nr = v.counts ? v.counts.rows : -1;
-  console.log('TOOL-IDX state=' + v.state + ' scope=' + na + ' rows=' + nr +
-    ' missing=' + v.missing.length + ' dangling=' + v.dangling.length);
+  // ⚠️ 读不出的那两态 `scope`/`rows`/`ambig` 印 **-1** 而不是 0 —— 0 会被下游读成"扫过了，没有"（§2 #12）。
+  console.log(machineLine(v));
   if (v.state !== 'covered') {
     if (v.missing.length) console.log('  补法：往 `tools/README.md` 那张表加行（首格反引号包住文件名）；⛔ 不许在行里手抄自测格数（队列 #163 那笔债）');
+    if (v.dupRows && v.dupRows.length) console.log('  补法：同名两行**收成一行**（一枚件一行）—— ⛔ 不许把这一格删掉让歧义过关，那是把"按哪一行做事"留给下一个读表的人');
     process.exit(exitCodeOf(v.state));
   }
   process.exit(0);
@@ -334,10 +384,66 @@ function buildSelftest() {
       ? null : '判成 ' + v.state + '：' + t;
   });
 
-  cell('自指', '同名重复行只算一枚登记，也不许被数成"覆盖了两处"', function () {
-    var t = tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']);
-    var v = compare({ checkText: srcOf(true, true, false), readmeText: t, disk: DISK, rootFiles: ROOTFILES });
-    return v.state === 'covered' ? null : '判成 ' + v.state + '，missing=' + JSON.stringify(v.missing);
+  cell('自指', '同名重复行只算**一枚**登记（两行与一行的登记枚数必须相等），但整格判 ambiguous —— 不许数成"覆盖了两处"', function () {
+    var src = srcOf(true, true, false);
+    var dup = compare({ checkText: src, readmeText: tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    var one = compare({ checkText: src, readmeText: tableOf(['a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    return dup.missing.length === 0 && dup.counts.rows === one.counts.rows &&
+      dup.state === 'ambiguous' && one.state === 'covered'
+      ? null : 'dup=' + dup.state + '/登记 ' + dup.counts.rows + ' 行，one=' + one.state + '/登记 ' + one.counts.rows +
+        ' 行，missing=' + JSON.stringify(dup.missing) + '（枚数被重复行顶高 = 数成了"覆盖两处"；判 not-ambiguous = 这一格没尺管）';
+  });
+
+  cell('禁形', '同名两行 ⇒ ambiguous／退码 1，红话点名它占的每一行（现场：`audit-safedoc.js` 在本表占过两行）', function () {
+    var v = compare({ checkText: srcOf(true, true, false), readmeText: tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    var txt = verdictText(v);
+    var hit = (v.dupRows || []).filter(function (d) { return d.name === 'a.js'; });
+    return v.state === 'ambiguous' && exitCodeOf(v.state) === 1 && hit.length === 1 && hit[0].lns.length === 2 &&
+      /同名两行 1 枚/.test(txt) && /第 [\d、]+ 行/.test(txt)
+      ? null : '判成 ' + v.state + '，dupRows=' + JSON.stringify(v.dupRows) + '：' + txt;
+  });
+
+  cell('禁形', '两向都翻：收成一行必须从 ambiguous 翻回 covered，多复制一行必须翻成 ambiguous（既不是恒红也不是恒绿）', function () {
+    // 空尺禁令（§5 批次 315）：只验"注入会红"的禁形，摘掉重复后若还红，那是把尺拧成了恒红
+    var src = srcOf(true, true, false);
+    var dup = compare({ checkText: src, readmeText: tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    var one = compare({ checkText: src, readmeText: tableOf(['a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    if (dup.state !== 'ambiguous') return '注入重复行之后判定没翻红（判成 ' + dup.state + '）—— 这一格是空的';
+    if (one.state !== 'covered') return '把重复行收成一行还是 ' + one.state + ' —— 这一格恒红，修好也过不了';
+    return null;
+  });
+
+  cell('禁形', '歧义与漏登同坏时两份名单都要印出来（红因完整性：报第一个不许吞第二个）', function () {
+    var v = compare({ checkText: srcOf(true, true, false), readmeText: tableOf(['a.js', 'a.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    var txt = verdictText(v);
+    return v.state === 'uncovered' && v.missing.length === 1 && v.missing[0] === 'b.js' &&
+      v.dupRows.length === 1 && /没登记 1 枚/.test(txt) && /同名两行 1 枚/.test(txt)
+      ? null : '判成 ' + v.state + '，dupRows=' + JSON.stringify(v.dupRows) + '：' + txt;
+  });
+
+  cell('禁形', '机器读数那一行与判定同向：ambiguous ⇒ `ambig=1`，读不出 ⇒ `ambig=-1`（打印层说谎时下游只看得到"全覆盖"）', function () {
+    var dup = compare({ checkText: srcOf(true, true, false), readmeText: tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    var line = machineLine(dup);
+    var m = line.match(/state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+) ambig=(-?\d+)/);
+    if (!m) return '那一行连下游认得的字段形状都不是：' + line;
+    if (m[1] !== 'ambiguous' || m[6] !== '1') return '判定与 `ambig` 不同向：' + line;
+    var blind = machineLine(compare({ checkText: null, readmeText: tableOf(['a.js']), disk: DISK, rootFiles: ROOTFILES }));
+    if (!/state=unreadable/.test(blind) || !/ambig=-1$/.test(blind)) {
+      return '读不出那一格印成了 ' + blind + ' —— `ambig=0` 会被下游读成"扫过了，没有同名两行"（§2 #12）';
+    }
+    return null;
+  });
+
+  cell('禁形', '判定被顶成 `covered` 时，那句结论也不许印成光秃秃的「全覆盖」—— 同名两行的名单必须同屏（红因完整性）', function () {
+    // k6 现场：挪掉梯子那一支后，`state` 停在 covered、`ambig=1` 照样印，而结论那句先 `return` 了，
+    // 下游 `check.js` 只能拿到数量拿不到名字（打印出「（名单没印出来）」）—— 那一格当时是空的。
+    var dup = compare({ checkText: srcOf(true, true, false), readmeText: tableOf(['a.js', 'a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES });
+    dup.state = 'covered';
+    var txt = verdictText(dup);
+    if (/全覆盖$/.test(txt)) return '判定被顶掉后结论仍印成干净的「全覆盖」：' + txt;
+    if (!/同名两行 1 枚/.test(txt) || !/第 [\d、]+ 行/.test(txt)) return '名单没同屏：' + txt;
+    var clean = verdictText(compare({ checkText: srcOf(true, true, false), readmeText: tableOf(['a.js', 'b.js', 'spawn-me.js']), disk: DISK, rootFiles: ROOTFILES }));
+    return /全覆盖$/.test(clean) ? null : '没有重复行时那句被改脏了（这格不许做成恒红）：' + clean;
   });
 
   cell('空尺正控', '同一份源码：摘掉一行登记必须让判定翻面（证这条尺不是恒真）', function () {
@@ -352,8 +458,8 @@ function buildSelftest() {
     return null;
   });
 
-  cell('退码', '四态各归各：covered 0 ／ uncovered·dangling·mixed 1 ／ unreadable·empty-scope 2', function () {
-    var want = { covered: 0, uncovered: 1, dangling: 1, mixed: 1, unreadable: 2, 'empty-scope': 2 };
+  cell('退码', '各归各：covered 0 ／ uncovered·dangling·mixed·ambiguous 1 ／ unreadable·empty-scope 2', function () {
+    var want = { covered: 0, uncovered: 1, dangling: 1, mixed: 1, ambiguous: 1, unreadable: 2, 'empty-scope': 2 };
     var bad = Object.keys(want).filter(function (s) { return exitCodeOf(s) !== want[s]; });
     return bad.length ? '退码错位：' + bad.join(', ') : null;
   });
@@ -385,13 +491,13 @@ function cmdSelftest() {
     fails.forEach(function (f) { console.log('  · ' + f); });
     process.exit(1);
   }
-  console.log('自测通过（共 ' + CELLS.length + ' 格，尾号 ' + CELLS[CELLS.length - 1].id + '）—— 登记覆盖与反方向两维都当场真跑过');
+  console.log('自测通过（共 ' + CELLS.length + ' 格，尾号 ' + CELLS[CELLS.length - 1].id + '）—— 登记覆盖、反方向悬空、同名两行歧义三维都当场真跑过');
   process.exit(0);
 }
 
 module.exports = {
-  compare: compare, refsOf: refsOf, rowsOf: rowsOf, verdictText: verdictText,
-  exitCodeOf: exitCodeOf, flipWitness: flipWitness
+  compare: compare, refsOf: refsOf, rowsOf: rowsOf, dupRowsOf: dupRowsOf, verdictText: verdictText,
+  exitCodeOf: exitCodeOf, machineLine: machineLine, dupRoster: dupRoster, flipWitness: flipWitness
 };
 
 function main() {
