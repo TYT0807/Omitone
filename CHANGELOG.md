@@ -20,6 +20,7 @@
 - **验证与三本账**：`npm test` EXIT=0（`.workbuddy/t169-npmtest-1fd1c8df.log`）；49自检／1242集成／149worker通过、2个旧告警；真实浏览器旧账174场景／1885断言，本轮未跑；没有新增运行时断言，三本计数无变化，AGENTS体量余10字。
 - **字节**：`tools/audit-tool-index-coverage.js` 42111 → 47180 B（纯LF，719行）；`tools/check.js` 662787 → 662810 B（CR10406 == LF10406）。真实工具页原表没有坏行，本轮补判据与文案，不凭空搬动正式登记行。
 - **收尾顺序**：`main` 仍只作为已含祖先；发布预览不转正。之后队首 #170，子尺阴控逐枚复核，不把正常段尾当成必须删的早退。
+- **发布线（收口 ⑥）**：提交 `15a46f5` 令牌URL脱敏直推 `exp/1.3.3` 成功（`7127820..15a46f5`、PUSH_EXIT=0）。build／preview／verify preview 均EXIT=0；构建戳 `1.3.3 experimental b20261212-2326`，135份、zip2449.7KB；tag落点 `match`，移动后回读同一发，zip先传暂存名再替旧，sha256 `7db71d381bed…`，PDF摘要 `4597d08c7f07…` 未变而跳过。远端支线与tag `15a46f5da92c…` 一致，两枚附件uploaded，说明6429字与源文件逐字相同，稳定latest仍v1.3.2且两通道没有交集。证据 `.workbuddy/t169-build-1fd1c8df.log`／`.workbuddy/t169-preview-1fd1c8df.log`／`.workbuddy/t169-verify-1fd1c8df.log`；预览说明不加工具过程，本条之后只补文档、不再移动tag。
 
 ### 批次 369 · 2026-12-12 · 队列 #168：一处报红不再静音后面的独立检查（纯工具轮）
 
