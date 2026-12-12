@@ -559,22 +559,38 @@ function gitAlignStep(args, ms) {
 
 /**
  * 只读回证：远端那一发的树里，我发出去的那几份字节在不在、删除的那几份没回来。
- * 交回 `{ state: 'proven'|'differ'|'partial'|'unreadable', … }`；读不出单独占一格。
+ * 交回 `{ state: 'proven'|'differ'|'partial'|'unreadable', stage, … }`；读不出单独占一格。
+ *
+ * ⚠️ **两发**，不是一发：`GET /git/commits/<sha>` 回的 `tree` 只是**引用**（`{url, sha}`），
+ *    清单要再问 `GET /git/trees/<treeSha>?recursive=1`。批次 362 现场踩过 —— 按"一发带回可枚举清单"
+ *    写出来的回证在真接口上恒读成 `unreadable`，把已经写成的那一发判成 A 账没过（假红，方向与"空尺"相反）。
+ *    `recursive=1` 承重：不带它，`tools/xxx.js` 这种嵌套路径根本不在清单里，逐枚比会全数读成"没写成"。
  */
 async function remoteWriteProof(commitSha, sent, dels) {
-  var why = '';
-  var j = null;
+  if (!commitSha) return { state: 'unreadable', stage: 'commit', why: '提交号本身没拿到' };
+  function whyOf(e) { return String((e && e.message) || e).split(/\r?\n/).filter(Boolean)[0].slice(0, 200); }
+
+  var cj = null;
+  var cjWhy = '';
   try {
-    j = await api('GET', base + '/git/commits/' + commitSha + '?recursive=1');
-  } catch (e) {
-    why = String((e && e.message) || e).split(/\r?\n/).filter(Boolean)[0].slice(0, 200);
+    cj = await api('GET', base + '/git/commits/' + commitSha);
+  } catch (e) { cjWhy = whyOf(e); }
+  var treeSha = cj && cj.tree && cj.tree.sha ? String(cj.tree.sha) : '';
+  if (!treeSha) {
+    return { state: 'unreadable', stage: 'commit', why: cjWhy || ('提交回包里读不到 tree 那枚号（' + (cj ? typeof cj.tree : '空回包') + '）') };
   }
-  if (!commitSha) return { state: 'unreadable', why: '提交号本身没拿到' };
-  if (!j || !j.tree || !Array.isArray(j.tree.tree)) {
-    return { state: 'unreadable', why: why || '回包里那棵树不可枚举' };
+
+  var tj = null;
+  var tjWhy = '';
+  try {
+    tj = await api('GET', base + '/git/trees/' + treeSha + '?recursive=1');
+  } catch (e) { tjWhy = whyOf(e); }
+  if (!tj || !Array.isArray(tj.tree)) {
+    return { state: 'unreadable', stage: 'tree', why: tjWhy || ('树 ' + treeSha.slice(0, 7) + ' 的清单读不出来（' + (tj ? typeof tj.tree : '空回包') + '）') };
   }
+
   var byPath = {};
-  j.tree.tree.forEach(function (t) { if (t && t.path) byPath[t.path] = t; });
+  tj.tree.forEach(function (t) { if (t && t.path) byPath[t.path] = t; });
   var mismatch = [];
   var missing = [];
   (sent || []).forEach(function (b) {
@@ -585,12 +601,12 @@ async function remoteWriteProof(commitSha, sent, dels) {
   var delStill = (dels || []).filter(function (p) { return !!byPath[p]; });
   // 树被截断时"路径不在名单里"不能读成"没写成"（§2 #12：不知道就是不知道）
   var state = (mismatch.length || delStill.length) ? 'differ'
-    : missing.length ? (j.tree.truncated ? 'partial' : 'differ')
+    : missing.length ? (tj.truncated ? 'partial' : 'differ')
     : 'proven';
   return {
-    state: state, why: why, mismatch: mismatch, missing: missing, delStill: delStill,
-    truncated: !!j.tree.truncated, enumerated: j.tree.tree.length, sentCount: (sent || []).length,
-    delCount: (dels || []).length, remoteTree: j.tree.sha
+    state: state, stage: 'compare', why: cjWhy + tjWhy, mismatch: mismatch, missing: missing, delStill: delStill,
+    truncated: !!tj.truncated, enumerated: tj.tree.length, sentCount: (sent || []).length,
+    delCount: (dels || []).length, remoteTree: treeSha
   };
 }
 
@@ -1122,6 +1138,13 @@ async function cmdPushAlignSelftest() {
       if (m === 'PATCH' && /\/git\/refs\/heads\//.test(p)) return reply(200, { object: { sha: APISHA } });
       if (m === 'GET' && /\/git\/commits\/[0-9a-f]{40}$/.test(p)) {
         if (o.readbackFail) return reply(404, { message: 'No commit' });
+        // ⚠️ 真接口这一发**只回引用**（`{url, sha}`），可枚举清单在 `/git/trees` 那一发。
+        //    桩当初顺着"一发带回清单"的假设写，22 格全绿而真接口现场读成 `unreadable`（批次 362）——
+        //    所以这一发故意**不给** `tree.tree`，让只发一实现版本当场红。
+        return reply(200, { sha: APISHA, tree: { sha: 'NEWTREE', url: 'https://api.github.com/x/git/trees/NEWTREE' } });
+      }
+      if (m === 'GET' && /\/git\/trees\/NEWTREE$/.test(p)) {
+        if (o.treeFail) return reply(404, { message: 'No tree' });
         var ents = [];
         var gone = [];
         (s.tree || []).forEach(function (t) {
@@ -1129,10 +1152,12 @@ async function cmdPushAlignSelftest() {
           var sha = (o.swapSha && ents.length === 0) ? 'WRONGSHA' : t.sha;
           ents.push({ path: t.path, mode: t.mode, type: 'blob', sha: sha });
         });
+        // 不带 `recursive=1` 就只给顶层那几枚 —— 现场更狠的形状：嵌套路径整个看不见
+        if (!/recursive=1/.test(u.search || '') || o.topOnly) ents = ents.filter(function (e2) { return String(e2.path).indexOf('/') < 0; });
         if (o.dropFirst && ents.length) ents.shift();
         // "删了却没删掉"要落回同一枚路径，否则这一格永远抓不到
         if (o.keepDeleted) gone.forEach(function (gp) { ents.push({ path: gp, mode: '100644', type: 'blob', sha: 'STILL' }); });
-        return reply(200, { tree: { sha: 'NEWTREE', tree: ents, truncated: !!o.truncated } });
+        return reply(200, { tree: ents, truncated: !!o.truncated });
       }
       return reply(404, { message: 'selftest unexpected ' + m + ' ' + p });
     };
@@ -1247,6 +1272,39 @@ async function cmdPushAlignSelftest() {
       printed.join('\n').indexOf('本地头还停在 ' + OLDHEAD.slice(0, 7)) >= 0 &&
       printed.join('\n').indexOf('已对齐到') < 0,
       '抛=「' + e20.slice(0, 30) + '」 出声=「' + (printed.join('\n').match(/B 账 本地：[^\n]*/) || [''])[0].slice(0, 52) + '」');
+
+    // ---- ㉑㉒ 回证必须走**两发**（批次 362 现场那一发假红就坏在这里）----
+    // 桩只让 `/git/commits` 回**引用**（真接口就这样），清单在 `/git/trees/<treeSha>?recursive=1`。
+    // 谁把它改回"一发带回清单"，这一格立刻红：`state` 会读成 `unreadable`（现场那句话就是「回包里那棵树不可枚举」）。
+    var s21 = seeded();
+    globalThis.fetch = s21.handle;
+    var p21 = await remoteWriteProof(APISHA, SENT, DELS);
+    var seq21 = s21.calls.filter(function (c) { return /\/git\/(commits|trees)\//.test(c); });
+    cell('㉑回证真跑两发：`/git/commits` 只拿引用，清单来自 `/git/trees/<treeSha>?recursive=1`',
+      p21.state === 'proven' && p21.remoteTree === 'NEWTREE' &&
+      seq21.length === 2 && new RegExp('/git/commits/' + APISHA + '$').test(seq21[0]) &&
+      /\/git\/trees\/NEWTREE\?recursive=1$/.test(seq21[1]),
+      'state=' + p21.state + ' stage=' + p21.stage + ' 枚举=' + p21.enumerated + ' 请求=' + seq21.join(' → ').slice(-120));
+    // `recursive=1` 承重要有反证：拿掉它，嵌套路径（`tools/check.js`）在清单里就没有，逐枚比会全数读成"没写成"
+    // `recursive=1` 承重的反证：清单只给顶层那一形（嵌套路径整个看不见）时，读回来的必须是"取不到"，不是"已写成"
+    var s21b = seeded({ topOnly: true });
+    globalThis.fetch = s21b.handle;
+    var p21b = await remoteWriteProof(APISHA, SENT, DELS);
+    cell('㉒清单只给顶层那一形（嵌套路径取不到）⇒ 读成 `differ` 并点名哪份，不许读成"已写成"',
+      p21b.state === 'differ' && p21b.missing.indexOf('tools/check.js') >= 0 && p21b.enumerated === 1,
+      'state=' + p21b.state + ' missing=' + (p21b.missing || []).join(',') + ' 枚举=' + p21b.enumerated);
+
+    // 两发各自读不到要分得开：提交读不到 ≠ 树读不到（红话与处置不同）
+    var s22 = seeded({ treeFail: true });
+    globalThis.fetch = s22.handle;
+    var p22 = await remoteWriteProof(APISHA, SENT, DELS);
+    var s22b = seeded({ readbackFail: true });
+    globalThis.fetch = s22b.handle;
+    var p22b = await remoteWriteProof(APISHA, SENT, DELS);
+    cell('㉓树那一发 404 与提交那一发 404 分两格（`stage` 不同、红话不同，都不许塌进"没写成"）',
+      p22.state === 'unreadable' && p22.stage === 'tree' && /No tree/.test(p22.why || '') &&
+      p22b.state === 'unreadable' && p22b.stage === 'commit' && /No commit/.test(p22b.why || ''),
+      'tree=' + p22.stage + '/' + String(p22.why || '').slice(0, 24) + ' commit=' + p22b.stage + '/' + String(p22b.why || '').slice(0, 24));
   } finally {
     globalThis.fetch = realFetch;
     git = realGit;
@@ -1269,13 +1327,13 @@ async function cmdPushAlignSelftest() {
   var bodyShape = (shapeAt >= 0 && shapeEnd >= 0) ? shapeAfter.slice(0, shapeEnd) : '';
   var NEEDLES = ['gitAlignStep(', 'pushSyncLedgers(', 'localHeadVs(', 'remoteWriteProof('];
   var noNeedles = NEEDLES.filter(function (n) { return bodyShape.indexOf(n) < 0; });
-  cell('㉑`cmdPush` 体内四把件都接上了、裸 `git([\'fetch\'` 已退场（源码现读）',
+  cell('㉔`cmdPush` 体内四把件都接上了、裸 `git([\'fetch\'` 已退场（源码现读）',
     !!bodyShape && noNeedles.length === 0 && bodyShape.indexOf("git(['fetch'") < 0,
     '函数体切出=' + (!!bodyShape ? bodyShape.length + ' 字节' : '否') +
     ' 缺件=' + (noNeedles.join('/') || '无') + ' 裸 fetch 还在=' + (bodyShape.indexOf("git(['fetch'") >= 0));
 
   // 末格只能打在**交回真桩之后**：跑在 try 里量到的是"还桩着"（口径同第 42 项末格）。
-  cell('㉒整轮没读用户的令牌文件、临时目录跑完就清、四样桩都还原了',
+  cell('㉕整轮没读用户的令牌文件、临时目录跑完就清、四样桩都还原了',
     tokenCalls === 0 && !!madeDir && !fs.existsSync(madeDir) &&
     globalThis.fetch === realFetch && git === realGit && token === realToken && console.log === realLog,
     'token 被调=' + tokenCalls + ' 临时目录=' + (madeDir || '（没建）') +
