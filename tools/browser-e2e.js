@@ -5924,6 +5924,74 @@ SCENARIOS.push({
 });
 
 SCENARIOS.push({
+  name: '上课页角色伴侣：拖动中被摘掉或失去捕获后能重新拖动',
+  path: '/quiz',
+  pagePetOn: true,
+  noAutoResume: true,
+  run: async function (ctx) {
+    var mounted = null;
+    for (var i = 0; i < 24; i++) {
+      mounted = await ctx.client.evaluate('(function(){var h=document.getElementById("omitone-page-pet-host");return !!(h&&h.shadowRoot&&h.shadowRoot.getElementById("petImg").naturalWidth);})()');
+      if (mounted) break;
+      await sleep(250);
+    }
+    check('前提：伴侣已挂载且立绘加载', mounted === true, String(mounted));
+    if (!mounted) return;
+    var cases = await ctx.client.evaluate('(' + (async function () {
+      var h = document.getElementById('omitone-page-pet-host'), sr = h.shadowRoot;
+      var c = sr.getElementById('card'), w = sr.getElementById('wrap'), out = [];
+      function pe(type, dx, pid) {
+        c.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: pid || 71,
+          pointerType: 'mouse', button: 0, buttons: type === 'pointermove' ? 1 : 0, clientX: 40 + dx, clientY: 60 }));
+      }
+      for (var moved = 0; moved < 2; moved++) {
+        pe('pointerdown', 0);
+        if (moved) pe('pointermove', 30);
+        var started = c.classList.contains('dragging');
+        h.remove();
+        await Promise.resolve();
+        var cleared = !c.classList.contains('dragging');
+        document.body.appendChild(h);
+        var before = h.style.left;
+        pe('pointermove', 80);
+        out.push({ started: started, cleared: cleared, lateMoveIgnored: before === h.style.left });
+      }
+      pe('pointerdown', 0); pe('pointermove', 30);
+      w.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 72 }));
+      var unrelatedHeld = c.classList.contains('dragging');
+      w.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 71 }));
+      var lostCleared = !c.classList.contains('dragging');
+      pe('pointerdown', 0); pe('pointermove', 30); pe('pointercancel', 30);
+      var cancelCleared = !c.classList.contains('dragging');
+      pe('pointerdown', 0); pe('pointermove', 30); pe('pointerup', 30);
+      return { detach: out, unrelatedHeld: unrelatedHeld, lostCleared: lostCleared,
+        cancelCleared: cancelCleared, upCleared: !c.classList.contains('dragging') };
+    }).toString() + ')()');
+    check('按下后尚未移动就被摘掉：清掉拖动，迟到的移动不生效', !!cases && cases.detach[0].started && cases.detach[0].cleared && cases.detach[0].lateMoveIgnored, JSON.stringify(cases));
+    check('移动后宿主被摘掉：清掉拖动，迟到的移动不生效', !!cases && cases.detach[1].started && cases.detach[1].cleared && cases.detach[1].lateMoveIgnored, JSON.stringify(cases));
+    check('失去本指针捕获才收尾，别的指针不抢当前拖动', !!cases && cases.unrelatedHeld && cases.lostCleared, JSON.stringify(cases));
+    check('取消与正常松手仍能收尾，下一次拖动可启动', !!cases && cases.cancelCleared && cases.upCleared, JSON.stringify(cases));
+    var pt = await ctx.client.evaluate('(function(){var h=document.getElementById("omitone-page-pet-host"),r=h.shadowRoot.getElementById("petImg").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()');
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', buttons: 1, clickCount: 1 });
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x + 30, y: pt.y, buttons: 1 });
+    try {
+      var native = await ctx.client.evaluate('(' + (async function () {
+        var h = document.getElementById('omitone-page-pet-host'), c = h.shadowRoot.getElementById('card');
+        var started = c.classList.contains('dragging');
+        h.remove(); await Promise.resolve();
+        var cleared = !c.classList.contains('dragging');
+        document.body.appendChild(h);
+        return { started: started, cleared: cleared };
+      }).toString() + ')()');
+      check('真鼠标捕获期间移除宿主也收尾，不依赖合成 pointercancel', !!native && native.started && native.cleared, JSON.stringify(native));
+    } finally {
+      await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x + 30, y: pt.y, button: 'left', buttons: 0, clickCount: 1 });
+    }
+  }
+});
+
+SCENARIOS.push({
   name: '上课页角色伴侣：出现在学习页、摸头涨好感、收起与唤回',
   path: '/quiz',
   run: async function (ctx) {
@@ -7289,17 +7357,19 @@ SCENARIOS.push({
     var b2 = await doctorWait(ctx.client);
     check('前提：第二次重新加载后伴侣回来了', !!b2 && b2.gone === false, JSON.stringify(b2));
     if (!b2) return;
+    // 普通换装与医生角色共用图片，同图不等于进入医生角色。
     var tuck = await ctx.client.evaluate(
       '(function(){var sr=document.getElementById("omitone-page-pet-host").shadowRoot;' +
-      'var w=sr.getElementById("wrap");w.classList.add("mode-hidden");' +
-      'return {on:w.classList.contains("mode-hidden")};})()');
+      'var w=sr.getElementById("wrap"),img=sr.getElementById("petImg");w.classList.add("mode-hidden");' +
+      'img.setAttribute("src",' + JSON.stringify('chrome-extension://' + ctx.extensionId + '/popup/' + T.file) + ');' +
+      'return {on:w.classList.contains("mode-hidden"),src:String(img.getAttribute("src"))};})()');
     await sleep(600);
     var hid = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('④ 她被收起来时医生**既不换装也不开口**，归因格点名 hidden（不是 throttle、不是 no-pet）；' +
       '收起这一步真落在 wrap 的 class 上。⚠️ 只取这一道"看不见"的闸：后台那一格由集成层与' +
       '宠物那场「真后台」一起管，沙盒里标签可见性不稳（§5），把它抄进来只会让这一场恒红',
       tuck.on === true && hid.tuck === true && hid.skip === 'hidden' && hid.role !== 'doctor' &&
-        hid.roleFile === '' && hid.src.indexOf('/popup/' + T.file) === -1 &&
+        hid.roleFile === '' && hid.src === tuck.src && hid.sayFrom !== 'diagnose' &&
         hid.bubble.indexOf(T.prefix) === -1,
       JSON.stringify({ tuck: tuck, base: b2, hidden: hid }));
 

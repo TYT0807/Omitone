@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
+var OMITONE_CODE_REV_BRIDGE = '1cf485a274';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -3172,6 +3172,18 @@ var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
     // 所以这里给整张卡加指针拖动，并把落点存进外观存档（读不到就用默认锚点）。
     let dragState = null;
     let suppressPatUntil = 0;
+    let dragObserver = null;
+    const draggingPet = pagePet;
+
+    function cancelPagePetDrag() {
+      if (dragObserver) { dragObserver.disconnect(); dragObserver = null; }
+      if (!dragState) return false;
+      const moved = dragState.moved;
+      dragState = null;
+      draggingPet.els.card.classList.remove('dragging');
+      if (moved && pagePet === draggingPet) persistPagePetPos();
+      return moved;
+    }
 
     function clampPagePetPos(x, y) {
       const w = pagePet.els.wrap.offsetWidth || 158;
@@ -3211,13 +3223,19 @@ var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
       const card = pagePet.els.card;
       pagePet.els.wrap.addEventListener('pointerdown', function (ev) {
         try {
-          if (ev.button !== 0) return;
+          if (ev.button !== 0 || pagePet !== draggingPet || !draggingPet.host.isConnected) return;
+          cancelPagePetDrag();
           // 「收」按钮上的按下不接管：那是"收起"，不是搬她。
           // 小入口（pill）**不在**这一族 —— 它既是"唤回"也是唯一的拖拽把手，卡片在收起态是 display:none。
           if (ev.target === pagePet.els.hideBtn) return;
           const r = pagePet.host.getBoundingClientRect();
           dragState = { ox: ev.clientX - r.left, oy: ev.clientY - r.top, sx: ev.clientX, sy: ev.clientY, moved: false, pid: ev.pointerId };
           card.classList.add('dragging');
+          // 宿主被摘掉时，浏览器不保证再向它派发松手或取消事件。
+          dragObserver = new MutationObserver(function () {
+            if (!draggingPet.host.isConnected) cancelPagePetDrag();
+          });
+          dragObserver.observe(document, { childList: true, subtree: true });
           // 这里**不许** setPointerCapture ——
           // 一旦在 pointerdown 上捕获，浏览器会把兼容的 mousedown/mouseup/click 一起改派给捕获目标（card），
           // 挂在立绘上的"摸头"监听就再也收不到真鼠标点击：
@@ -3228,6 +3246,7 @@ var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
       pagePet.els.wrap.addEventListener('pointermove', function (ev) {
         try {
           if (!dragState) return;
+          if (pagePet !== draggingPet || !draggingPet.host.isConnected) { cancelPagePetDrag(); return; }
           // 6px 以内当"点"，不动她 —— 否则每次摸头都会把她挪一两个像素
           if (!dragState.moved && Math.abs(ev.clientX - dragState.sx) + Math.abs(ev.clientY - dragState.sy) < 6) return;
           // 真要搬她了才捕获：此后指针飞出卡片也能继续跟手、pointerup 也一定回到这张卡
@@ -3241,31 +3260,18 @@ var OMITONE_CODE_REV_BRIDGE = '02ceaee046';
       const endDrag = function (ev) {
         try {
           if (!dragState) return;
-          const moved = dragState.moved;
-          dragState = null;
-          pagePet.els.card.classList.remove('dragging');
-          if (moved) {
+          const moved = cancelPagePetDrag();
+          if (moved && pagePet === draggingPet && draggingPet.host.isConnected) {
             // 拖完那一下 pointerup 会跟着派发 click —— 不许她因此被"摸"一次
             suppressPatUntil = Date.now() + 260;
-            persistPagePetPos();
             pagePetSay('想放哪儿直接拽我走就行 (｡･ω･)ﾉ', 2000);
           }
         } catch (e) {}
       };
       pagePet.els.wrap.addEventListener('pointerup', endDrag);
-      pagePet.els.wrap.addEventListener('pointercancel', function () {
-        try {
-          if (!dragState) return;
-          const moved = dragState.moved;
-          dragState = null;
-          pagePet.els.card.classList.remove('dragging');
-          // cancel 也要把存档跟上：pointermove 里 `applyPagePetPos` 已经把视觉与 `pagePet.pos` 挪走了，
-          // 只漏这一发就是「这一页她在新的地方、刷新一次弹回老地方」。真实路径量过（2026-11-23 探针、G 组）：
-          // 原生拖拽接管时浏览器派的是 dragstart → pointercancel，**之后不再有 pointerup** ——
-          // 眼下挡住它的是 `<img draggable="false">` 那一枚属性，一道属性远不是一处保障。
-          // 不说话、不设 suppressPatUntil：那两样是给 pointerup 连带的那发 click 用的，cancel 后面不跟 click。
-          if (moved) persistPagePetPos();
-        } catch (e) {}
+      pagePet.els.wrap.addEventListener('pointercancel', cancelPagePetDrag);
+      pagePet.els.wrap.addEventListener('lostpointercapture', function (ev) {
+        if (dragState && ev.pointerId === dragState.pid) cancelPagePetDrag();
       });
       // 悬停反应。走 JS 挂 class 而不是纯 CSS `:hover`：
       // e2e 派发得出 pointerenter，派不出"真·悬停状态"（那要 CDP Input 域），
