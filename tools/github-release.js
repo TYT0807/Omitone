@@ -285,11 +285,14 @@ async function api(method, urlPath, body) {
 
 var base = '/repos/' + OWNER + '/' + REPO;
 
-function git(args, quiet) {
-  return execFileSync('git', args, {
+function git(args, quiet, timeoutMs) {
+  var opts = {
     cwd: ROOT, encoding: 'utf8', maxBuffer: 60 * 1024 * 1024,
     stdio: quiet ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'inherit', 'inherit']
-  });
+  };
+  // ⚠️ 只有「对齐本地」那一族带硬超时：git 通道单独不通时 `fetch` 是**挂死**而不是报错（队列 #161，实测 90 秒没返回）
+  if (timeoutMs) opts.timeout = timeoutMs;
+  return execFileSync('git', args, opts);
 }
 
 function manifestVersion() {
@@ -522,11 +525,158 @@ function resolvePushTarget(o) {
 }
 
 // ---------------------------------------------------------------------------
+// 写完远端之后的**两本账**（队列 #161）
+//
+// 现场起因（批次 360 记一次、批次 361 又撞一次，板上已数到第七发）：REST 已经把提交写上去
+// 并且回包了，收尾那步裸 `git fetch origin <目标>` 在 git 通道单独不通时抛 `Command failed`
+// （或干脆挂死）⇒ 整发退出码 1，而远端**已经写成**。把成功印成失败比失败更坏：下一发要么把
+// 同一棵树重推一遍，要么以为没推而漏推。所以这两件事必须分账，且退出码只由 A 账定。
+//
+// A 账的证人**不依赖本地 git**：把「我发出去的那几枚 blob」与「远端那一发的树」逐枚比 ——
+// 整棵树等不等只作旁证（本地常有没推的改动，拿它当判据会恒红）。
+// ---------------------------------------------------------------------------
+
+/** 对齐那一步的硬上限（毫秒）。90 秒是现场量回来的：补跑一发独立 `git fetch` 到 90 秒仍未返回。 */
+var ALIGN_STEP_MS = 90000;
+
+/**
+ * 「对齐本地」专用的 git：**永不抛出**，把挂死／失败／成功分格交回来（队列 #161）。
+ * 只有这一族这么做 —— 别处的 `git()` 照旧抛，那里"红"就是真红，包一层不抛会把失败吃掉。
+ */
+function gitAlignStep(args, ms) {
+  var t0 = Date.now();
+  try {
+    var out = git(args, true, ms);
+    return { state: 'ok', out: String(out || '').trim(), ms: Date.now() - t0 };
+  } catch (e) {
+    var el = Date.now() - t0;
+    // 挂死与报错是两格：`timeout` 到点是杀进程（带 signal/ETIMEDOUT），命令自己红是 stderr 有话
+    var timed = el >= Math.floor(ms * 0.9) || String((e && e.code) || '') === 'ETIMEDOUT' || !!(e && e.signal);
+    var why = String((e && e.stderr) || (e && e.message) || e).split(/\r?\n/).filter(Boolean)[0] || '（没读到原因）';
+    return { state: timed ? 'timeout' : 'failed', why: why.slice(0, 160), ms: el };
+  }
+}
+
+/**
+ * 只读回证：远端那一发的树里，我发出去的那几份字节在不在、删除的那几份没回来。
+ * 交回 `{ state: 'proven'|'differ'|'partial'|'unreadable', … }`；读不出单独占一格。
+ */
+async function remoteWriteProof(commitSha, sent, dels) {
+  var why = '';
+  var j = null;
+  try {
+    j = await api('GET', base + '/git/commits/' + commitSha + '?recursive=1');
+  } catch (e) {
+    why = String((e && e.message) || e).split(/\r?\n/).filter(Boolean)[0].slice(0, 200);
+  }
+  if (!commitSha) return { state: 'unreadable', why: '提交号本身没拿到' };
+  if (!j || !j.tree || !Array.isArray(j.tree.tree)) {
+    return { state: 'unreadable', why: why || '回包里那棵树不可枚举' };
+  }
+  var byPath = {};
+  j.tree.tree.forEach(function (t) { if (t && t.path) byPath[t.path] = t; });
+  var mismatch = [];
+  var missing = [];
+  (sent || []).forEach(function (b) {
+    var got = byPath[b.path];
+    if (!got) missing.push(b.path);
+    else if (got.sha !== b.sha) mismatch.push(b.path);
+  });
+  var delStill = (dels || []).filter(function (p) { return !!byPath[p]; });
+  // 树被截断时"路径不在名单里"不能读成"没写成"（§2 #12：不知道就是不知道）
+  var state = (mismatch.length || delStill.length) ? 'differ'
+    : missing.length ? (j.tree.truncated ? 'partial' : 'differ')
+    : 'proven';
+  return {
+    state: state, why: why, mismatch: mismatch, missing: missing, delStill: delStill,
+    truncated: !!j.tree.truncated, enumerated: j.tree.tree.length, sentCount: (sent || []).length,
+    delCount: (dels || []).length, remoteTree: j.tree.sha
+  };
+}
+
+/**
+ * 纯函数：两本账各自定态 → 该印的那几句 + 退出码（队列 #161）。
+ * 输入全是**已经量回来的读数**；任何一格读不出都单独说话，不许塌进另一本账。
+ * 返回 `{ remote, local, exit, lines }`；`remote` ∈ written/unproven/differ/unreadable，
+ * `local` ∈ aligned/not-aligned/skipped-cross/unreadable。
+ */
+function pushSyncLedgers(o) {
+  o = o || {};
+  var target = String(o.target || '');
+  var commitSha = String(o.commitSha || '');
+  var patchSha = String(o.patchSha || '');
+  var proof = String(o.proof || '');
+  var fetchState = String(o.fetch || '');
+  var resetState = String(o.reset || '');
+  var headState = String(o.head || '');
+  var cross = !!o.cross;
+  var short = commitSha ? commitSha.slice(0, 7) : '（没拿到）';
+  var lines = [];
+
+  var remote = !commitSha ? 'unreadable'
+    : !patchSha ? 'unproven'
+    : patchSha !== commitSha ? 'differ'
+    : proof === 'proven' ? 'written'
+    : proof === 'differ' ? 'differ'
+    : 'unproven';
+
+  var local = cross ? 'skipped-cross'
+    : fetchState === 'timeout' || fetchState === 'failed' ? 'not-aligned'
+    : fetchState !== 'ok' ? 'unreadable'
+    : resetState !== 'ok' ? 'not-aligned'
+    : headState === 'match' ? 'aligned'
+    : headState === 'ok' ? 'not-aligned'
+    : 'unreadable';
+
+  lines.push('两本账（AGENTS §7.3：API 提交会被重签，"远端写成"与"本地对齐"从来是两件事）：');
+  if (remote === 'written') {
+    lines.push('  A 账 远端：已写成 ' + short + ' —— ' + target + ' 的头就是这一发，' +
+      (o.sentCount === undefined ? '字节' : o.sentCount + ' 份') + '逐枚比过' +
+      (o.delCount ? '，删除 ' + o.delCount + ' 项都不在那棵树里' : '') + '，整棵树 ' + String(o.remoteTree || '').slice(0, 7));
+  } else if (remote === 'unproven') {
+    lines.push('  A 账 远端：那一发**大概**已写成 ' + short + '，但字节回证没做成（' +
+      (o.proofWhy || proof || '回读没跑') + '）—— 读不出不是"已写成"，这一格红');
+  } else if (remote === 'differ') {
+    var off = (o.mismatch || []).concat(o.delStill || []);
+    var diffWhy = !patchSha ? 'PATCH 回包没带分支头那枚号'
+      : patchSha !== commitSha ? '回包说头是 ' + patchSha.slice(0, 7)
+      : '回读的树里有 ' + off.length + ' 处对不上：' + off.slice(0, 5).join(' / ');
+    lines.push('  A 账 远端：' + short + ' **不是我发出去的那一发**（' + diffWhy + '）');
+  } else {
+    lines.push('  A 账 远端：读不出（' + (o.proofWhy || '连提交号都没拿到') + '）—— 这一格单独占一格，不许读成写成或没写成');
+  }
+
+  if (cross) {
+    lines.push('  B 账 本地：按设计没动 —— 这一发改的是 ' + target + '，你还站在 ' + (o.curName || '（读不出）') +
+      ' 上；`reset --hard` 挪的是当前那条线的指针，跟着 reset 等于串线');
+  } else if (local === 'aligned') {
+    lines.push('  B 账 本地：已对齐到 ' + short + '（fetch ' + o.fetchMs + 'ms / reset ' + o.resetMs + 'ms）');
+  } else if (local === 'not-aligned') {
+    lines.push('  B 账 本地：**没对齐** —— 原因：' +
+      (fetchState === 'timeout' ? '`git fetch origin ' + target + '` 到点被掐断（硬上限 ' +
+          Math.round((o.alignMs || 0) / 1000) + ' 秒，那一发没返回；git 通道单独不通那一族）'
+        : fetchState === 'failed' ? '`git fetch` 直接红：' + (o.fetchWhy || '（没读到原因）')
+        : resetState === 'failed' ? '`git reset --hard ' + short + '` 红：' + (o.resetWhy || '（没读到原因）')
+        : headState === 'ok' ? 'reset 跑完了但本地头仍不是这一发（' + (o.headOut || '（读空）') + '）'
+        : '（读数对不上任何一格）'));
+    lines.push('     本地头还停在 ' + (o.localHead || '（读不出）') + '；这不影响下一次发版（parent 走 API 现读），只影响你 `git log` 看到的历史');
+    lines.push('     要补对齐单独跑：`git -c credential.helper= fetch <带令牌的 URL> ' + target + '` 然后 `git reset --hard ' + short + '`（令牌走 §7.3 那枚文件，别进命令行历史）');
+  } else if (local === 'unreadable') {
+    lines.push('  B 账 本地：对不对齐读不出（' + (o.headWhy || '本地头现读失败') + '）—— 这一格不许塌进"已对齐"，也不许据此说 A 账没成');
+  }
+
+  lines.push('  ⇒ 退出码由 A 账定：' + (remote === 'written'
+    ? '本轮内容已在远端，' + (local === 'aligned' ? '本地也对齐了' : '本地那一格单独说话') + ' ⇒ 0'
+    : 'A 账没过 ⇒ 1（不许打印成功）'));
+  return { remote: remote, local: local, exit: remote === 'written' ? 0 : 1, lines: lines };
+}
+
+// ---------------------------------------------------------------------------
 // push：把工作区的改动提交到「现在站的这一条」分支（`--branch=` 可换，见上）
 //
 // API 提交会被 GitHub 重新签名（页面上显示 Verified），远端 sha 必然 ≠ 本地 sha，
-// 所以提交完必须 fetch + reset --hard 把本地对齐过去 —— 否则下一次提交的
-// parent 会对不上，越走越乱。
+// 所以提交完要把本地对齐过去 —— 但「对齐」现在单独占一格（队列 #161）：它红只挪 B 账，
+// 不再把「远端已写成」印成整发失败。
 // ---------------------------------------------------------------------------
 async function cmdPush(files, messageFile, deletions, flagBranch) {
   // ⚠️ 目标分支排在**读文件与发请求之前**：不合格就一个字节都不发，连提交信息都不必读（队列 #155）
@@ -597,24 +747,53 @@ async function cmdPush(files, messageFile, deletions, flagBranch) {
   var commit = await api('POST', base + '/git/commits', {
     message: message, tree: newTree.sha, parents: [parentSha]
   });
-  console.log('  提交 → ' + commit.sha.slice(0, 7) + '  ' + commit.message.split('\n')[0]);
+  var commitSha = (commit && commit.sha) ? String(commit.sha) : '';
+  console.log('  提交 → ' + (commitSha ? commitSha.slice(0, 7) : '（回包没带号）') +
+    '  ' + String((commit && commit.message) || '').split('\n')[0]);
 
   // force 必须带：本地与远端的历史已经分叉，不加会 422 not a fast forward
-  var upd = await api('PATCH', base + '/git/refs/heads/' + target, { sha: commit.sha, force: true });
-  console.log('  ' + target + ' → ' + upd.object.sha.slice(0, 7));
+  var upd = await api('PATCH', base + '/git/refs/heads/' + target, { sha: commitSha, force: true });
+  var patchSha = (upd && upd.object && upd.object.sha) ? String(upd.object.sha) : '';
+  console.log('  ' + target + ' → ' + (patchSha ? patchSha.slice(0, 7) : '（回包没带号）'));
 
-  // ⚠️ 跨分支那一发**不许对齐本地**：`reset --hard` 挪的是「当前这条」分支的指针，
-  //    站在支线上把门面推上发布线之后跟着 reset，等于把支线指针扔到发布线上去 —— 那不是对齐，是串线。
+  // ---- A 账：只读回证 —— 本地 git 通道挂不挂都与这一本无关（队列 #161 立的分账）----
+  var sent = tree.filter(function (b) { return !!b.sha; });
+  var delPaths = deletions.map(function (p) { return String(p).replace(/\\/g, '/'); });
+  var pf = await remoteWriteProof(patchSha || commitSha, sent, delPaths);
+
+  // ---- B 账：对齐本地。跨分支那一发**不许对齐**：`reset --hard` 挪的是「当前这条」分支的指针，
+  //      站在支线上把门面推上发布线之后跟着 reset，等于把支线指针扔到发布线上去 —— 那不是对齐，是串线。
+  var f = { state: '' };
+  var r = { state: '' };
+  var h = { state: '' };
   if (want.cross) {
-    console.log('\n（这一发改的是 ' + target + '，你还站在 ' + (cur.name || '（读不出）') +
-      ' 上，所以本地一个字没动；要那份字节进本地请单独 `git fetch origin ' + target + '`）');
-    return;
+    h = { state: '', out: '' };
+  } else {
+    console.log('\n对齐本地（不要 push，代价见 AGENTS.md §7.3）...');
+    f = gitAlignStep(['fetch', 'origin', target], ALIGN_STEP_MS);
+    if (f.state === 'ok') r = gitAlignStep(['reset', '--hard', commitSha], ALIGN_STEP_MS);
+    else console.log('  fetch 那一发没成 ⇒ reset 不跑（硬指到一枚没下下来的对象上会更糟）');
+    h = localHeadVs(commitSha);
   }
 
-  console.log('\n对齐本地（不要 push，代价见 AGENTS.md §7.3）...');
-  git(['fetch', 'origin', target], true);
-  git(['reset', '--hard', commit.sha], true);
-  console.log('  本地已重置到 ' + commit.sha.slice(0, 7));
+  var led = pushSyncLedgers({
+    target: target, curName: cur.name, cross: want.cross, alignMs: ALIGN_STEP_MS,
+    commitSha: commitSha, patchSha: patchSha, proof: pf.state, proofWhy: pf.why,
+    sentCount: sent.length, delCount: delPaths.length, remoteTree: pf.remoteTree,
+    mismatch: pf.mismatch, delStill: pf.delStill,
+    fetch: f.state, fetchMs: f.ms, fetchWhy: f.why,
+    reset: r.state, resetMs: r.ms, resetWhy: r.why,
+    head: h.state, headOut: h.out, localHead: h.out
+  });
+  console.log('\n' + led.lines.join('\n'));
+  if (led.exit) throw new Error('远端那一发的回证没做成（A 账=' + led.remote + '）—— 不许把这一发算成写成');
+}
+
+/** 本地头现读，只回三态：`match`（就是这一发）/ `ok`（读到但不是这一发）/ `unreadable`。 */
+function localHeadVs(commitSha) {
+  var st = gitAlignStep(['rev-parse', 'HEAD'], ALIGN_STEP_MS);
+  if (st.state !== 'ok' || !st.out) return { state: 'unreadable', out: '', why: st.why || '本地头读不出' };
+  return { state: st.out === commitSha ? 'match' : 'ok', out: st.out.slice(0, 7) };
 }
 
 /** 自测格的圈号表：编号从这一串里取，枚数由那一步自己打印，别在别处再抄一份（口径同批次 355）。 */
@@ -816,6 +995,312 @@ async function cmdPushBranchSelftest() {
   console.log('自测通过（共 ' + cells.length + ' 格' +
     (nas.length ? '，其中 ' + nas.length + ' 格按当前分支状态不适用（已单独说话）' : '') +
     '）—— 目标分支的判定不联网即可核对；序号台账闭合，尾号 ' + LAST_CELL_ID);
+}
+
+// ---------------------------------------------------------------------------
+// push-align-selftest：两本账的逐格对照（队列 #161）
+//
+// **离线**：`fetch` 与 `git` 都桩在本函数里，任何请求都到不了服务端、任何 git 子进程都不起，
+// 所以它敢进 `npm run check`。判据本体是 `pushSyncLedgers()` 与 `remoteWriteProof()`。
+// 用法：node tools/github-release.js push-align-selftest
+// ---------------------------------------------------------------------------
+async function cmdPushAlignSelftest() {
+  var cells = [];
+  function cell(name, ok, detail) { cells.push({ name: name, ok: !!ok, detail: String(detail) }); }
+  function joined(r) { return r.lines.join('\n'); }
+
+  var APISHA = 'a'.repeat(40);
+  var OLDHEAD = 'b'.repeat(40);
+  var GREEN = { commitSha: APISHA, patchSha: APISHA, proof: 'proven', proofWhy: '', sentCount: 3, delCount: 1, remoteTree: 't'.repeat(40) };
+  function L(o) {
+    var base = { target: 'exp/1.3.3', curName: 'exp/1.3.3', alignMs: ALIGN_STEP_MS, fetchMs: 90000, resetMs: 12, localHead: OLDHEAD.slice(0, 7), headOut: OLDHEAD.slice(0, 7) };
+    Object.keys(base).forEach(function (k) { if (base[k] !== undefined && o[k] === undefined) o[k] = base[k]; });
+    return pushSyncLedgers(o);
+  }
+
+  // ---- 1 A 账绿 + B 账挂：这一发的钱景就是"不许把成功印成失败" ----
+  var c1 = L(Object.assign({}, GREEN, { fetch: 'timeout', reset: '', head: '' }));
+  cell('①远端已写成而本地没对齐 ⇒ 退出码 0，且两句同时在场',
+    c1.exit === 0 && c1.remote === 'written' && c1.local === 'not-aligned' &&
+    joined(c1).indexOf('远端：已写成 ' + APISHA.slice(0, 7)) >= 0 && joined(c1).indexOf('本地：**没对齐**') >= 0,
+    'exit=' + c1.exit + ' remote=' + c1.remote + ' local=' + c1.local);
+
+  // ---- 2 A 绿 + B 对齐 ----
+  var c2 = L(Object.assign({}, GREEN, { fetch: 'ok', reset: 'ok', head: 'match', localHead: APISHA.slice(0, 7) }));
+  cell('②两本账都绿 ⇒ 印"已对齐到"，退出码 0',
+    c2.exit === 0 && c2.local === 'aligned' && joined(c2).indexOf('已对齐到') >= 0, 'local=' + c2.local + ' exit=' + c2.exit);
+
+  // ---- 3~7 A 账那一本的四态各占一格 ----
+  var c3 = L(Object.assign({}, GREEN, { proof: 'unreadable', proofWhy: 'HTTP 404', fetch: 'ok', reset: 'ok', head: 'match' }));
+  cell('③字节回读没做成 ⇒ 记 `unproven` 且红，不许塌进"已写成"（§2 #12）',
+    c3.exit === 1 && c3.remote === 'unproven' && joined(c3).indexOf('读不出不是"已写成"') >= 0,
+    'remote=' + c3.remote + ' exit=' + c3.exit);
+  var c4 = L(Object.assign({}, GREEN, { proof: 'partial', proofWhy: '整棵树被截断', fetch: 'ok', reset: 'ok', head: 'match' }));
+  cell('④截断的树里路径取不到 ⇒ `partial`，既不许读成 differ 也不许读成 proven',
+    c4.remote === 'unproven' && joined(c4).indexOf('整棵树被截断') >= 0, 'remote=' + c4.remote);
+  var c5 = L(Object.assign({}, GREEN, { proof: 'differ', mismatch: ['tools/x.js'], delStill: [], fetch: 'ok', reset: 'ok', head: 'match' }));
+  cell('⑤某枚 blob 号码对不上 ⇒ `differ` 且点名是哪份',
+    c5.exit === 1 && c5.remote === 'differ' && joined(c5).indexOf('tools/x.js') >= 0, joined(c5).split('\n')[2]);
+  var c6 = L(Object.assign({}, GREEN, { patchSha: OLDHEAD, fetch: 'ok', reset: 'ok', head: 'ok' }));
+  cell('⑥回包说分支头不是我这发 ⇒ `differ`（哪怕 proof 是 proven）',
+    c6.remote === 'differ' && c6.exit === 1 && joined(c6).indexOf('回包说头是 ' + OLDHEAD.slice(0, 7)) >= 0, 'remote=' + c6.remote);
+  var c7 = L(Object.assign({}, GREEN, { commitSha: '', patchSha: '', fetch: 'ok', reset: 'ok', head: 'ok' }));
+  cell('⑦连提交号都没拿到 ⇒ `unreadable` 单独一格，不许读成写成或没写成',
+    c7.remote === 'unreadable' && c7.exit === 1 && joined(c7).indexOf('A 账 远端：读不出') >= 0, 'remote=' + c7.remote);
+
+  // ---- 8~11 B 账那一本的挂法分格 ----
+  var c8a = L(Object.assign({}, GREEN, { fetch: 'timeout', fetchMs: 90000 }));
+  var c8b = L(Object.assign({}, GREEN, { fetch: 'failed', fetchWhy: 'fatal: could not read Username', fetchMs: 300 }));
+  cell('⑧挂死与直接红各说各的（同 B 红，但两句不同）',
+    c8a.local === 'not-aligned' && c8b.local === 'not-aligned' && joined(c8a) !== joined(c8b) &&
+    joined(c8a).indexOf('被掐断') >= 0 && joined(c8b).indexOf('could not read Username') >= 0,
+    'timeout=「' + (joined(c8a).match(/B 账 本地：[^\n]*/) || [''])[0].slice(0, 46) + '」 failed=「' +
+    (joined(c8b).match(/B 账 本地：[^\n]*/) || [''])[0].slice(0, 46) + '」');
+  var c9 = L(Object.assign({}, GREEN, { fetch: 'ok', reset: 'failed', resetWhy: 'fatal: not a valid object name', head: 'ok' }));
+  cell('⑨fetch 成了而 reset 红 ⇒ 原因句点 `reset`，不许推给 fetch',
+    c9.local === 'not-aligned' && joined(c9).indexOf('`git reset --hard') >= 0 && joined(c9).indexOf('被掐断') < 0, joined(c9).split('\n')[3]);
+  var c10 = L(Object.assign({}, GREEN, { fetch: 'ok', reset: 'ok', head: 'unreadable', headWhy: '本地头读不出' }));
+  cell('⑩reset 跑完但本地头读不出 ⇒ `unreadable`，不许塌进"已对齐"',
+    c10.local === 'unreadable' && joined(c10).indexOf('B 账 本地：对不对齐读不出') >= 0, 'local=' + c10.local);
+  var c11 = L(Object.assign({}, GREEN, { fetch: 'ok', reset: 'ok', head: 'ok', headOut: OLDHEAD.slice(0, 7) }));
+  cell('⑪读到本地头但不是这一发 ⇒ `not-aligned` 且印出停在哪儿',
+    c11.local === 'not-aligned' && joined(c11).indexOf('本地头还停在 ' + OLDHEAD.slice(0, 7)) >= 0, 'local=' + c11.local);
+
+  // ---- 12 跨分支按设计不对齐，但退出码仍只由 A 账定 ----
+  var c12a = L(Object.assign({}, GREEN, { cross: true, fetch: '', reset: '', head: '' }));
+  var c12b = L(Object.assign({}, GREEN, { cross: true, proof: 'unreadable', proofWhy: '回包里没有树', fetch: '', reset: '', head: '' }));
+  cell('⑫跨分支：本地那一格写"按设计没动"、不印补对齐的命令，而 A 账红照样红',
+    c12a.local === 'skipped-cross' && c12a.exit === 0 && joined(c12a).indexOf('按设计没动') >= 0 &&
+    joined(c12a).indexOf('要补对齐单独跑') < 0 && c12b.exit === 1,
+    'cross exit=' + c12a.exit + ' / cross+读不出 exit=' + c12b.exit);
+
+  // ---- 13 空尺禁令（§5）：这本账的每一态都得在表里出现过 ----
+  var seenR = {};
+  var seenLoc = {};
+  [c1, c2, c3, c4, c5, c6, c7, c8a, c8b, c9, c10, c11, c12a, c12b].forEach(function (r) {
+    seenR[r.remote] = 1;
+    seenLoc[r.local] = 1;
+  });
+  var missR = ['written', 'unproven', 'differ', 'unreadable'].filter(function (s) { return !seenR[s]; });
+  var missLoc = ['aligned', 'not-aligned', 'skipped-cross', 'unreadable'].filter(function (s) { return !seenLoc[s]; });
+  cell('⑬A 账四态与 B 账四态在这张表里都出现过（少一态＝有格被删，尺就在空转）',
+    !missR.length && !missLoc.length, '缺 A 账：' + (missR.join('/') || '无') + ' 缺 B 账：' + (missLoc.join('/') || '无'));
+
+  // ---- 14~16 `remoteWriteProof` 真跑在假服务端上 ----
+  var realFetch = globalThis.fetch;
+  var realGit = git;
+  var realHeaders = _headers;
+  var realToken = token;
+  var realLog = console.log;
+  var tmpDir = '';
+  var madeDir = '';
+  var tokenCalls = 0;
+  var printed = [];
+  var srv = null;
+  function reply(status, obj) {
+    var text = obj === undefined ? '' : JSON.stringify(obj);
+    return { ok: status >= 200 && status < 300, status: status, text: async function () { return text; } };
+  }
+  function mkSrv(o) {
+    o = o || {};
+    // `o.tree` 允许预置：`remoteWriteProof` 那几格是直接问它的，不会先走一遍 POST /git/trees
+    var s = { calls: [], blobSeq: 0, tree: o.tree || null };
+    s.handle = async function (url, init) {
+      var u = new URL(url);
+      var m = String((init && init.method) || 'GET').toUpperCase();
+      var p = u.pathname;
+      var body = init && init.body ? JSON.parse(init.body) : null;
+      s.calls.push(m + ' ' + p + (u.search || ''));
+      if (m === 'GET' && /\/git\/ref\/heads\//.test(p)) return reply(200, { object: { sha: 'PARENT' } });
+      if (m === 'GET' && /\/git\/commits\/PARENT$/.test(p)) return reply(200, { tree: { sha: 'PARENTTREE' } });
+      if (m === 'POST' && /\/git\/blobs$/.test(p)) { s.blobSeq++; return reply(201, { sha: 'BLOB' + s.blobSeq }); }
+      if (m === 'POST' && /\/git\/trees$/.test(p)) {
+        s.tree = (body.tree || []).slice();
+        return reply(201, { sha: 'NEWTREE' });
+      }
+      if (m === 'POST' && /\/git\/commits$/.test(p)) return reply(201, { sha: APISHA, message: body.message });
+      if (m === 'PATCH' && /\/git\/refs\/heads\//.test(p)) return reply(200, { object: { sha: APISHA } });
+      if (m === 'GET' && /\/git\/commits\/[0-9a-f]{40}$/.test(p)) {
+        if (o.readbackFail) return reply(404, { message: 'No commit' });
+        var ents = [];
+        var gone = [];
+        (s.tree || []).forEach(function (t) {
+          if (t.sha === null) { gone.push(t.path); return; }
+          var sha = (o.swapSha && ents.length === 0) ? 'WRONGSHA' : t.sha;
+          ents.push({ path: t.path, mode: t.mode, type: 'blob', sha: sha });
+        });
+        if (o.dropFirst && ents.length) ents.shift();
+        // "删了却没删掉"要落回同一枚路径，否则这一格永远抓不到
+        if (o.keepDeleted) gone.forEach(function (gp) { ents.push({ path: gp, mode: '100644', type: 'blob', sha: 'STILL' }); });
+        return reply(200, { tree: { sha: 'NEWTREE', tree: ents, truncated: !!o.truncated } });
+      }
+      return reply(404, { message: 'selftest unexpected ' + m + ' ' + p });
+    };
+    return s;
+  }
+  var SENT = [{ path: 'tools/check.js', sha: 'BLOB1' }, { path: 'CHANGELOG.md', sha: 'BLOB2' }];
+  var DELS = ['legacy/gone.js'];
+  // 预置那一发的树：`remoteWriteProof` 是直接问它的，不会先走一遍 POST /git/trees
+  var TREE = [{ path: 'tools/check.js', mode: '100644', type: 'blob', sha: 'BLOB1' },
+    { path: 'CHANGELOG.md', mode: '100644', type: 'blob', sha: 'BLOB2' },
+    { path: 'legacy/gone.js', mode: '100644', type: 'blob', sha: null }];
+  function seeded(o) { return mkSrv(Object.assign({ tree: TREE.slice() }, o || {})); }
+
+  try {
+    _headers = { 'Authorization': 'Bearer selftest-stub' };
+    token = function () { tokenCalls++; return 'selftest-stub'; };
+    console.log = function () { printed.push(Array.prototype.slice.call(arguments).join(' ')); };
+
+    srv = seeded();
+    globalThis.fetch = srv.handle;
+    var p14 = await remoteWriteProof(APISHA, SENT, DELS);
+    cell('⑭`remoteWriteProof` 真跑：逐枚对上且删除项不在树里 ⇒ `proven`',
+      p14.state === 'proven' && p14.mismatch.length === 0 && p14.delStill.length === 0 && p14.sentCount === 2,
+      'state=' + p14.state + ' 枚举=' + p14.enumerated + ' missing=' + (p14.missing || []).join(','));
+
+    var s15a = seeded({ swapSha: true });
+    globalThis.fetch = s15a.handle;
+    var p15a = await remoteWriteProof(APISHA, SENT, DELS);
+    var s15b = seeded({ keepDeleted: true });
+    globalThis.fetch = s15b.handle;
+    var p15b = await remoteWriteProof(APISHA, SENT, DELS);
+    cell('⑮ 两种"不是我发出去的"都落到 `differ`：号码被换 与 删除项还在',
+      p15a.state === 'differ' && p15a.mismatch[0] === 'tools/check.js' &&
+      p15b.state === 'differ' && p15b.delStill[0] === 'legacy/gone.js',
+      'swap=' + p15a.state + '/' + p15a.mismatch.join(',') + ' delStill=' + p15b.state + '/' + p15b.delStill.join(','));
+
+    var s16a = seeded({ dropFirst: true, truncated: true });
+    globalThis.fetch = s16a.handle;
+    var p16a = await remoteWriteProof(APISHA, SENT, DELS);
+    var s16b = seeded({ dropFirst: true });
+    globalThis.fetch = s16b.handle;
+    var p16b = await remoteWriteProof(APISHA, SENT, DELS);
+    var s16c = seeded({ readbackFail: true });
+    globalThis.fetch = s16c.handle;
+    var p16c = await remoteWriteProof(APISHA, SENT, DELS);
+    cell('⑯缺失分三格：截断 ⇒ `partial`、没截断 ⇒ `differ`、读不回来 ⇒ `unreadable`',
+      p16a.state === 'partial' && p16b.state === 'differ' && p16c.state === 'unreadable' && /No commit|404/.test(p16c.why || ''),
+      'truncated=' + p16a.state + ' 完整仍缺=' + p16b.state + ' 404=' + p16c.state + '（why=「' + String(p16c.why || '').slice(0, 30) + '」）');
+
+    // ---- 16 cmdPush 真跑两发：B 红不抛，A 红要抛 ----
+    function gitStub(mode) {
+      return function (args) {
+        var head = String(args[0] || '');
+        if (head === 'rev-parse' && args[1] === '--abbrev-ref') return 'exp/1.3.3';
+        if (head === 'fetch') {
+          if (mode === 'hang') { var e = new Error('Command failed: git fetch'); e.signal = 'SIGTERM'; throw e; }
+          if (mode === 'fail') { var e2 = new Error('Command failed: git fetch'); e2.stderr = 'fatal: could not read Username'; throw e2; }
+          return '';
+        }
+        if (head === 'reset') return '';
+        if (head === 'rev-parse') return mode === 'notyet' ? OLDHEAD : APISHA;
+        return '';
+      };
+    }
+    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-align-'));
+    var msgFile = path.join(tmpDir, 'msg.txt');
+    fs.writeFileSync(msgFile, '两本账把远端写成与本地对齐分开报\n', 'utf8');
+
+    var s17 = mkSrv({});
+    globalThis.fetch = s17.handle;
+    git = gitStub('hang');
+    printed.length = 0;
+    var ecBefore = process.exitCode;
+    var e17 = '';
+    try { await cmdPush(['README.md'], msgFile, [], 'exp/1.3.3'); } catch (e) { e17 = String((e && e.message) || e); }
+    var out17 = printed.join('\n');
+    cell('⑰真跑 `cmdPush`：git fetch 挂死那一形 ⇒ **不抛**、退出码没动、两本账都出声',
+      !e17 && process.exitCode === ecBefore &&
+      out17.indexOf('远端：已写成') >= 0 && out17.indexOf('本地：**没对齐**') >= 0 &&
+      out17.indexOf('挂到 ') < 0 && out17.indexOf('到点被掐断') >= 0 && out17.indexOf('要补对齐单独跑') >= 0,
+      '抛=「' + e17.slice(0, 40) + '」 exitCode=' + String(process.exitCode) + ' 出声格=' + out17.split('\n').filter(function (l) { return /账|补对齐/.test(l); }).length);
+
+    var s18 = mkSrv({ swapSha: true });
+    globalThis.fetch = s18.handle;
+    git = gitStub('ok');
+    printed.length = 0;
+    var e18 = '';
+    try { await cmdPush(['README.md'], msgFile, [], 'exp/1.3.3'); } catch (e) { e18 = String((e && e.message) || e); }
+    cell('⑱真跑 `cmdPush`：A 账红那一形 ⇒ 必须抛，且说"不许把这一发算成写成"',
+      e18.indexOf('不许把这一发算成写成') >= 0 && e18.indexOf('A 账=differ') >= 0 &&
+      printed.join('\n').indexOf('不是我发出去的那一发') >= 0,
+      '抛=「' + e18.slice(0, 60) + '」');
+
+    var s19 = mkSrv({});
+    globalThis.fetch = s19.handle;
+    git = gitStub('fail');
+    printed.length = 0;
+    var e19 = '';
+    try { await cmdPush(['README.md'], msgFile, [], 'exp/1.3.3'); } catch (e) { e19 = String((e && e.message) || e); }
+    cell('⑲真跑 `cmdPush`：fetch 直接红（不是挂死）也照样不抛，原因句带 stderr 第一行',
+      !e19 && printed.join('\n').indexOf('could not read Username') >= 0,
+      '抛=「' + e19.slice(0, 40) + '」');
+
+    var s20 = mkSrv({});
+    globalThis.fetch = s20.handle;
+    git = gitStub('notyet');
+    printed.length = 0;
+    var e20 = '';
+    try { await cmdPush(['README.md'], msgFile, [], 'exp/1.3.3'); } catch (e) { e20 = String((e && e.message) || e); }
+    cell('⑳真跑 `cmdPush`：reset 跑完但本地头仍不是这一发 ⇒ 记 `not-aligned` 而不是"已对齐"',
+      !e20 && printed.join('\n').indexOf('reset 跑完了但本地头仍不是这一发') >= 0 &&
+      printed.join('\n').indexOf('本地头还停在 ' + OLDHEAD.slice(0, 7)) >= 0 &&
+      printed.join('\n').indexOf('已对齐到') < 0,
+      '抛=「' + e20.slice(0, 30) + '」 出声=「' + (printed.join('\n').match(/B 账 本地：[^\n]*/) || [''])[0].slice(0, 52) + '」');
+  } finally {
+    globalThis.fetch = realFetch;
+    git = realGit;
+    _headers = realHeaders;
+    token = realToken;
+    console.log = realLog;
+    if (tmpDir) { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {} }
+    madeDir = tmpDir;
+    tmpDir = '';
+  }
+
+  // ---- 形状自证：那枚裸 fetch 不许回来（源码现读，锚按 CRLF 切）----
+  // ⚠️ 这一格**只有一个 `cell(` 落点**：分叉成三发时「打印的格数」与「执行段里的调用点」就对不上账，
+  //    而那一本账正是这族尺的存在理由（同队列 #164 要立的口径）。
+  var shapeSrc = '';
+  try { shapeSrc = fs.readFileSync(path.join(__dirname, 'github-release.js'), 'utf8'); } catch (e) { shapeSrc = ''; }
+  var shapeAt = shapeSrc.indexOf('async function cmdPush(');
+  var shapeAfter = shapeAt < 0 ? '' : shapeSrc.slice(shapeAt);
+  var shapeEnd = shapeAfter.search(/\r?\n\}\r?\n/);
+  var bodyShape = (shapeAt >= 0 && shapeEnd >= 0) ? shapeAfter.slice(0, shapeEnd) : '';
+  var NEEDLES = ['gitAlignStep(', 'pushSyncLedgers(', 'localHeadVs(', 'remoteWriteProof('];
+  var noNeedles = NEEDLES.filter(function (n) { return bodyShape.indexOf(n) < 0; });
+  cell('㉑`cmdPush` 体内四把件都接上了、裸 `git([\'fetch\'` 已退场（源码现读）',
+    !!bodyShape && noNeedles.length === 0 && bodyShape.indexOf("git(['fetch'") < 0,
+    '函数体切出=' + (!!bodyShape ? bodyShape.length + ' 字节' : '否') +
+    ' 缺件=' + (noNeedles.join('/') || '无') + ' 裸 fetch 还在=' + (bodyShape.indexOf("git(['fetch'") >= 0));
+
+  // 末格只能打在**交回真桩之后**：跑在 try 里量到的是"还桩着"（口径同第 42 项末格）。
+  cell('㉒整轮没读用户的令牌文件、临时目录跑完就清、四样桩都还原了',
+    tokenCalls === 0 && !!madeDir && !fs.existsSync(madeDir) &&
+    globalThis.fetch === realFetch && git === realGit && token === realToken && console.log === realLog,
+    'token 被调=' + tokenCalls + ' 临时目录=' + (madeDir || '（没建）') +
+    ' 桩回位=' + (globalThis.fetch === realFetch && git === realGit && console.log === realLog));
+
+  // ---- 序号台账：① 起连续，一枚不多、一枚不少（删格会被这里抓到，不靠别处抄数）----
+  var got = cells.map(function (c) { return c.name.charAt(0); });
+  var seqBad = [];
+  var wantSeq = '';
+  for (var qi = 0; qi < got.length; qi++) {
+    var wantCh = qi < CIRCLED.length ? CIRCLED.charAt(qi) : '㉑㉒㉓㉔㉕'.charAt(qi - CIRCLED.length);
+    if (!wantCh) { seqBad.push('圈号表用尽（第 ' + (qi + 1) + ' 格）'); wantCh = '?'; }
+    wantSeq += wantCh;
+    if (got[qi] !== wantCh) seqBad.push('第 ' + (qi + 1) + ' 格编号是 ' + got[qi] + '，要 ' + wantCh);
+  }
+  if (got.length !== new Set(got).size) seqBad.push('有重号：' + got.join(''));
+
+  var fails = cells.filter(function (c) { return !c.ok; }).concat(seqBad.length ? [{ name: '序号台账', detail: seqBad.join('；') }] : []);
+  fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+  if (fails.length) {
+    console.log('\n两本账自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+    process.exitCode = 1;
+    return;
+  }
+  console.log('自测通过（共 ' + cells.length + ' 格）—— 远端写成与本地对齐的分账不联网即可核对；序号台账闭合到 ' + got[got.length - 1]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2582,6 +3067,7 @@ async function cmdVerify(tag) {
   else if (cmd === 'preview-selftest') cmdPreviewSelftest();
   else if (cmd === 'swap-selftest') await cmdSwapSelftest();
   else if (cmd === 'push-selftest') await cmdPushBranchSelftest();
+  else if (cmd === 'push-align-selftest') await cmdPushAlignSelftest();
   else {
     console.log('用法:');
     console.log('  node tools/github-release.js push --message-file <文件> [--branch=<目标>] [--delete a,b] <文件...>');
@@ -2597,6 +3083,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js preview-selftest    # 只核对预览 tag 落点四态（不联网、不读令牌，#106）');
     console.log('  node tools/github-release.js swap-selftest       # 只核对附件「先传新再删旧」的先后（不联网、不读令牌，#136）');
     console.log('  node tools/github-release.js push-selftest        # 只核对提交目标分支的判定（不联网、不读令牌、不动分支，#155）');
+    console.log('  node tools/github-release.js push-align-selftest   # 只核对「远端写成 / 本地对齐」两本账（不联网、不读令牌、不起 git，#161）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }

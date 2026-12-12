@@ -1400,7 +1400,23 @@ npm run release -- retry-selftest               # 只核对退避重试那张表
 npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
 npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
 npm run release -- push-selftest                # 只核对提交目标分支的判定，不联网也不读令牌（第 46 项）
+npm run release -- push-align-selftest           # 只核对「远端写成 / 本地对齐」两本账，不联网也不起 git（同第 46 项）
 ```
+
+**为什么 `push` 收尾要对两本账**（批次 362，队列 #161）：REST 把提交写上去之后，老实现紧跟一发裸
+`git fetch origin <目标>` + `git reset --hard`，而本机 git 通道**会单独不通**（`api.github.com` 一路正常）——
+那一发要么抛 `Command failed`、要么挂死，两种都把已经写成的那一发印成整发失败（退出码 1）。
+把成功印成失败比失败更坏：下一发要么把同一棵树重推一遍，要么以为没推而漏推。板上记到第七发才立条目。
+现在的口径：**A 账（远端有没有写成）与 B 账（本地对不对齐）分账，退出码只由 A 账定。**
+A 账的证人不依赖本地 git —— 把「我发出去的那几枚 blob」与「远端那一发的树」逐枚比（`remoteWriteProof()`），
+删除项还要确认没回来；树被截断而路径取不到记 `partial`（既不是 `differ` 也不是 `proven`），回读失败记 `unreadable`，
+两态都红但红话不同。B 账走 `gitAlignStep()`：**永不抛出**、带 90 秒硬上限（现场补跑那一发到 90 秒仍未返回），
+挂死／直接红／reset 红／本地头没挪四种各占一格，红的时候印「远端已写成 X ／ 本地没对齐 ／ 原因 Y」并给出补对齐的命令。
+跨分支那一发仍按设计不对齐，那一格写「按设计没动」，但 A 账红照样红。
+出口：`npm run release -- push-align-selftest` —— 纯表定态那一族（A 账四态 × B 账四态都在，空尺禁令）、
+`remoteWriteProof` 直连假服务端那一族、真跑 `cmdPush` 那一族（`fetch` 与 `git` 都桩在本函数里，所以敢在
+`npm test` 里跑）；格数由它自己打印那一行读回来、本页不抄数，`npm run check` 第 46 项另钉「自测真跑」
+「打印的格数 == 执行段里的 `cell(` 调用点」「`cmdPush` 体内不再出现裸 `git(['fetch'`」「两本账两件都接上」。
 
 **为什么 `push` 的目标分支要现读**（批次 356，队列 #155）：以前它吃的是写死的常量
 `var BRANCH = 'main'`（那一枚是**发布线**，

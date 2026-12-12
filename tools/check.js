@@ -9465,9 +9465,11 @@ function checkCommentStripper() {
 // 而通道闸刻意不管 `push`（「提交代码不属于提供下载」）。三份支线台账带着 `force: true` 上了 main，
 // 事后靠读回那发的唯一父提交才还原。
 //
-// 这一项不复核那 20 格行为（那是 `push-selftest` 自己的事），只钉四件"工具会静默坏掉"的事：
-// 自测真跑且格数没缩水、判据真的接在 `cmdPush` 身上（而不是躺在文件里没人调）、
-// 调用点真的把 `--branch` 交了下去、以及登记面指得到出口。
+// 这一项不复核那 20 格行为（那是 `push-selftest` 自己的事），也不复核两本账那些格（`push-align-selftest` 自己数），
+// 只钉几件"工具会静默坏掉"的事：两把自测都真跑、判据真的接在 `cmdPush` 身上（而不是躺在文件里没人调）、
+// 调用点真的把 `--branch` 交了下去、对齐那一步不再退回裸 `git fetch`、以及登记面指得到出口。
+// ⚠️ 两本账那一族**不手抄格数下限**（队列 #163 就是那笔债）：改成拿「它自己打印的格数」与
+//    「执行段里 `cell(` 的调用点」两本账对等 —— 少一声就红，形状见同文件第 42 项 h 格的口径。
 // ⚠️ 与第 42 项 e 格的口径不同：**不要求 AGENTS.md 指这一族** —— 那份文件含 CR 只剩五十字上下的余量
 //    （尺 `node tools/check-agents-bloat.js`），而这条规矩现在是**工具自己挡**、不再依赖人记得；
 //    出口落在 `tools/README.md` 与 `HANDOVER.md` 那两处命令示例里。
@@ -9513,6 +9515,37 @@ function checkPushBranchGuard() {
       '「默认取当前分支」「跨分支只放门面」「分离头指针与读不出各占一格」三族尤其承重');
   }
 
+  // ---- a2. 两本账的逐格对照（队列 #161）：真跑 + 格数与源码里的调用点两本账对，不许手抄下限 ----
+  var ar = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'push-align-selftest'],
+    { encoding: 'utf8', timeout: 60000 });
+  var alignCells = null;
+  if (ar.error) {
+    bad.push('两本账的逐格对照没跑起来：' + String((ar.error && ar.error.message) || ar.error) +
+      ' —— 读不出当失败，不许因为"上一轮 push 发出去了"就打印通过');
+  } else if (ar.status !== 0) {
+    bad.push('两本账的逐格对照是红的（退出码 ' + ar.status + '，末行=' +
+      JSON.stringify(String(ar.stdout || '').trim().split(/\r?\n/).pop()) + '）');
+  } else {
+    var am = String(ar.stdout || '').match(/自测通过（共 (\d+) 格/);
+    if (!am) {
+      bad.push('两本账的逐格对照没打印那句「自测通过（共 N 格」 —— 格数读不出，单独说话');
+    } else {
+      alignCells = Number(am[1]);
+      // 调用点从**执行段**数（定义那行是 `cell(name,` 不带引号，天然排除）：少一声＝有一格整段没跑
+      var fnAt = src.indexOf('async function cmdPushAlignSelftest(');
+      var fnEnd = fnAt < 0 ? -1 : src.slice(fnAt).search(/\r?\n\}\r?\n/);
+      if (fnAt < 0 || fnEnd < 0) {
+        bad.push('切不出 `cmdPushAlignSelftest()` 的函数体 —— 两本账的格数失去对账对象，不许静默跳过');
+      } else {
+        var callSites = (src.slice(fnAt, fnAt + fnEnd).match(/\bcell\('/g) || []).length;
+        if (alignCells !== callSites) {
+          bad.push('两本账自测打印 ' + alignCells + ' 格，执行段里却有 ' + callSites + ' 个 `cell(` 调用点 —— ' +
+            '少的那几声从没出声（早退或被跳过），整项照旧打印通过正是这一族最坏的形状（队列 #164 同一族）');
+        }
+      }
+    }
+  }
+
   // ---- b. 判据真接在 cmdPush 身上，且"写死发布线"那一形不许回来 ----
   var cpAt = src.indexOf('async function cmdPush(');
   var cpBody = '';
@@ -9537,6 +9570,18 @@ function checkPushBranchGuard() {
     }
     if (cpBody.indexOf('一个字节都没发出去') < 0) {
       bad.push('`cmdPush()` 的拒绝路径不再说「一个字节都没发出去」—— 这一句是"拒在请求之前"唯一的现场证人');
+    }
+    // ---- 两本账的接线（队列 #161）：裸 fetch 一旦回来，"远端已写成"就又被印成整发失败 ----
+    if (cpBody.indexOf("git(['fetch'") >= 0) {
+      bad.push('`cmdPush()` 里对齐那步又退回裸 `git([\'fetch\', …])` —— 队列 #161 立的两本账当场失效：' +
+        'git 通道单独不通时整发退出码 1，而远端**已经写成**（把成功印成失败，下一发要么重推同一棵树要么漏推）');
+    }
+    // ⚠️ 判 `gitAlignStep(['fetch'` 而不是 `gitAlignStep(` —— 只查后者会**假绿**：把 fetch 那一发摘掉时
+    //    reset 那一发还在，needle 照样命中（rv2 现场抓到过）。fetch 才是"挂死把成功印成失败"那一枚元凶。
+    if (cpBody.indexOf("gitAlignStep(['fetch'") < 0 || cpBody.indexOf('pushSyncLedgers(') < 0) {
+      bad.push('`cmdPush()` 里 `gitAlignStep([\'fetch\' …])` 或 `pushSyncLedgers()` 不见了（fetch 现在走 ' +
+        (cpBody.indexOf("gitAlignStep(['fetch'") < 0 ? '**没有**' : '有') + '）—— 两本账只剩注释里那句话，' +
+        '挂死与读不出都不再单独占一格');
     }
   }
 
@@ -9566,6 +9611,10 @@ function checkPushBranchGuard() {
     if (toolsReadme.indexOf('push-selftest') < 0) {
       bad.push('tools/README.md 没登记 `push-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比发版日志');
     }
+    if (toolsReadme.indexOf('push-align-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `push-align-selftest` 这个子命令 —— 两本账那把尺没有出口，' +
+        '下一轮撞见"push 报失败而远端已写成"时没人知道有离线对照可跑');
+    }
     if (toolsReadme.indexOf('第 46 项') < 0) {
       bad.push('tools/README.md 没把「第 46 项」与目标分支对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
     }
@@ -9591,7 +9640,9 @@ function checkPushBranchGuard() {
   }
 
   pass('提交目标分支不许写死（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
-    '判据接在 cmdPush、调用点交了 --branch、跨分支只放门面那三条判定都在；工具页与交接稿两处登记都在）');
+    '两本账自测 ' + alignCells + ' 格真跑过且与执行段里的 `cell(` 调用点对得上；' +
+    '判据接在 cmdPush、调用点交了 --branch、跨分支只放门面那三条判定都在；' +
+    '对齐那步不再裸 `git fetch`、`gitAlignStep`／`pushSyncLedgers` 两件都接上线；工具页两处出口与交接稿登记都在）');
 }
 
 // ---------------------------------------------------------------------------

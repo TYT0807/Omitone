@@ -2163,6 +2163,16 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 0.92 `push` 写完远端之后：「远端有没有写成」与「本地对不对齐」是两本账（批次 362，队列 #161，主会话）
+
+- **盘上事实（现读，别背这里的数）**：`grep -n "gitAlignStep(\['fetch'" tools/github-release.js` 与 `grep -n "function pushSyncLedgers" tools/github-release.js` 都只该有一枚；`grep -n "git(\['fetch'" tools/github-release.js` 在 `cmdPush()` 体内必须 **0 枚**（第 46 项 b 格就钉这一枚）。出口 `npm run release -- push-align-selftest`（不联网、不起 git，格数由它自己打印那一行读回来）。
+- **为什么分账而不是一起重试**：REST 写完那一发之后本地 `git fetch` 红，**不代表远端没写成**；而拿"远端已写成"当判据的东西必须来自远端，不能来自本地。所以 A 账走 `remoteWriteProof()`（现读远端那一发的树、逐枚比 blob、删除项确认没回来），B 账走 `gitAlignStep()`（90 秒硬上限、**永不抛出**）。**退出码只由 A 账定**；B 账红只印「本地：**没对齐** —— 原因：…」加一句能直接敲的补对齐命令。
+- **⚠️ 比修复值钱的那格**：本轮第 46 项 b 格原先钉 `indexOf('gitAlignStep(')` —— **它自己会假绿**：摘掉 fetch 那一发时 reset 那一发还在，needle 照样命中。rv2 现场抓到（只有自测红、b 格一声不出），收紧成 `gitAlignStep(['fetch'`。一条永不红的守卫比没守卫更危险，因为它写着"我盯着"（§5）。
+- **⚠️ 注入红了 ≠ 你想证的那格红了**：rv3 把首格改成永不出声，先红的是自测自己的序号台账（「第 1 格编号是 ②，要 ①」），等式那格在 `else` 后面没机会说话。等式的红路要另造（rv4：塞一枚编号在序列之外、永不出声的 `cell(` 调用点 ⇒ 自测退码仍是 0 且照旧打印`自测通过（共 N 格）`，只有第 46 项红「打印 22 格，执行段里却有 23 个 `cell(` 调用点」）。**一发注入只答一个问题。**
+- **本轮没手抄格数下限**：a2 那格用「它自己打印的格数 == 执行段里 `cell(` 的调用点」这枚等式，而不是又添一处 `*_SELF_MIN_CELLS` —— 手抄下限是队列 #163 记着的旧债，别在这一轮再添一枚。
+- **与近邻的分工**：`preview` 那一族的 tag 落点四态（`match`／`reflow`／`behind`／`unreadable`）是**另一件事**（问的是 tag 指在哪），别拿 `remoteWriteProof` 的比树口径去并；并之前先证两边问的是同一个问题。跨分支那一发仍不对齐（站在支线上 reset 到发布线＝指针串线），单独记 `skipped-cross`。
+- **下一件事（队首）**：**#162** 工具索引登记没有尺 → #163 余下 13 处手抄下限 → #164 某一整项可整段不出声而无尺 → #165 余下 4 枚 `selfErr → fail(...) → return` 早退。
+
 ### 0.91 自测红不许早退：早退那一形的后果是**假绿**，不是"红因少一句"（批次 361，队列 #160，主会话）
 
 - **盘上事实（现读，别背这里的数）**：`grep -n "^  if (selfErr) {$" tools/check.js` 现读 **7 枚**判定块 —— 3 枚已是不早退那一形（`checkReleaseRetryBackoff`＝本轮第 42 项、`checkPushBranchGuard`、`checkAgentsCellClaims`），**4 枚仍在块里 `return`**（`checkReleaseLineClaims`／`checkLivePointers`／`checkTokenPolicy`／`checkCommentStripper`）。逐块判据：`node -e` 从枚块起点走到第一行 `^\s*}`，看里面有没有 `return`／有没有 `bad.push(`。
