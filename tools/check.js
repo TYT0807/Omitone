@@ -28,15 +28,43 @@ function rel(p) {
   return path.relative(ROOT, p).replace(/\\/g, '/');
 }
 
+// 运行时「出过声的项」账：每一发 pass/fail/warn 顺着调用栈取**最外面**那一枚 `checkXxx` 帧记在谁名下，
+// 供第 49 项与执行段的调用点对账。取最外层而不是最近一层：段里的项才叫"一项"，而它内部那些同样叫
+// `checkXxx` 的助手（第 15 项里的 `checkMaskShape`、第 14 项里的 `checkBridgeStamp`）不许把声抢到自己名下。
+// 认不到帧的单独计数，不许悄悄并进某一名下。
+var spokenItems = {};
+var spokenVoices = 0;
+var spokenAnon = 0;
+
+function _spokenBy() {
+  var frames = String((new Error().stack) || '').split('\n');
+  var found = '';
+  for (var i = 0; i < frames.length; i++) {
+    var m = /\bat (check[A-Z][A-Za-z0-9]*)\s*\(/.exec(frames[i]);
+    if (m) found = m[1];
+  }
+  return found;
+}
+
+function _bookkeep() {
+  var n = _spokenBy();
+  spokenVoices++;
+  if (n) spokenItems[n] = (spokenItems[n] || 0) + 1;
+  else spokenAnon++;
+}
+
 function fail(msg) {
+  _bookkeep();
   problems.push(msg);
 }
 
 function warn(msg) {
+  _bookkeep();
   warnings.push(msg);
 }
 
 function pass(msg) {
+  _bookkeep();
   passed.push(msg);
 }
 
@@ -9971,6 +9999,112 @@ function checkToolIndexCoverage() {
 }
 
 // ---------------------------------------------------------------------------
+// 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
+//     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
+//     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
+//     成因是退码只看 `problems.length`，而**没有任何一尺数过"出声的项数"**。第 9 项数的是执行段里有
+//     几个调用点（给文档那句「自检 N 项」对账），第 12 项数的是"声明了彻底没人调"（死代码），
+//     两把都不问"这一项跑完有没有留下一句"。三根管各管一头：调用点数错 → 第 9 项红；函数没人调 →
+//     第 12 项红；接线在、跑一半被掐 → 只有本项红。**账 C**（顶格声明的 checkXxx 必须真有人调）
+//     补的是第三形：调用点被整行摘掉时，"哑不哑"那一维压根问不到它（第 12 项只管下划线方法），
+//     本轮 K2 注入当场量到那一发 `exit=0`、全盘零红 —— 三格合起来才是"整项不许悄悄消失"。
+//     两本账：账 A 从盘上把执行段的调用点读回来，口径与第 9 项同一枚正则（免得两把尺对"什么算一项"
+//     各写一套）；账 B 是运行时 pass/fail/warn 在栈上认到的 `checkXxx` 帧。
+//     账 B 一笔都没记下时本项自己报红 —— 那是记账机制坏了，不许读成"大家都在说话"（§5 空尺）。
+//     读不出（源码读不回／锚点找不到／段里数不到调用点）各占一格单独说话，不许塌进通过（§2 #12）。
+// ---------------------------------------------------------------------------
+var SILENCE_SELF_MIN_ITEMS = 40;
+
+function checkSilenceGuard() {
+  var bad = [];
+  var selfSrc = '';
+  try { selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    fail('第 49 项读不回 check.js 自己 —— 执行段该有几项、谁没出声都量不到，单独说话（不许塌进"没有哑的"）');
+    return;
+  }
+  var execAt49 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+  if (execAt49 < 0) {
+    fail('第 49 项读不出 check.js 的执行段锚点 —— "谁该出声"没有名单，不许把没扫到读成全绿');
+    return;
+  }
+
+  var seen = {};
+  var wantNames = [];
+  var hits = selfSrc.slice(execAt49).match(/\bcheck[A-Z][A-Za-z0-9]*\(/g) || [];
+  for (var i = 0; i < hits.length; i++) {
+    var nm = hits[i].replace(/\($/, '');
+    if (seen[nm]) continue;
+    seen[nm] = true;
+    wantNames.push(nm);
+  }
+  if (!wantNames.length) {
+    fail('第 49 项在执行段锚点之后数不到一个 checkXxx() 调用点 —— 没有名单可对，单独说话（不许读成通过）');
+    return;
+  }
+
+  var spokenNames = Object.keys(spokenItems);
+  if (!spokenNames.length) {
+    fail('运行时一笔出声账都没记下 —— 栈上认名那一手坏了，本项等于没有尺（不许把记账坏了读成全绿）');
+    return;
+  }
+  if (wantNames.length < SILENCE_SELF_MIN_ITEMS) {
+    bad.push('执行段只数到 ' + wantNames.length + ' 个调用点（下限 ' + SILENCE_SELF_MIN_ITEMS +
+      '）—— 名单薄成这样通常是锚点挪了位或调用点被成片摘掉，先修尺再谈别的');
+  }
+
+  // 本项排在执行段末尾，对账这一刻自己必然还没出声 —— 名单里排掉自己这一枚，**那一格不算免声豁免**：
+  // 它由段尾那一发守卫（见 `problems.forEach` 之后）量，调用点被摘掉或本项自己提前 return 都会从那里红。
+  var declCount = 0;
+  var orphan = [];
+  var declRe = /^function (check[A-Z][A-Za-z0-9]*)\(/gm;
+  var dm3;
+  while ((dm3 = declRe.exec(selfSrc))) {
+    var dn3 = dm3[1];
+    declCount++;
+    // 声明那一枚本身也算一次 `名字(`，所以"只有一处"等于"全文件没人调它"
+    if (selfSrc.split(dn3 + '(').length - 1 <= 1) orphan.push(dn3);
+  }
+  if (!declCount) {
+    bad.push('整份 check.js 数不到一枚顶格 `function checkXxx(` 声明 —— 账 C 没有名单可对，单独说话（不许读成通过）');
+  }
+  orphan.forEach(function (n) {
+    var om = new RegExp('^function ' + n + '\\(', 'm').exec(selfSrc);
+    var ol = om ? selfSrc.slice(0, om.index).split('\n').length : 0;
+    bad.push('「' + n + '」顶格声明在第 ' + (ol || '读不出') + ' 行，可全文件找不到一处调用它 —— 这一项压根不会跑，' +
+      '而输出与退码里连一句"少了一项"都没有（摘调用点又不改文档那一发由第 9 项接，两把各管一头）');
+  });
+
+  var silent = wantNames.filter(function (n) { return n !== 'checkSilenceGuard' && !spokenItems[n]; });
+  silent.forEach(function (n) {
+    var dm = new RegExp('^function ' + n + '\\(', 'm').exec(selfSrc);
+    var ln = dm ? selfSrc.slice(0, dm.index).split('\n').length : 0;
+    bad.push('「' + n + '」在执行段里接了线，整个跑完却一句 [ok]/[FAIL]/[warn] 都没留下 —— 定义在第 ' +
+      (ln || '读不出') + ' 行；这一项消失了，而末尾照样印「自检通过」');
+  });
+
+  var stray = spokenNames.filter(function (n) { return !seen[n]; });
+  stray.forEach(function (n) {
+    bad.push('「' + n + '」出了 ' + spokenItems[n] + ' 声，却不在执行段的名单里 —— 调用点被挪进条件里／缩进了／改名了，' +
+      '这一项要么不跑要么看人脸色才跑，而输出里连一句「跳过」都没有');
+  });
+
+  if (spokenAnon) {
+    bad.push('有 ' + spokenAnon + ' 声挂不到任何 checkXxx 名下 —— 出声的地方不在某一项的栈上（顶层兜底／回调里），' +
+      '那一族本项对不上账，单独说，不许并进通过');
+  }
+
+  if (bad.length) {
+    fail('执行段里每一项都出声 不成立（' + bad.length + ' 处）：\n      ' + bad.join('\n      ') +
+      '\n      要么让那一项把话说完（真要走捷径也得说一句「跳过」并留出口），要么把调用点接回执行段；' +
+      '不许摘掉本项、也不许放宽那枚下限');
+    return;
+  }
+  pass('执行段 ' + wantNames.length + ' 项全部出声（账 A 走第 9 项那枚口径；账 B 认到 ' + spokenNames.length +
+    ' 名／' + spokenVoices + ' 声；挂不到项名下的 ' + spokenAnon + ' 声；调用点下限 ' + SILENCE_SELF_MIN_ITEMS +
+    '；账 C 顶格声明 ' + declCount + ' 枚全部有人调、孤儿 0；本项自己那一格在段尾量；证人：三本账都不是空的）');
+}
+// ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
 console.log('\nOmitone 工程自检\n');
@@ -10023,10 +10157,20 @@ checkCommentStripper();
 checkPushBranchGuard();
 checkAgentsCellClaims();
 checkToolIndexCoverage();
+checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
 problems.forEach(function (m) { console.log('  [FAIL] ' + m); });
+
+// 第 49 项给自己留的最后一格：它排在执行段末尾，对账那一刻自己还没出声，所以名单里排掉了自己 ——
+// 那一格由这里补上：调用点被摘掉、或它自己被塞进一枚 `return;` 而没留下一句，都从这里红（退码照旧看 problems）。
+if (!spokenItems.checkSilenceGuard) {
+  var self49 = '第 49 项（checkSilenceGuard）跑完一句 [ok]/[FAIL]/[warn] 都没留下，或者压根没被接进执行段 —— ' +
+    '「每一项都出声」这把尺自己哑了，比没有尺更糟：这一轮谁都没被对过账';
+  problems.push(self49);
+  console.log('  [FAIL] ' + self49);
+}
 
 console.log('');
 if (problems.length) {
