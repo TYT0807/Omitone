@@ -19,6 +19,7 @@
 - **验证与计数**：完整 `npm test` EXIT=0（`.workbuddy/t170-npmtest-1fd1c8df.log`）；49自检／1242集成／149worker通过、2个旧告警；真实浏览器旧账174场景／1885断言，本轮未跑。没有新增运行时断言，三本账无变化，AGENTS体量余10字。
 - **字节与范围**：`tools/check.js` 662810 → 663753 B（CR10412 == LF10412），差异大部分是三族保护范围的缩进；只改登记的三枚阴控与独立见证位置，其他早退没有逐枚审过，不声称全库都已处理。
 - **发布线**：稳定版不追加改动，main 只读其已含祖先；本轮按既定预览通道发布，不转正。
+- **发布线（收口 ⑥，跨日发布）**：代码 `08e3ccd` 令牌URL脱敏直推 `exp/1.3.3` 成功（`362ee85..08e3ccd`、PUSH_EXIT=0）。build／preview／verify preview 均EXIT=0，构建戳 `1.3.3 experimental b20261213-0005`，135份／zip2449.7KB；tag落点 `match`，移动后回读同一发，新zip先传暂存名再替旧，sha256 `1afbe374e67c…`，PDF摘要 `4597d08c7f07…` 未变而跳过。tag与远端支线 `08e3ccdfe441…` 一致，两枚附件uploaded，说明6429字与源文件逐字一致，稳定latest仍v1.3.2，两通道没有交集。证据 `.workbuddy/t170-build-1fd1c8df.log`／`.workbuddy/t170-preview-1fd1c8df.log`／`.workbuddy/t170-verify-1fd1c8df.log`；此后台账只补文档，不再移动tag。
 
 ### 批次 370 · 2026-12-12 · 队列 #169：根目录入口落进工具主表也当场点名（纯工具轮）
 
