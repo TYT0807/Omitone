@@ -20,6 +20,8 @@
 - **测试与计数**：`npm test` EXIT=0（`.workbuddy/t168-npmtest-1fd1c8df.log`）；工程自检 49 项、2 个旧告警，集成 1242／worker 149 通过；真实浏览器账仍为此前 174 场景／1885 断言，本轮没有重跑。三本账无新增条目，AGENTS 体量余 10 字。
 - **字节**：源码 659863 → 662787 B（CR 10406 == LF 10406），只增形状见证、不新开自检项号；`main` 已是 HEAD 祖先（退码 0），本轮无需再合并，门面不动。
 - **队尾**：另外四枚子尺阴控早退另登记 #170，逐枚判语义后再动；不把本轮六处说成全库只剩六处。
+- **发布线（收口 ⑥）**：提交 `3753d7e` 令牌 URL 脱敏直推 `exp/1.3.3` 成功（`1b1d495..3753d7e`、PUSH_EXIT=0）。`npm run build` EXIT=0，构建戳 `1.3.3 experimental b20261212-2249`，135 份／zip 2449.7 KB；`npm run release -- preview` EXIT=0，tag 落点 `match`，移动后回读 `3753d7e`，新 zip 先传暂存名再替旧，sha256 `2f473f40a554…`，PDF 摘要 `4597d08c7f07…` 未变而跳过。`npm run release -- verify preview` EXIT=0，tag `3753d7e0a71e…` 与远端支线一致，两枚附件均 `state=uploaded`，说明 6429 字与源文件逐字一致，稳定 `/releases/latest` 仍 `v1.3.2`，两通道没有交集。三份日志为 `.workbuddy/t168-build-1fd1c8df.log`／`.workbuddy/t168-preview-1fd1c8df.log`／`.workbuddy/t168-verify-1fd1c8df.log`。预览说明不增加工具过程；此后台账提交只有文档，不再移动 tag。
+
 ### 批次 368 · 2026-12-12 · 队列 #167 收口：`tools/` 的件落错表从此有尺 —— 14 行搬回主索引表，第八态 `misfiled` 靠「表头 + 分隔行」定位主表
 
 - **门面**：不用补（**纯工具轮** —— 本轮动到盘上的跟踪文件共 3 份，全在 `tools/` 下：`audit-tool-index-coverage.js` / `check.js` / `README.md`；打包白名单不收 `tools/` ⇒ 进包 0 处，那套真浏览器验收本轮未跑）
