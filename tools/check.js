@@ -10007,6 +10007,9 @@ function checkAgentsCellClaims() {
 //     ③ 现场对账必须 `covered` 且射程/登记两枚读数都 >0，`unreadable` 与 `empty-scope` 各说各的话（§2 #12）；
 //     ④ 活体翻面：拿**盘上真表**逐枚摘行，摘完必须让判定变红 —— 夹具全绿不等于真链不是恒真（§5 批次 315）。
 //     ⑤ 同名两行（登记面歧义）单独一支判红，与「漏登／悬空」互不顶掉 —— 三份名单同屏才叫病历完整（队列 #166）。
+//     ⑥ 行归属（落错表）单独一支判红（队列 #167）：`tools/` 的件被历轮 append 到页面**第二张**表底下时，
+//       名字照样算"有登记"（`rowsOf` 只扫行首反引号），而接手的人从顶上那张名册找不到它 —— 现场 14 枚。
+//       主索引表只认盘面结构：这一页第一张「表头 + 分隔行」的表；不认行号，也不认表头字样。
 // ---------------------------------------------------------------------------
 function checkToolIndexCoverage() {
   var bad = [];
@@ -10057,12 +10060,12 @@ function checkToolIndexCoverage() {
     var mf = l.match(/\(([^)]+)\)/);
     if (mf) famSeen[mf[1]] = (famSeen[mf[1]] || 0) + 1;
   });
-  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形'];
+  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形', '表归属'];
   if (sa.status === 0) {
     var missFam = FAM_WANT.filter(function (f) { return !famSeen[f]; });
     if (missFam.length) {
       bad.push('逐格对照里这些族一格都没走到：' + missFam.join(' / ') + ' —— 射程口径、读不出分格、' +
-        '反方向悬空、两维同坏、空尺正控、同名两行禁形是这根尺的六根柱子，塌一族就退成 presence 尺');
+        '反方向悬空、两维同坏、空尺正控、同名两行禁形、行归属落错表是这根尺的七根柱子，塌一族就退成 presence 尺');
     }
   }
 
@@ -10072,14 +10075,14 @@ function checkToolIndexCoverage() {
   var live = null;
   if (sc.error) bad.push('现场对账跑不成：' + String(sc.error));
   else {
-    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+) ambig=(-?\d+)/);
+    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+) ambig=(-?\d+) mis=(-?\d+)/);
     if (!mc2) {
       bad.push('现场对账没打印机器读数那行（TOOL-IDX state=… scope=… ），退出码 ' + sc.status + '，末行=' +
         JSON.stringify(liveOut.trim().split(/\r?\n/).pop()));
     } else {
       live = {
         state: mc2[1], scope: Number(mc2[2]), rows: Number(mc2[3]),
-        missing: Number(mc2[4]), dangling: Number(mc2[5]), ambig: Number(mc2[6]), status: sc.status
+        missing: Number(mc2[4]), dangling: Number(mc2[5]), ambig: Number(mc2[6]), mis: Number(mc2[7]), status: sc.status
       };
     }
   }
@@ -10092,6 +10095,18 @@ function checkToolIndexCoverage() {
         ' —— 一枚件一行：两行互相矛盾时读表的人按哪一行做事都可能错，而登记枚数按名字去重，「这里有歧义」在尺面上压根不印');
     } else if (live.ambig < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
       bad.push('现场对账判 ' + live.state + ' 却读不出歧义那一格（ambig=' + live.ambig + '）—— 读不出不许塌进「没有同名两行」（§2 #12）');
+    } else if (live.state === 'ambiguous') {
+      // 判定说歧义、读数说没有：下游只看那一行就会被顶掉，链尾又接不住（`state === 'ambiguous'` 那一支只核退码）。队列 #167 的 k6 同族。
+      bad.push('判定 ambiguous 却印 ambig=0 —— 判定与读数不同向，这一格先当红');
+    }
+    // 行归属同样是**独立的一维**（队列 #167）：一枚件落错表不影响它"有没有被登记"，所以它不挤进下面那条 else-if 链。
+    if (live.mis > 0) {
+      bad.push('索引表落错表 ' + live.mis + ' 枚：' + namesOf(/落错表 \d+ 枚：([^\r\n]+)/) +
+        ' —— `tools/` 的件只登记在页面顶上那张主索引表里；挪进别的表底下，登记面照样绿，读名册的人却找不到它');
+    } else if (live.mis < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
+      bad.push('现场对账判 ' + live.state + ' 却读不出行归属那一格（mis=' + live.mis + '）—— 读不出不许塌进「没有落错表」（§2 #12）');
+    } else if (live.state === 'misfiled') {
+      bad.push('判定 misfiled 却印 mis=0 —— 判定与读数不同向，这一格先当红');
     }
     if (live.state === 'unreadable') {
       bad.push('现场对账读不出（scope=' + live.scope + '）—— 读不出单独占一格，既不许读成"全覆盖"，也不许读成"没有工具"（§2 #12）');
@@ -10107,6 +10122,9 @@ function checkToolIndexCoverage() {
       // 名单上面那一支已经点过名了，这一支只管「退码与判定一致」—— 不许让它掉进链尾那句「判定 covered 却退了」，
       // 那是假红因：判定明明是 ambiguous，抄给下游的话会把人送去改退码而不是改表。队列 #166。
       if (live.status !== 1) bad.push('判定 ambiguous 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
+    } else if (live.state === 'misfiled') {
+      // 名单上面那一支已经点过名了，这一支只管退码 —— 让它掉进链尾「判定 covered 却退了」是假红因（口径同上 ambiguous 那一支）。
+      if (live.status !== 1) bad.push('判定 misfiled 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
     } else if (live.scope <= 0 || live.rows <= 0) {
       bad.push('判定是 covered 却报射程 ' + live.scope + ' / 登记 ' + live.rows + ' —— 一边数不到东西就不许说全覆盖');
     } else if (live.status !== 0) {
@@ -10164,7 +10182,7 @@ function checkToolIndexCoverage() {
   }
 
   pass('工具索引表与 check.js 的射程对上（逐格对照 ' + selfCells + ' 格 == 源码 ' + callSites +
-    ' 个 `cell(` 调用点、六根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0；' +
+    ' 个 `cell(` 调用点、七根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0、落错表 0；' +
     '盘上真表逐枚摘行 ' + flip.tested + ' 枚全部翻面；工具页与交接稿两处登记都在）');
 }
 

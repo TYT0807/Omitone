@@ -1,6 +1,6 @@
 # tools/ — 开发脚本
 
-全部零依赖，只用 Node 内置模块。Node >= 18。 **一张表里一枚件只占一行** —— 同名两行＝登记面有歧义（两行常互相矛盾，读表的人按哪一行做事都可能错），`npm run check` 第 48 项当场点名（队列 #166）。
+全部零依赖，只用 Node 内置模块。Node >= 18。 **一张表里一枚件只占一行** —— 同名两行＝登记面有歧义（两行常互相矛盾，读表的人按哪一行做事都可能错），`npm run check` 第 48 项当场点名（队列 #166）。 **`tools/` 的件只登记在上面那张主索引表** —— 挪进别的表底下（哪怕全页还扫得到那枚名字）＝**落错表**，同一项当场点名（队列 #167）。
 
 | 脚本 | 命令 | 作用 |
 | --- | --- | --- |
@@ -47,20 +47,6 @@
 | `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。八格 `match`／`stale`／`no-target`／`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2，**`background.js` 这个名字不是身份，认不到牌子就不比字节**，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 | `restore-hygiene.js` | `node tools/restore-hygiene.js --audit=<路径或目录>` / `--compare=<基线> --against=<盘上>` / `npm run restore:selftest`（跑十四格纯内存对照）；`npm run restore:audit` 直接审计 `tools/` 那一族 | **「我还原了」这句话的复量尺**（队列 #159 / 批次 360）：`core.autocrlf=true` 且仓库**没有 `.gitattributes`**，于是 `git checkout --` 会把纯 LF 的 blob 按 CRLF 落盘 —— 现场 `tools/audit-doc-selftest-counts.js` 40,746 → 41,377 字节、CR 0 → 631，而 `git status` 一个字都没报（**git 没意见 ≠ 盘上没变**）。审计那七格、比较那四态各占一格，退码 0/1/2 三态不压两态；⚠️ 只看字节数（等长的换行被换成回车看不出）或只看"文件在不在"都不能当还原成功，正控在自测 ⑥。另一发不在工具里：`checkout` 之后手写过盘，`git status` 会因**索引 stat 缓存过期**报 ` M` 而 `git diff --stat` 是空的 —— 要认 `git hash-object` 与 `git rev-parse HEAD:<路径>` 两枚。 |
-
-`npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
-留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
-和 `acceptance:built`（要起真浏览器）；`npm run check` 有一条「独立套件挂载」按目录里**实际存在哪些套件**
-来要求新增的必须挂进 `npm test`，写死的排除表要能被核对（文件还在、且仍被它声称的那个脚本调用得到）。
-
-根目录还有一批**独立测试入口**（不依赖 tools/，秒级件已挂在 `npm test` 上，同时被 `npm run sandbox` 纳入临时副本基线）：
-
-| 入口 | 命令 | 是什么 |
-| --- | --- | --- |
-| `omitone-regression.cjs` | `npm run regression`（`--self-test` 自检） | 行为回归 + 内存故障注入：字体/恢复/日志正确性闸门 |
-| `omitone-pet-game-test.cjs` | `npm run pet-game:test` | 小游戏纯规则：活跃计秒 / 好感度 / 等级与水位 |
-| `omitone-fuzz-test.cjs` | `npm run fuzz:test` | 暴力测试：错误分类状态码 0~999 全扫 + 垃圾响应体 + 随机时钟/存档（固定种子可复现） |
-| `omitone-log-store-test.cjs` / `omitone-popup-log-test.cjs` / `omitone-acceptance-test.cjs` / `omitone-sandbox.cjs` | 见 `package.json` | 日志模块 / 日志视图 / 产物验收（唯一编号 JSONL 证据）/ 沙盒 |
 | `audit-release-line-claims.js` | `node tools/audit-release-line-claims.js`（`--json` 机器可读，`--selftest` 跑逐格对照）；被 `check.js` 第 41 项调用 | 核**发布线**的那几个版本号：文档写的与 git 里真有的是不是同一个数。真源**四份全部从 git／盘上读回**（`main:manifest.json` 的 version 与 version_name、工作树 `manifest.json`、`git branch --show-current`、门面那两枚徽章），**取哪一份随「这一轮站在哪条线上」变** —— 支线上门面读 `main:README.md`，稳定线上读工作树那份（红句点名的是真被读过的那一页）。文档只认**四条引导词钉死的句式**（稳定版在／实验支线／每轮把 main 合进／支线推）**外加一面身份句**（「N 正式版／N 稳定版」那一族，除四条句式扫的那几页外还扫 `docs/manual.html`、`release-notes-preview.md` 与当前那一版的 `release-notes-N.md`），围栏代码块／HTML 注释／`CHANGELOG.md` 里的旧数不算承诺，「旧名 `exp/1.3.1` 保留为归档」那一类史实句天生不在口径里。要拦的是批次 279 现场量到的那一族：AGENTS 那份第 902 行那一句的分支号当时还停在 1.3.2，而盘上与 git 都是 1.3.3，而**改 main 的发布状态时没有任何一处会因此变红**（第 34 项只比门面句与台账引句，版本号一致性只读工作树）；批次 294 / 队列 #103 起还核**冻结口径**那一面 —— 文档与盘上在「正式版还要不要追加改动」上**反着说**就点名到 文件:行号（真源从 AGENTS §3.8 那一节的**形状**读回、不写死布尔：两样形状都有 = 矛盾、一样都没有 = 读不出，各单独占一格） |
 | `audit-live-pointers.js` | `node tools/audit-live-pointers.js`（`--report` 只印台账不判成败，`--selftest` 跑逐格对照）；被 `check.js` 第 43 项调用，格数由它自己打印那一行读回来、文档不抄 | 核**指令页里写死的「文件:行号」指针还是不是活的**。三页（`AGENTS.md`／本页／`src/page/README.md`）里的指针**按类别分档**：只有**代码文件的裸行号判成败**，文档之间互指的号只登记不判 —— 立尺前用只读探针量过两轮，引句回读当场假红 **740 / 1153（64%）**、"引用目标里找得到那句话" **22 / 33（67%）**，**会误报的守卫和没有守卫一样害人**。合法写法两种：**指出口**（「号现读 `grep -n <真名> <文件>`」「号不写死」）或**写成历史句**（「当时」「按史实」「已作废」那一族掩码；词表故意**不含**「实测／现场／量过／读数」—— 那几个词任何一轮都能顺手补上，等于让写号的人自己把门拆了）。目标文件**三态分开**：未跟踪只告警、已跟踪而号越界才是真断链、git 自己读不出单独红（「不知道」不许塌进"没问题"）；某一页整个读不到也单独红，且三页全都读不到时直接作废这一轮结论。要拦的是批次 307／308 现场那一族：说明书页加长之后，台账里那几枚号漂了一整轮，而集成、真实浏览器、界面字样三条闸**一条都不红** |
 | `audit-token-policy.js` | `node tools/audit-token-policy.js`（`--selftest` 跑逐格对照）；被 `check.js` 第 44 项调用，格数由它自己打印那一行读回来、文档不抄 | 核**谈令牌清理的每一页都带着现行口径**。要拦的是旧口径被谁顺手抄回文档：批次 314 之前本页写着「用完**立刻 revoke 并删掉**」，而 AGENTS §3.5 那次事故（令牌提前删掉 → Release 和附件没发出去）正是照那句做的 —— 那时三页各说各话，一条测试都不红。判据是**页级反向**：一页主语是令牌、又谈清理（revoke／撤销／删掉／清理／留在磁盘那一族），整页却读不出任何一句现行口径（不许催／不要一直催／不许主动删／直接复用／有效期内／才谈令牌…）才算违纪。**不按行判** —— 那种句子天生把"命令句 + 免责句 + 顺序句"写进同一行，行级掩码分不开它和真话（只读探针量过的阶梯 553 → 13 → 5 → 3 → 1，每层口径写在工具头部）。`CHANGELOG.md` 与本尺自己、`tools/check.js` 三处**豁免**：台账按史实不回改，后两份逐字列着被禁词表，不豁免就是恒红（§5「会误报的守卫和没有守卫一样害人」）。另两格防"尺自己瞎了"：整面一页都没谈清理、连豁免页都没谈过 → 红（措辞被整体改写，那是最坏的一种绿）；某一页列在面上却整个读不到 → 单独红，不许塌进通过（§2 #12）。真历史阳性不靠假注入 —— 把 314 改前那一句原样摆上盘，它当场点名那一页 |
@@ -74,7 +60,21 @@
 | `audit-diagnose-needles.js` | `node tools/audit-diagnose-needles.js`（`--selftest` 逐格对照） | 本地自愈「医生」`libs/diagnose.js` 规则表里每一条 needle 必须是代码里真发出去过的那句日志：needle 写错不抛、不红、不留日志，只让那一条规则一辈子不触发。复用第 32 项的取法但**不复用**它的 `[a-z]` 形状筛 —— 整句中文的日志名会被那道筛静默丢掉。被 `check.js` 第 35 项调用 |
 | `field-browser.js` | `npm run field-browser [url]`（`--selftest` 由 `check.js` 第 37 项每轮 spawn） | 起一台「装了本仓库扩展 + 登着真实学习通」的 Edge 做现场排查与挂刷课。与那套真浏览器验收台架的差别只有一个但决定性：这里**不做任何域名映射**，跑真页面真账号真 DOM。profile 固定在 `.workbuddy/real-edge-profile`（登录态只在那一份里，换目录等于让用户重新扫码）；`profileDir` / `fieldPort` 是现场路径的唯一真源，别处抄第二份由第 33 项点名 |
 | `publish-audit.js` | `npm run audit:publish`（`--all` 才连未跟踪件一起看） | 发布前审查公开面：疑似密钥、本机绝对路径、邮箱手机号、大文件。私有信息推到 GitHub 上**删了提交历史也不算彻底删除**（GH Archive / fork / 搜索引擎缓存都可能留着），所以赶在 push 之前扫一遍。`check.js` 第 21 项把它列在「自带解释的文件」名单里读取 —— 那份名单里的正则本来就会在自己的注释里出现，不豁免就自己抓自己 |
-| `audit-tool-index-coverage.js` | `node tools/audit-tool-index-coverage.js`（`--selftest` 逐格对照；被 `check.js` 第 48 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**本页顶上这张索引表**：`tools/check.js` 剥完注释后真点名的 `tools/` 件是否每一枚都有行；反方向（表里有行而盘上没有那枚文件）也钉。拦的是腐烂往低可见度那一侧走 —— 一把没人登记的尺被改坏了，下一轮既不会有人从索引找到它，也没有尺替他喊一声。射程先剥注释（薄委托 `strip-comments.js` 唯一真源）是为了不把散文里提过的名字算成接线；`covered` / `uncovered` / `dangling` / `mixed` / `ambiguous` 各占一格，读不出与射程为空另占两格，谁都不许塌进「通过」或「没有这种东西」。**同名两行是第三根柱子**（队列 #166）：一枚件在表里占两行＝登记面有歧义（`audit-safedoc.js` 就占过两行、还互相矛盾），判 `ambiguous` 退 1 并点名它占的每一行，与「漏登／悬空」互不顶掉；机器读数那一行由纯函数 `machineLine()` 独造，读不出印 `ambig=-1` 而不是 0 —— 下游只信那一行，行说什么整轮就是什么。⚠️ **结论那句与名单不许分头说谎**：`verdictText()` 在 `covered` 那一支原本直接返回「全覆盖」，把梯子挪断（`state` 压根轮不到 `ambiguous`）时下游只拿得到 `ambig=1` 这个数、点不出是哪一枚（打印成「（名单没印出来）」）；现在那一支也走 `dupRoster()`，判定说干净而名单说不干净时同一行同时印出来，光秃秃的「全覆盖」在这一格不存在 |
+| `audit-tool-index-coverage.js` | `node tools/audit-tool-index-coverage.js`（`--selftest` 逐格对照；被 `check.js` 第 48 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**本页顶上这张索引表**：`tools/check.js` 剥完注释后真点名的 `tools/` 件是否每一枚都有行；反方向（表里有行而盘上没有那枚文件）也钉。拦的是腐烂往低可见度那一侧走 —— 一把没人登记的尺被改坏了，下一轮既不会有人从索引找到它，也没有尺替他喊一声。射程先剥注释（薄委托 `strip-comments.js` 唯一真源）是为了不把散文里提过的名字算成接线；`covered` / `uncovered` / `dangling` / `mixed` / `ambiguous` / `misfiled` 各占一格，读不出与射程为空另占两格，谁都不许塌进「通过」或「没有这种东西」。**同名两行是第三根柱子**（队列 #166）：一枚件在表里占两行＝登记面有歧义（`audit-safedoc.js` 就占过两行、还互相矛盾），判 `ambiguous` 退 1 并点名它占的每一行，与「漏登／悬空」互不顶掉；机器读数那一行由纯函数 `machineLine()` 独造，读不出印 `ambig=-1` 而不是 0 —— 下游只信那一行，行说什么整轮就是什么。⚠️ **结论那句与名单不许分头说谎**：`verdictText()` 在 `covered` 那一支原本直接返回「全覆盖」，把梯子挪断（`state` 压根轮不到 `ambiguous`）时下游只拿得到 `ambig=1` 这个数、点不出是哪一枚（打印成「（名单没印出来）」）；现在那一支也走 `dupRoster()`，判定说干净而名单说不干净时同一行同时印出来，光秃秃的「全覆盖」在这一格不存在。**行归属是第四根柱子**（队列 #167）：主索引表＝这一页**第一张**「表头 + 分隔行」的表（只认盘面结构，不认行号、也不认表头字样），`tools/` 下真存在的那枚件落在别的表底下判 `misfiled` 退 1，红话点名它占的行与「落在第几行那张表」；现场是 14 枚被历轮 append 到「独立测试入口」那张表底下 —— 那行引言明写「不依赖 tools/」，登记表却全是 tools/ 的件，而 `rowsOf` 只扫行首反引号，所以**登记面照样绿**、读名册的人找不到它。⚠️ 反方向（根目录那批入口混进主索引表）本轮没有现场、不在射程内，已排进队尾。全页一张带分隔行的表都认不出时判 `unreadable`、机器读数印 `mis=-1`（不是 0），塌进「没有落错表」这一形有格子盯着 |
+
+`npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
+留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
+和 `acceptance:built`（要起真浏览器）；`npm run check` 有一条「独立套件挂载」按目录里**实际存在哪些套件**
+来要求新增的必须挂进 `npm test`，写死的排除表要能被核对（文件还在、且仍被它声称的那个脚本调用得到）。
+
+根目录还有一批**独立测试入口**（不依赖 tools/，秒级件已挂在 `npm test` 上，同时被 `npm run sandbox` 纳入临时副本基线）。**这张表只登记根目录那批入口** —— `tools/` 下的件一律进上面那张主索引表，落错表由 `npm run check` 第 48 项当场点名（队列 #167）：
+
+| 入口 | 命令 | 是什么 |
+| --- | --- | --- |
+| `omitone-regression.cjs` | `npm run regression`（`--self-test` 自检） | 行为回归 + 内存故障注入：字体/恢复/日志正确性闸门 |
+| `omitone-pet-game-test.cjs` | `npm run pet-game:test` | 小游戏纯规则：活跃计秒 / 好感度 / 等级与水位 |
+| `omitone-fuzz-test.cjs` | `npm run fuzz:test` | 暴力测试：错误分类状态码 0~999 全扫 + 垃圾响应体 + 随机时钟/存档（固定种子可复现） |
+| `omitone-log-store-test.cjs` / `omitone-popup-log-test.cjs` / `omitone-acceptance-test.cjs` / `omitone-sandbox.cjs` | 见 `package.json` | 日志模块 / 日志视图 / 产物验收（唯一编号 JSONL 证据）/ 沙盒 |
 
 ---
 
