@@ -768,6 +768,7 @@ function checkUserEntryPoints() {
     var stRes = spawnSync(process.execPath, [sizePath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
     var stTxt = String(stRes.stdout || '') + String(stRes.stderr || '');
     var stM = stTxt.match(/自检\s*(\d+)\s*\/\s*(\d+)\s*格通过/);
+    var SIZE_LEDGER_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
     if (stRes.error) {
       problemsHere.push('体积账本的逐格对照没跑成：' + String(stRes.error.code || stRes.error.message));
     } else if (!stM) {
@@ -783,8 +784,8 @@ function checkUserEntryPoints() {
           '它量出来的「对」没有内容（摘掉任意一格，红就点那一格的名）' :
         '体积账本的逐格对照退出码 ' + stRes.status + ' 却没交回任何格子名（末行=' +
           JSON.stringify(stTxt.trim().split(/\r?\n/).pop()) + '）—— 读不出当失败，不许当通过');
-    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) < 18) {
-      problemsHere.push('体积账本的逐格对照只绿 ' + stM[1] + ' / ' + stM[2] + ' 格（下限 18）—— ' +
+    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) < SIZE_LEDGER_SELF_MIN_CELLS) {
+      problemsHere.push('体积账本的逐格对照只绿 ' + stM[1] + ' / ' + stM[2] + ' 格（下限 ' + SIZE_LEDGER_SELF_MIN_CELLS + '）—— ' +
         '有格被跳过或被删时，"全绿"这两个字就没有内容');
     } else {
       var sizeAudit = require('./audit-readme-size.js');
@@ -1444,13 +1445,14 @@ function ledgerFpRuler(probs) {
   } catch (e) { spawnErr = String((e && e.message) || e); }
   var out = String((run && run.stdout) || '');
   var m = out.match(/自证：(\d+)\s*\/\s*(\d+)\s*格通过/);
+  var FP_MODULE_SELF_MIN_CELLS = 6;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
   if (spawnErr || !run || run.error) {
     probs.push('指纹模块自证跑不动：' + (spawnErr || (run && run.error && run.error.message) || '子进程一个字都没交回来') +
       ' —— 读不出当失败，不许当通过');
   } else if (!m) {
     probs.push('指纹模块自证读不出总账行（退出码 ' + (run && run.status) + '）—— 拿「没扫到」当「通过」是最坏的一种绿，请同步这句 needle');
-  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < 6) {
-    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 6）');
+  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < FP_MODULE_SELF_MIN_CELLS) {
+    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 ' + FP_MODULE_SELF_MIN_CELLS + '）');
   }
   // 名单只许有一份：**定义**在别的 tools/*.js 里才算第二份（提到这些名字的注释与句子不算 —— 本函数自己就写着）。
   var dup = [];
@@ -5096,8 +5098,9 @@ function checkManualLogNames() {
     return;
   }
   // 表被整族删格时 checked 会掉，但"掉到多少"是浮动的：这里只钉一个明显低于现状的下限，实际数照印
-  if (res.checked < 20) {
-    fail('手册日志名对账只核到 ' + res.checked + ' 条（下限 20）—— 那张表被整族删格或改形时，' +
+  var MANUAL_LOG_MIN_CHECKED = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (res.checked < MANUAL_LOG_MIN_CHECKED) {
+    fail('手册日志名对账只核到 ' + res.checked + ' 条（下限 ' + MANUAL_LOG_MIN_CHECKED + '）—— 那张表被整族删格或改形时，' +
       '这一族用户照着找不到的字样就没人管了。要改的是手册，不是这把尺');
     return;
   }
@@ -8399,7 +8402,8 @@ function checkReleaseLineClaims() {
     });
     if (Array.isArray(rel.CELLS)) {
       cellKeys = rel.CELLS.map(function (c) { return c.key; });
-      if (cellKeys.length < 4) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 4）—— 有句式被删时，"文档全对"这句话就少了内容');
+      var REL_SHAPE_MIN_KEYS = 4;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+      if (cellKeys.length < REL_SHAPE_MIN_KEYS) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 ' + REL_SHAPE_MIN_KEYS + '）—— 有句式被删时，"文档全对"这句话就少了内容');
       if (new Set(cellKeys).size !== cellKeys.length) bad.push(TOOL + ' 的句式 key 有重复：' + cellKeys.join(' / ') + ' —— 命中数会被并成一格，静默少核一条');
     } else bad.push(TOOL + ' 的 CELLS 不是数组 —— 命中数无法逐条句式要求');
     // 掩码只许有一份（口径同第 30/31 项那条硬规矩）
@@ -8516,8 +8520,9 @@ function checkReleaseLineClaims() {
       '\n      读不出当失败，不许因为"文档那几处都对上了"就打印通过');
     return;
   }
-  if (selfCells < 41) {
-    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 41）—— ' +
+  var RELEASE_CLAIM_SELF_MIN_CELLS = 41;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (selfCells < RELEASE_CLAIM_SELF_MIN_CELLS) {
+    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 ' + RELEASE_CLAIM_SELF_MIN_CELLS + '）—— ' +
       '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」「身份句」与「冻结口径」四族尤其承重' +
       '（最后一族要两个方向各一刀：冻结口径下拦"改动直接进正式版"，反过来拦"正式版已冻结"）');
     return;
@@ -8595,11 +8600,12 @@ function checkReleaseRetryBackoff() {
   }
   // ⚠️ 这一格**不许早退**（队列 #160）：原先那枚 return 让 b～g 六族静态判据在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 46 项 K7/K8）。
+  var RETRY_SELF_MIN_CELLS = 28;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
   if (selfErr) {
     bad.push('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过；这一格不早退，b～g 六族照跑');
-  } else if (selfCells < 28) {
-    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 28）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
+  } else if (selfCells < RETRY_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + RETRY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
       '「POST 传输层断不重发」「TLS 之前断的写可重发」「404 不重试」「令牌一次都没被读」四族尤其承重');
   }
 
@@ -8735,11 +8741,12 @@ function checkReleaseRetryBackoff() {
         break;
       }
     }
+    var PREVIEW_SELF_MIN_CELLS = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
     if (pvErr) {
       bad.push('预览 tag 落点的逐格对照没跑成或本身是红的：' + String(pvErr) +
         '\n      读不出当失败 —— 「四态都测到了」这句话不能靠上一轮的绿灯续着');
-    } else if (pvCells < 20) {
-      bad.push('预览落点只报了 ' + pvCells + ' 格（下限 20）—— 有格被跳过或删掉时，"全绿"就没有内容；' +
+    } else if (pvCells < PREVIEW_SELF_MIN_CELLS) {
+      bad.push('预览落点只报了 ' + pvCells + ' 格（下限 ' + PREVIEW_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"就没有内容；' +
         '「短号算读不出」「behind 不许自动 push」「回读报错压过号对上」三族尤其承重');
     }
     if (toolsReadme && toolsReadme.indexOf('preview-selftest') < 0) {
@@ -8845,11 +8852,12 @@ function checkReleaseRetryBackoff() {
         break;
       }
     }
+    var SWAP_SELF_MIN_CELLS = 25;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
     if (swErr) {
       bad.push('附件替换先后的逐格对照没跑成或本身是红的：' + String(swErr) +
         '\n      读不出当失败 —— 「已经改成先传新了」这句话不能靠上一轮的绿灯续着');
-    } else if (swCells < 25) {
-      bad.push('附件替换只报了 ' + swCells + ' 格（下限 25）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+    } else if (swCells < SWAP_SELF_MIN_CELLS) {
+      bad.push('附件替换只报了 ' + swCells + ' 格（下限 ' + SWAP_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
         '「传失败不许动旧附件」「摘要不符清掉重传」「等不到 uploaded 就收手」三族尤其承重');
     }
     if (toolsReadme && toolsReadme.indexOf('swap-selftest') < 0) {
@@ -8963,8 +8971,9 @@ function checkLivePointers() {
       '\n      读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着');
     return;
   }
-  if (cells < 12) {
-    bad.push('逐格对照只报了 ' + cells + ' 格（下限 12）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  var LIVE_POINTER_SELF_MIN_CELLS = 12;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (cells < LIVE_POINTER_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + LIVE_POINTER_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
   // ⚠️ 光看格数不够：把某一格整段删掉再补一句别的，格数照样够。承重的那五族要点名在场 ——
   //    缺任何一族，这把尺就退化成"只拦越界"（而越界今天正好拦不住本轮那批错号）。
@@ -9125,8 +9134,9 @@ function checkTokenPolicy() {
       '\n      读不出当失败 —— 「豁免名单真在承重」这句话不能靠上一轮的绿灯续着');
     return;
   }
-  if (cells < 13) {
-    bad.push('逐格对照只报了 ' + cells + ' 格（下限 13）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  var TOKEN_POLICY_SELF_MIN_CELLS = 13;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (cells < TOKEN_POLICY_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + TOKEN_POLICY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
   // ⚠️ 格数够不等于各格都在：删掉「台账豁免」那一格，这把尺就会去判台账违纪；
   //    删掉「只谈令牌不谈清理」那一格，射程被放宽成"满仓令牌句都算"也不会红。要点名在场。
@@ -9292,8 +9302,9 @@ function checkCommentStripper() {
       if (r.mode === 'js') jsCells++;
       else if (r.mode === 'css') cssCells++;
     });
-    if (parsed.cells < 18) {
-      bad.push('真源只报了 ' + parsed.cells + ' 格自证（下限 18）—— 有格被删掉时，"全绿"这两个字就没有内容');
+    var STRIP_SRC_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    if (parsed.cells < STRIP_SRC_SELF_MIN_CELLS) {
+      bad.push('真源只报了 ' + parsed.cells + ' 格自证（下限 ' + STRIP_SRC_SELF_MIN_CELLS + '）—— 有格被删掉时，"全绿"这两个字就没有内容');
     }
     if (jsCells === 0 || cssCells === 0) {
       bad.push('真源自证里缺了' + (jsCells === 0 ? ' js' : ' css') + ' 那一档口径（js ' + jsCells + ' 格 / css ' + cssCells +
@@ -9326,8 +9337,9 @@ function checkCommentStripper() {
       '\n      读不出当失败 —— 「副本普查真能抓住一份新副本」这句话不能靠上一轮的绿灯续着');
     return;
   }
-  if (cells < 21) {
-    bad.push('逐格对照只报了 ' + cells + ' 格（下限 21）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  var STRIP_CLAIM_SELF_MIN_CELLS = 21;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (cells < STRIP_CLAIM_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + STRIP_CLAIM_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
   // ⚠️ 格数够不等于各格都在（批次 328 量到的那一格，同第 44 项 a 格）：
   //    把「⑨ 一个候选都没扫到」「⑪ git ls-files 答不出」「⑬ 等长那一格没真跑」任一整格删掉，

@@ -36,6 +36,17 @@
  *      `*_SELF_MIN_CELLS` 常数里，红名那句「下限 N」也从同一枚读。同一枚数字抄三处，抬地板时漏改哪一处
  *      都得到一句自相矛盾的红话。⚠️ 禁形的**正控不能靠"0 命中"**（正则写坏也是 0）—— 由自测 ⑤a 注入一枚
  *      必须红、⑤b 注入非表格行必须不红，两半一起才成立。
+ *   ⑥⑦ 同一枚禁形的另外两面（队列 #163）：批次 359 只收了第 30 项那四族，`check.js` 里还剩 12 处
+ *      「比较裸写一枚 + 红名那句再手写一枚」的下限没收 —— 这一轮把它们提成 12 枚有名字的常数
+ *      （`SIZE_LEDGER_SELF_MIN_CELLS` 那一族），然后立两面闸：
+ *      **⑥ 文档侧**：索引表行里不许出现「（下限 N）」（只扫表行，口径同 ⑤ —— `tools/README.md`
+ *      正文那三处「（下限 18）」是历轮反向验证的**当时读数**，扫进来会把史实顶红）；
+ *      **⑦ 源码侧**：`check.js` **剥完注释**后仍不许出现「（下限 N）」（不剥就会把「只装下限 12 时」
+ *      那种史实注释算成违规；剥注释只有一把尺 —— 薄委托真源 `tools/strip-comments.js`，§5）。
+ *      ⚠️ ⑦ 的「读不出」单独占一格：真源 require 不回来时**既不放行也不判违规**，绝不退化成按裸源码扫。
+ *      两面都各自带注入正控，且 ⑦ 另有一格钉「扫描面空转」：剥完连一枚 `下限 '` 好形都读不到 ⇒
+ *      这一族在源码里压根不存在，0 命中不能当通过（§5 空尺禁令）。
+ *   ⚠️ ⑦ **只盯 `check.js`**：别的 `tools/*.js` 里同样能裸写一枚地板，这一尺一枚都没看，单独说话。
  *
  * ⚠️ 这一族**量不到**的，写在下面免得被当成核过了（§2 #12）：
  *   `tools/README.md` 里还有三处「它**自带 N 格**阴性对照 / N 格对照（6 格要报、8 格不报）」
@@ -53,7 +64,8 @@
  *   node tools/audit-doc-selftest-counts.js --selftest   纯内存自测，不落盘、不 spawn 任何工具
  *   node tools/audit-doc-selftest-counts.js --json       机器读
  *   node tools/audit-doc-selftest-counts.js --no-spawn   只量第 ② 类（第 ① 类整族跳过并单独说话）
- *   退出码：0 放行 / 1 **真漂了**（文档的数与盘上的数对不上，或表行里出现了 ⑤ 那一枚禁形）/ 2 **读不出或空转**（目标读不到、
+ *   退出码：0 放行 / 1 **真漂了**（文档的数与盘上的数对不上，或表行里出现了 ⑤⑥ 那一枚禁形、
+ *   或 `check.js` 剥完注释后仍有 ⑦ 那一枚禁形）/ 2 **读不出或空转**（目标读不到、
  *   某族一枚都没扫到、或那把尺自己打印的总格数读不出来）。⚠️ 这两态必须分得开：
  *   「没扫到」与「对不上」处置方式不同 —— 前者去修尺面，后者去改文档。
  */
@@ -236,6 +248,41 @@ function floorCopies(lines) {
   return out;
 }
 
+// ---- ⑥⑦ 禁形：手抄一枚「（下限 N）」（队列 #163）----
+// 地板那枚数只许有一个落点：`check.js` 里比较上方那枚 `*_SELF_MIN_CELLS` 常数；红名那句从同一枚读。
+// ⚠️ 只认 `下限` + 数字 + `）` 那一形（盘上 29 枚好形全是 `（下限 ' + CONST + '）` 这一形）：
+//    「不许掉到下限以下」没有数字、「只装下限 12 时」后面跟的是「时」，都不该收 —— 收了会把叙述顶红。
+const RE_FLOOR_NUM = new RegExp('下限\\s*' + NUM + '\\s*）');
+// 好形 = 从常数读那一形。它同时是 ⑦ 的"扫描面真有东西"证人：一枚都没有时 0 命中不许塌进通过。
+const RE_FLOOR_GOOD = /下限\s*'\s*\+/g;
+const stripMod = (function () { try { return require('./strip-comments.js'); } catch (e) { return null; } })();
+function stripJs(src, opts) {
+  if (opts && opts.stripOverride !== undefined) return opts.stripOverride;
+  if (!stripMod || typeof stripMod.strip !== 'function') return null;
+  return stripMod.strip(src);
+}
+// 只扫表行（口径同 `tableClaims` / `floorCopies`）：正文里的「（下限 18）」是历轮反向验证的当时读数
+function docFloorCopies(lines) {
+  const out = [];
+  lines.forEach((line, i) => {
+    const mt = line.match(RE_ROW_TOOL);
+    if (!mt) return;
+    const m = line.match(RE_FLOOR_NUM);
+    if (!m) return;
+    out.push({ ln: i + 1, tool: mt[1], raw: m[1], n: num(m[1]) });
+  });
+  return out;
+}
+// 源码侧：喂**剥完注释**的那一份（`strip` 保长度，行号与磁盘那份一致）
+function srcFloorShape(stripped) {
+  const hits = [];
+  stripped.split(/\r?\n/).forEach((line, i) => {
+    const m = line.match(RE_FLOOR_NUM);
+    if (m) hits.push({ ln: i + 1, raw: m[1], n: num(m[1]) });
+  });
+  return { hits: hits, good: (stripped.match(RE_FLOOR_GOOD) || []).length };
+}
+
 // ---- 量 ----
 function measure(opts) {
   opts = opts || {};
@@ -403,17 +450,50 @@ function measure(opts) {
     '现扫 ' + docLines.length + ' 行 → 表行命中 ' + floors.length + ' 枚（要 0）' +
     (floors.length ? ' —— 把数字挪回 `check.js` 的常数，红名那句让它自己从常数读' : ' —— 正控在自测 ⑤a：禁形不能靠"0 命中"自证'));
 
+  // ⑥ 禁形（文档侧）：索引表行里手抄一枚「（下限 N）」（队列 #163）
+  const docFloors = docFloorCopies(docLines);
+  detail.push('⑥ 表行手抄「（下限 N）」' + docFloors.length + ' 枚 —— 地板只许住在 `check.js` 的常数里' +
+    (docFloors.length ? '：' + docFloors.map(f => '第 ' + f.ln + ' 行 `' + f.tool + '`「下限 ' + f.raw + '」').join(' / ') : ''));
+  cell('docfloor', '⑥ 索引表行里没有手抄的「（下限 N）」', docFloors.length === 0,
+    '现扫 ' + docLines.length + ' 行 → 表行命中 ' + docFloors.length + ' 枚（要 0）' +
+    (docFloors.length ? ' —— 文档删数指回 `check.js` 那枚常数（口径同 ⑤）' : ' —— 正文那几处「下限 18」是历轮当时读数，只扫表行才不误伤'));
+
+  // ⑦ 禁形（源码侧）：`check.js` 剥完注释后仍手写一枚「（下限 N）」（队列 #163）
+  const stripped = stripJs(checkRaw, opts);
+  let srcHits = 0, srcUnread = 0, srcGood = -1;
+  if (stripped == null) {
+    srcUnread = 1;
+    cell('srcfloor', '⑦ `check.js` 剥完注释后不再出现手抄的「（下限 N）」', false,
+      '剥注释真源 `tools/strip-comments.js` 读不回来（薄委托，不自己写第二把）—— 按裸源码扫会把史实注释算成违规，' +
+      '这一格既不放行也不判违规，**读不出单独占一格**');
+  } else {
+    const sf = srcFloorShape(stripped);
+    srcHits = sf.hits.length;
+    srcGood = sf.good;
+    if (srcHits === 0 && sf.good === 0) {
+      cell('srcfloor', '⑦ `check.js` 剥完注释后不再出现手抄的「（下限 N）」', false,
+        '命中 0 枚，但剥完注释的源码里连一枚「下限 \' + 常数」好形都读不到（现扫 ' + stripped.split(/\r?\n/).length +
+        ' 行）—— 地板那一族整族不在场时这一格会空转成绿，不当通过（§5 空尺禁令）');
+    } else {
+      cell('srcfloor', '⑦ `check.js` 剥完注释后不再出现手抄的「（下限 N）」', srcHits === 0,
+        '剥完注释现扫 ' + stripped.split(/\r?\n/).length + ' 行 → 命中 ' + srcHits + ' 枚（要 0）/ 好形 ' + sf.good +
+        ' 枚在场（证人：扫描面不是空的）' +
+        (srcHits ? '：' + sf.hits.map(f => '第 ' + f.ln + ' 行「下限 ' + f.raw + '」').join(' / ') +
+          ' —— 提成常数，比较与红名同读那一枚' : ' —— 注释里的史实叙述已被真源剥掉'));
+    }
+  }
+
   const red = cells.filter(c => !c.pass);
   // ⚠️ 退出码三态必须分得开：**真漂了**（文档的数与盘上的数对不上）与**读不出／空转**是两件事。
   //   写成「有格红就 1、读不出才 2」会让 2 那条分支永远走不到 —— 读不出必然伴随一格红。
-  // ⑤ 的命中算「真漂了」（文档写了不该写的数字），不算「读不出」—— 它不需要跑任何东西就能定。
-  const mismatch = aBad + bBad + cBad + floors.length;
+  // ⑤⑥⑦ 的命中算「真漂了」（写了不该写的数字），不算「读不出」—— 它们不需要跑任何东西就能定。
+  const mismatch = aBad + bBad + cBad + floors.length + docFloors.length + srcHits;
   const unread = (aUnread + bUnread + cUnread) > 0 || rows.length === 0 || claims.length === 0 || red.length > 0;
   return {
     ok: red.length === 0, cells: cells, detail: detail,
     exit: mismatch > 0 ? 1 : (red.length ? 2 : 0),
     mismatch: mismatch, unread: unread ? 1 : 0,
-    tally: { a: [aOk, aBad, aUnread], b: [bOk, bBad, bUnread], c: [cOk, cBad, cUnread], rows: rows.length, claims: claims.length, floors: floors.length },
+    tally: { a: [aOk, aBad, aUnread], b: [bOk, bBad, bUnread], c: [cOk, cBad, cUnread], rows: rows.length, claims: claims.length, floors: floors.length, docFloors: docFloors.length, srcFloors: srcHits, srcGood: srcGood, srcUnread: srcUnread },
   };
 }
 
@@ -535,6 +615,7 @@ function selftest() {
     '',
     '    `check.js` 第 28 条另存一份期望数字跑两格对照（一 / 二）＋ 两格掩码形状自证；',
   ].join('\n');
+  const GOOD_FLOOR_LINE = "  bad.push('只报了 ' + n + ' 格（下限 ' + SELF_MIN_CELLS + '）');";
   const goodChk = [
     '// 28. 甲那一族',
     'function checkA() {',
@@ -542,7 +623,8 @@ function selftest() {
     "    { name: '一', problems: 1 },",
     "    { name: '二', problems: 0 },",
     '  ];',
-    "  function checkMaskShape(a, b, c, d, e) { return 0; }",
+    GOOD_FLOOR_LINE,                                                  // ⑦ 的好形证人：地板从常数读
+    '  function checkMaskShape(a, b, c, d, e) { return 0; }',
     "  checkMaskShape('甲', 'b', 'c', 'd');",
     "  checkMaskShape('乙', 'b', 'c', 'd');",
     '}',
@@ -601,6 +683,53 @@ function selftest() {
     /zeta\.js/.test(r6.detail.join('\n')) && /掉到 13 以下/.test(r6.detail.join('\n')));
   t('⑤ 基线：注入前的 goodDoc 一枚都没有 ⇒ 放行（配合上面 ⑤ 正控才不是空尺）',
     cellOf(r1, 'floor').pass === true && r1.exit === 0);
+
+  // ⑥ 禁形（文档侧）：索引表行手抄一枚「（下限 N）」（队列 #163）
+  const G_ROW = '| `eta.js` | `node tools/eta.js`（`--selftest` 跑逐格自证）；红名那句写「只报了 N 格（下限 12）」 | 乙 |';
+  t('⑥ 表行里的「（下限 12）」收得进来，中文数字那一种也收（「下限 十二）」同样是手抄）',
+    docFloorCopies([G_ROW]).length === 1 && docFloorCopies([G_ROW])[0].n === 12 &&
+    docFloorCopies([G_ROW.replace('12', '十二')]).length === 1);
+  t('⑥ 非表格行不收（本文件正文那三处「（下限 18）」是历轮反向验证的当时读数，扫进来会把史实顶红）',
+    docFloorCopies(['   原先写成一句合并，于是「只绿 N / M 格（下限 18）」那一格']).length === 0);
+  t('⑥ 从常数读那一形是好形，不许误伤（`（下限 \' + CONST + \'）` 里压根没有裸数字）',
+    docFloorCopies(["| `a.js` | 红名那句「下限 ' + SELF_MIN + '」从常数读 | 甲 |"]).length === 0);
+  const r7 = measure({ docOverride: goodDoc + '\n\n' + G_ROW + '\n', checkOverride: goodChk, runSelftest: fake2 });
+  t('⑥ 正控（注入）：表行手抄一枚下限 ⇒ ⑥ 红、退出码 1，且只红这一格（① ② ③ ④ ⑤ ⑦ 都还绿）',
+    cellOf(r7, 'docfloor').pass === false && r7.exit === 1 && r7.mismatch === 1 &&
+    cellOf(r7, 'table').pass === true && cellOf(r7, 'prose').pass === true && cellOf(r7, 'mask').pass === true &&
+    cellOf(r7, 'scanned').pass === true && cellOf(r7, 'floor').pass === true && cellOf(r7, 'srcfloor').pass === true);
+  t('⑥ 红话点名到行号、工具名与那枚数字（不是只说"不对"）',
+    /第 7 行/.test(r7.detail.join('\n')) && /eta\.js/.test(r7.detail.join('\n')) && /下限 12/.test(r7.detail.join('\n')));
+
+  // ⑦ 禁形（源码侧）：`check.js` 剥完注释后仍手写一枚「（下限 N）」
+  t('⑦ 剥注释只有一把尺：薄委托真源在场，本件里不写第二把（§5）',
+    !!stripMod && typeof stripMod.strip === 'function');
+  const baseSrc = srcFloorShape(stripJs(goodChk));
+  t('⑦ 基线夹具：命中 0 枚而**好形 1 枚在场**（0 命中 + 0 好形＝空转，下面单独有一格钉）',
+    baseSrc.hits.length === 0 && baseSrc.good === 1);
+  const chkBare = goodChk.replace('  function checkMaskShape(',
+    "  bad.push('只报了 ' + n + ' 格（下限 12）');\n  function checkMaskShape(");
+  const r8 = measure({ docOverride: goodDoc, checkOverride: chkBare, runSelftest: fake2 });
+  t('⑦ 正控（注入）：源码裸写一枚地板 ⇒ ⑦ 红、退出码 1，其余各格都不被牵连（数字不是从别处误伤来的）',
+    cellOf(r8, 'srcfloor').pass === false && r8.exit === 1 &&
+    cellOf(r8, 'docfloor').pass === true && cellOf(r8, 'floor').pass === true && cellOf(r8, 'table').pass === true);
+  t('⑦ 红话点名到源码里的真行号与那枚数字（注入落在第 8 行）',
+    /第 8 行「下限 12」/.test(cellOf(r8, 'srcfloor').detail));
+  const chkComment = goodChk.replace('  function checkMaskShape(',
+    '  // 只装下限 12）时删掉任何一格都不会红 —— 那是史实叙述\n  function checkMaskShape(');
+  t('⑦ 注释里的「（下限 12）」被真源剥掉 ⇒ 不红（不剥就会把史实当违规 —— 这一格证"剥"这一步真承重）',
+    cellOf(measure({ docOverride: goodDoc, checkOverride: chkComment, runSelftest: fake2 }), 'srcfloor').pass === true);
+  const r9 = measure({ docOverride: goodDoc, checkOverride: chkBare, runSelftest: fake2, stripOverride: null });
+  t('⑦ 真源读不回来 ⇒ 单独占一格报「读不出」、退出码 2（绝不退化成按裸源码扫，也不许顺势判违规）',
+    cellOf(r9, 'srcfloor').pass === false && r9.exit === 2 &&
+    /读不出单独占一格/.test(cellOf(r9, 'srcfloor').detail));
+  const chkNoWord = goodChk.replace(GOOD_FLOOR_LINE + '\n', '');
+  const r10 = measure({ docOverride: goodDoc, checkOverride: chkNoWord, runSelftest: fake2 });
+  t('⑦ 剥完连一枚好形都没有 ⇒ 报「扫描面空转」而不是通过（§5 空尺禁令：0 命中不能自证）',
+    cellOf(r10, 'srcfloor').pass === false && r10.exit === 2 && /空转/.test(cellOf(r10, 'srcfloor').detail));
+  const r11 = measure({ docOverride: goodDoc + '\n\n' + G_ROW + '\n', checkOverride: chkBare, runSelftest: fake2 });
+  t('⑥⑦ 同时在场时两枚都算进 mismatch（退码仍是 1：文档缺陷与源码缺陷都不属于"读不出"）',
+    r11.tally.docFloors === 1 && r11.tally.srcFloors === 1 && r11.mismatch === 2 && r11.exit === 1);
 
   const n = cases.length, bad = cases.filter(c => !c.pass).length;
   cases.forEach(c => console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label));
