@@ -2163,6 +2163,14 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 1.01 子尺阴控先分型：前三枚不遮后族，末族合理返回保留（批次 371，队列 #170）
+
+- **裁定**：倍速／弹题／夹具阴控之后有独立子尺，坏阴控只跳本族真页，后族仍跑；起账窗口已是末族，失败返回保留，不信坏阴控下的本族通过读数。号现读 `grep -n "if (rbad.length)\|if (qbad.length)\|if (fbad.length)\|if (wbad.length)" tools/check.js`。
+- **掩码账**：前三族阴控红时都结清 `maskCells` 游标；删掉后族自己那批掩码调用必须报没扫到，不许借上一族的格数。
+- **末族边界**：独立 `assertEarlyExitShape` 先执行，再让末族坏阴控返回；保留该返回不等于把独立检查一起静音。原见证与新三枚见证共用梯子。
+- **证据**：三族各四步加末族两步，真盘14步均符合预期，逐字节还原与收尾自检通过（`.workbuddy/t170-rv-out-1fd1c8df.log`）。
+- **验证**：完整npm test EXIT=0，纯工具轮，进包0处，真实浏览器本轮未跑；未逐枚审过的其他return不读成已覆盖。
+
 ### 1.00 工具索引行归属从此双向：根目录入口也不许混进主表（批次 370，队列 #169）
 
 - **旧形**：根目录入口真搬进主索引表时，旧尺仍 covered／mis=0；纯内存探针已自证落点，见 `.workbuddy/t169-probe-1fd1c8df.log`。

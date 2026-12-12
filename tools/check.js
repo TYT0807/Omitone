@@ -4168,76 +4168,77 @@ function checkSwitchBudgetClaim() {
     '<p>一支最多问三发</p>\n<!-- 一支最多问八发 -->\n<script>a="连问 5 发";</script>\n', true, 0, rbad);
   if (rbad.length) {
     fail('倍速问价对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + rbad.join('\n      '));
-    return;
-  }
-  var rdocs = {};
-  var rmissing = [];
-  rate.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) rdocs[f] = fs.readFileSync(p, 'utf8');
-    else rmissing.push(f);
-  });
-  var rreal = rate.audit({ docs: rdocs, budget: rateLimit });
-  if (rmissing.length) {
-    fail('倍速问价对账有 ' + rmissing.length + ' 份文档没读进来：' + rmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (rreal.problems.length) {
-    fail('倍速问价对账有 ' + rreal.problems.length + ' 条要说：\n      ' + rreal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 `_rateUnknownTries <` 现在写的数（' + rateLimit + '），别改判据迁就现状；' +
-      '\n      弹题那一族「同一道最多问 N 发」是**另一把尺**（真源不同），别把它塞进这一族');
-    return;
-  }
-  // 工具自带的那批逐格对照**在这里真跑一次**，不当"另由人手跑"的承诺：
-  // 那批格子改坏了、被删了，只靠"`node tools/xxx.js --selftest` 记得跑"就等于没有（口径同第 33 / 34 项）。
-  // 格数从它自己打印的那一行读回来 —— 不许在 check.js 或文档里手抄一个数当判据（批次 142 那一族）。
-  // ⚠️ **地板写在常数里，红名那句「下限 N」也从同一个常数读**（口径同下面夹具那一族，队列 #158）：
-  //    以前比较裸写一枚、红名再手写一枚、`tools/README.md` 又抄一枚 —— 抬地板时漏改哪一处都得到一句自相矛盾的红话。
-  var RATE_SELF_MIN_CELLS = 13;
-  var rateSelfCells = null;
-  var rateSelfErr = null;
-  for (var rattempt = 0; rattempt < 2; rattempt++) {
-    var rr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-rate-ask-claims.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    rateSelfErr = rr.error || null;
-    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (rr.status !== 0) {
-        rateSelfErr = new Error('退出码 ' + rr.status + '，末行=' +
-          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var rmc = String(rr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!rmc) {
-          rateSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else rateSelfCells = Number(rmc[1]);
-      }
-      break;
+    maskCells('倍速问价');
+  } else {
+    var rdocs = {};
+    var rmissing = [];
+    rate.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) rdocs[f] = fs.readFileSync(p, 'utf8');
+      else rmissing.push(f);
+    });
+    var rreal = rate.audit({ docs: rdocs, budget: rateLimit });
+    if (rmissing.length) {
+      fail('倍速问价对账有 ' + rmissing.length + ' 份文档没读进来：' + rmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
     }
+    if (rreal.problems.length) {
+      fail('倍速问价对账有 ' + rreal.problems.length + ' 条要说：\n      ' + rreal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 `_rateUnknownTries <` 现在写的数（' + rateLimit + '），别改判据迁就现状；' +
+        '\n      弹题那一族「同一道最多问 N 发」是**另一把尺**（真源不同），别把它塞进这一族');
+      return;
+    }
+    // 工具自带的那批逐格对照**在这里真跑一次**，不当"另由人手跑"的承诺：
+    // 那批格子改坏了、被删了，只靠"`node tools/xxx.js --selftest` 记得跑"就等于没有（口径同第 33 / 34 项）。
+    // 格数从它自己打印的那一行读回来 —— 不许在 check.js 或文档里手抄一个数当判据（批次 142 那一族）。
+    // ⚠️ **地板写在常数里，红名那句「下限 N」也从同一个常数读**（口径同下面夹具那一族，队列 #158）：
+    //    以前比较裸写一枚、红名再手写一枚、`tools/README.md` 又抄一枚 —— 抬地板时漏改哪一处都得到一句自相矛盾的红话。
+    var RATE_SELF_MIN_CELLS = 13;
+    var rateSelfCells = null;
+    var rateSelfErr = null;
+    for (var rattempt = 0; rattempt < 2; rattempt++) {
+      var rr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-rate-ask-claims.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      rateSelfErr = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (rr.status !== 0) {
+          rateSelfErr = new Error('退出码 ' + rr.status + '，末行=' +
+            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var rmc = String(rr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!rmc) {
+            rateSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else rateSelfCells = Number(rmc[1]);
+        }
+        break;
+      }
+    }
+    if (rateSelfErr) {
+      fail('倍速问价的逐格对照没跑成或本身是红的：' + String(rateSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
+      return;
+    }
+    if (rateSelfCells < RATE_SELF_MIN_CELLS) {
+      fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
+      return;
+    }
+    var mkRate = maskCells('倍速问价');
+    if (!mkRate) return;
+    // 跨族那两格原先靠文案写「其中两格」；现在拿 `xfamily` 旗标现数 —— 旗标掉一枚当场红（不许误报的证人少了没人说）。
+    var rXfam = RCASES.filter(function (t) { return t.xfamily; }).length;
+    if (rXfam < 2) {
+      fail('倍速问价的跨族阴性对照只剩 ' + rXfam + ' 格（要 ≥2：弹题的「道…发」与探针的「问…门」）—— 少一枚就是没人盯误报');
+      return;
+    }
+    pass('倍速问价发数文档对账（代码 ' + rateLimit + ' 发；文档 ' + rreal.claims.length + ' 处逐个相等，' +
+      '分布在 ' + new Set(rreal.claims.map(function (c) { return c.file; })).size + ' 份；' +
+      '含 ' + RCASES.length + ' 格夹具对照（其中 ' + rXfam + ' 格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ ' + mkRate + ' 格掩码形状自证；' +
+      '工具自带 ' + rateSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (rateSelfErr) {
-    fail('倍速问价的逐格对照没跑成或本身是红的：' + String(rateSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
-    return;
-  }
-  if (rateSelfCells < RATE_SELF_MIN_CELLS) {
-    fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
-    return;
-  }
-  var mkRate = maskCells('倍速问价');
-  if (!mkRate) return;
-  // 跨族那两格原先靠文案写「其中两格」；现在拿 `xfamily` 旗标现数 —— 旗标掉一枚当场红（不许误报的证人少了没人说）。
-  var rXfam = RCASES.filter(function (t) { return t.xfamily; }).length;
-  if (rXfam < 2) {
-    fail('倍速问价的跨族阴性对照只剩 ' + rXfam + ' 格（要 ≥2：弹题的「道…发」与探针的「问…门」）—— 少一枚就是没人盯误报');
-    return;
-  }
-  pass('倍速问价发数文档对账（代码 ' + rateLimit + ' 发；文档 ' + rreal.claims.length + ' 处逐个相等，' +
-    '分布在 ' + new Set(rreal.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    '含 ' + RCASES.length + ' 格夹具对照（其中 ' + rXfam + ' 格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ ' + mkRate + ' 格掩码形状自证；' +
-    '工具自带 ' + rateSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第三把尺**：弹题问价「放手 3 次 / 预算 6 发」（会话任务 #205 剩下的那半 / 批次 157）----
   //   第二把尺的头注里欠着这一句：「⚠️ 弹题那一族到现在也还没有尺……要立就走第 30/31 项那一套"两把尺各自排除对头"」——
@@ -4377,68 +4378,69 @@ function checkSwitchBudgetClaim() {
     + '<script>a="这一道最多问 7 次，就放手";</script>\n', true, 0, qbad);
   if (qbad.length) {
     fail('弹题问价对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + qbad.join('\n      '));
-    return;
-  }
-  var qdocs = {};
-  var qmissing = [];
-  quiz.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) qdocs[f] = fs.readFileSync(p, 'utf8');
-    else qmissing.push(f);
-  });
-  var qreal = quiz.audit({ docs: qdocs, giveup: quizA, multiplier: quizMult });
-  if (qmissing.length) {
-    fail('弹题问价对账有 ' + qmissing.length + ' 份文档没读进来：' + qmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (qreal.problems.length) {
-    fail('弹题问价对账有 ' + qreal.problems.length + ' 条要说：\n      ' + qreal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成代码现在的数（放手 ' + quizA + ' 次、预算 ' + quizA * quizMult
-      + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
-    return;
-  }
-  var QUIZ_SELF_MIN_CELLS = 14;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）
-  var quizSelfCells = null;
-  var quizSelfErr = null;
-  for (var qattempt = 0; qattempt < 2; qattempt++) {
-    var qr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-quiz-ask-claims.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    quizSelfErr = qr.error || null;
-    if (!qr.error || qr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (qr.status !== 0) {
-        quizSelfErr = new Error('退出码 ' + qr.status + '，末行=' +
-          JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var qmc = String(qr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!qmc) {
-          quizSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else quizSelfCells = Number(qmc[1]);
-      }
-      break;
+    maskCells('弹题问价');
+  } else {
+    var qdocs = {};
+    var qmissing = [];
+    quiz.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) qdocs[f] = fs.readFileSync(p, 'utf8');
+      else qmissing.push(f);
+    });
+    var qreal = quiz.audit({ docs: qdocs, giveup: quizA, multiplier: quizMult });
+    if (qmissing.length) {
+      fail('弹题问价对账有 ' + qmissing.length + ' 份文档没读进来：' + qmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
     }
+    if (qreal.problems.length) {
+      fail('弹题问价对账有 ' + qreal.problems.length + ' 条要说：\n      ' + qreal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成代码现在的数（放手 ' + quizA + ' 次、预算 ' + quizA * quizMult
+        + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
+      return;
+    }
+    var QUIZ_SELF_MIN_CELLS = 14;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）
+    var quizSelfCells = null;
+    var quizSelfErr = null;
+    for (var qattempt = 0; qattempt < 2; qattempt++) {
+      var qr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-quiz-ask-claims.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      quizSelfErr = qr.error || null;
+      if (!qr.error || qr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (qr.status !== 0) {
+          quizSelfErr = new Error('退出码 ' + qr.status + '，末行=' +
+            JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var qmc = String(qr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!qmc) {
+            quizSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else quizSelfCells = Number(qmc[1]);
+        }
+        break;
+      }
+    }
+    if (quizSelfErr) {
+      fail('弹题问价的逐格对照没跑成或本身是红的：' + String(quizSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
+      return;
+    }
+    if (quizSelfCells < QUIZ_SELF_MIN_CELLS) {
+      fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；三格跨族阴性对照（倍速的「支…发」、探针的「问…门」、量词的「一次／两次」）' +
+        '与两格"真源各读不出"尤其承重');
+      return;
+    }
+    var mkQuiz = maskCells('弹题问价');
+    if (!mkQuiz) return;
+    pass('弹题问价发数文档对账（代码放手 ' + quizA + ' 次 × 倍率 ' + quizMult + ' = 预算 ' + quizA * quizMult +
+      ' 发；文档 ' + qreal.claims.length + ' 处逐个对上，分布在 ' +
+      new Set(qreal.claims.map(function (c) { return c.file; })).size + ' 份，其中分不出档的 ' + qreal.unclassified +
+      ' 处按两档之一核；含 ' + QCASES.length + ' 格夹具对照（其中 '
+      + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkQuiz + ' 格掩码形状自证；' +
+      '工具自带 ' + quizSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (quizSelfErr) {
-    fail('弹题问价的逐格对照没跑成或本身是红的：' + String(quizSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
-    return;
-  }
-  if (quizSelfCells < QUIZ_SELF_MIN_CELLS) {
-    fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；三格跨族阴性对照（倍速的「支…发」、探针的「问…门」、量词的「一次／两次」）' +
-      '与两格"真源各读不出"尤其承重');
-    return;
-  }
-  var mkQuiz = maskCells('弹题问价');
-  if (!mkQuiz) return;
-  pass('弹题问价发数文档对账（代码放手 ' + quizA + ' 次 × 倍率 ' + quizMult + ' = 预算 ' + quizA * quizMult +
-    ' 发；文档 ' + qreal.claims.length + ' 处逐个对上，分布在 ' +
-    new Set(qreal.claims.map(function (c) { return c.file; })).size + ' 份，其中分不出档的 ' + qreal.unclassified +
-    ' 处按两档之一核；含 ' + QCASES.length + ' 格夹具对照（其中 '
-    + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkQuiz + ' 格掩码形状自证；' +
-    '工具自带 ' + quizSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第四把尺**：夹具表那句「全表 N 页」（会话任务 #187）----
   //   同一族漂移第四次：批次 85/86 换课上限、批次 146/150 倍速问价、批次 157 弹题问价、这一族。
@@ -4533,74 +4535,75 @@ function checkSwitchBudgetClaim() {
     '正文一句都不提。\n```\n全表 99 页\n99 页夹具\n```\n', false, -1, fbad);
   if (fbad.length) {
     fail('夹具页数对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + fbad.join('\n      '));
-    return;
-  }
-  if (fxSrc.dups.length) {
-    fail('夹具表里有被静默覆盖的重复键：\n      ' + fxSrc.dups.map(function (d) {
-      return '「' + d.key + '」写了 ' + d.lines.length + ' 次（第 ' + d.lines.join(' / ') + ' 行）';
-    }).join('\n      ') + '\n      文本键数 ' + fxSrc.textual + '、运行时只有 ' + fxSrc.pages +
-      ' 页 —— 后一份盖掉前一份，改前一份的人会得到一句"夹具改了"而盘上一个字没变；' +
-      '\n      两份形状都要能端上来时**给其中一份换一个路径名**（`_isStudyCourseHref` 认的是前缀，尾巴可以加），别共键');
-    return;
-  }
-  var fdocs = {};
-  var fmissing = [];
-  fx.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) fdocs[f] = fs.readFileSync(p, 'utf8');
-    else fmissing.push(f);
-  });
-  if (fmissing.length) {
-    fail('夹具页数对账有 ' + fmissing.length + ' 份文档没读进来：' + fmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  var freal = fx.audit({ docs: fdocs, pages: fxSrc.pages });
-  if (freal.problems.length) {
-    fail('夹具页数对账有 ' + freal.problems.length + ' 条要说：\n      ' + freal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 MOCK_PAGES 现在的去重键数（' + fxSrc.pages + ' 页），别改判据迁就现状；' +
-      '\n      历史那句要留就照「现数 + 当时是几页」写，引述旧数不带「页夹具／全表 N 页」的形状才出得了界');
-    return;
-  }
-  var fxSelfCells = null;
-  var fxSelfErr = null;
-  for (var fattempt = 0; fattempt < 2; fattempt++) {
-    var fr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-fixture-pages.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    fxSelfErr = fr.error || null;
-    if (!fr.error || fr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (fr.status !== 0) {
-        fxSelfErr = new Error('退出码 ' + fr.status + '，末行=' +
-          JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var fmc = String(fr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!fmc) {
-          fxSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else fxSelfCells = Number(fmc[1]);
-      }
-      break;
+    maskCells('夹具页数');
+  } else {
+    if (fxSrc.dups.length) {
+      fail('夹具表里有被静默覆盖的重复键：\n      ' + fxSrc.dups.map(function (d) {
+        return '「' + d.key + '」写了 ' + d.lines.length + ' 次（第 ' + d.lines.join(' / ') + ' 行）';
+      }).join('\n      ') + '\n      文本键数 ' + fxSrc.textual + '、运行时只有 ' + fxSrc.pages +
+        ' 页 —— 后一份盖掉前一份，改前一份的人会得到一句"夹具改了"而盘上一个字没变；' +
+        '\n      两份形状都要能端上来时**给其中一份换一个路径名**（`_isStudyCourseHref` 认的是前缀，尾巴可以加），别共键');
+      return;
     }
+    var fdocs = {};
+    var fmissing = [];
+    fx.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) fdocs[f] = fs.readFileSync(p, 'utf8');
+      else fmissing.push(f);
+    });
+    if (fmissing.length) {
+      fail('夹具页数对账有 ' + fmissing.length + ' 份文档没读进来：' + fmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
+    }
+    var freal = fx.audit({ docs: fdocs, pages: fxSrc.pages });
+    if (freal.problems.length) {
+      fail('夹具页数对账有 ' + freal.problems.length + ' 条要说：\n      ' + freal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 MOCK_PAGES 现在的去重键数（' + fxSrc.pages + ' 页），别改判据迁就现状；' +
+        '\n      历史那句要留就照「现数 + 当时是几页」写，引述旧数不带「页夹具／全表 N 页」的形状才出得了界');
+      return;
+    }
+    var fxSelfCells = null;
+    var fxSelfErr = null;
+    for (var fattempt = 0; fattempt < 2; fattempt++) {
+      var fr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-fixture-pages.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      fxSelfErr = fr.error || null;
+      if (!fr.error || fr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (fr.status !== 0) {
+          fxSelfErr = new Error('退出码 ' + fr.status + '，末行=' +
+            JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var fmc = String(fr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!fmc) {
+            fxSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else fxSelfCells = Number(fmc[1]);
+        }
+        break;
+      }
+    }
+    if (fxSelfErr) {
+      fail('夹具页数的逐格对照没跑成或本身是红的：' + String(fxSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 4 处都对上了"就打印通过');
+      return;
+    }
+    if (fxSelfCells < FX_SELF_MIN_CELLS) {
+      fail('夹具页数的逐格对照只报了 ' + fxSelfCells + ' 格（下限 ' + FX_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；四格里"解析器契约"（重复键点名、块读不到要抛、' +
+        '自报接线断了两格）尤其承重 —— 真源读错时整套对账都是空的');
+      return;
+    }
+    var mkFix = maskCells('夹具页数');
+    if (!mkFix) return;
+    pass('夹具页数文档对账（代码 MOCK_PAGES 去重 ' + fxSrc.pages + ' 页、文本键数 ' + fxSrc.textual +
+      ' 无重复；文档 ' + freal.claims.length + ' 处逐个对上，分布在 ' +
+      new Set(freal.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + FCASES.length +
+      ' 格夹具对照（其中 ' + FCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）' +
+      ' + ' + mkFix + ' 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (fxSelfErr) {
-    fail('夹具页数的逐格对照没跑成或本身是红的：' + String(fxSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 4 处都对上了"就打印通过');
-    return;
-  }
-  if (fxSelfCells < FX_SELF_MIN_CELLS) {
-    fail('夹具页数的逐格对照只报了 ' + fxSelfCells + ' 格（下限 ' + FX_SELF_MIN_CELLS + '）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；四格里"解析器契约"（重复键点名、块读不到要抛、' +
-      '自报接线断了两格）尤其承重 —— 真源读错时整套对账都是空的');
-    return;
-  }
-  var mkFix = maskCells('夹具页数');
-  if (!mkFix) return;
-  pass('夹具页数文档对账（代码 MOCK_PAGES 去重 ' + fxSrc.pages + ' 页、文本键数 ' + fxSrc.textual +
-    ' 无重复；文档 ' + freal.claims.length + ' 处逐个对上，分布在 ' +
-    new Set(freal.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + FCASES.length +
-    ' 格夹具对照（其中 ' + FCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）' +
-    ' + ' + mkFix + ' 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第五把尺**：换课起账窗口那句「六小时重新起账」（会话任务 #226 / 队列 #65）----
   //   同一族漂移第五次：批次 85/86 换课上限、批次 146/150 倍速问价、批次 157 弹题问价、批次 168 夹具页数、这一族。
@@ -4731,6 +4734,14 @@ function checkSwitchBudgetClaim() {
       wbad.push(t.name + '：报了 ' + t.r.problems.length + ' 条，但没有一条含「' + t.needle + '」');
     }
   });
+  var switchShapeSource = '';
+  try { switchShapeSource = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { switchShapeSource = ''; }
+  var switchShapeBad = [];
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(bad\.length\) \{([\s\S]*?)^  \}/m, '换课阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(rbad\.length\) \{([\s\S]*?)^  \}/m, '倍速阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(qbad\.length\) \{([\s\S]*?)^  \}/m, '弹题阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(fbad\.length\) \{([\s\S]*?)^  \}/m, '夹具阴控', false);
+  if (switchShapeBad.length) fail(switchShapeBad.join('\n      '));
   if (wbad.length) {
     fail('起账窗口对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + wbad.join('\n      '));
     return;
@@ -4795,11 +4806,6 @@ function checkSwitchBudgetClaim() {
     WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkWin + ' 格掩码形状自证 + ' +
     wFence.length + ' 格围栏／注释对照（其中两格是"摘掉掩码这一手当场就会红"的反面证人）；' +
     '工具自带 ' + wSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
-  var switchShapeSource = '';
-  try { switchShapeSource = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { switchShapeSource = ''; }
-  var switchShapeBad = [];
-  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(bad\.length\) \{([\s\S]*?)^  \}/m, '换课阴控', false);
-  if (switchShapeBad.length) fail(switchShapeBad.join('\n      '));
 }
 
 // 31. 换课前"问一轮课程首页进度"承诺的那几个数字：文档写的必须就是代码里的那九个
