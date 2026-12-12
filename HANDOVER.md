@@ -2163,6 +2163,16 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 0.91 自测红不许早退：早退那一形的后果是**假绿**，不是"红因少一句"（批次 361，队列 #160，主会话）
+
+- **盘上事实（现读，别背这里的数）**：`grep -n "^  if (selfErr) {$" tools/check.js` 现读 **7 枚**判定块 —— 3 枚已是不早退那一形（`checkReleaseRetryBackoff`＝本轮第 42 项、`checkPushBranchGuard`、`checkAgentsCellClaims`），**4 枚仍在块里 `return`**（`checkReleaseLineClaims`／`checkLivePointers`／`checkTokenPolicy`／`checkCommentStripper`）。逐块判据：`node -e` 从枚块起点走到第一行 `^\s*}`，看里面有没有 `return`／有没有 `bad.push(`。
+- **为什么这一形值得单独一节**：它坏的不是"少一句红因"。`check.js` 的 `fail()`／`pass()` 只是往 `problems`／`passed` 两枚数组里推，末尾按 `problems.length` 决定退码 —— 于是**任何一处早退都会让那一整项从输出里消失，而套件照旧打印`自检通过`、退码 0**（批次 361 现场注入复现，见 `CHANGELOG.md` 批次 361「最贵的一格」）。这一族的失效方向和"尺太松"相反：**不是永远绿，是整段不响**。
+- **本轮立的规矩（口径，不是文件位置）**：自测红那一格 `bad.push(...)`，格数下限接成 `} else if (...)`，两格各占一格；并在**同一项内**补一格形状自证 —— 读 `check.js` 自己、锚用行首正则（`/^  if \(selfErr\) \{$/m`）不用裸串、块内出现 `return` 或不再 `bad.push(` 就红，四格各占一格（读不回文件／函数起点读不出／块收不了口／形状不对）。
+- ⚠️ **形状自证有一格天生管不到**：它长在判定块**之后**，所以「早退被改回去**且**自测当场就红」那一发它跟着一起不执行 —— 那种情况下唯一会响的是"这一项整段没出声"，而那件事**目前没有尺**（队列 #164）。别把 h 格读成"这一族从此有人盯着"。
+- **反向验证三发都真跑过**（`node .workbuddy/t160-rv-1fd1c8df.js --stage=rv1|rv3|rv2`，再 `--restore`）：rv1 一条红话点到两族；rv3 只塞回 `return` ⇒ 新格红且只有这一项红；rv2 三样同时在场 ⇒ 整项消失＋`自检通过`。**注入脚本自己先被咬过一发**：`--stage=` 是 8 字符，`slice(7)` 读到 `=rv1` ⇒ 整发没动手，全靠落点分格把它挡在"用法"那一格。
+- **还原按 §7.12 复量**：固定名备份只在第一次注入时落（覆盖一次就再也回不到注入前）；还原后用 `npm run restore:audit` 那一把尺的 `--compare` 读 `identical`，并复量 CR 与 LF 两枚计数 —— `git status` 在这一族上给不了结论。
+- **出口（只读）**：判据本体 `grep -n "function checkReleaseRetryBackoff" tools/check.js`；本轮那格形状自证的落地脚本 `.workbuddy/t160-early-return-1fd1c8df.js`（`--selftest` 16 格 / `--verify-only` 只读复量）。
+
 ### 0.90 「我还原了」这句话从此有复量尺：`git checkout --` 会把纯 LF 的尺切成 CRLF（批次 360，队列 #159，主会话）
 
 - **盘上事实（现读，别背这里的数）**：`git config core.autocrlf` = `true`；仓库**没有 `.gitattributes`**

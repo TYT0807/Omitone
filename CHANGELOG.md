@@ -8,6 +8,19 @@
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
 
+### 批次 361 · 2026-12-12 · 队列 #160 收口：第 42 项「自测红 ⇒ 早退」换成 bad.push，另补一格不许退回那一形的形状自证
+
+- **门面**：不用补（**纯工具轮** —— 本轮动到盘上的跟踪文件共 3 份：代码只有 `tools/check.js` 一份，另两份是 `CHANGELOG.md` / `HANDOVER.md` 台账；而 `tools/` 不在 `tools/build.js` 的 `INCLUDE` 白名单里 ⇒ 进包 0 处，用户下载到的东西一个字没变；口径同批次 360）
+- **症状**：`tools/check.js` 第 42 项 `checkReleaseRetryBackoff()` 那句 `selfErr → fail(...) → return` 是**早退** —— `retry-selftest` 一红，它下面 b～g 六族静态判据（`api()` 两处接线、发数取自表长、幂等表 GET/HEAD/PUT/DELETE/PATCH、只读闸那三句 needle、AGENTS 与 tools/README 登记面、preview 的 tag 落点四态、换附件先后）整轮没跑，红因只剩「自测红了」那一句。同一形状批次 356 已在第 46 项拆过（反向验证 K7/K8 撞出来的：注了接线刀却只见到 a 格点名）。
+- **做法**：`fail(` 换成 `bad.push(`，那句红话末尾改成「这一格不早退，b～g 六族照跑」；格数下限那一格接成 `} else if (selfCells < 28) {`（自测红与格数不足各占一格，不许压成一格）；摘掉那枚 `    return;` 与它上面多出来的 `  }`。判定块上方留两行注释说清"为什么不许早退"。
+- **新断言（形状自证，第 42 项内新增 h 格）**：读 `check.js` 自己，从 `function checkReleaseRetryBackoff()` 起用**行首锚正则** `/^  if \(selfErr\) \{$/m` 取那枚判定块 —— 不写裸串（裸串会把新格自己引用的那行也算进命中数，下一轮幂等判定就会读到两枚）；块里出现 `\breturn\b` 或不再 `bad.push(` 就红。四格各占一格：读不回 `check.js` 自己／函数起点读不出／判定块收不了口／块内形状不对（§2 #12：不知道 ≠ 没问题）。
+- **最贵的一格（比修复本身更值钱）**：早退那一形的后果**不是"红因少一句"，是假绿**。三样同时在场（`retry-selftest` 弄红 + 拆一处 `api()` 接线 + 把 `    return;` 塞回判定块）现场跑 `node tools/check.js`：第 42 项**整项从输出里消失**（`fail()` 与 `pass()` 都没被调用过），套件照旧打印 `自检通过（2 项告警）`、**退出码 0**。`check.js` 那本账只在 `fail()`／`pass()` 真被调用时才增长（`problems` / `passed` 两枚数组，末尾按 `problems.length` 定退码），**没有任何一把尺问「某一整项有没有出声」** —— 这条按 §1.0 排进队尾（新条 #164），不在本轮顺手扩。
+- **第二贵的一格（差点拿"没注入的盘"去验"尺抓得住"）**：注入脚本的参数解析把 `--stage=rv1` 再 `.slice(7)`，而 `--stage=` 是 **8** 个字符（`=` 在下标 7）⇒ 读到 `=rv1`，整发**一个字节都没改**就退到用法分支。若脚本只打印"改完了"，下一发就是对着干净的盘看到两族齐声、把「形状自证抓得住回归」写进台账。锚行唯一性 + 落点分格（`fn:0`／`fn:2`／`ret-line`／`floor-line`／`fail-line`／`badlen-blank`／`half-landed`）的意义就在这一发上：**让"没动手"当场出声，而不是靠我记得**。
+- **反向验证（三发，各答一个问题；出口 `.workbuddy/t160-rv-1fd1c8df.js`）**：① **rv1** = 只把 a 格弄红 + 拆一处 `api()` 接线 ⇒ 一条 `[FAIL]` 同轮点名**两族**（「发版重试的逐格对照没跑成或本身是红的：Error: 退出码 1，末行="[反向验证注入]…"」与「`api()` 没真的按那张表去等 —— 等的是别的常数或裸毫秒时，改表等于没改」）—— 这一发证的才是本轮的修复。② **rv3** = 别的全绿、只把 `return;` 塞回判定块 ⇒ 新格当场红「自测红那一块里又有 return —— 一红就早退…」，且**只有这一项红**（那一格不是空尺，§5「判据自指 = 永远绿的空尺」同一族）。③ **rv2** = 三样同时在场 ⇒ 上面那枚**假绿**。
+- **还原这一发按上一轮立的尺量过（不看 `git status`）**：注入前各落一份固定名备份（`.workbuddy/t160-bak-github-release-1fd1c8df.js` / `t160-bak-check-1fd1c8df.js`，**只在第一次注入时落、不许覆盖**）；还原后 `node tools/restore-hygiene.js --compare=<备份> --against=tools/github-release.js` 读 `identical`（155179 字节 / CR 2606 == LF 2606 / 形 pure-CRLF），`tools/check.js` 那一侧用 `node .workbuddy/t160-early-return-1fd1c8df.js --verify-only` 读回「已是不早退那一形」；`git diff --numstat` 现读只剩 `tools/check.js` 一份（+38 / −5）。
+- **计数与回填**：`npm test` 全绿（退出码 0，干净日志 `.workbuddy/t160-npmtest2-1fd1c8df.txt`）：`tools/check.js` 0 红 / 2 告警；提示词基准 10 题 1 批；集成 **1242 项**（`.workbuddy/itest-counts.json` 今日 16:55 落账）；worker **149 项**（`bg-counts.json` 16:56）；根目录秒级套件 暴力 9 / 小游戏规则 123 / 日志仓 22 / 弹窗日志 33 / 更新提示判定表 17 / 验收 46；体量尺 7 格；自测枚数对账 6 格。三本计数一条没动（`npm run check` 那一格现读源码指纹判成「跑的是当前源码（43 份摘要对上）」）；e2e 未跑 —— 本轮唯一动过的代码文件是 `tools/check.js`，不在浏览器行为面上（口径同批次 360）
+- **同族余量（两条，都排到队尾）**：① 同款 `selfErr → fail(...) → return` 早退还剩 **4 处** —— 本轮现读归属 `checkReleaseLineClaims`／`checkLivePointers`／`checkTokenPolicy`／`checkCommentStripper`（出口现读 `grep -n "^  if (selfErr) {$" tools/check.js` 再逐块看里面有没有 `return`；⚠️ 行数每轮会挪，别背这里的号）。**那一形现在只有第 42 项自带形状自证，别家四族改回去没有尺会响** ⇒ 新条 **#165**。② 「某一整项可以不出声而套件仍打印`自检通过`」没有尺 ⇒ 新条 **#164**。
+
 ### 批次 360 · 2026-12-11 · 队列 #159 收口：`git checkout --` 会把纯 LF 的尺切成 CRLF，「我还原了」从此有了一枚复量尺
 
 - **门面**：不用补（**纯工具与守则轮** —— 本轮跟踪文件只有 `tools/restore-hygiene.js`（新增）、`AGENTS.md`、`package.json`、`tools/README.md`、`docs/AGENTS-why.md`、`CHANGELOG.md`、`HANDOVER.md`；`tools/build.js` 的 `INCLUDE` 白名单（`manifest.json` / `background.js` / `runtime-log-store.js` / `popup-log-view.js` / `content.js` / `page.js` / `libs` / `icons` / `popup` / `resources` / `LICENSE`）里**一枚都不沾** ⇒ 用户下载的包进包 **0 处**，预览包字节不变）。

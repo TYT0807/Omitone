@@ -8593,12 +8593,12 @@ function checkReleaseRetryBackoff() {
       }
     }
   }
+  // ⚠️ 这一格**不许早退**（队列 #160）：原先那枚 return 让 b～g 六族静态判据在自测红的那一轮整轮没跑，
+  //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 46 项 K7/K8）。
   if (selfErr) {
-    fail('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
-      '\n      读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过');
-    return;
-  }
-  if (selfCells < 28) {
+    bad.push('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过；这一格不早退，b～g 六族照跑');
+  } else if (selfCells < 28) {
     bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 28）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
       '「POST 传输层断不重发」「TLS 之前断的写可重发」「404 不重试」「令牌一次都没被读」四族尤其承重');
   }
@@ -8857,6 +8857,39 @@ function checkReleaseRetryBackoff() {
     }
     if (agentsText && agentsText.indexOf('swap-selftest') < 0) {
       bad.push('AGENTS.md 没指到换附件先后那一族的出口（`swap-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
+    }
+  }
+
+  // ---- h. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #160；口径同第 45/46 项读 check.js 自己）----
+  var selfSrc42 = '';
+  try {
+    selfSrc42 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc42 = ''; }
+  if (!selfSrc42) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var f42 = selfSrc42.indexOf('function checkReleaseRetryBackoff()');
+    if (f42 < 0) {
+      bad.push('读不出 `checkReleaseRetryBackoff` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      var tail42 = selfSrc42.slice(f42);
+      var seAt42 = tail42.search(/^  if \(selfErr\) \{$/m);
+      if (seAt42 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var seClose42 = tail42.indexOf('\n  }', seAt42);
+        if (seClose42 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var seSpan42 = tail42.slice(seAt42, seClose42);
+          if (/\breturn\b/.test(seSpan42)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，b～g 六族整轮不跑，「接线被拆」只剩自测那一头能报警而它自己正红着（队列 #160 的成因就是这一形）');
+          }
+          if (seSpan42.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
     }
   }
 
