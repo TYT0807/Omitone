@@ -2173,6 +2173,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - ⚠️ **段号标尺见底了**：`tools/integration-test.js` 里那串圈号到 **㊿（U+32BF＝带圈 35）就是这一族最后一枚**，U+32C0 起是片假名方框不是数字。下一轮再加格子必须先解决标号方案（例：`㊿b`、`[27-36]`、或直接改两段式标签），**不许为省一枚号把两格并成一格** —— 并格等于把两把尺压成一把（§2 第 12 条同族）。
 - ⚠️ **针只能钉名字，所以「两种情况共用一个名字」就是医生的盲区**：`norm()` 丢掉 meta、匹配又不看 level，`course leave held, not at course end` 被 warn（结构拦）与 info（还有得做）共用时，医生会把"不换课是对的"说成"走到尽头却没换课"。正解不是给针带 payload（第 37 项要求针是源码字面量的子串，运行期 `JSON.stringify` 出来的东西进不了尺），而是**让常态那一发用自己的名字** `course leave held, work still open` —— 要区分一种新成因就再发一枚名字，别把 payload 当判据。
 - 预览包已发（tag 落点 **match**、代码附件 `omitone-preview.zip` 2452.9 KB sha256 `09dd9efd165a…`、说明书 sha 未变跳过、`verify preview` 全绿）；正式通道 v1.3.2 一个字没动 —— **转正只在用户明确说了之后做**。
+- ⚠️ **现场生效分两层，一面一致冒充不了另一面**：只 F5 能把 `page.js` 换到新版（本轮实测单发 F5 后 rev 已是 `ec9505cd38`），**却换不动 `content.js`**（桥戳照旧 `1cf485a274`，`field-bridge` 当场读 `rev=stale`）；必须 `chrome.runtime.reload()`（在认过家的 SW 里调）再 F5 才 `match`。所以 §3.3 那两步的先后不是讲究而是必需，且验收要**桥戳与 rev 各量一次**。
 - ⚠️ 刀架的格子名单**不许用裸圈号**：`grep -c "check('⑧" tools/integration-test.js` 量回 17 处，裸圈号会把毫不相干的 FAIL 读成"可解释连带红"，**越界那一维当场废掉** —— 必须用整段独有前缀（`㊿ 放行那一枚双面都不许站错边` 这种）。
 - ⚠️ **`npm test` 跑在 `npm run build` 之前那一发是假绿**：`README.md` 那张构成表与「`dist/*.zip` 约 N MB」读的是**构建产物**，源码一改就漂（本轮红 4 条：`libs/` 229→**232 KB**、popup 占比 47.5→**47.4%**、zip 2.39→**2.40 MB**）。每轮发完包必须再补跑一发 `node tools/audit-readme-size.js`（`--report` 直接把该写的数打出来），回填的是尺给的数，不是眼睛估的。
 - ⚠️ **条目归属尺连台账尾节也扫**：一行里同时点 `#180` 与 `#179` 再带一句 `owner=`，`--task=#180` 就读成 ambiguous、归属钉不住（本轮真踩）。要提别的条目**写中文名**，别写 `#数字`（AGENTS §1.06）。
