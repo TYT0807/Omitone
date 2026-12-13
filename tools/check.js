@@ -3486,7 +3486,7 @@ function checkSliceStatsDoc() {
 // 界面照常工作，只有新手照说明书去认界面时被引到错方向。
 //
 // ⚠️ 期望在**这里**各写一份，不照抄 `audit.selfTestCases()` 的 want（同第 24 / 25 / 26 项的规矩：
-// 照抄的话，把 want 改成实际值就能让这条闸永远绿）。十九格里「要报」占十六格，因为本项最危险的
+// 照抄的话，把 want 改成实际值就能让这条闸永远绿）。二十五格里「要报」占十八格，因为本项最危险的
 // 坏法是**读不出来却装作核过了**：锚点失效 → 0 个取值 → "全部命中"。
 // 三格「不报」是防误报的对照（干净正文、被 `<b>` 加粗切开的字样）——
 // 会误报的守卫和没有守卫一样害人。
@@ -3494,8 +3494,18 @@ function checkSliceStatsDoc() {
 // 批次 129 接进第四份真源（弹窗里 20 枚开关的名字）时，同批加了两格：
 // 「开关名漏教一枚」抓文档漂移，「开关配对只读出几枚」抓**口径失效后静默缩范围**
 // —— 后者是这一族唯一会"读成核过了"的坏法（配对口径一坏，20 枚变 3 枚，文档照样一条不红）。
-function checkManualUiLabels() {
-  var audit;
+// 近失维要扫的其余门面文档（真源 tools/audit-manual-ui-labels.js 的 DOC_PAGES）。
+// 读不到就当场点名 —— 静默少扫一份门面，等于那一族的错名字再漂一轮。
+function readDocPages(audit) {
+  var docs = [];
+  (audit.DOC_PAGES || []).forEach(function (f) {
+    try { docs.push({ name: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8') }); }
+    catch (e) { fail('界面字样审计读不到门面文档 ' + f + '：' + String((e && e.message) || e)); }
+  });
+  return docs;
+}
+
+function checkManualUiLabels() {  var audit;
   try {
     audit = require('./audit-manual-ui-labels.js');
   } catch (e) {
@@ -3522,6 +3532,12 @@ function checkManualUiLabels() {
     '白名单里的按钮读不出': { want: 1, needle: '取值真源读不出来' },
     '医生按钮名漏教一枚': { want: 1, needle: '去设置里补' },
     '医生按钮字样表整块读不出': { want: 1, needle: '取值真源读不出来' },
+    '近失少写几个字 → 点名真名': { want: 1, needle: '检测 API 连接' },
+    '近失逐字写对真名 → 不报': { want: 0, needle: '' },
+    '近失真名套引号 → 不误报': { want: 0, needle: '' },
+    '近失短句低于地板 → 不报': { want: 0, needle: '' },
+    '近失候选一份都没扫到 → 单独说话': { want: 1, needle: '一个候选都没扫到' },
+    '真门面文档扫近失（现场这一格）': { want: 0, needle: '' },
     '真说明书对真代码': { want: 0, needle: '' }
   };
 
@@ -3570,6 +3586,20 @@ function checkManualUiLabels() {
       '少读出的那几枚从来没被要求进说明书，白名单过期或按钮改了形状都要当场响，不许静默缩清单');
     return;
   }
+  // 近失维的池子（批次 381）：弹窗里**全部**按钮字样都要读得出来 —— 只读出一小截的话，
+  // 「错名字」那一族的候选池就缩了，漂着的错名再也没人点名（口径同开关那一族的"一枚都没漏"）。
+  var allBtnReal = audit.readPopupAllButtons(ROOT);
+  if (allBtnReal.errors.length) {
+    fail('界面字样审计的按钮字样池读不出：' + allBtnReal.errors.join('；') +
+      ' —— 近失维全靠这一池真字样，池子空了那一族等于没在核东西');
+    return;
+  }
+  if ((info.allButtons || []).length !== allBtnReal.items.length) {
+    fail('界面字样审计的按钮字样池对不上：审计交出 ' + (info.allButtons || []).length +
+      ' 枚，现读 ' + allBtnReal.items.length +
+      ' 枚 —— 近失维全靠这一池真字样，两把尺读的必须是同一份盘');
+    return;
+  }
   if (!info.kinds || info.kinds.length < 2) {
     fail('界面字样审计：任务种类键只读出 ' + ((info.kinds || []).length) + ' 个（真源 src/page/60-tasks-detect.js）—— ' +
       '键清单空了等于「种类表漏键」那一格从来没跑过');
@@ -3613,7 +3643,7 @@ function checkManualUiLabels() {
     return;
   }
 
-  // ---- 真文档先点名（放在十九格之前）----
+  // ---- 真文档先点名（放在二十五格之前）----
   // 文档漂移是这一项最常见的坏法，人看到的应当是「哪个字样在说明书里不见了」，
   // 而不是「第几格期望数字不符」—— 后者把真正的原因塞在括号里第三句。
   var manualTxt;
@@ -3623,14 +3653,14 @@ function checkManualUiLabels() {
     fail('界面字样审计读不到 docs/manual.html：' + String((e4 && e4.message) || e4));
     return;
   }
-  var realIssues = audit.audit(info, manualTxt);
+  var realIssues = audit.audit(info, manualTxt, readDocPages(audit));
   if (realIssues.length) {
-    fail('docs/manual.html 教的界面字样和真实界面不一致（' + realIssues.length +
+    fail('门面文档教的界面字样和真实界面不一致（' + realIssues.length +
       ' 处，改文档别改判据）：\n      ' + realIssues.join('\n      '));
     return;
   }
 
-  // ---- 十九格期望：按 pin 逐格复算，格数本身也要恰好一一对应 ----
+  // ---- 二十五格期望：按 pin 逐格复算，格数本身也要恰好一一对应 ----
   var names = Object.keys(WANT);
   cases.forEach(function (c) {
     if (names.indexOf(c.pin) < 0) bad.push('多出一格没登记在 check.js 的期望表里：' + c.pin);
@@ -3643,7 +3673,7 @@ function checkManualUiLabels() {
     }
     var got;
     try {
-      got = audit.audit(hit[0].labelInfo, hit[0].txt);
+      got = audit.audit(hit[0].labelInfo, hit[0].txt, hit[0].docs);
     } catch (e3) {
       bad.push(name + '：复算时审计抛了 ' + String((e3 && e3.message) || e3));
       return;
@@ -3659,7 +3689,7 @@ function checkManualUiLabels() {
     }
   });
   if (bad.length) {
-    fail('界面字样审计的十九格阴性对照不成立（会误报或抓不住的守卫比没有守卫更害人）：\n      ' +
+    fail('界面字样审计的二十五格阴性对照不成立（会误报或抓不住的守卫比没有守卫更害人）：\n      ' +
       bad.join('\n      '));
     return;
   }
@@ -3719,14 +3749,57 @@ function checkManualUiLabels() {
     }
     poisonedNames.push('「' + hit.text + '」');
   }
+  // ---- 近失维自己的反向验证（批次 381）：把真说明书里逐字引着的一枚真字样削掉尾字 ----
+  // 合成夹具绿只说明"这条尺对短文本有效"。这一发打在**整份真说明书**上：
+  // 削掉尾字后既不再是真名（近失该响），又因为只剩差一子（近失该认得出来）——
+  // 报不出来的话就是阈值或池子对真文件的形状失效，而那种坏法前面 25 格一个都看不见。
+  var nearDocs = readDocPages(audit);
+  var nearProof = '';
+  var nearPool = audit.uiPool(info);
+  var nearQuoted = audit.quoteCandidates(audit.maskNonVisible(manualTxt));
+  for (var qi = 0; qi < nearQuoted.length && !nearProof; qi++) {
+    var q = nearQuoted[qi];
+    if (nearPool.pool.indexOf(audit.normUi(q.text)) < 0) continue;      // 只挑逐字写对真名的那一枚
+    if (q.text.length < (audit.NEAR_MIN_LEN || 4) + 1) continue;        // 削完还要够得着地板
+    var trunc = q.text.slice(0, -1);
+    if (audit.normUi(trunc).length < (audit.NEAR_MIN_LEN || 4)) continue;
+    if (nearPool.pool.indexOf(audit.normUi(trunc)) >= 0) continue;      // 削完撞上别的真名 = 换一枚
+    var needlePair = '「' + q.text + '」';
+    if (manualTxt.split(needlePair).length - 1 !== 1) continue;         // 多处出现削不干净 = 换一枚
+    var poisonedNear = manualTxt.replace(needlePair, '「' + trunc + '」');
+    var nearIssues = audit.audit(info, poisonedNear, nearDocs).filter(function (x) {
+      return x.indexOf('界面名字近失') === 0 && x.indexOf('「' + q.text + '」') !== -1;
+    });
+    if (!nearIssues.length) {
+      fail('界面字样审计的近失维反向验证没过：把真说明书里的「' + q.text + '」削成「' + trunc +
+        '」之后，' + (audit.NEAR_MIN_LEN || 4) + ' 字地板 / ' + (audit.NEAR_RATIO || 0.5) +
+        ' 比例这套阈值没报出来 —— 阈值对真文件的字样形状失效，这一族从此永远绿');
+      return;
+    }
+    nearProof = '「' + q.text + '」';
+  }
+  if (!nearProof) {
+    fail('界面字样审计的近失维没法反向验证：真说明书里找不到一枚"逐字写对、削掉尾字仍够地板、' +
+      '且只出现一次"的真字样（候选 ' + nearQuoted.length + ' 枚 / 池 ' + nearPool.pool.length +
+      ' 枚）—— 扫不动就等于这一族从来没跑过，不许报通过');
+    return;
+  }
+  if (!nearQuoted.length) {
+    fail('真说明书里一处「」都没扫到 —— 近失维的抽候选口径（引号写法）和文档脱节了，' +
+      '这一族红的不会是文档，只会是它自己静默');
+    return;
+  }
+
   pass('docs/manual.html 教的界面字样与代码一致（' + info.labels.length + ' 个真实取值：' +
     'content.js 徽标 ' + fromContent + ' 个 + popup 顶部 ' + fromPopup + ' 个 + 任务种类 ' + fromKind +
     ' 个 + 弹窗开关 ' + fromSwitch + ' 个（与 role="switch" 计数逐枚对上）+ 按钮 ' + fromButton +
     ' 个（真源 popup/popup.html 的白名单 ' + wantButtons + ' 枚）+ 医生按钮 ' + fromDiag +
     ' 个（真源 ' + audit.PET_JS + ' 的 DIAG_ACTION_LABEL）；' +
     '键对账覆盖 src/page/60-tasks-detect.js 读出的 ' + info.kinds.length + ' 种；' +
-    '十九格阴性对照按 pin 逐格复算 + 拿真说明书把' + poisonedNames.join(' / ') +
-    ' 全部摘掉各恰好多报 1 条）');
+    '二十五格阴性对照按 pin 逐格复算 + 拿真说明书把' + poisonedNames.join(' / ') +
+    ' 全部摘掉各恰好多报 1 条；近失维池 ' + audit.uiPool(info).pool.length + ' 枚真字样（含弹窗全部按钮 ' +
+    (info.allButtons || []).length + ' 枚）扫 ' + nearQuoted.length +
+    ' 枚「」候选，拿 ' + nearProof + ' 削尾字验过它认得出来）');
 }
 
 // ---------------------------------------------------------------------------
@@ -6549,6 +6622,11 @@ function checkChannelGate() {
 //       那一条 `action` 是空的，13 那一维射程里根本没有它，旧句子「刷新课程首页再看一次」因此一直绿着过了两轮尺。
 //       盘上证据：首页进度是后台自己拼地址 fetch 的（`background.js` 的 `COURSE_HOME_BASE`），答案记在学习页内存
 //       那份 `_courseProbeCache` 里，只有重载学习页才会重新问一次 —— 刷新用户开着的那一枚首页一个字都改变不了。
+//     批次 381 在这一项里加**判据 15**（散文数维：规则表上方那行注释数的动作个数 == 表里真读到的型数），同样不新开项号：加 AV–AZ 五格。
+//       现场形状不是逻辑错而是**注释从写下那天就没对过**：`git show aeca5ed:libs/diagnose.js` 量回来那一发的 action
+//       同样是 `reload` + `open-settings` 两型，注释却写「其余三个」—— 它不是被后来的改动甩下的，是照直觉写的。
+//       一型动作都没挂时印 `n/a` 而不是"通过"（那一族由判据 5 的「白挂的按钮」说话）；AM 格自己把注释口径带上，
+//       否则散文维会在别人的格子里顺手多报一句（AGENTS §5「一条注入只破一层」）。
 // ---------------------------------------------------------------------------
 function checkDiagnoseRuleTable(manifest) {
   var audit;
@@ -6611,7 +6689,12 @@ function checkDiagnoseRuleTable(manifest) {
     'AR 「回课程首页看未完成的任务点」不是刷新指认 → 不报且射程印 none（绿控：防误报去补作业那句）',
     'AS 页面维那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
     'AT 页面维的探针扫不到盘上的字（落点被搬走或改名）→ 单独说话并给出处',
-    'AU 页面维的出处整份读不到（文件被删或改名）→ 单独说话并点名是哪一份'
+    'AU 页面维的出处整份读不到（文件被删或改名）→ 单独说话并点名是哪一份',
+    'AV 注释数的动作个数 == 表里读到的型数 → 不报（绿控：对上时不许顺手多报一句）',
+    'AW 注释写"其余三个"而表里只有两型 → 点名两边（#187 现场形状）',
+    'AX 锚句改了措辞或整行删掉 → 单独说话（不许把"扫不到"塌成通过）',
+    'AY 锚句在但数词读不出（写成「其余几个」）→ 单独说话（不许猜一个数）',
+    'AZ 注释源码整份读不到（文件被删或改名）→ 单独说话并点名是哪一份'
   ];
   var gotPins = (audit.CELLS || []).map(function (c) { return c.pin; });
   PINS.forEach(function (p) {

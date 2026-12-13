@@ -56,6 +56,11 @@
  *  14. 卡片那句话**指认的那一枚页面，必须是账真正住的那一枚**（批次 380 / 队列 #186）：与 13 分工不同 ——
  *      13 量按钮够不够得着，这一维量话里指的那一页对不对，`action` 为空的型也在射程里。抄的表同规矩
  *      （`PAGE_LANDING_PROOF` + 逐字探针），`none`／`unreadable` 各占一格（AN–AU；AT 与 AU 把探针失灵的两种成因分开钉）。
+ *  15. 规则表上方那行**注释里数出来的动作个数**必须等于表里真读到的型数（批次 381 / 队列 #187）。
+ *      现场形状不是逻辑错，是**注释从写下那天起就没对过**：`其余三个都是界面里本来就有的按钮`，
+ *      而 `git show aeca5ed:libs/diagnose.js` 量回来那一发同样是两型（`reload` + `open-settings`）——
+ *      它不是被后来的改动甩下的，是照直觉写的。锚句整行扫不到与数词读不出各占一格（AX／AY），
+ *      都不许塌进"没有散文可核 = 通过"；对上那一格是绿控（AV），对不上点名（AW）。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -377,6 +382,27 @@ var PAGE_LANDING_PROOF = [
   }
 ];
 
+// ---- 判据 15（批次 381 / 队列 #187「注释里数的那几个和表里的对不上」）----
+// 锚句只认「`action` 那一行注释里出现"其余…"」这一种写法；将来换了措辞就是 AX 那一格说话，
+// 不许放宽成正则随便抓个数字（那会把别处的数字当成这句承诺）。
+// ⚠️ 这一维取证**不许剥注释**（判据 13/14 的取证面都要剥）—— 被核的对象本身就是注释。
+var ACTION_PROSE_LINE = /action[：:][^\n]{0,80}其余[^\n]*/;
+var ACTION_PROSE_NUM = /其余([一二两三四五六七八九十百\d]+)([个种])/;
+var CN_NUM = {
+  '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10
+};
+
+/**
+ * 把注释里的中文数词换成阿拉伯数字，让读回的那句和表里的型数能在一条消息里并排印出来。
+ * @returns {string} 认不出交空串（不猜），由调用方那一格单独说话
+ */
+function cnToArabic(word) {
+  if (/^\d+$/.test(word)) return word;
+  if (CN_NUM[word] !== undefined) return String(CN_NUM[word]);
+  if (word.length === 2 && word[0] === '十' && CN_NUM[word[1]] !== undefined) return String(10 + CN_NUM[word[1]]);
+  return '';
+}
+
 /**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
@@ -398,6 +424,7 @@ function evaluate(inp) {
   var statsNote = '';                          // 判据 12 的 note 面（批次 378）：卡片 note 里引号字样扫到几枚
   var statsGiveup = '';                        // 判据 13：落点维核了几型（none / unreadable / 数字各占一格）
   var statsLanding = '';                       // 判据 14：页面维核了几句指认页面的 advice
+  var statsProse = '';                         // 判据 15：注释里数动作那一维（match / drift / missing / unreadable 各占一格）
 
 
   if (!rules.length) {
@@ -760,6 +787,41 @@ function evaluate(inp) {
     }
   }
 
+  // ---- 判据 15（批次 381 / 队列 #187）：注释里数出来的动作个数 == 表里真读到的型数 ----
+  // 三种"读不出"分开钉：源码整份拿不到 / 锚句改了措辞 / 锚句在但数词认不出 —— 合成一格
+  // 就分不开"文件被删"和"这句话被改写"，而这两件事的处置方向相反（AGENTS §2 #12）。
+  var proseSrc = inp.actionProse;
+  if (!actSet.length) {
+    // 一型按钮都没挂时这句话没有对象可数；"表里没动作而弹窗还认着"那一族由判据 5 的「白挂的按钮」说话。
+    statsProse = 'n/a';
+  } else if (proseSrc === undefined || proseSrc === null) {
+    problems.push('判据 15 读不到 `libs/diagnose.js` 的源码（文件被改名或删除？）—— ' +
+      '「注释里数了几个动作」这一维压根没验到，不许打印「散文与表对得上」');
+    statsProse = 'no-source';
+  } else {
+    var proseLine = String(proseSrc).match(ACTION_PROSE_LINE);
+    if (!proseLine) {
+      problems.push('`libs/diagnose.js` 里扫不到 `action` 那行讲"其余…"的注释了（被删掉或改了措辞？）—— ' +
+        '这一维没有对象可核，不许把"没扫到"打印成通过（判据 15 的锚句：`action：… 其余…`）');
+      statsProse = 'missing';
+    } else {
+      var proseNum = proseLine[0].match(ACTION_PROSE_NUM);
+      var proseCount = proseNum ? cnToArabic(proseNum[1]) : '';
+      if (!proseCount) {
+        problems.push('锚句找到了却读不出里面的数词：「' + proseLine[0].trim() + '」—— ' +
+          '数词只认中文一…十／两与阿拉伯数字，别让它塌进「对得上」也不许猜一个数（判据 15）');
+        statsProse = 'unreadable';
+      } else if (Number(proseCount) !== actSet.length) {
+        problems.push('注释说 action「其余' + proseNum[1] + proseNum[2] + '」＝' + proseCount +
+          ' 型，可规则表里真读到的只有 ' + actSet.length + ' 型（' + (actSet.join(' / ') || '一型都没有') +
+          '）—— 数的是**表里的值**不是拍脑袋（#187：`aeca5ed` 写下这句时盘上也是两型，从没对过）');
+        statsProse = 'drift';
+      } else {
+        statsProse = 'match';
+      }
+    }
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -784,6 +846,8 @@ function evaluate(inp) {
       noteQuote: statsNote,
       giveup: statsGiveup,
       landing: statsLanding,
+      prose: statsProse,
+      rulesAct: actSet.length,
       minSpeak: inp.minSpeak
     }
   };
@@ -828,6 +892,7 @@ function realInput() {
     giveupSrc: giveupSrcFrom(srcs, GIVEUP_STORE_PROOF),
     landingSrc: landingSrcFrom(srcs, PAGE_LANDING_PROOF),
     labels: labelsFrom(petSrc),
+    actionProse: diagSrc ? diagSrc : null,
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     limits: D.LIMITS,
     selfCheck: D.selfCheck()
@@ -854,6 +919,7 @@ function audit() {
     ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
     '落点维核过 ' + r.stats.giveup + ' 型（表 ' + GIVEUP_STORE_PROOF.length + ' 行的出处逐字扫回盘上）；' +
     '页面维核过 ' + r.stats.landing + ' 句指认页面的话（表 ' + PAGE_LANDING_PROOF.length + ' 行的探针逐字扫回盘上）；' +
+    '散文数维 ' + r.stats.prose + '（注释里数的动作个数与表里读到的 ' + r.stats.rulesAct + ' 型并排核）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -961,6 +1027,8 @@ var BASE_LANDING_SRC = {
   'z.js': 'var OMITONE_FIX_SELFFETCH = 1;',
   'w.js': 'var OMITONE_FIX_TABREAD = 1;'
 };
+// 判据 15 的夹具：默认写的是**与表里读到的型数一致**的那句（BASE_RULES 两型），A 格才是 0 条。
+var BASE_ACTION_PROSE = '  // action：\'\' = 没有安全的自动动作（只能照建议手动做）；其余两个都是界面里本来就有的按钮\n';
 
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
@@ -985,6 +1053,7 @@ function baseInput(over) {
     giveupSrc: over.giveupSrc === undefined ? JSON.parse(JSON.stringify(BASE_GIVEUP_SRC)) : over.giveupSrc,
     landingProof: over.landingProof === undefined ? JSON.parse(JSON.stringify(BASE_LANDING_PROOF)) : over.landingProof,
     landingSrc: over.landingSrc === undefined ? JSON.parse(JSON.stringify(BASE_LANDING_SRC)) : over.landingSrc,
+    actionProse: over.actionProse === null ? null : (over.actionProse === undefined ? BASE_ACTION_PROSE : over.actionProse),
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -1393,6 +1462,9 @@ var CELLS = [
       i.rules[0].action = 'open-settings';
       i.actions = ['open-settings'];
       i.labels = ['open-settings'];
+      // 这一格把表里的动作撤掉了一型，注释就得跟着改口径 —— 不改会让散文维顺手多报一句，
+      // 于是这一格报的不再是自己那一刀（AGENTS §5「一条注入只破一层」）。
+      i.actionProse = "  // action：'' = 没有安全的自动动作；其余一种都是界面里本来就有的按钮\n";
       var r = evaluate(i);
       var extra = [];
       if (r.stats.giveup !== 'none') extra.push('一型都不在射程里却打印 ' + r.stats.giveup);
@@ -1496,6 +1568,68 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '页面维有 1 条探针扫不到盘上的字' }
+  },
+  {
+    pin: 'AV 注释数的动作个数 == 表里读到的型数 → 不报（绿控：对上时不许顺手多报一句）',
+    run: function () {
+      var i = baseInput();
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.prose !== 'match') extra.push('对上了却打印 ' + r.stats.prose + '（分档没钉住就是空尺）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AW 注释写"其余三个"而表里只有两型 → 点名两边（#187 现场形状）',
+    run: function () {
+      var i = baseInput();
+      i.actionProse = '  // action：\'\' = 没有安全的自动动作；其余三个都是界面里本来就有的按钮\n';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.prose !== 'drift') extra.push('数目漂了却打印 ' + r.stats.prose);
+      var joined = r.problems.join(' ');
+      if (joined.indexOf('规则表里真读到的只有 2 型') < 0) extra.push('没把表里读到的型数并排印出来');
+      if (joined.indexOf('reload / open-settings') < 0) extra.push('没点名到底是哪两型（只报个数字没人能改）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '注释说 action「其余三个」＝3 型' }
+  },
+  {
+    pin: 'AX 锚句改了措辞或整行删掉 → 单独说话（不许把"扫不到"塌成通过）',
+    run: function () {
+      var i = baseInput();
+      i.actionProse = '  // action 的取值见 popup 那侧\n';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.prose !== 'missing') extra.push('锚句没了却打印 ' + r.stats.prose);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '扫不到 `action` 那行讲"其余…"的注释' }
+  },
+  {
+    pin: 'AY 锚句在但数词读不出（写成「其余几个」）→ 单独说话（不许猜一个数）',
+    run: function () {
+      var i = baseInput();
+      i.actionProse = '  // action：\'\' = 没有安全的自动动作；其余好几个都是界面里本来就有的按钮\n';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.prose !== 'unreadable') extra.push('数词读不出却打印 ' + r.stats.prose + '（与"锚句没了"不是一格）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '读不出里面的数词' }
+  },
+  {
+    pin: 'AZ 注释源码整份读不到（文件被删或改名）→ 单独说话并点名是哪一份',
+    run: function () {
+      var i = baseInput();
+      i.actionProse = null;
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.prose !== 'no-source') extra.push('源码缺了却打印 ' + r.stats.prose + '（与"锚句改了措辞"不是一格）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '读不到 `libs/diagnose.js` 的源码' }
   }
 ];
 
