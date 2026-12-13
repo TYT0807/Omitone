@@ -266,6 +266,57 @@ var QUOTED_RE = /「([^」\n]{1,14})」/g;
 // 加一条等于给这把尺开一个洞，没有理由就不要往这里塞。
 var QUOTED_UI_EXEMPT = {};
 
+// ---- 判据 13（批次 379 / 队列 #184「那一行挂的按钮治不了它」）----
+// 现场形状：`media-giveup` 与 `task-giveup` 挂的是**同一枚**「重载这一页」按钮，可这两份"名单"
+// 一份在内存一份在盘 —— `WeakMap` 跟着页面一起没，`localStorage` 活过整页重载
+// （AGENTS §2 第 19 条：跨口径读数不许比大小）。所以同一枚按钮在一型身上是真出路、在另一型身上是白按。
+// 这一维不判"文案好不好"，只判**按钮的作用域够不够得着它抱怨的那份账**。
+// ⚠️ 表抄在守卫脚本里而不进 `libs/diagnose.js`：判断层是要注入页面的运行代码，不带货比元数据
+//    （§2 第 4 条只禁止"内联提示词／API 地址"，这类取证表不属于它管的那一份真源）。
+//    抄的代价由盘上复量兜：每行的 `probe` 必须逐字扫得到，扫不到就是 `unreadable`，不许读成通过。
+var GIVEUP_STORE_PROOF = [
+  {
+    code: 'media-giveup', kind: 'memory', where: 'src/page/40-media.js',
+    probe: 'this._mediaQuarantine = new WeakMap()',
+    says: '隔离表是 WeakMap，随页面一起没 —— 重载这一页真能放行'
+  },
+  {
+    code: 'task-giveup', kind: 'disk', where: 'src/page/64-tasks-loop.js',
+    probe: 'localStorage.setItem(this._taskGiveUpStoreKey',
+    says: '放弃名单落 localStorage（24 小时 TTL），整页重载以后照旧 —— 重载这一页碰不到它'
+  },
+  {
+    code: 'disc-giveup', kind: 'disk', where: 'src/page/65-discussion.js',
+    probe: 'localStorage.setItem(this._discussionStoreKey',
+    says: '"讨论已发"也落盘；这一型本来 `action` 为空、不挂按钮，所以只登记落点不参与红绿'
+  }
+];
+// 先判否定式再判肯定式：`重载这一页不清这份名单` 里 重载 与 清 之间只隔三个字，
+// 单用肯定式正则会把"要修的那一句"读成"它承诺能清"—— 那一刀就永远砍不到本尊。
+var GIVEUP_KEPT_SAYS = /重载[^，。；、\n]{0,8}(?:不清|不会清|不取消|不会取消|照旧|仍旧|照样)/;
+var GIVEUP_CLEAR_SAYS = /重载[^，。；、\n]{0,6}(?:清|放行|解除|恢复|忘掉)/;
+
+/**
+ * 判据 13 的取证面：把表里点到的那几份切片读回来，**剥掉注释**再交出去 ——
+ * 否则「重载会清名单」这种写在注释里的旧说法能把探针喂成假绿（同一族：C 格量的是"只在注释里"）。
+ * 只读表里点名的那几份，不通读全书（AGENTS §0「别通读代码」）。
+ */
+function giveupSrcFrom(srcs, rows) {
+  var want = {};
+  (rows || GIVEUP_STORE_PROOF).forEach(function (r) { if (r && r.where) want[r.where] = true; });
+  var out = {};
+  (srcs || []).forEach(function (x) {
+    var rel = path.relative(ROOT, String(x.f || '')).split(path.sep).join('/');
+    if (!want[rel]) return;
+    var src = String(x.src || '');
+    var mask = commentMask(src);
+    var keep = '';
+    for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
+    out[rel] = keep;
+  });
+  return out;
+}
+
 /**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
@@ -285,6 +336,7 @@ function evaluate(inp) {
   var statsPromise = '';                       // 判据 12：扫到几条"按钮能动手"的 advice（0 条 = none，不是通过）
   var statsQuote = '';                         // 判据 12：advice 里引号字样扫到几枚
   var statsNote = '';                          // 判据 12 的 note 面（批次 378）：卡片 note 里引号字样扫到几枚
+  var statsGiveup = '';                        // 判据 13：落点维核了几型（none / unreadable / 数字各占一格）
 
 
   if (!rules.length) {
@@ -512,6 +564,66 @@ function evaluate(inp) {
   statsPromise = promiseChecked ? String(promiseChecked) : 'none';
   statsQuote = uiBlind ? 'unreadable' : (quoteTotal ? String(quoteTotal) : 'none');
 
+  // ---- 判据 13（批次 379 / 队列 #184）：按钮的作用域够不够得着它抱怨的那份账 ----
+  // 只判「这一型挂着 reload 按钮，且它的名单在这张表里有出处」的格。
+  // action 漂走（不给按钮／换动作）时这一型**自动退出射程** —— 那是 #184 三条出路里合法的一条，
+  // 不许当 bug 报；但射程缩了要在读数里看得见（`none` 那一格专门钉它，别压成"都对得上"）。
+  var proofRows = Array.isArray(inp.giveupProof) ? inp.giveupProof : GIVEUP_STORE_PROOF;
+  var giveupSrcOk = inp.giveupSrc && typeof inp.giveupSrc === 'object';
+  var giveupScoped = 0;
+  var giveupBad = [];
+  var giveupRot = [];
+  if (!proofRows.length) {
+    problems.push('落点维那张表是空的 —— 「挂着的按钮治不治得了这一型」这一维压根没验到，不许打印「都对得上」' +
+      '（要撤掉这一维就连判据 13 与对照格一起撤，别留一把没有行的尺）');
+    statsGiveup = 'unreadable';
+  } else if (!giveupSrcOk) {
+    problems.push('落点维读不到切片源码（`src/page/*.js` 一份都没扫回来？）—— 表里那几条出处一条都没核，' +
+      '这一维压根没验到，不许打印「都对得上」');
+    statsGiveup = 'unreadable';
+  } else {
+    proofRows.forEach(function (row) {
+      var blob = inp.giveupSrc[row.where];
+      if (typeof blob !== 'string') { giveupRot.push(row.code + '（' + row.where + ' 整份读不到）'); return; }
+      if (blob.indexOf(row.probe) < 0) {
+        giveupRot.push(row.code + '（在 ' + row.where + ' 里扫不到「' + row.probe + '」）');
+      }
+    });
+    if (giveupRot.length) {
+      problems.push('落点维有 ' + giveupRot.length + ' 行抄的表对不上盘 —— 那份名单的落点被搬走或改名了，' +
+        '这一维按旧表判等于没判：' + giveupRot.join(' ／ ') +
+        '（去那些文件里 grep 回真落点；确实换了地方就同步改这张表，⛔ 不许把探针放宽成扫得到）');
+      statsGiveup = 'unreadable';
+    } else {
+      rules.forEach(function (r) {
+        if (!r || !r.code) return;
+        var row = null;
+        proofRows.forEach(function (x) { if (x.code === r.code) row = x; });
+        if (!row) return;
+        if (r.action !== 'reload') return;
+        giveupScoped++;
+        var adv = String(r.advice || '');
+        var kept = GIVEUP_KEPT_SAYS.test(adv);
+        var clears = !kept && GIVEUP_CLEAR_SAYS.test(adv);
+        var tag = (r.code || '?') + ':「' + adv + '」';
+        if (row.kind === 'disk' && clears) {
+          giveupBad.push(tag + ' —— advice 在承诺"重载就清掉"，可' + row.says +
+            '（出处 ' + row.where + '）；按完还是同一条，这一句是假出路');
+        } else if (row.kind === 'disk' && !kept) {
+          giveupBad.push(tag + ' —— 这一型挂着「重载这一页」按钮，而' + row.says +
+            '（出处 ' + row.where + '），advice 却一个字没讲"重载不清它"；用户只会当成按钮没按响（#184 口径）');
+        } else if (row.kind === 'memory' && kept) {
+          giveupBad.push(tag + ' —— 这一型的表只在内存里，重载真能放行（出处 ' + row.where + '），' +
+            'advice 却说重载清不掉：把做得到的那一步说成做不到，用户白去开 F12');
+        }
+      });
+      if (giveupBad.length) {
+        problems.push('有 ' + giveupBad.length + ' 型按钮的落点对不上它抱怨的那份账（#184 口径：同一族里一份在盘一份在内存，' +
+          '同一枚按钮不可能两边都治）：' + giveupBad.join(' ／ '));
+      }
+      statsGiveup = giveupScoped ? String(giveupScoped) : 'none';
+    }
+  }
 
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
@@ -535,6 +647,7 @@ function evaluate(inp) {
       promise: statsPromise,
       quote: statsQuote,
       noteQuote: statsNote,
+      giveup: statsGiveup,
       minSpeak: inp.minSpeak
     }
   };
@@ -576,6 +689,7 @@ function realInput() {
     dropped: e.dropped,
     actions: uiActionsFrom(popupSrc),
     notes: cardNotesFrom(popupSrc),
+    giveupSrc: giveupSrcFrom(srcs, GIVEUP_STORE_PROOF),
     labels: labelsFrom(petSrc),
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     limits: D.LIMITS,
@@ -601,6 +715,7 @@ function audit() {
     '学习页正则两处 ' + r.stats.studyRe + '；advice 承诺维扫到 ' + r.stats.promise + ' 条、' +
     '书名号字样核过 ' + r.stats.quote + ' 枚（advice 与卡片 note 去重后；note 那一面 ' + r.stats.noteQuote +
     ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
+    '落点维核过 ' + r.stats.giveup + ' 型（表 ' + GIVEUP_STORE_PROOF.length + ' 行的出处逐字扫回盘上）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -684,6 +799,18 @@ var BASE_UI_TEXT = '<button id="start">开始运行</button><button id="testApi"
 // 卡片 note 的夹具（批次 378）：三条都是 `petDiagAction` 真回过的那一句的形状，只有一条引「」。
 // 只数引了「」的那枚 —— 另外两条钉住"note 里没书名号"这一格不许算进射程。
 var BASE_NOTES = ['填好后按「检测 API 连接」', '已重新加载学习页那一枚', '这一发没动，请对学习通页面按 F5'];
+// 判据 13 的夹具：`demo`（挂 reload）默认按**内存型**登记 —— 内存型不说那句话也不算撒谎，
+// A／Y／Z 那些格子才不会被这一维顺手多报一句（AGENTS §5「一条注入只破一层」）。
+// 要量盘上型，格子自己把 `kind` 翻成 `disk`，别改判据。`giveup` 那一行 `action` 为空，
+// 专门留着证明"表里有名但没挂按钮 = 不参与红绿"这一格。
+var BASE_GIVEUP_PROOF = [
+  { code: 'demo', kind: 'memory', where: 'x.js', probe: 'OMITONE_FIX_MEMTABLE', says: '夹具：这份表在内存里' },
+  { code: 'giveup', kind: 'disk', where: 'y.js', probe: 'OMITONE_FIX_DISKTABLE', says: '夹具：这份表落盘但没挂按钮' }
+];
+var BASE_GIVEUP_SRC = {
+  'x.js': 'this._t = new WeakMap(); var OMITONE_FIX_MEMTABLE = 1;',
+  'y.js': 'store.set(k, v); var OMITONE_FIX_DISKTABLE = 1;'
+};
 
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
@@ -704,6 +831,8 @@ function baseInput(over) {
     uiText: over.uiText === null ? null : (over.uiText === undefined ? BASE_UI_TEXT : over.uiText),
     uiMissing: over.uiMissing || [],
     notes: over.notes === null ? null : (over.notes === undefined ? BASE_NOTES.slice() : over.notes.slice()),
+    giveupProof: over.giveupProof === undefined ? JSON.parse(JSON.stringify(BASE_GIVEUP_PROOF)) : over.giveupProof,
+    giveupSrc: over.giveupSrc === undefined ? JSON.parse(JSON.stringify(BASE_GIVEUP_SRC)) : over.giveupSrc,
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -1035,6 +1164,89 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: ' / note 在引它' }
+  },
+  {
+    pin: 'AG 落盘那一型却说"重载就清掉" → 点名假出路',
+    run: function () {
+      var i = baseInput();
+      i.giveupProof[0].kind = 'disk';
+      i.rules[0].advice = '重载这一页就清掉这份名单，接着往下刷';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: '这一句是假出路' }
+  },
+  {
+    pin: 'AH 落盘那一型挂着按钮却只字未提"重载不清它" → 点名（#184 现场形状）',
+    run: function () {
+      var i = baseInput();
+      i.giveupProof[0].kind = 'disk';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: 'advice 却一个字没讲' }
+  },
+  {
+    pin: 'AI 内存那一型说"重载清不掉" → 点名低估出路（同族反方向）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '重载这一页也不会清掉它，只能手动做一次';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.giveup !== '1') extra.push('在射程里的型数报 ' + r.stats.giveup + '（应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '把做得到的那一步说成做不到' }
+  },
+  {
+    pin: 'AJ 落盘那一型写明"重载不清这份名单" → 不报（绿控：只许讲清，不许一刀切禁掉"重载"）',
+    run: function () {
+      var i = baseInput();
+      i.giveupProof[0].kind = 'disk';
+      i.rules[0].advice = '这一处 24 小时内不再尝试；重载这一页不清这份名单，手动做一次';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.giveup !== '1') extra.push('在射程里的型数报 ' + r.stats.giveup + '（应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AK 落点表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    run: function () {
+      var i = baseInput();
+      i.giveupProof = [];
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.giveup !== 'unreadable') extra.push('表空却打印 ' + r.stats.giveup);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '落点维那张表是空的' }
+  },
+  {
+    pin: 'AL 抄的表对不上盘（名单落点被搬走或改名）→ 单独说话并给出处',
+    run: function () {
+      var i = baseInput();
+      i.giveupSrc = { 'x.js': 'var moved = 1;' };
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.giveup !== 'unreadable') extra.push('探针扫不到却打印 ' + r.stats.giveup + '（分档没钉住就是空尺）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '行抄的表对不上盘' }
+  },
+  {
+    pin: 'AM 那一型换了动作（不再挂重载按钮）→ 不报，但射程要印成 none（绿控：缩了要看得见）',
+    run: function () {
+      var i = baseInput();
+      i.giveupProof[0].kind = 'disk';
+      i.rules[0].action = 'open-settings';
+      i.actions = ['open-settings'];
+      i.labels = ['open-settings'];
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.giveup !== 'none') extra.push('一型都不在射程里却打印 ' + r.stats.giveup);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
   }
 ];
 
@@ -1097,5 +1309,6 @@ module.exports = {
   minSpeakFrom: minSpeakFrom,
   evaluate: evaluate,
   realInput: realInput,
+  GIVEUP_STORE_PROOF: GIVEUP_STORE_PROOF,
   CELLS: CELLS
 };

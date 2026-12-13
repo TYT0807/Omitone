@@ -95,7 +95,11 @@
       code: 'task-giveup', severity: 2, action: 'reload',
       needles: ['task point given up (stuck without progress)'],
       title: '任务点卡住被跳过',
-      advice: '这一处 24 小时内不再尝试；手动做一次或把日志发出来'
+      // ⚠️ 这一型挂的按钮治不了它自己的抱怨：放弃名单落 localStorage（`_taskGiveUpStoreKey`，24 小时），
+      //    整页重载以后照旧 —— 与上面 `media-giveup` 那份 `WeakMap` 正好相反。所以这句话必须写明
+      //    "重载不清这份名单"，并给出盘上真存在的那一发（手册 §3.6 的控制台入口表里有）。
+      //    由第 35 项判据 13（落点维）对着 `src/page/*.js` 钉住，不许改回含糊写法。
+      advice: '这一处 24 小时内不再尝试；重载不清这份名单，控制台 xxtAI.clearTaskGiveUp() 才放行，或把日志发出来'
     },
     {
       code: 'disc-giveup', severity: 2, action: '',
