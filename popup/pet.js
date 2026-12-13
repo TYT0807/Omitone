@@ -805,6 +805,10 @@
     var diagBusy = false;
     var diagLast = null;          // 最近一次 analyze 的结果，「让她解释」拿它算摘要
     var diagExplain = "";         // 模型那句人话（重画时还要用，留在内存）
+    var diagActNote = "";         // 刚做过那一发的回执（复检重画后也要还在卡片上）
+    // 按钮字样只认这张表 —— 规则表里出现第三种 action 时，卡片宁可不给按钮，
+    // 也不给一枚点了没反应的（沙盒局 B 实测：写死的二元三元式把未知型画成「去设置里补」）。
+    var DIAG_ACTION_LABEL = { reload: "重载这一页", "open-settings": "去设置里补" };
     var roleTimer = 0;
     var roleSavedSrc = "";        // 穿上角色装之前那一张图，收工要换回它
     var ROLES = ART.ROLES || {};
@@ -865,7 +869,10 @@
       var seen = "看了 " + (s.inWindow || 0) + " 条（这 " + Math.max(1, Math.round((s.windowMs || 0) / 60000)) + " 分钟）";
       if (res.verdict === "healthy") {
         head.classList.add("pet-diag-note");
-        head.textContent = "没发现要处理的事。" + seen + "，其中有过推进的记录。";
+        // 「其中有过推进的记录」必须由 stats.progress 决定 —— 沙盒局 A 实测那一发：
+        // stats.progress=false，卡片却照样印这句（AGENTS §2 #16：静音≠忘记，谎话比不说更糟）。
+        head.textContent = "没发现要处理的事。" + seen +
+          (s.progress ? "，其中有过推进的记录。" : "。这一窗里没看到推进的记录，只能说明没撞到异常。");
       } else if (res.verdict === "note") {
         head.textContent = "只是报个平安，没有要处理的。" + seen + "。";
       } else {
@@ -888,20 +895,38 @@
           row.appendChild(ev);
         }
         if (f.action) {
-          var btn = document.createElement("button");
-          btn.type = "button";
-          btn.setAttribute("data-diag-act", f.action);
-          btn.textContent = f.action === "reload" ? "重载这一页" : "去设置里补";
-          row.appendChild(btn);
+          var label = DIAG_ACTION_LABEL[f.action];
+          if (label) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.setAttribute("data-diag-act", f.action);
+            btn.textContent = label;
+            row.appendChild(btn);
+          }
         }
       });
+      // 窗口之外的旧账（批次 375 / 沙盒局 A：30 分钟说没事，拉到 60 分钟点名 displaced:3）
+      // 判据层已经砍到 ≤3 族、标题也带长度上限，这里只负责印出来，明确标「更早」。
+      var hist = res.history || [];
+      if (hist.length) {
+        var hr = addDiagRow("pet-diag-item pet-diag-hist");
+        hr.textContent = "更早还见过：" + hist.map(function (x) {
+          return x.title + " " + x.count + " 次" + (x.lastAt ? "（最后 " + hhmmDiag(x.lastAt) + "）" : "");
+        }).join("、") + " —— 不是这一轮的事";
+      }
       if (diagExplain) {
         var ex = addDiagRow("pet-diag-item pet-diag-say");
         ex.textContent = diagExplain;
       }
+      if (diagActNote) {
+        var done = addDiagRow("pet-diag-item pet-diag-done sev0");
+        done.textContent = diagActNote;
+      }
     }
 
-    async function runDiag() {
+    /** 翻一遍日志环并画卡。`isRecheck` 只由「做完动作那一发」传 true：
+     *  那一轮要保留回执、且抬头要说「复检后」还剩几条，不能装作是一次全新的体检。 */
+    async function runDiag(isRecheck) {
       if (!diagPanel || !diagLog || diagBusy) return;
       diagBusy = true;
       if (diagMeta) diagMeta.textContent = "医生正在翻日志…";
@@ -919,10 +944,14 @@
         ? lib.analyze(logs, { now: Date.now() })
         : { verdict: "unknown", findings: [], stats: {}, note: "体检规则没加载上（libs/diagnose.js 缺失）" };
       diagExplain = "";
+      if (!isRecheck) diagActNote = "";   // 手动「再查一次」= 新的一轮，上一发的回执不占行
       renderDiag(diagLast);
       if (diagMeta) {
+        var n = (diagLast.findings || []).length;
         diagMeta.textContent = diagLast.verdict === "unknown" ? "读不出 · 不联网"
-          : (diagLast.verdict === "issue" ? "有 " + (diagLast.findings || []).length + " 条 · 只读本地" : "只读本地 · 不花钱");
+          : isRecheck
+            ? (diagLast.verdict === "issue" ? "复检后还剩 " + n + " 条 · 只读本地" : "复检后没发现了 · 只读本地")
+            : (diagLast.verdict === "issue" ? "有 " + n + " 条 · 只读本地" : "只读本地 · 不花钱");
       }
       diagBusy = false;
     }
@@ -992,9 +1021,14 @@
         } catch (eAct) { r = null; }
         b.disabled = false;
         b.textContent = prev;
-        var row = addDiagRow("pet-diag-item pet-diag-done sev0");
-        row.textContent = (r && r.note) ? String(r.note).slice(0, 80) : "这个动作没接上界面，照上面的话手动做吧";
+        diagActNote = (r && r.note) ? String(r.note).slice(0, 80) : "这个动作没接上界面，照上面的话手动做吧";
         if (diagMeta) diagMeta.textContent = r && r.ok ? "动作已交出去 · 只读本地" : "动作没做成 · 只读本地";
+        renderDiag(diagLast);
+        // 做完要自己再量一次（沙盒局 B 实测：重新读日志次数=0，全靠用户手动「再查一次」）。
+        // 留 1.5 秒是让那一页把新日志写进环，别拿动作前的旧环复检。
+        if (r && r.ok && diagOpen) {
+          window.setTimeout(function () { if (diagOpen && !diagBusy) runDiag(true); }, 1500);
+        }
       });
       // 与聊天/册子同一族的三样关法：× / 点外面 / Esc（点外面排除工具条，否则点「诊」打不开）
       document.addEventListener("mousedown", function (ev) {

@@ -34,6 +34,20 @@
   var DIGEST_MAX = 900;        // 交给模型解释时的那份摘要（也是"别把整环日志原样塞进提示词"）
   var DEFAULT_WINDOW_MS = 30 * 60 * 1000;
   var MIN_IDLE_WINDOW_MS = 5 * 60 * 1000;   // 「没看到推进」这条至少要攒满 5 分钟才许说
+  // 窗口之外那一截只补「有界的一句」，不放宽窗口（放宽等于把三小时前的旧账当现在的事讲）
+  var HISTORY_MAX = 3;                      // 更早还见过：最多点名三族
+  var HISTORY_MIN_SEVERITY = 2;             // 提醒级不配占这一行（卡片只有八行）
+
+  // 「哪一枚标签页才是她说的那一页」—— 按钮的落点形状只在这里写一份。
+  // ⚠️ `REMEDY_STUDY_RE` 与 `background.js` 的 `STUDY_URL_RE` 是同一件事的两份写法（AGENTS §2 #18）：
+  //    判断层要同时跑在 content script 的隔离世界与 Node 里（第 35 项 e 格），拿不到后台那份常量，
+  //    所以这里另写一次，由 `tools/audit-diagnose-needles.js` 逐字比 `.source` 钉住不许漂。
+  var REMEDY_STUDY_RE = /\/mycourse\/studentstudy\b/i;
+  var REMEDY_HOME_RE = /\/mycourse\/stu\b|\/mooc2-ans\/mycourse\b/i;
+  // 认**主机名**而不是子串：`evilchaoxing.com` 这种形状不能被算成站点页
+  var REMEDY_SITE_RE = /^[a-z][a-z0-9+.-]*:\/\/([^/]*\.)?chaoxing\.com[:/]/i;
+  // 浏览器自己的页面（弹窗那一枚就是）：重载它对刷课一个字都不做
+  var REMEDY_LOCAL_SCHEME_RE = /^(chrome|chrome-extension|edge|about|file|view-source|devtools|blob):/i;
 
   // 推进类事件：出现这些就说明她真的在往前走（「这段时间没推进」那条要用它当尺）
   var PROGRESS_NEEDLES = [
@@ -256,6 +270,76 @@
   }
 
   /**
+   * 「这一枚按钮该落在哪一页」也写在判断层 —— 沙盒实测（批次 375 / t375b-sandbox2 那一轮）：
+   * 弹窗那台沉浸窗口里 `query({active:true, currentWindow:true})` 拿到的就是弹窗自己那一枚
+   * `chrome-extension://…`，于是「重载这一页」当场被 `chrome-extension:` 那道闸挡回来，
+   * 学习页一个字都没动（传给 `tabs.reload` 的 tabId 是空、加载龄只增不减）。
+   * 本文件保持纯函数（第 35 项 e 格）：只吃传进来的数组，一个宿主 API 都不碰。
+   * @param {Array} tabs 每枚 {id:number, url:string}；url 读不到时是空/缺 —— 那一格不许塌进 'none'
+   * @returns {{cell:string, tabId:number, counts:Object, studyCount:number}}
+   *   cell 五格各占各的（AGENTS §2 #12）：
+   *     'study'        有学习页 —— 就重载它
+   *     'course-home'  没有学习页，但有课程首页（换课闸认的就是这一页）
+   *     'any-chaoxing' 只找得到别的站点页（门户 / 个人中心）
+   *     'none'         一枚站点页都没有
+   *     'unreadable'   名单本身读不出（不是数组 / 一枚都读不到地址）
+   */
+  function pickRemedyTarget(tabs) {
+    var counts = { study: 0, home: 0, chaoxing: 0, other: 0, urlless: 0 };
+    if (!Array.isArray(tabs)) return { cell: 'unreadable', tabId: 0, counts: counts, studyCount: 0 };
+    var first = { study: 0, home: 0, chaoxing: 0 };
+    for (var i = 0; i < tabs.length; i += 1) {
+      var t = tabs[i];
+      var id = t && Number(t.id) > 0 ? Number(t.id) : 0;
+      var url = t && typeof t.url === 'string' ? t.url : '';
+      if (!url) { if (id) counts.urlless += 1; continue; }
+      // 浏览器自己的页面（弹窗那一枚就是）先排掉 —— 重载它对刷课一个字都不做，这正是沙盒量到的那一发
+      if (REMEDY_LOCAL_SCHEME_RE.test(url)) { counts.urlless += 1; continue; }
+      // 先认**主机**再认路径：`evilchaoxing.com/mycourse/studentstudy` 不是站点页，不许被当成学习页重载
+      if (!REMEDY_SITE_RE.test(url)) { counts.other += 1; continue; }
+      if (REMEDY_STUDY_RE.test(url)) { counts.study += 1; if (id && !first.study) first.study = id; continue; }
+      if (REMEDY_HOME_RE.test(url)) { counts.home += 1; if (id && !first.home) first.home = id; continue; }
+      counts.chaoxing += 1; if (id && !first.chaoxing) first.chaoxing = id;
+    }
+    // 只有「一枚地址都读不出」才许说 unreadable；混合局里读得出的那几枚已经判过了
+    if (!counts.study && !counts.home && !counts.chaoxing && !counts.other && counts.urlless) {
+      return { cell: 'unreadable', tabId: 0, counts: counts, studyCount: 0 };
+    }
+    var cell = first.study ? 'study' : (first.home ? 'course-home' : (first.chaoxing ? 'any-chaoxing' : 'none'));
+    return {
+      cell: cell,
+      tabId: cell === 'study' ? first.study
+        : (cell === 'course-home' ? first.home : (cell === 'any-chaoxing' ? first.chaoxing : 0)),
+      counts: counts,
+      studyCount: counts.study
+    };
+  }
+
+  /** 窗口之外那一截里，够硬（≥ HISTORY_MIN_SEVERITY）却没被窗口内结论点名的族 —— 有界，最多 HISTORY_MAX 条 */
+  function historyOf(items, since, skipCodes) {
+    var old = items.filter(function (x) { return x.time && x.time < since; });
+    if (!old.length) return [];
+    var out = [];
+    for (var i = 0; i < RULES.length; i += 1) {
+      var rule = RULES[i];
+      if (rule.severity < HISTORY_MIN_SEVERITY) continue;
+      if (skipCodes[rule.code]) continue;      // 窗口内已点过名，不再重复占一行
+      var hit = hitOf(old, rule.needles);
+      if (!hit.count) continue;
+      out.push({
+        code: rule.code, severity: rule.severity,
+        title: clamp(rule.title, TITLE_MAX), advice: clamp(rule.advice, ADVICE_MAX),
+        count: hit.count, lastAt: hit.lastAt
+      });
+    }
+    out.sort(function (a, b) {
+      if (b.severity !== a.severity) return b.severity - a.severity;
+      return b.lastAt - a.lastAt;
+    });
+    return out.slice(0, HISTORY_MAX);
+  }
+
+  /**
    * 主入口。
    * @param {Array} logs 运行日志环（`omitoneRuntimeLogs` 那一份，条目 {time,level,message,meta}）
    * @param {Object} [opts] { now:毫秒, windowMs:只看这段时间内的日志 }
@@ -319,17 +403,28 @@
         count: stats.inWindow, lastAt: now, evidence: ''
       });
     }
-    if (!found.length) return { verdict: 'healthy', findings: [], stats: stats };
     found.sort(function (a, b) {
       if (b.severity !== a.severity) return b.severity - a.severity;
       return b.lastAt - a.lastAt;
     });
     // 四态里最容易被压掉的是最后两态：**全是"提醒"级（severity 0）时不许说成"有要处理的"**，
     // 否则界面把"刷完了"渲染成一条警报，而她其实只是报个平安。
-    stats.maxSeverity = found[0].severity;
+    stats.maxSeverity = found.length ? found[0].severity : -1;
+    var top = found.slice(0, MAX_FINDINGS);
+    // ---- 「窗口之外」那一截单独补一句（批次 375 / 沙盒局 A）----
+    // 同一份环：30 分钟窗说「没发现要处理的事」，拉到 60 分钟就点名 displaced:3 / media-dead:3。
+    // 用户那句「刚才明明被顶了，医生却说没事」不是错觉 —— 但**放宽窗口**会把三小时前的旧账
+    // 讲成现在的事，所以窗口不动，只在结论后面补一行有界的「更早还见过」。
+    // 只让**卡片真看得见**那几条免重复：被四条上限挤掉的族，窗口外那一发还得说得出。
+    var skip = {};
+    top.forEach(function (x) { skip[x.code] = 1; });
+    var history = historyOf(all, since, skip);
+    stats.outWindow = all.length - items.length;
+    stats.historyCodes = history.length;
+    if (!top.length) return { verdict: 'healthy', findings: [], stats: stats, history: history };
     return {
-      verdict: found[0].severity >= 1 ? 'issue' : 'note',
-      findings: found.slice(0, MAX_FINDINGS), stats: stats, totalRules: found.length
+      verdict: top[0].severity >= 1 ? 'issue' : 'note',
+      findings: top, stats: stats, totalRules: found.length, history: history
     };
   }
 
@@ -349,7 +444,7 @@
     if (!result || typeof result !== 'object') return '';
     var heads = {
       unknown: '读不出（日志环空或形状不对）',
-      healthy: '没发现问题',
+      healthy: (result.history || []).length ? '这一轮窗口内没发现问题' : '没发现问题',
       note: '只有提醒，没有要处理的（' + ((result.findings || []).length) + ' 条）',
       issue: '有 ' + ((result.findings || []).length) + ' 条要处理'
     };
@@ -361,6 +456,14 @@
       if (used + line.length + 1 > cap) return;   // 整条丢，不截半句
       lines.push(line); used += line.length + 1;
     });
+    // 窗口之外那一句：说清「不是这一轮」，别让它冒充现在正在发生的事
+    var hist = result.history || [];
+    if (hist.length) {
+      var hline = '（不是这一轮）更早还见过：' + hist.map(function (f) {
+        return f.title + ' ' + f.count + ' 次';
+      }).join('、');
+      if (used + hline.length + 1 <= cap) { lines.push(hline); used += hline.length + 1; }
+    }
     return lines.join('\n');
   }
 
@@ -449,12 +552,60 @@
         arr.push({ time: 1000 + i, level: 'error', message: r.needles[0] });
       });
       return arr;
-    })(), want: 'issue', maxed: true, why: '全中也只能交 4 条' }
+    })(), want: 'issue', maxed: true, why: '全中也只能交 4 条' },
+    // ---- 窗口之外那一行（批次 375 / 沙盒局 A：30 分钟窗说「没发现要处理的事」，60 分钟窗点名 displaced:3）----
+    // `agoMin` 让同一格 fixture 里能同时摆「这一轮的」和「更早的」——`stale` 那一手是整组两小时前，做不到混窗。
+    { id: 'history-out', logs: [
+      { agoMin: 95, level: 'warn', message: 'study displaced, gave up' }
+    ], want: 'healthy', hasHistory: 'displaced', why: '旧账不进结论，但要说得出「更早还见过」' },
+    { id: 'history-dedup', logs: [
+      { agoMin: 2, level: 'warn', message: 'study displaced, held back' },
+      { agoMin: 95, level: 'warn', message: 'study displaced, gave up' }
+    ], want: 'issue', code: 'displaced', noHistory: 'displaced', why: '窗口内已点名的族不许在历史行里再说一遍' },
+    { id: 'history-soft', logs: [
+      { agoMin: 95, level: 'info', message: 'audio keepalive stayed suspended' }
+    ], want: 'healthy', noHistoryAny: true, why: '提醒级（severity 0）不配占历史那一行' },
+    { id: 'history-maxed', logs: (function () {
+      var arr = [{ agoMin: 3, level: 'info', message: 'study matched job' }];
+      ['media error', 'study displaced, gave up', 'task point given up (stuck without progress)',
+        'api connection failed, skip quiz', 'quiz paused: text stays garbled'].forEach(function (m) {
+        arr.push({ agoMin: 95, level: 'error', message: m });
+      });
+      return arr;
+    })(), want: 'healthy', historyMaxed: true, why: '历史行同样有界（≤ HISTORY_MAX 条）' }
+  ];
+
+  // 按钮落点那一族：吃的是**标签页名单**，不是日志 —— 单独一组，别硬塞进上面 {logs,want} 那个形状。
+  // 每一格都是沙盒里真出现过的形状（t375b-sandbox2 局 B：弹窗那枚 chrome-extension 排在学习页前面）。
+  var TARGET_CASES = [
+    { id: 't-popup-first', tabs: [
+      { id: 43, url: 'chrome-extension://abcdef/popup/popup.html?play=1&open=diag' },
+      { id: 40, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=9&courseId=1' }
+    ], want: 'study', wantTab: 40, why: '弹窗自己那枚排前面也不许选中它' },
+    { id: 't-two-study', tabs: [
+      { id: 11, url: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=1' },
+      { id: 12, url: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=2' }
+    ], want: 'study', wantTab: 11, studyCount: 2, why: '两枚学习页要数得出来（被顶下线那一族的真成因）' },
+    { id: 't-home', tabs: [
+      { id: 21, url: 'chrome-extension://abcdef/popup/popup.html' },
+      { id: 20, url: 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=7' }
+    ], want: 'course-home', wantTab: 20, why: '没有学习页时退到课程首页（换课闸认这一页）' },
+    { id: 't-any', tabs: [
+      { id: 30, url: 'https://i.mooc.chaoxing.com/space/index?ws=1' }
+    ], want: 'any-chaoxing', wantTab: 30, why: '只剩门户那一枚 —— 说得出来，不含糊成"没找到"' },
+    { id: 't-evil-host', tabs: [
+      { id: 31, url: 'https://evilchaoxing.com/mycourse/studentstudy' },
+      { id: 32, url: 'https://example.com/docs' }
+    ], want: 'none', why: '仿冒主机不算站点页（先认主机再认路径）' },
+    { id: 't-empty', tabs: [], want: 'none', why: '名单确实是空的 —— 不许塌进"读不出"' },
+    { id: 't-urlless', tabs: [{ id: 5 }, { id: 6 }], want: 'unreadable', why: '一枚地址都读不出时单独占一格' },
+    { id: 't-not-array', tabs: null, want: 'unreadable', why: '名单本身读不出 —— 与"没有"分开' }
   ];
 
   /** 把 fixtures 里的小偏移时间换算成"刚刚"（或"两小时前"）——
    *  不换算的话所有条目都落在窗口外，`analyze` 会诚实地说"没发现问题"，
-   *  而自证要的正是"这一格真被看到了"（AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」）。 */
+   *  而自证要的正是"这一格真被看到了"（AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」）。
+   *  `agoMin` 是**绝对**的"多少分钟以前"，用来在同一格里混摆窗口内与窗口外两截。 */
   function materialize(c, now) {
     if (!Array.isArray(c.logs)) return c.logs;
     var base = (c.stale ? now - 2 * 3600 * 1000 : now - 5 * 60 * 1000);
@@ -462,6 +613,8 @@
       if (!e || typeof e !== 'object') return e;
       var clone = {};
       Object.keys(e).forEach(function (k) { clone[k] = e[k]; });
+      var ago = Number(e.agoMin);
+      if (Number.isFinite(ago) && ago >= 0) { clone.time = now - ago * 60000; return clone; }
       var off = Number(e.time);
       clone.time = base + (Number.isFinite(off) ? Math.min(Math.abs(off), 60 * 1000) : 0);
       return clone;
@@ -489,20 +642,50 @@
           problems.push(c.id + '/' + f.code + ': 输出超长（' + f.title.length + '/' + f.advice.length + '/' + f.evidence.length + '）');
         }
       });
+      // 窗口之外那一行的四格（批次 375）：说得出 / 不重复 / 提醒级不占行 / 同样有界
+      var codes = (res.history || []).map(function (x) { return x.code; });
+      if (c.hasHistory && codes.indexOf(c.hasHistory) === -1) {
+        problems.push(c.id + ': 旧账在窗口外，历史那一行该点名 ' + c.hasHistory + '，实得 [' + codes.join(',') + ']');
+      }
+      if (c.noHistory && codes.indexOf(c.noHistory) !== -1) {
+        problems.push(c.id + ': ' + c.noHistory + ' 已在窗口内点名，历史行里不许再说一遍');
+      }
+      if (c.noHistoryAny && codes.length) {
+        problems.push(c.id + ': 提醒级旧账不该占历史行，实得 [' + codes.join(',') + ']');
+      }
+      if (c.historyMaxed && (res.history || []).length !== HISTORY_MAX) {
+        problems.push(c.id + ': 历史行的上限没生效，交出 ' + (res.history || []).length + ' 条（上限 ' + HISTORY_MAX + '）');
+      }
+    });
+    // 按钮落点那一族：五格各占各的，选错一枚就是「按钮点了个空」（沙盒局 B 实测那一发）
+    TARGET_CASES.forEach(function (c) {
+      var got = pickRemedyTarget(c.tabs);
+      if (got.cell !== c.want) {
+        problems.push(c.id + ': 落点期望 ' + c.want + '，实得 ' + got.cell);
+        return;
+      }
+      if (c.wantTab !== undefined && got.tabId !== c.wantTab) {
+        problems.push(c.id + ': 期望交出的 tabId 是 ' + c.wantTab + '，实得 ' + got.tabId);
+      }
+      if (c.studyCount !== undefined && got.studyCount !== c.studyCount) {
+        problems.push(c.id + ': 学习页枚数期望 ' + c.studyCount + '，实得 ' + got.studyCount);
+      }
     });
     var d = buildDigest({ verdict: 'issue', findings: [{ title: '甲', count: 2, lastAt: now, advice: '乙' }] });
     if (d.indexOf('甲') === -1 || d.length > DIGEST_MAX) problems.push('digest: 摘要形状不对');
     if (buildDigest(null) !== '') problems.push('digest: 空输入要交空串');
-    return { ok: !problems.length, total: SELF_CASES.length + 2, problems: problems };
+    return { ok: !problems.length, total: SELF_CASES.length + TARGET_CASES.length + 2, problems: problems };
   }
 
   return {
     analyze: analyze,
     buildDigest: buildDigest,
     selfCheck: selfCheck,
+    pickRemedyTarget: pickRemedyTarget,
     RULES: RULES,
     PROGRESS_NEEDLES: PROGRESS_NEEDLES,
     GIVEUP_FAMILY: GIVEUP_FAMILY,
-    LIMITS: { MAX_FINDINGS: MAX_FINDINGS, TITLE_MAX: TITLE_MAX, ADVICE_MAX: ADVICE_MAX, EVIDENCE_MAX: EVIDENCE_MAX, DIGEST_MAX: DIGEST_MAX }
+    LIMITS: { MAX_FINDINGS: MAX_FINDINGS, TITLE_MAX: TITLE_MAX, ADVICE_MAX: ADVICE_MAX, EVIDENCE_MAX: EVIDENCE_MAX,
+      DIGEST_MAX: DIGEST_MAX, HISTORY_MAX: HISTORY_MAX, HISTORY_MIN_SEVERITY: HISTORY_MIN_SEVERITY }
   };
 });

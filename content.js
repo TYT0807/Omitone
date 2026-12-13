@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '3ae37a1565';
+var OMITONE_CODE_REV_BRIDGE = '71f659be2f';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.

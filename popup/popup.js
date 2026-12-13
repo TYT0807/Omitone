@@ -887,32 +887,81 @@ async function petDiagExplain(digest) {
   );
 }
 
-/** 卡片上那一枚按钮的唯一出口：只做「界面里本来就有的那两件事」。
- *  动作名与 libs/diagnose.js 规则表里的 `action` 一一对应 ——
- *  ⚠️ **规则新增一型 action 必须同步进这里那一族清单**，否则卡片上会出现
- *  一枚点了没反应的按钮（AGENTS §2 #18：声明覆盖的范围与实际走的分支之间的差，不会自己喊出来）。
+/** 卡片上那一枚按钮的唯一出口：动作名与 libs/diagnose.js 规则表里的 `action` 一一对应。
+ *  ⚠️ **规则新增一型 action 必须同步进这里**，否则卡片上会出现一枚点了没反应的按钮
+ *  （AGENTS §2 #18：声明覆盖的范围与实际走的分支之间的差，不会自己喊出来）——
+ *  这一族由 `tools/integration-test.js` 的「医生」那一组 ⑨ / ⑮ 两格钉住。
  *  @param {string} kind 'reload' | 'open-settings'
- *  @returns {Promise<{ok:boolean, note:string}>} —— note 是要印在卡片上的那一句 */
+ *  @returns {Promise<{ok:boolean, note:string}>} —— note 是要印在卡片上的那一句，
+ *          **只准说这一发真做到的事**（批次 375 沙盒实测：沉浸窗口里那一栏根本是隐藏的，
+ *          以前却照样回「已跳到 API 那一栏」，卡片抬头变成「动作已交出去」= 一句谎）*/
 async function petDiagAction(kind) {
   try {
     if (kind === "reload") {
-      const [tab] = await withTimeout(chrome.tabs.query({ active: true, currentWindow: true }), 3000, "读取标签页超时");
-      if (!tab || !tab.id) return { ok: false, note: "没找到当前标签页" };
-      if (/^chrome-extension:/i.test(tab.url || "")) return { ok: false, note: "这一页不是网页，重新加载请对学习通页面按 F5" };
-      await withTimeout(chrome.tabs.reload(tab.id), 8000, "重新加载超时");
-      return { ok: true, note: "已重新加载这一页" };
+      const lib = (typeof self !== "undefined" && self.OmitoneDiagnose) || null;
+      if (!lib || typeof lib.pickRemedyTarget !== "function") {
+        return { ok: false, note: "判断层没加载上，重载这一发没动 —— 请对学习通页面按 F5" };
+      }
+      // 落点由判断层选：以前这里写的是 query({active:true,currentWindow:true})，
+      // 在宠物那台窗口里拿到的就是弹窗自己那一枚 chrome-extension://，按钮等于点了个空。
+      let tabs = null;
+      try {
+        tabs = await withTimeout(chrome.tabs.query({}), 3000, "读取标签页超时");
+      } catch (eQuery) {
+        return { ok: false, note: "标签页名单读不出来（" + diagErr(eQuery) + "）—— 这一发没动，请对学习通页面按 F5" };
+      }
+      const pick = lib.pickRemedyTarget(Array.isArray(tabs) ? tabs : []);
+      if (pick.cell === "study" || pick.cell === "course-home") {
+        const what = pick.cell === "study" ? "学习页" : "课程首页";
+        await withTimeout(chrome.tabs.reload(pick.tabId), 8000, "重新加载超时");
+        return {
+          ok: true,
+          note: pick.cell === "study" && pick.studyCount > 1
+            ? "已重新加载学习页那一枚（这台浏览器里有 " + pick.studyCount + " 枚学习页，多余那枚正是被顶下线的原因）"
+            : "已重新加载" + what + "那一枚"
+        };
+      }
+      if (pick.cell === "any-chaoxing") {
+        return { ok: false, note: "只找到门户/个人中心那一枚，没有学习页 —— 从课程目录点进章节再重载" };
+      }
+      if (pick.cell === "unreadable") {
+        return { ok: false, note: "标签页地址读不出（隐私窗口或未授权）—— 这一发没动，请对学习通页面按 F5" };
+      }
+      if (pick.cell === "none") {
+        return { ok: false, note: "这台浏览器里没找到学习通的页面 —— 先打开那一门再点重载" };
+      }
+      // 第五格之外还多出一格：判断层将来加格子时，这里不许把没见过的落点读成「没找到」
+      return { ok: false, note: "落点这一格我认不出（" + String(pick.cell).slice(0, 16) + "）—— 这一发没动，请对学习通页面按 F5" };
     }
     if (kind === "open-settings") {
       const key = document.getElementById("apiKey");
-      const group = key ? key.closest("details") : null;
-      if (group) group.open = true;
-      if (key) { key.scrollIntoView({ block: "center" }); key.focus(); }
-      return { ok: !!key, note: key ? "已跳到 API 那一栏，填好后按「检测连接」" : "没找到 API 那一栏，请在设置里手动打开" };
+      // 可见性要真量：宠物那台沉浸窗口整块表单是 display:none（pet.css 的白名单），
+      // 元素存在 ≠ 跳得过去。offsetParent 为 null / 没有矩形，就是这一发压根看不见。
+      const shown = !!key && !!key.offsetParent && key.getClientRects().length > 0;
+      if (shown) {
+        const group = key.closest("details");
+        if (group) group.open = true;
+        key.scrollIntoView({ block: "center" });
+        key.focus();
+        const focused = document.activeElement === key;
+        return { ok: true, note: (focused ? "已跳到 API 那一栏" : "已展开 API 那一栏（焦点没拿到）") + "，填好后按「检测连接」" };
+      }
+      if (key) {
+        // 这一栏在宠物窗口里被整块藏起来 —— 老实另开一栏设置页，别回一句做不到的话
+        const url = chrome.runtime.getURL("popup/popup.html");
+        await withTimeout(chrome.tabs.create({ url: url, active: true }), 5000, "打开设置页超时");
+        return { ok: true, note: "宠物窗口里这一栏是隐藏的，已另开一栏设置页 —— 填好后按「检测连接」" };
+      }
+      return { ok: false, note: "没找到 API 那一栏，请在设置页里手动打开" };
     }
     return { ok: false, note: "这个动作我不认识，只能照上面的话手动做" };
   } catch (error) {
-    return { ok: false, note: "动作没做成：" + String(error && error.message ? error.message : error).slice(0, 40) };
+    return { ok: false, note: "动作没做成：" + diagErr(error) };
   }
+}
+/** 错误字样取到 40 字为止 —— 卡片只有八行，AGENTS §2 那条「输出必须有界」同样管回执。 */
+function diagErr(error) {
+  return String(error && error.message ? error.message : error).slice(0, 40);
 }
 window.omitonePetDiagReadLogs = petDiagReadLogs;
 window.omitonePetDiagExplain = petDiagExplain;

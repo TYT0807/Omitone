@@ -10,7 +10,7 @@
  *   这类过期**一条测试都不会红**：界面照常工作，只有新手照说明书去认界面时
  *   被引到错方向（「我这儿写的不是这四个字，是不是坏了」）。
  *
- * 判据口径（**故意只做三件事**，放宽就会误报）：
+ * 判据口径（**故意只做这几件事**，放宽就会误报）：
  *   ① 取值从**代码**读，不写死词表：`content.js` 的 `setStatusPanel` 里那份 `labels` 表
  *      + `popup/popup.js` 的 `runState.textContent = running ? … : …` 两个分支
  *      + `content.js` 的 `jobKindLabel` 那份表（面板第二行「执行任务：××」）。
@@ -32,6 +32,11 @@
  *      重新加载那一族）不需要说明书教，全拉进来就是一条会误报的尺，而会误报的守卫和没有守卫
  *      一样害人（AGENTS §5）。代价是"新增要教的按钮要顺手把 id 写进白名单"，
  *      所以白名单为空 / 那一枚在弹窗里读不出来都**单独报红**，不许静默缩成"没有按钮要核"。
+ *   ⑥ **医生卡片上那几枚按钮的字样**（2026-12-13 批次 375 沙盒量出来的一族）：真源是
+ *      `popup/pet.js` 的 `DIAG_ACTION_LABEL`。现场读回来的是「去设置里补」，而
+ *      `docs/manual.html` 教的是「打开 Key 那一格」—— 界面上**压根没有**这个名字，
+ *      新手照说明书去找那枚按钮会找不到，而这一族以前一条尺都没盯过。
+ *      锚必须带 ` = {`（只搜名字会命中使用处，表改名后红落在错的那一句上）。
  *
  * 不核什么：面板 `task` / `detail` 那两行的**动态句子**（章节切换中、附件数：N …）——
  *   它们是拼出来的整句，取值表形状一变就会误报，能核住的是「有哪几种字」。
@@ -39,7 +44,7 @@
  * 用法：
  *   node tools/audit-manual-ui-labels.js            # 核真说明书，有问题退出 1
  *   node tools/audit-manual-ui-labels.js --json     # 同上，机器可读
- *   node tools/audit-manual-ui-labels.js --selftest # 十七格自证，不过退出 2
+ *   node tools/audit-manual-ui-labels.js --selftest # 十九格自证，不过退出 2
  */
 'use strict';
 
@@ -51,6 +56,7 @@ var CONTENT_JS = 'content.js';
 var POPUP_JS = 'popup/popup.js';
 var POPUP_HTML = 'popup/popup.html';
 var DETECT_JS = 'src/page/60-tasks-detect.js';
+var PET_JS = 'popup/pet.js';   // 医生卡片上那两枚按钮的字样真源（批次 375）
 var MANUAL = 'docs/manual.html';   // 消息里要出现它，用正斜杠写死，别让 Windows 反斜杠混进人读的那句话
 
 // 弹窗里开关的**最少**数量（批次 129 量到 20 枚，分在五个分组）。
@@ -62,6 +68,12 @@ var SWITCH_FLOOR = 8;
 // 它们不需要说明书逐枚教 —— 全拉进来会得到一条天天误报的尺，而会误报的守卫和没有守卫一样害人（AGENTS §5）。
 // 新增要教的按钮时把 id 加进来，并在同一轮把名字写进 docs/manual.html（第 27 项会逐枚点名）。
 var TAUGHT_BUTTON_IDS = ['listModels'];
+
+// 医生按钮字样表的**最少**行数（批次 375 沙盒量到两种动作：reload / open-settings）。
+// 只设下限不设等号：加第三种动作是正当改动，而那正当改动本身会带进一个新字样 ——
+// 说明书必须教到它，这条闸靠「读出的行数」而不是「行数等于 2」来保证覆盖面。
+// 读出来低于下限 = 表的形状认不出了，不是"按钮变少了"，必须响（口径同 SWITCH_FLOOR）。
+var DIAG_ACTION_FLOOR = 2;
 
 /* ---------------------------------------------------------------- 真值 */
 
@@ -254,8 +266,16 @@ function readUiLabels(root) {
   var kres = readJobKinds(root);
   if (kres.error) readErrors.push(kres.error);
 
+  // ⑦ 医生卡片上按钮的字样（批次 375）—— 沙盒实测：说明书教的是「打开 Key 那一格」，
+  //    盘上发出去的那枚写着「去设置里补」，这一族没有尺盯着就一直漂着。
+  var dg = readDiagActions(root);
+  (dg.errors || []).forEach(function (e) { readErrors.push(e); });
+  dg.items.forEach(function (x) {
+    labels.push({ from: PET_JS + ' 医生按钮 ' + x.key, text: x.text, diagKey: x.key });
+  });
+
   return { labels: labels, readErrors: readErrors, kinds: kres.kinds,
-    switches: sw.items, switchIds: sw.ids, buttons: bt.items };
+    switches: sw.items, switchIds: sw.ids, buttons: bt.items, diagActions: dg.items };
 }
 
 /**
@@ -430,6 +450,45 @@ function readPopupButtons(root) {
   return { items: items, errors: errors };
 }
 
+/**
+ * 医生卡片上按钮的字样，从 popup/pet.js 那张**声明**里读（批次 375）。
+ *
+ * ⚠️ 锚必须带上 ` = {`：这个名字在 pet.js 里还有**一处使用** `DIAG_ACTION_LABEL[f.action]`，
+ *    表整块改名后先命中的是使用处 —— 光搜名字会解析到一块不相干的花括号，
+ *    红的不是「表读不出来」而是「那一块形状合口味」，甚至照样打印「都对得上」。
+ *    同一发在 tools/audit-diagnose-needles.js 的 labelsFrom 上被沙盒量出来过（批次 375 A2 刀）。
+ * 读不出来一律进 `errors`，不许交一份空清单装作核过了（AGENTS §2 #12）。
+ * 返回 `{ keys: [...], items: [{key,text}], errors: [字符串] }`。
+ */
+function readDiagActions(root) {
+  var txt;
+  try {
+    txt = fs.readFileSync(path.join(root || ROOT, PET_JS), 'utf8');
+  } catch (e) {
+    return { keys: [], items: [], errors: [PET_JS + ' 读不到：' + String((e && e.message) || e)] };
+  }
+  var lit = findObjectLiteral(txt, 'DIAG_ACTION_LABEL = {');
+  if (lit.error) {
+    return { keys: [], items: [], errors: [PET_JS + ' 的医生按钮字样表锚点失效：' + lit.error +
+      ' —— 表改名或换形状了，「医生按钮」那一族要跟着改口径，不许静默当"医生没有按钮要教"'] };
+  }
+  var pairs = readLiteralPairs(lit.obj);
+  var errors = [];
+  if (pairs.length < DIAG_ACTION_FLOOR) {
+    errors.push(PET_JS + ' 的医生按钮字样表只读出 ' + pairs.length + ' 行（要求至少 ' +
+      DIAG_ACTION_FLOOR + ' 行）—— 有一族的字样被读丢了，不许缩成"只核读得出的那一枚"');
+  }
+  var items = [];
+  pairs.forEach(function (p) {
+    if (!p.text) {
+      errors.push(PET_JS + ' 的医生按钮字样「' + p.key + '」是空串 —— 值被读丢了，说明书无从教起');
+      return;
+    }
+    items.push({ key: p.key, text: p.text });
+  });
+  return { keys: items.map(function (x) { return x.key; }), items: items, errors: errors };
+}
+
 /* ---------------------------------------------------------------- 说明书可见正文 */
 // 行内标签：删掉不产生边界（`正常<b>运行</b>` 页面上就是"正常运行"）。
 // 其余标签（含 div / p / td / li / 块级 svg …）一律当一个边界，避免把两块互不相干的
@@ -509,7 +568,9 @@ function fixtureLabels() {
     { from: POPUP_HTML + ' 开关 restudy', text: '已完成任务重学', switchKey: 'restudy' },
     { from: POPUP_HTML + ' 开关 autoNext', text: '自动下一节', switchKey: 'autoNext' },
     { from: POPUP_HTML + ' 开关 modeSwitch', text: '精简', switchKey: 'modeSwitch' },
-    { from: POPUP_HTML + ' 开关 modeSwitch', text: '精美', switchKey: 'modeSwitch' }
+    { from: POPUP_HTML + ' 开关 modeSwitch', text: '精美', switchKey: 'modeSwitch' },
+    { from: PET_JS + ' 医生按钮 reload', text: '重载这一页', diagKey: 'reload' },
+    { from: PET_JS + ' 医生按钮 open-settings', text: '去设置里补', diagKey: 'open-settings' }
   ];
 }
 
@@ -523,7 +584,8 @@ function buildCleanManual() {
     '<p>弹窗顶部那一格是「已开启」或「未开启」。</p>\n' +
     '<p>面板第二行会说：执行任务：视频播放、执行任务：测验答题。</p>\n' +
     '<p>弹窗里的开关：已完成任务重学、自动下一节。</p>\n' +
-    '<p>顶部那枚分段开关只会说两个字：精简、精美。</p>\n</body>\n</html>\n';
+    '<p>顶部那枚分段开关只会说两个字：精简、精美。</p>\n' +
+    '<p>她卡片上的按钮只有两种：重载这一页、去设置里补。</p>\n</body>\n</html>\n';
 }
 
 function replaceOnce(txt, from, to) {
@@ -533,7 +595,7 @@ function replaceOnce(txt, from, to) {
 }
 
 /**
- * 十七格阴性对照。⚠️ `check.js` 第 27 项另存一份按 pin 索引的期望逐格复算 ——
+ * 十九格阴性对照。⚠️ `check.js` 第 27 项另存一份按 pin 索引的期望逐格复算 ——
  * 照抄这里的 want，把 want 改成实际值就能让这条闸永远绿（同第 24 / 25 / 26 项的规矩）。
  * 夹具词表是**自己拼的**，不取真代码读出来的值：真代码加一个徽标词时这些格子不该跟着变。
  */
@@ -611,6 +673,15 @@ function selfTestCases() {
       kinds: fixtureKinds() },
       txt: clean, want: 1, needle: '取值真源读不出来',
       note: '按钮改了名/删了而白名单还留着 → 那一格从来没在核东西，必须响，不许静默当"没有按钮要核"' },
+    { pin: '医生按钮名漏教一枚', labelInfo: ok,
+      txt: replaceOnce(clean, '只有两种：重载这一页、去设置里补。', '只有两种：重载这一页。'),
+      want: 1, needle: '去设置里补',
+      note: '卡片上真有这枚按钮而说明书教的是别的名字 → 恰好 1 条并点名它（批次 375 沙盒量的就是这一发：手册写「打开 Key 那一格」，盘上发的是「去设置里补」）' },
+    { pin: '医生按钮字样表整块读不出', labelInfo: { labels: labs, readErrors:
+      [PET_JS + ' 的医生按钮字样表锚点失效：DIAG_ACTION_LABEL = { 命中 0 次（要求恰好 1 次）'],
+      kinds: fixtureKinds() },
+      txt: clean, want: 1, needle: '取值真源读不出来',
+      note: '整张表改了名 → 这一族从来没在核东西，必须响；只搜名字不搜声明会命中使用处、把红落在错的那一句上（同 audit-diagnose-needles 的 labelsFrom 那一发）' },
     { pin: '真说明书对真代码', labelInfo: readUiLabels(root),
       txt: fs.readFileSync(path.join(root, MANUAL), 'utf8'), want: 0, needle: '',
       note: '真取值 + 真说明书 → 0 条（现场这一格）' }
@@ -675,7 +746,8 @@ if (require.main === module) main();
 
 module.exports = {
   readUiLabels: readUiLabels, readJobKinds: readJobKinds, readPopupSwitches: readPopupSwitches,
-  readPopupButtons: readPopupButtons, TAUGHT_BUTTON_IDS: TAUGHT_BUTTON_IDS,
+  readPopupButtons: readPopupButtons, readDiagActions: readDiagActions,
+  TAUGHT_BUTTON_IDS: TAUGHT_BUTTON_IDS, PET_JS: PET_JS, DIAG_ACTION_FLOOR: DIAG_ACTION_FLOOR,
   visibleText: visibleText, audit: audit,
   selfTestCases: selfTestCases, selfTest: selfTest,
   SWITCH_FLOOR: SWITCH_FLOOR

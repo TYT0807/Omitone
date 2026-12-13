@@ -1473,7 +1473,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 49 项 + 提示词基准 + 集成 1260 项 + worker 149 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 49 项 + 提示词基准 + 集成 1266 项 + worker 149 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
@@ -2162,6 +2162,17 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+
+### 1.05 医生那两枚按钮从此有落点、有回执、有复检；手册教的字样必须能从盘上读回来（批次 375）
+
+- ⚠️ **弹窗里 `chrome.tabs.query({active:true, currentWindow:true})` 拿到的常常是弹窗自己那一枚**（宠物那台沉浸窗口的 active tab = `chrome-extension://…/popup.html`）。任何"对用户页面动手"的动作都不许用它当选址：`popup/popup.js` 现在把名单整个交给 `libs/diagnose.js` 的 `pickRemedyTarget(tabs)`，五格 `study / course-home / any-chaoxing / none / unreadable` 各占一格（§2 #12），先认主机再认路径、浏览器自己的 scheme 先排掉。判断层保持**纯函数**（第 35 项 e 格：它要同时跑在隔离世界与 Node 里），名单是喂进来的，不是它自己去问宿主的。
+- ⚠️ **元素存在 ≠ 跳得过去**：`apiKey` 在逗玩窗口里整块被 `pet.css` 白名单藏掉（`offsetParent=null`、矩形 0×0、`details.open=false`），可卡片照样回「已跳到 API 那一栏」—— 那是**一句谎**，比沉默更糟（§2 #16 的姊妹格）。量可见性再回执；这一栏确实看不见就 `tabs.create` 另开一栏设置页**并把这句话告诉你**。同理做完动作要自己复量一次（1.5 秒后重读日志环），别把"修没修好"留给用户手动再点。
+- **界面字样要有一张表当唯一真源，还得有闸管它**：`popup/pet.js` 的 `DIAG_ACTION_LABEL` 是按钮字样真源，表里没有的 action **宁可不画按钮**（画一枚点了没反应的更坏）。三面钉它：集成 ⑨″ 要求表键集合与规则表 action **双向相等**、`audit-diagnose-needles.js` 判据 11（`V`/`W`/`X`）管整块读不出与两处正则漂移、`audit-manual-ui-labels.js` 面 ⑦ + 第 27 项第五根投毒轴管**说明书有没有跟着教**。本轮正是这条轴抓到手册教了一枚盘上根本不存在的按钮名「打开 Key 那一格」。
+- ⚠️ **锚必须落在声明上**（`= {`，不是光搜名字）：只搜名字在改名后先命中**使用处**（号现读 `grep -n "DIAG_ACTION_LABEL\[f.action\]" popup/pet.js`），红落在错句上、形状合口味时还打印「都对得上」。`labelsFrom` 那一族已经这样咬过两次了。
+- **离线全绿不等于按钮真能做事**：`selfCheck()` 47 格全绿的那份代码，在真浏览器里照样把「重载这一页」重载成弹窗自己、照样一条日志都不重读。沙盒台（临时 profile + 假站 + `--host-resolver-rules`）量的是**动作落在谁身上**：tabId、学习页 `performance.now()` 前后、重读日志次数（阳性对照必须 ≥1）、另开的 URL。要验治理面就得上这一层。
+- ⚠️ **Bash 后台默认 10 分钟会截断长套件**：`npm run e2e` 被切在 1213 行（没有收尾汇总），通知却照样报 `completed (exit code 0)`，还留下孤儿进程与临时 profile。长套件一律显式给预算，且**收尾只认盘上那一行汇总**（`功能交叉检验全部通过：N / N 项`）；被切断后先 `npm run e2e:unblock` 再重跑。
+- ⚠️ **认领条子的时刻不许用 UTC 串硬贴本地偏移**：`toISOString()` + `'+08:00'` 会让门读成「条子距今 8.0 小时」→ `stamp stale` → `--mine` 自认领当场失效（尺是对的）。要按本地墙上时钟与真实偏移一起生成；这是 `276fd72` 那条"时刻要读回来"的新变体。
+- ⚠️ **取证脚本自己也是被检对象**：本轮 `tabId=undefined` 查了一圈，真相是我上一发编辑把 `reloads:window.__reloads` 从 after-payload 漏了 —— payload 字段就是这把尺的刻度，删字段等于把刻度擦掉再怪尺不灵。另：写完一格发现自己造了枚**自指空尺**（`fromDiag !== diagReal.length` 两个数出自同一个 reader）要当场删掉，只留不循环的地板那一格（§5）。
 
 ### 1.04 医生认得尽头闸了：四格分开点名，放行那一枚两面都不站（批次 374，队列 #180）
 

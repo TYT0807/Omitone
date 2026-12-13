@@ -36,6 +36,10 @@
  *      为什么只做**点名清单**而不做「所有日志名都要有针」的横切尺：绝大多数日志名本来就不该
  *      长成一条结论，那样一把尺量出来恒红（假红面近八成，见 CHANGELOG 批次 343）——
  *      会误报的守卫和没有守卫一样害人（AGENTS §5 批次 315／316 那条口径）。
+ *  11. 按钮那一侧的三样接线（批次 375 / 沙盒局 B 实测）：规则表里每一型 action 在
+ *      `popup/pet.js` 的 `DIAG_ACTION_LABEL` 里有字样（双向相等，表读不出单独占一格），
+ *      且判断层挑落点用的学习页正则与 `background.js` 的 `STUDY_URL_RE` 逐字同图案同修饰符
+ *      （只读到一处 = 没验到，不许当通过）。这三样都在界面上，`selfCheck()` 全绿管不到。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -51,6 +55,8 @@ var NAMES = require('./audit-manual-log-names.js');
 var ROOT = path.resolve(__dirname, '..');
 var DIAGNOSE = path.join(ROOT, 'libs', 'diagnose.js');
 var POPUP = path.join(ROOT, 'popup', 'popup.js');
+var PET = path.join(ROOT, 'popup', 'pet.js');
+var BACKGROUND = path.join(ROOT, 'background.js');
 var CONTENT = path.join(ROOT, 'content.js');
 
 /** 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）。 */
@@ -134,6 +140,38 @@ function uiActionsFrom(popupSrc) {
 }
 
 /**
+ * pet.js 里那张按钮字样表的键名（`var DIAG_ACTION_LABEL = { reload: "…", "open-settings": "…" }`）。
+ * 读不出交 null —— 表被改名或整块删掉时，这一维是「没验到」，不是「都对齐了」。
+ * ⚠️ 只认**声明**那一句（口径同 `reLiteral`，别和它分叉）：全文第一次出现 `DIAG_ACTION_LABEL`
+ *   往往是渲染处那句 `DIAG_ACTION_LABEL[f.action]`，从那里往后找 `{` 会把不相干的块读成字样表 ——
+ *   反向验证 A2 实测：把声明改名后闸确实红了，但红的是「字样表里没有那一行」（从错的块里数出来的键），
+ *   而不是「整块读不出来」。红了 ≠ 点对名；撞上形状合口味的块还会打印「都对得上」。
+ */
+function labelsFrom(petSrc) {
+  var src = String(petSrc || '');
+  var decl = /(?:var|let|const)\s+DIAG_ACTION_LABEL\s*=\s*(?:Object\.freeze\(\s*)?\{/.exec(src);
+  if (!decl) return null;
+  var open = decl.index + decl[0].length - 1;
+  var close = src.indexOf('}', open);
+  if (close < 0) return null;
+  var body = src.slice(open + 1, close);
+  var out = [];
+  var re = /"?([a-z][a-z-]*)"?\s*:/g;
+  var m;
+  while ((m = re.exec(body))) out.push(m[1]);
+  return out;
+}
+
+/**
+ * 取某一枚「正则字面量常量」的图案与修饰符（`var X = /pat/flags;`）。
+ * 读不出交 null：把"没找到定义"读成"两边不一样"会指错方向，读成"两边都一样"就是空尺。
+ */
+function reLiteral(src, varName) {
+  var m = new RegExp('(?:var|let|const)\\s+' + varName + '\\s*=\\s*/((?:\\\\.|[^/\\\\])+)/([a-z]*)').exec(String(src || ''));
+  return m ? { source: m[1], flags: m[2] } : null;
+}
+
+/**
  * 她自己开口那一道门的门槛 —— **从页面源码读回来**，测试台与工具里都不写死第二份（AGENTS §2 #23）。
  * 读不出交 null，由判据 10 那一格单独说话。
  */
@@ -156,6 +194,8 @@ function evaluate(inp) {
   var limits = inp.limits || {};
   var problems = [];
   var statsFamily = 0;                         // 判据 10：这一族里"针立得住"的条数
+  var statsLabels = 0;                         // 判据 11：按钮字样表读到的行数（unreadable / n/a 各占一格）
+  var statsStudyRe = '';                       // 判据 11：学习页正则 mirror / drift / half / unreadable
 
   if (!rules.length) {
     return { problems: ['规则表读出来是空的 —— 守卫失效，判据没跑就不要打印通过'], fatal: true, stats: {} };
@@ -262,6 +302,53 @@ function evaluate(inp) {
     }
   }
 
+  // ---- 判据 11（批次 375 / 沙盒局 B）：按钮那一侧的三样接线 ----
+  // 沙盒实测的形状不是报错，是**点了没反应 + 回执写「动作已交出去」**：
+  //   ① 卡片字样走写死的二元三元式 → 规则表出现第三种 action 时画成「去设置里补」，白挂一枚；
+  //   ② 「重载这一页」的落点写在弹窗里（`query({active:true,currentWindow:true})`）→
+  //      在宠物那台窗口挑中的是 `chrome-extension://…/popup/popup.html` 自己那一枚；
+  //   ③ 落点用的那条学习页正则与后台判定用的是同一件事，各写一份迟早漂。
+  // 三样都在**界面上**，判断层的 selfCheck 全绿也管不到，所以这一维常驻在这把尺里。
+  var actSet = [];
+  rules.forEach(function (r) { if (r.action && actSet.indexOf(r.action) < 0) actSet.push(r.action); });
+  var labels = inp.labels;
+  if (!actSet.length) {
+    statsLabels = 'n/a';
+  } else if (!Array.isArray(labels)) {
+    problems.push('pet.js 的按钮字样表 DIAG_ACTION_LABEL 读不出来（改名或整块删了？）—— ' +
+      '规则表有 ' + actSet.length + ' 型动作而字样表核不到，这一格是「没验到」，不许打印「按钮都对得上」');
+    statsLabels = 'unreadable';
+  } else {
+    statsLabels = labels.length;
+    var labelMiss = actSet.filter(function (a) { return labels.indexOf(a) < 0; });
+    var labelExtra = labels.filter(function (a) { return actSet.indexOf(a) < 0; });
+    if (labelMiss.length) {
+      problems.push('规则表里的动作 ' + labelMiss.join(' / ') + ' 在 pet.js 的字样表里没有那一行 —— ' +
+        '卡片现在画不出按钮（旧写法更糟：第三种 action 会被二元三元式画成「去设置里补」，点了什么都不做）');
+    }
+    if (labelExtra.length) {
+      problems.push('pet.js 字样表里的 ' + labelExtra.join(' / ') + ' 规则表一条都没用 —— 白登记的字样（先问谁在用再删）');
+    }
+  }
+  var rePair = inp.studyRe || {};
+  if (!rePair.diag && !rePair.back) {
+    problems.push('学习页正则两处都读不出来（libs/diagnose.js 的 REMEDY_STUDY_RE / background.js 的 STUDY_URL_RE）—— ' +
+      '按钮落点认的是哪一类页面这一格没验到');
+    statsStudyRe = 'unreadable';
+  } else if (!rePair.diag || !rePair.back) {
+    problems.push('学习页正则只读到一处（判断层 ' + (rePair.diag ? '在' : '没') + '、后台 ' +
+      (rePair.back ? '在' : '没') + '）—— 另一处被改名或删掉时，「按钮挑中的页面」与「后台认的学习页」' +
+      '是不是同一件事没法对，这一格算没验到');
+    statsStudyRe = 'half';
+  } else if (rePair.diag.source !== rePair.back.source || rePair.diag.flags !== rePair.back.flags) {
+    problems.push('学习页正则两处漂了：判断层 /' + rePair.diag.source + '/' + rePair.diag.flags +
+      ' 对后台 /' + rePair.back.source + '/' + rePair.back.flags +
+      ' —— 「重载这一页」挑中的页面和后台认的学习页不是同一批（AGENTS §2 #18：同一件事多个来源要先收敛成一种写法）');
+    statsStudyRe = 'drift';
+  } else {
+    statsStudyRe = 'mirror';
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -277,6 +364,8 @@ function evaluate(inp) {
       texts: texts.length,
       dropped: inp.dropped || 0,
       actions: actions.length,
+      labels: statsLabels,
+      studyRe: statsStudyRe,
       family: Array.isArray(inp.family) ? inp.family.length : 0,
       familyOk: statsFamily,
       minSpeak: inp.minSpeak
@@ -292,6 +381,12 @@ function realInput() {
   try { popupSrc = read(POPUP); } catch (err) { popupSrc = ''; }
   var contentSrc = '';
   try { contentSrc = read(CONTENT); } catch (err2) { contentSrc = ''; }
+  var petSrc = '';
+  try { petSrc = read(PET); } catch (err3) { petSrc = ''; }
+  var bgSrc = '';
+  try { bgSrc = read(BACKGROUND); } catch (err4) { bgSrc = ''; }
+  var diagSrc = '';
+  try { diagSrc = read(DIAGNOSE); } catch (err5) { diagSrc = ''; }
   return {
     rules: D.RULES,
     progress: D.PROGRESS_NEEDLES,
@@ -301,6 +396,8 @@ function realInput() {
     sites: e.sites,
     dropped: e.dropped,
     actions: uiActionsFrom(popupSrc),
+    labels: labelsFrom(petSrc),
+    studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     limits: D.LIMITS,
     selfCheck: D.selfCheck()
   };
@@ -320,7 +417,8 @@ function audit() {
   }
   console.log('[ok]   医生规则表（' + r.stats.rules + ' 条规则 / ' + r.stats.needles + ' 条 needle / ' +
     r.stats.progress + ' 条推进字样）全部对着代码里真发过的那一句；' +
-    '动作 ' + r.stats.actions + ' 种由弹窗接住；selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
+    '动作 ' + r.stats.actions + ' 种由弹窗接住、按钮字样表 ' + r.stats.labels + ' 行对上，' +
+    '学习页正则两处 ' + r.stats.studyRe + '；selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
     '（门槛 severity ' + r.stats.minSpeak + ' 从 content.js 读回来）');
@@ -383,6 +481,14 @@ var BASE_RULES = [
   }
 ];
 var BASE_ACTIONS = ['reload', 'open-settings'];
+// 判据 11 的两样夹具：字样表与动作集合默认对齐；学习页正则两处默认逐字相同。
+// 图案取自已有的正则对象而不是手抄字符串 —— `RegExp.source` 就是盘上那种写法，抄第二份会漂。
+var BASE_STUDY_PAT = /\/mycourse\/studentstudy\b/i;
+var BASE_LABELS = ['reload', 'open-settings'];
+var BASE_STUDY_RE = {
+  diag: { source: BASE_STUDY_PAT.source, flags: BASE_STUDY_PAT.flags },
+  back: { source: BASE_STUDY_PAT.source, flags: BASE_STUDY_PAT.flags }
+};
 var BASE_LIMITS = { MAX_FINDINGS: 4, TITLE_MAX: 26, ADVICE_MAX: 72, EVIDENCE_MAX: 96, DIGEST_MAX: 900 };
 // 名单里只放这一枚 —— 它真发得出（BASE_FAMILY_SRC）、被 severity 2 的规则针住（giveup），
 // 所以 A 格在它身上是 0 条。名单为空时**所有**夹具都会多报一句，同样破格。
@@ -403,6 +509,8 @@ function baseInput(over) {
     sites: e.sites,
     dropped: e.dropped,
     actions: (over.actions || BASE_ACTIONS).slice(),
+    labels: over.labels === null ? null : (over.labels || BASE_LABELS).slice(),
+    studyRe: over.studyRe || BASE_STUDY_RE,
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -466,6 +574,9 @@ var CELLS = [
     run: function () {
       var i = baseInput();
       i.rules[0].action = 'rerun-study';
+      // 字样表跟着这一型改：这一格要红的**只有**「弹窗那侧不认」——把判据 11 顺带拽红，
+      // 下一轮有人删判据 11 时这一格会悄悄变绿，等于两把闸互相顶班（AGENTS §5 那条「每格只在自己身上红」）。
+      i.labels = ['rerun-study', 'open-settings'];
       return evaluate(i);
     },
     want: { fatal: false, count: 2, has: '弹窗的 petDiagAction 不认' }
@@ -586,6 +697,59 @@ var CELLS = [
     pin: 'U 说话门槛读不出 → 单独占一格（不许按"门槛 0"放行）',
     run: function () { return evaluate(baseInput({ minSpeak: null })); },
     want: { fatal: false, count: 1, has: 'DOCTOR_MIN_SEVERITY 读不出来' }
+  },
+  {
+    pin: 'V 字样表与动作集合两个方向都不对 → 各点名（少一型画不出按钮 / 白登记一行）',
+    run: function () {
+      var miss = evaluate(baseInput({ labels: ['reload'] })).problems.join('；');
+      var extra = evaluate(baseInput({ labels: BASE_LABELS.concat(['close-tab']) })).problems.join('；');
+      return {
+        fatal: false,
+        problems: (miss.indexOf('在 pet.js 的字样表里没有那一行') < 0 ? ['少一型那一支没点名：' + miss.slice(0, 60)] : [])
+          .concat(extra.indexOf('白登记的字样') < 0 ? ['白登记那一支没点名：' + extra.slice(0, 60)] : [])
+      };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'W 字样表整块读不出 → 单独说话（不许打印「按钮都对得上」）',
+    run: function () {
+      var r = evaluate(baseInput({ labels: null }));
+      // 另一张脸：尺自己那枚**读取函数**也要能在源码上红。只喂 labels:null 等于跳过 labelsFrom，
+      // 声明改名这种最像会发生的事（重构表名）反而没人盯着 —— 反向验证 A2 就是在这瞎的。
+      var okText = 'var DIAG_ACTION_LABEL = { reload: "重载这一页", "open-settings": "去设置里补" };\n' +
+        '  var x = { other: 1 }; log(DIAG_ACTION_LABEL[k]);';
+      var renamed = 'var DIAG_LABEL_RENAMED = { reload: "a", "open-settings": "b" };\n' +
+        '  var y = { reload: 2, "open-settings": 3 }; log(DIAG_ACTION_LABEL[k]);';
+      var parsed = labelsFrom(okText);
+      var missed = labelsFrom(renamed);
+      var extra = [];
+      if (!Array.isArray(parsed) || parsed.join(',') !== 'reload,open-settings') {
+        extra.push('尺自己没从声明里读出键名（拿到 ' + JSON.stringify(parsed) + '）—— 字样表这一维等于没验');
+      }
+      if (missed !== null) {
+        extra.push('声明改名后尺仍读出一张表（拿到 ' + JSON.stringify(missed) + '）—— 它锚的是使用处而不是声明，' +
+          '红会红在错的那一句上，撞上形状合口味的块还会打印「都对得上」');
+      }
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: 'DIAG_ACTION_LABEL 读不出来' }
+  },
+  {
+    pin: 'X 学习页正则两处漂了 → 点名两边；只读到一处也算没验到',
+    run: function () {
+      var drift = evaluate(baseInput({ studyRe: {
+        diag: { source: '\\/mycourse\\/studentstudy\\b', flags: 'i' },
+        back: { source: '\\/mycourse\\/student', flags: 'i' }
+      } })).problems.join('；');
+      var half = evaluate(baseInput({ studyRe: { diag: BASE_STUDY_RE.diag, back: null } })).problems.join('；');
+      return {
+        fatal: false,
+        problems: (drift.indexOf('两处漂了') < 0 ? ['漂移那一支没点名：' + drift.slice(0, 60)] : [])
+          .concat(half.indexOf('只读到一处') < 0 ? ['读不到那一支没单独说话：' + half.slice(0, 60)] : [])
+      };
+    },
+    want: { fatal: false, count: 0 }
   }
 ];
 
@@ -643,6 +807,8 @@ module.exports = {
   commentMask: commentMask,
   emitNameTexts: emitNameTexts,
   uiActionsFrom: uiActionsFrom,
+  labelsFrom: labelsFrom,
+  reLiteral: reLiteral,
   minSpeakFrom: minSpeakFrom,
   evaluate: evaluate,
   realInput: realInput,

@@ -7684,6 +7684,30 @@ async function testLocalDoctor() {
     JSON.stringify({ full: dgLines.length, cut: dgCut.split('\n').length, capTwo: capTwo,
       cutLen: dgCut.length, fullLen: dgFull.length, unknown: dgUnknown, nul: D.buildDigest(null) }));
 
+  // ---- ⑦′ 窗口之外那一行（批次 375 / 沙盒局 A：同一份环，30 分钟说「没发现要处理的事」，60 分钟点名 displaced:3）----
+  // 放宽窗口会把三小时前的旧账讲成现在的事，所以判据层选的是「窗口不动 + 补一行有界的更早还见过」。
+  var histRules = D.RULES.filter(function (r) { return r.severity >= L.HISTORY_MIN_SEVERITY && r.needles.length; }).slice(0, L.HISTORY_MAX + 1);
+  var histLogs = [];
+  histRules.forEach(function (r, i) { histLogs.push(log(r.needles[0], 'error', T0 - (180 + i) * 60000)); });
+  var rHistOut = D.analyze(histLogs, { now: T0 });                                   // 全在窗口外
+  var rHistMix = D.analyze(histLogs.concat([log(histRules[0].needles[0], 'error', T0)]), { now: T0 }); // 一条在窗口内
+  var dgHistOut = D.buildDigest(rHistOut);
+  var dgHistMix = D.buildDigest(rHistMix);
+  var dgNoHist = D.buildDigest(D.analyze([log(D.PROGRESS_NEEDLES[0], 'info', T0), log('page idle', 'info', T0)], { now: T0 }));
+  var histTitles = (rHistOut.history || []).map(function (x) { return x.title; });
+  check('⑦′ 旧账那一行**有界且不改口**：窗口外挑 ' + histRules.length + ' 族硬伤（severity ≥ ' + L.HISTORY_MIN_SEVERITY +
+    ' 从 LIMITS 读回来），交回的 history 恰好不超过 HISTORY_MAX=' + L.HISTORY_MAX + ' 条；摘要里点名「更早还见过」并写明' +
+    '「不是这一轮」，健康那一格改口成「这一轮窗口内没发现问题」而不是「没发现问题」；窗口内已点名的族不许在历史行再说一遍；' +
+    '**没有旧账时那三个字一个字都不许出现**（漏了这格就是永远说「更早还见过：无」）',
+    histRules.length >= L.HISTORY_MAX + 1 && rHistOut.history.length === L.HISTORY_MAX &&
+      dgHistOut.indexOf('更早还见过') >= 0 && dgHistOut.indexOf('不是这一轮') >= 0 &&
+      dgHistOut.indexOf('这一轮窗口内没发现问题') >= 0 && dgHistOut.length <= L.DIGEST_MAX &&
+      rHistMix.history.filter(function (x) { return x.code === histRules[0].code; }).length === 0 &&
+      dgNoHist.indexOf('更早还见过') === -1 && dgNoHist.indexOf('这一轮') === -1,
+    JSON.stringify({ rules: histRules.map(function (r) { return r.code; }), histOut: rHistOut.history.map(function (x) { return x.code; }),
+      mixHist: rHistMix.history.map(function (x) { return x.code; }), titles: histTitles,
+      hasLine: dgHistOut.indexOf('更早还见过') >= 0, dgLen: dgHistOut.length, clean: dgNoHist.slice(0, 40) }));
+
   // ---- ⑧ 判断层自带的自证 ----
   var caseCount = (diagSrc.match(/\{ id: '/g) || []).length;
   var sc = D.selfCheck();
@@ -7710,6 +7734,76 @@ async function testLocalDoctor() {
     !!actionBody && !!acts.length && actMissing.length === 0 && actExtra.length === 0 && dupCode.length === 0,
     JSON.stringify({ acts: acts, kinds: kinds, missing: actMissing, extra: actExtra, dup: dupCode }));
 
+  // ---- ⑨′ 「重载这一页」到底重载了谁（批次 375 / 沙盒局 B 实测）----
+  // 旧写法是 query({active:true,currentWindow:true})：在宠物那台窗口里拿到的就是弹窗自己那一枚
+  // chrome-extension://，日志印的是「传给 chrome.tabs.reload 的 tabId=[]」、学习页 performance.now 从 6289 涨到 20424 ——
+  // 按钮等于点了个空，回执还写着「动作已交出去」。
+  var fiveCells = ['study', 'course-home', 'any-chaoxing', 'none', 'unreadable'];
+  var reloadWired = actionBody.indexOf('pickRemedyTarget(') >= 0 &&
+    /chrome\.tabs\.query\(\s*\{\s*\}\s*\)/.test(actionBody) &&
+    /chrome\.tabs\.reload\(/.test(actionBody) &&
+    actionBody.indexOf('currentWindow: true') < 0;
+  var cellBranches = fiveCells.filter(function (c) { return actionBody.indexOf('"' + c + '"') >= 0; });
+  // open-settings 那一发：宠物那台是沉浸窗口，#apiKey 整块 display:none —— 沙盒量到 offsetParent:false
+  // 却照样回「已跳到 API 那一栏」，卡片抬头变成「动作已交出去」。诚实做法是**另开一栏**并说清真做了什么。
+  var settingsHonest = actionBody.indexOf('offsetParent') >= 0 &&
+    /getClientRects\(\)/.test(actionBody) && /chrome\.tabs\.create\(/.test(actionBody);
+  check('⑨′ 重载那一发的落点由**判断层**选：函数体里出现 `pickRemedyTarget(` 与 `chrome.tabs.query({})`，' +
+    '且旧的 `currentWindow: true` 已不在（在宠物窗口里那一线挑中的是弹窗自己）；五格 ' + fiveCells.join('/') +
+    ' 在出口里各有分支（读到 ' + cellBranches.length + ' 格），认不出的落点单独回一句「这一格我认不出」，' +
+    '不许塌进「没找到」—— 沙盒局 B 那一枚死按钮就是这么来的',
+    typeof D.pickRemedyTarget === 'function' && !!actionBody && reloadWired &&
+      cellBranches.length === fiveCells.length,
+    JSON.stringify({ hasBody: !!actionBody, reloadWired: reloadWired, branches: cellBranches,
+      missing: fiveCells.filter(function (c) { return cellBranches.indexOf(c) < 0; }),
+      stillActiveQuery: actionBody.indexOf('currentWindow: true') >= 0 }));
+  check('⑨′b 「去设置里补」要先量可见性再回执：函数体里既量 `offsetParent`/`getClientRects()`，' +
+    '又在看不见时 `chrome.tabs.create(` 真开一栏设置页 —— 元素存在 ≠ 跳得过去，' +
+    '对着隐藏的输入框回「已跳到 API 那一栏」就是一句谎（AGENTS §2 #16：静音≠忘记，谎话比不说更糟）',
+    settingsHonest,
+    JSON.stringify({ offsetParent: actionBody.indexOf('offsetParent') >= 0,
+      rects: /getClientRects\(\)/.test(actionBody), tabsCreate: /chrome\.tabs\.create\(/.test(actionBody) }));
+
+  // ---- ⑨″ 按钮字样表与规则表对齐（旧写法是二元三元式：第三种 action 会被画成「去设置里补」）----
+  var labelText = (petSrc.match(/var DIAG_ACTION_LABEL = \{([\s\S]*?)\}/) || [])[1] || '';
+  var labelKeys = [];
+  labelText.replace(/"?([a-z][a-z-]*)"?\s*:/g, function (m, k) { labelKeys.push(k); return m; });
+  var labelMissing = acts.filter(function (a) { return labelKeys.indexOf(a) < 0; });
+  var labelExtra = labelKeys.filter(function (k) { return acts.indexOf(k) < 0; });
+  var btnFromTable = /DIAG_ACTION_LABEL\[\s*f\.action\s*\]/.test(petSrc) &&
+    petSrc.indexOf('f.action === "reload" ?') < 0;
+  check('⑨″ 卡片上按钮的字样只认 pet.js 那张表：表里的键集合与规则表里出现的 action **双向相等**（' +
+    acts.join(',') + ' 对 ' + labelKeys.join(',') + '），字样由 `DIAG_ACTION_LABEL[f.action]` 取，' +
+    '写死的二元三元式已不在 —— 表取不到字样时那一行只印建议、不画按钮（一枚没有动作的死按钮比没有按钮更害人）',
+    labelText !== '' && !!acts.length && labelMissing.length === 0 && labelExtra.length === 0 && btnFromTable,
+    JSON.stringify({ table: labelText.trim().slice(0, 60), acts: acts, keys: labelKeys,
+      missing: labelMissing, extra: labelExtra, fromTable: btnFromTable,
+      stillTernary: petSrc.indexOf('f.action === "reload" ?') >= 0 }));
+
+  // ---- ⑨‴ 落点五格在判断层真能分开（不是只在源码里写了五个词）----
+  var shapeRead = [
+    { tabs: [{ id: 11, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=9&enc=x' }], want: 'study' },
+    { tabs: [{ id: 12, url: 'http://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1' }], want: 'course-home' },
+    { tabs: [{ id: 13, url: 'http://i.mooc.chaoxing.com/space/index?t=1' }], want: 'any-chaoxing' },
+    { tabs: [{ id: 14, url: 'https://example.com/' }, { id: 15, url: 'chrome-extension://abc/popup/popup.html' }], want: 'none' },
+    { tabs: [{ id: 16 }, { id: 17 }], want: 'unreadable' },
+    { tabs: [], want: 'none' },
+    { tabs: null, want: 'unreadable' }
+  ];
+  var shapeGot = shapeRead.map(function (s) { return D.pickRemedyTarget(s.tabs).cell; });
+  var shapeBad = shapeRead.filter(function (s, i) { return shapeGot[i] !== s.want; }).length;
+  var twoStudy = D.pickRemedyTarget([
+    { id: 21, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1' },
+    { id: 22, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=2' }
+  ]);
+  check('⑨‴ 喂' + shapeRead.length + ' 种真实形状（沙盒里都出现过）：五格各回各的名字，红 ' + shapeBad + ' 格。' +
+    '其中「地址整个读不出」必须落 `unreadable` 而不是 `none`（AGENTS §2 #12：读不出与没有是两个词），' +
+    '弹窗自己那一枚 `chrome-extension://` 不许当落点；两枚学习页时 studyCount 要报出 2 —— 那正是「被顶下线」的成因',
+    shapeBad === 0 && twoStudy.cell === 'study' && twoStudy.studyCount === 2 && twoStudy.tabId === 21 &&
+      fiveCells.filter(function (c) { return shapeGot.indexOf(c) >= 0; }).length === fiveCells.length,
+    JSON.stringify({ want: shapeRead.map(function (s) { return s.want; }), got: shapeGot,
+      two: { cell: twoStudy.cell, count: twoStudy.studyCount, tabId: twoStudy.tabId } }));
+
   // ---- ⑩ 规则只有一份 ----
   check('⑩ 规则表全盘只有一份：content.js 与 popup/pet.js 里 `var RULES =` 各 0 处，两处都经 `OmitoneDiagnose` 取 —— ' +
     '抄到界面上必然分叉（同台词池那条教训）',
@@ -7718,6 +7812,27 @@ async function testLocalDoctor() {
     JSON.stringify({ contentHasRules: contentSrc.indexOf('var RULES =') >= 0,
       petHasRules: petSrc.indexOf('var RULES =') >= 0,
       petUsesLib: petSrc.indexOf('OmitoneDiagnose') >= 0, contentUsesLib: contentSrc.indexOf('OmitoneDiagnose') >= 0 }));
+
+  // ---- ⑩′ 卡片那一侧的三件接线（批次 375 / 沙盒局 B 量的就是这三件）----
+  // 沙盒读数：`重新读日志次数=0`、`传给 chrome.tabs.reload 的 tabId=[]`、抬头照样印「其中有过推进的记录」。
+  // 三件都在渲染层，判据层自测绿不代表界面接上了 —— 所以这里比的是**盘上真代码**，不是话术。
+  var clickBody = fnText(petSrc, 'diagLog && diagLog.addEventListener("click", async function (ev) {');
+  var renderBody = fnText(petSrc, 'function renderDiag(res) {');
+  var runBody = fnText(petSrc, 'async function runDiag(isRecheck) {');
+  check('⑩′ 做完动作那一发要自己收三件尾：① 卡片复检一次（`runDiag(true)`，别留给用户手动「再查一次」）、' +
+    '② 回执在复检重画之后还留在卡上（`diagActNote` 由渲染层印，手动「再查一次」时清空）、' +
+    '③「其中有过推进的记录」由 `stats.progress` 决定，不是硬写；旧账那一行从 `res.history` 画出来。' +
+    '三段函数体任一段取不到就单独报「没取到」，不许让这一格以「通过」的样子过去（AGENTS §5）',
+    !!clickBody && !!renderBody && !!runBody &&
+      /runDiag\(true\)/.test(clickBody) && clickBody.indexOf('diagActNote =') >= 0 &&
+      /s\.progress \? "，其中有过推进的记录。"/.test(renderBody) &&
+      renderBody.indexOf('res.history') >= 0 && renderBody.indexOf('diagActNote') >= 0 &&
+      runBody.indexOf('if (!isRecheck) diagActNote = ""') >= 0,
+    JSON.stringify({ click: !!clickBody, render: !!renderBody, run: !!runBody,
+      recheck: /runDiag\(true\)/.test(clickBody), noteInClick: clickBody.indexOf('diagActNote =') >= 0,
+      progressGate: /s\.progress \? "，其中有过推进的记录。"/.test(renderBody),
+      histRow: renderBody.indexOf('res.history') >= 0, noteRow: renderBody.indexOf('diagActNote') >= 0,
+      noteCleared: runBody.indexOf('if (!isRecheck) diagActNote = ""') >= 0 }));
 
   // ---- ⑪⑫ 账本键与解释链路 ----
   var popLogKey = (popSrc.match(/const RUNTIME_LOGS_KEY = "([^"]+)"/) || [])[1];

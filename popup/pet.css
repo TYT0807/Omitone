@@ -648,6 +648,11 @@ body.pet-chat-on #imChat{ display:block; }
 .pet-diag .sev0{ border-left:3px solid #22c55e; }
 .pet-diag .pet-diag-note{ background:rgba(34,197,94,.1); }
 .pet-diag .pet-diag-unknown{ background:rgba(100,116,139,.14); }
+/* 窗口之外的旧账：不带 sev 色条（不是「好」也不是「现在的警报」），灰虚线 = 「更早」 */
+.pet-diag .pet-diag-hist{
+  border-left:3px dashed rgba(100,116,139,.55);
+  color:var(--muted,#64748b); font-size:11px; line-height:1.5;
+}
 /* 角色装手里那件道具（体检=🩺 / 修复=🕵️）。
    与四季道具分开一类：季节那族由 html[data-season] 决定显示，这一枚由体检卡片决定，
    两家共用一个类会被季节闸一起关掉。 */
