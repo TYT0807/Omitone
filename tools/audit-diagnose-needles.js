@@ -47,6 +47,9 @@
  *      advice 里用书名号引起来的界面字样必须在盘上真找得到（`popup.html` + `pet.js` + `docs/manual.html`
  *      原文里原样能扫到，扫不到要么是真名写错、要么是那张按钮根本不存在）——
  *      这两维一条都没扫到时打印 `none` 而不是「都对得上」（AGENTS §5 批次 315 那条自指空尺）。
+ *   12b. **字样维有两面**（批次 378 / 队列 #185）：`advice` 之外，卡片上按完按钮以后印的那句 `note` 也引界面
+ *      字样 —— 批次 377 只钉了 advice，同一枚假按钮名（「检测连接」）在 `petDiagAction` 的 note 里又活了整轮。
+ *      note 整发取不出（函数改名／删掉）单独占一格 `unreadable`，与 `none`（note 里根本没书名号）不是一格。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -206,6 +209,42 @@ function uiHaystack(parts) {
   return { text: got.length ? got.join('\n') : null, missing: miss };
 }
 
+/**
+ * 卡片 note 的射程（批次 378 / 队列 #185）：`petDiagAction()` 返回的 `note` 是**按完按钮之后印在卡片上的那一句**，
+ * 它也用「」引界面字样 —— 批次 377 只钉了 `advice`，于是同一枚假按钮名（「检测连接」）在 note 那一面又活了整轮。
+ * 只取函数体里的字符串字面量，注释里提过的不算（同 §2 开头那条「注释里的不算」）。
+ * 函数改名／整块删了 → 交 `null`：这一维算没验到，**单独说话**，不许塌进「都对得上」（AGENTS §2 #12）。
+ * @param {string} src popup/popup.js 的源码
+ * @returns {string[]|null}
+ */
+function cardNotesFrom(src) {
+  if (!src || !src.length) return null;
+  var at = src.indexOf('function petDiagAction(');
+  if (at < 0) return null;
+  var open = src.indexOf('{', at);
+  if (open < 0) return null;
+  var depth = 0, end = -1;
+  for (var i = open; i < src.length; i++) {
+    var ch = src.charAt(i);
+    if (ch === '"' || ch === "'") {          // 字符串里的花括号不许参与配平
+      var q = ch;
+      for (i++; i < src.length; i++) { if (src.charAt(i) === '\\') { i++; continue; } if (src.charAt(i) === q) break; }
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  if (end < 0) return null;
+  var body = src.slice(open, end);
+  var out = [];
+  var re = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'/g, m;
+  while ((m = re.exec(body))) {
+    var lit = m[1] === undefined ? m[2] : m[1];
+    if (lit.indexOf('「') >= 0) out.push(lit);
+  }
+  return out;
+}
+
 // ---- 判据 12 的两张表 ----
 // 键是规则表里的 action。表里没有的型这一维**不判**：读得出的是"这型没有已知的越界写法"，
 // 不是"它一定诚实"——别把缺行读成通过（AGENTS §2 #12 那一族）。
@@ -245,6 +284,7 @@ function evaluate(inp) {
   var statsStudyRe = '';                       // 判据 11：学习页正则 mirror / drift / half / unreadable
   var statsPromise = '';                       // 判据 12：扫到几条"按钮能动手"的 advice（0 条 = none，不是通过）
   var statsQuote = '';                         // 判据 12：advice 里引号字样扫到几枚
+  var statsNote = '';                          // 判据 12 的 note 面（批次 378）：卡片 note 里引号字样扫到几枚
 
 
   if (!rules.length) {
@@ -408,9 +448,19 @@ function evaluate(inp) {
   // 一条都没扫到不许塌进「都对得上」，各打印 none（AGENTS §5 批次 315 那条自指空尺）。
   var promiseBad = [];
   var promiseChecked = 0;
-  var quoteNames = {};                          // 「字样」→ [引用它的规则 code]，同名只报一次
+  var quoteNames = {};                          // 「字样」→ [引用它的出处]，同名全书只报一次
   var quoteTotal = 0;
-  var quoteUiMissing = false;
+  var uiBlind = false;                          // 字样落点读不出：几支共用一声，不许报几遍
+  /** 收一枚句子里被「」引起来的界面字样。`from` 是红话里要点名的出处（规则 code 或 `note`）。 */
+  function collectQuoted(text, from, bucket) {
+    (String(text).match(QUOTED_RE) || []).forEach(function (name) {
+      var bare = name.slice(1, -1);
+      if (QUOTED_UI_EXEMPT[bare]) return;
+      if (bucket) bucket[name] = true;
+      if (!quoteNames[name]) { quoteNames[name] = []; quoteTotal++; }
+      if (quoteNames[name].indexOf(from) < 0) quoteNames[name].push(from);
+    });
+  }
   rules.forEach(function (r) {
     var adv = (r && r.advice) ? String(r.advice) : '';
     var ban = (r && r.action && adv) ? PROMISE_BAN[r.action] : null;
@@ -421,21 +471,26 @@ function evaluate(inp) {
           '；要留这一句就得同句写明它是手动做的（' + MANUAL_HINT + '）');
       }
     }
-    if (!adv) return;
-    var quoted = adv.match(QUOTED_RE) || [];
-    quoted.forEach(function (name) {
-      var bare = name.slice(1, -1);
-      if (QUOTED_UI_EXEMPT[bare]) return;
-      if (!quoteNames[name]) { quoteNames[name] = []; quoteTotal++; }
-      if (quoteNames[name].indexOf(r.code) < 0) quoteNames[name].push(r.code || '?');
-    });
+    if (adv) collectQuoted(adv, r.code || '?', null);
   });
+  // note 那一面：`Array` = 真取到了（空表也成立，打印 none）；`null` = 取不出来 → 单独说话，不许当"没有假字样"。
+  var noteArr = Array.isArray(inp.notes) ? inp.notes : null;
+  var noteQuoted = {};
+  if (!noteArr) {
+    problems.push('卡片 note 那一发取不出来（popup/popup.js 的 `petDiagAction` 改名或整块删了？）—— ' +
+      'note 引的界面字样存不存在这一维压根没验到，不许打印「都对得上」');
+    statsNote = 'unreadable';
+  } else {
+    noteArr.forEach(function (t) { collectQuoted(t, 'note', noteQuoted); });
+    var nk = Object.keys(noteQuoted);
+    statsNote = nk.length ? String(nk.length) : 'none';
+  }
   var quoteBad = [];
   if (quoteTotal) {
     if (!inp.uiText) {
-      quoteUiMissing = true;
+      uiBlind = true;
       problems.push('界面字样三份都读不出来（popup/popup.html + popup/pet.js + docs/manual.html）—— ' +
-        'advice 引的界面字样存不存在这一维压根没验到，不许打印「都对得上」');
+        'advice 与卡片 note 引的界面字样存不存在这一维压根没验到，不许打印「都对得上」');
     } else {
       Object.keys(quoteNames).forEach(function (name) {
         // 比**裸字样**而不是连书名号一起比：手册写 `<b>效率模式</b>` 而卡片写「效率模式」，
@@ -445,7 +500,7 @@ function evaluate(inp) {
         }
       });
       if (quoteBad.length) {
-        problems.push('有 ' + quoteBad.length + ' 枚 advice 里引的界面字样在盘上扫不到 —— 用户会对着按钮瞎找：' +
+        problems.push('有 ' + quoteBad.length + ' 枚界面字样在盘上扫不到 —— 用户会对着按钮瞎找：' +
           quoteBad.join(' ／ ') + '（真名去那三份里 grep 回来；确实是站外字样才进 QUOTED_UI_EXEMPT，逐条留名）');
       }
     }
@@ -455,7 +510,8 @@ function evaluate(inp) {
       '做不到那一步要同句写明它是手动做的）：' + promiseBad.join(' ／ '));
   }
   statsPromise = promiseChecked ? String(promiseChecked) : 'none';
-  statsQuote = quoteUiMissing ? 'unreadable' : (quoteTotal ? String(quoteTotal) : 'none');
+  statsQuote = uiBlind ? 'unreadable' : (quoteTotal ? String(quoteTotal) : 'none');
+
 
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
@@ -478,6 +534,7 @@ function evaluate(inp) {
       familyOk: statsFamily,
       promise: statsPromise,
       quote: statsQuote,
+      noteQuote: statsNote,
       minSpeak: inp.minSpeak
     }
   };
@@ -518,6 +575,7 @@ function realInput() {
     sites: e.sites,
     dropped: e.dropped,
     actions: uiActionsFrom(popupSrc),
+    notes: cardNotesFrom(popupSrc),
     labels: labelsFrom(petSrc),
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     limits: D.LIMITS,
@@ -541,7 +599,8 @@ function audit() {
     r.stats.progress + ' 条推进字样）全部对着代码里真发过的那一句；' +
     '动作 ' + r.stats.actions + ' 种由弹窗接住、按钮字样表 ' + r.stats.labels + ' 行对上，' +
     '学习页正则两处 ' + r.stats.studyRe + '；advice 承诺维扫到 ' + r.stats.promise + ' 条、' +
-    '书名号字样核过 ' + r.stats.quote + ' 枚（三份' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
+    '书名号字样核过 ' + r.stats.quote + ' 枚（advice 与卡片 note 去重后；note 那一面 ' + r.stats.noteQuote +
+    ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -622,6 +681,9 @@ var BASE_SPEAK = 2;
 var BASE_UI_TEXT = '<button id="start">开始运行</button><button id="testApi">检测 API 连接</button>\n' +
   'var DIAG_ACTION_LABEL = { reload: "重载这一页", "open-settings": "去设置里补" };\n' +
   '<b>效率模式</b>在 edge://settings/system';
+// 卡片 note 的夹具（批次 378）：三条都是 `petDiagAction` 真回过的那一句的形状，只有一条引「」。
+// 只数引了「」的那枚 —— 另外两条钉住"note 里没书名号"这一格不许算进射程。
+var BASE_NOTES = ['填好后按「检测 API 连接」', '已重新加载学习页那一枚', '这一发没动，请对学习通页面按 F5'];
 
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
@@ -641,6 +703,7 @@ function baseInput(over) {
     studyRe: over.studyRe || BASE_STUDY_RE,
     uiText: over.uiText === null ? null : (over.uiText === undefined ? BASE_UI_TEXT : over.uiText),
     uiMissing: over.uiMissing || [],
+    notes: over.notes === null ? null : (over.notes === undefined ? BASE_NOTES.slice() : over.notes.slice()),
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -914,24 +977,64 @@ var CELLS = [
       var i = baseInput();
       i.rules[0].advice = '先点「重载这一页」刷新这一页';
       i.uiText = null;
-      return evaluate(i);
+      var r = evaluate(i);
+      var extra = [];
+      // 只验"吭了一声"不够：那一发被摘掉时红话还在、分档却塌成数字，ok 行会打印「核过 3 枚」这句假话
+      if (r.stats.quote !== 'unreadable') extra.push('三份读不出却把字样维打印成 ' + r.stats.quote);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '三份都读不出来' }
   },
   {
-    pin: 'AC 两维一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）',
+    pin: 'AC 三支一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）',
     run: function () {
       var i = baseInput();
       i.rules.forEach(function (r) { r.action = ''; r.advice = '照建议做一次就行'; });
       i.actions = [];
       i.labels = [];
+      i.notes = [];
       var r = evaluate(i);
       var extra = [];
       if (r.stats.promise !== 'none') extra.push('承诺维一条没扫到却打印 ' + r.stats.promise);
       if (r.stats.quote !== 'none') extra.push('字样维一条没扫到却打印 ' + r.stats.quote);
+      if (r.stats.noteQuote !== 'none') extra.push('note 字样一条没扫到却打印 ' + r.stats.noteQuote);
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AD 卡片 note 引的界面字样盘上扫不到 → 点名那枚字样并写明是 note 在引它',
+    run: function () {
+      var i = baseInput();
+      i.notes = ['已跳到「不存在的栏」，填好后按「检测 API 连接」'];
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: 'note 在引它' }
+  },
+  {
+    pin: 'AE note 整发取不出（petDiagAction 改名或删了）→ 单独说话（不许打印「都对得上」）',
+    run: function () {
+      var i = baseInput();
+      i.notes = null;
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.noteQuote !== 'unreadable') extra.push('取不出却打印 ' + r.stats.noteQuote);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '卡片 note 那一发取不出来' }
+  },
+  {
+    pin: 'AF note 与 advice 引同一枚假字样 → 只报一次而两个出处都点名（绿控：不许按来源数两遍）',
+    run: function () {
+      var i = baseInput();
+      i.rules[1].advice = '去设置里填好 Key，再点「假按钮」确认';
+      i.notes = ['填好后按「假按钮」'];
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.noteQuote !== '1') extra.push('note 射程报 ' + r.stats.noteQuote + '（应 1 枚）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: ' / note 在引它' }
   }
 ];
 

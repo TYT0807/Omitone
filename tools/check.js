@@ -6582,7 +6582,10 @@ function checkDiagnoseRuleTable(manifest) {
     'Z 同句写明那一发是手动做的 → 不报（绿控：不许一刀切禁掉"扩展"两个字）',
     'AA advice 引的界面字样盘上扫不到 → 点名那枚字样与引用它的规则',
     'AB 界面字样三份都读不出 → 单独说话（不许打印「都对得上」）',
-    'AC 两维一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）'
+    'AC 三支一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）',
+    'AD 卡片 note 引的界面字样盘上扫不到 → 点名那枚字样并写明是 note 在引它',
+    'AE note 整发取不出（petDiagAction 改名或删了）→ 单独说话（不许打印「都对得上」）',
+    'AF note 与 advice 引同一枚假字样 → 只报一次而两个出处都点名（绿控：不许按来源数两遍）'
   ];
   var gotPins = (audit.CELLS || []).map(function (c) { return c.pin; });
   PINS.forEach(function (p) {

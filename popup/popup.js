@@ -944,13 +944,13 @@ async function petDiagAction(kind) {
         key.scrollIntoView({ block: "center" });
         key.focus();
         const focused = document.activeElement === key;
-        return { ok: true, note: (focused ? "已跳到 API 那一栏" : "已展开 API 那一栏（焦点没拿到）") + "，填好后按「检测连接」" };
+        return { ok: true, note: (focused ? "已跳到 API 那一栏" : "已展开 API 那一栏（焦点没拿到）") + "，填好后按「检测 API 连接」" };
       }
       if (key) {
         // 这一栏在宠物窗口里被整块藏起来 —— 老实另开一栏设置页，别回一句做不到的话
         const url = chrome.runtime.getURL("popup/popup.html");
         await withTimeout(chrome.tabs.create({ url: url, active: true }), 5000, "打开设置页超时");
-        return { ok: true, note: "宠物窗口里这一栏是隐藏的，已另开一栏设置页 —— 填好后按「检测连接」" };
+        return { ok: true, note: "宠物窗口里这一栏是隐藏的，已另开一栏设置页 —— 填好后按「检测 API 连接」" };
       }
       return { ok: false, note: "没找到 API 那一栏，请在设置页里手动打开" };
     }
