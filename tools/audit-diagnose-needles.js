@@ -40,6 +40,13 @@
  *      `popup/pet.js` 的 `DIAG_ACTION_LABEL` 里有字样（双向相等，表读不出单独占一格），
  *      且判断层挑落点用的学习页正则与 `background.js` 的 `STUDY_URL_RE` 逐字同图案同修饰符
  *      （只读到一处 = 没验到，不许当通过）。这三样都在界面上，`selfCheck()` 全绿管不到。
+ *  12. 卡片那句话不许承诺按钮做不到的那一步（批次 377 / 队列 #182 用户裁①「改文案，只说做得到的一步」）：
+ *      `action:'reload'` 的落点是 `popup/popup.js` 的 `chrome.tabs.reload(学习页)`，**不是**
+ *      `chrome.runtime.reload()`，所以 advice 里出现"重载扩展"必须在同一句写明那一发是手动的
+ *      （`手动` / `自己` / `按钮不` / `按钮只` / `做不到` / `edge://extensions`）；另一支量
+ *      advice 里用书名号引起来的界面字样必须在盘上真找得到（`popup.html` + `pet.js` + `docs/manual.html`
+ *      原文里原样能扫到，扫不到要么是真名写错、要么是那张按钮根本不存在）——
+ *      这两维一条都没扫到时打印 `none` 而不是「都对得上」（AGENTS §5 批次 315 那条自指空尺）。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -58,6 +65,11 @@ var POPUP = path.join(ROOT, 'popup', 'popup.js');
 var PET = path.join(ROOT, 'popup', 'pet.js');
 var BACKGROUND = path.join(ROOT, 'background.js');
 var CONTENT = path.join(ROOT, 'content.js');
+// 判据 12 的那张"界面字样都写在哪里"清单：按钮本体在 popup.html，卡片按钮字样在 pet.js，
+// 教用户按哪个键的话在说明书里 —— 三份合起来就是盘上能扫到的全部界面字样。
+var POPUP_HTML = path.join(ROOT, 'popup', 'popup.html');
+var MANUAL = path.join(ROOT, 'docs', 'manual.html');
+
 
 /** 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）。 */
 function sourceFiles() {
@@ -181,6 +193,41 @@ function minSpeakFrom(src) {
 }
 
 /**
+ * 判据 12 的界面字样落点：把「按钮真身写在哪几份文件里」拼成一枚 haystack。
+ * 三份全都读不到才交 null（这一维算没验到，单独说话）；只读到一两份照常比，
+ * 但少读到的那一份会在 ok 行里点名 —— 否则改天手册改名，这一维会静默缩射程。
+ */
+function uiHaystack(parts) {
+  var got = [];
+  var miss = [];
+  parts.forEach(function (p) {
+    if (p.src && p.src.length) got.push(p.f + '\n' + p.src); else miss.push(p.f);
+  });
+  return { text: got.length ? got.join('\n') : null, missing: miss };
+}
+
+// ---- 判据 12 的两张表 ----
+// 键是规则表里的 action。表里没有的型这一维**不判**：读得出的是"这型没有已知的越界写法"，
+// 不是"它一定诚实"——别把缺行读成通过（AGENTS §2 #12 那一族）。
+// `does` / `wants` 是红话里那句"按钮真做什么 / 这句话要它做什么"的出处，改代码要同步改这里。
+var PROMISE_BAN = {
+  reload: {
+    re: /(?:重载|重新加载)[^，。；、—\n]{0,6}(?:扩展|插件)/,
+    does: '「重载这一页」只走 popup/popup.js 的 chrome.tabs.reload(学习页)',
+    wants: '重载扩展本体（chrome.runtime.reload，得人去 edge://extensions）'
+  }
+};
+// 同句出现任一标记 = 那句话自己讲清了"这一发按钮不做"，放行（绿控 Z 格钉的就是它）。
+var MANUAL_MARK = /手动|自己|按钮不|按钮只|做不到|edge:\/\/extensions/;
+var MANUAL_HINT = '手动／自己／按钮不／按钮只／做不到／edge://extensions';
+// advice 里用书名号引起来的界面字样（「…」）。引的是"用户要在盘上找的那个东西"，
+// 所以它必须能在 popup.html／pet.js／manual.html 里原样扫到。
+var QUOTED_RE = /「([^」\n]{1,14})」/g;
+// 盘上确实扫不到但合法的字样，逐条留名并写清为什么盘上没有。**现在为空** ——
+// 加一条等于给这把尺开一个洞，没有理由就不要往这里塞。
+var QUOTED_UI_EXEMPT = {};
+
+/**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
  *          limits:Object, selfCheck:Object|null}} inp
@@ -196,6 +243,9 @@ function evaluate(inp) {
   var statsFamily = 0;                         // 判据 10：这一族里"针立得住"的条数
   var statsLabels = 0;                         // 判据 11：按钮字样表读到的行数（unreadable / n/a 各占一格）
   var statsStudyRe = '';                       // 判据 11：学习页正则 mirror / drift / half / unreadable
+  var statsPromise = '';                       // 判据 12：扫到几条"按钮能动手"的 advice（0 条 = none，不是通过）
+  var statsQuote = '';                         // 判据 12：advice 里引号字样扫到几枚
+
 
   if (!rules.length) {
     return { problems: ['规则表读出来是空的 —— 守卫失效，判据没跑就不要打印通过'], fatal: true, stats: {} };
@@ -349,6 +399,64 @@ function evaluate(inp) {
     statsStudyRe = 'mirror';
   }
 
+  // ---- 判据 12（批次 377 / 队列 #182 用户裁①「改文案，只说做得到的一步」）----
+  // 现场形状：卡片写「重新加载扩展，再按 F5」，而它下面那枚按钮真源只做 `chrome.tabs.reload(学习页)`。
+  // 用户照着那句话去 edge://extensions 重载一遍，页面里那一份还是旧的 —— 这不是"没说清"，
+  // 是指了一条按钮走不通的路。所以两支各占一格：
+  //   ① 承诺维：这一型按钮做不到的那一步，同句必须写明它得手动做；
+  //   ② 字样维：advice 用书名号引的那个东西，盘上得真找得到（引错名字等于让用户在界面上瞎摸）。
+  // 一条都没扫到不许塌进「都对得上」，各打印 none（AGENTS §5 批次 315 那条自指空尺）。
+  var promiseBad = [];
+  var promiseChecked = 0;
+  var quoteNames = {};                          // 「字样」→ [引用它的规则 code]，同名只报一次
+  var quoteTotal = 0;
+  var quoteUiMissing = false;
+  rules.forEach(function (r) {
+    var adv = (r && r.advice) ? String(r.advice) : '';
+    var ban = (r && r.action && adv) ? PROMISE_BAN[r.action] : null;
+    if (ban) {
+      promiseChecked++;
+      if (ban.re.test(adv) && !MANUAL_MARK.test(adv)) {
+        promiseBad.push((r.code || '?') + ':「' + adv + '」—— ' + ban.does + '，做不到的是' + ban.wants +
+          '；要留这一句就得同句写明它是手动做的（' + MANUAL_HINT + '）');
+      }
+    }
+    if (!adv) return;
+    var quoted = adv.match(QUOTED_RE) || [];
+    quoted.forEach(function (name) {
+      var bare = name.slice(1, -1);
+      if (QUOTED_UI_EXEMPT[bare]) return;
+      if (!quoteNames[name]) { quoteNames[name] = []; quoteTotal++; }
+      if (quoteNames[name].indexOf(r.code) < 0) quoteNames[name].push(r.code || '?');
+    });
+  });
+  var quoteBad = [];
+  if (quoteTotal) {
+    if (!inp.uiText) {
+      quoteUiMissing = true;
+      problems.push('界面字样三份都读不出来（popup/popup.html + popup/pet.js + docs/manual.html）—— ' +
+        'advice 引的界面字样存不存在这一维压根没验到，不许打印「都对得上」');
+    } else {
+      Object.keys(quoteNames).forEach(function (name) {
+        // 比**裸字样**而不是连书名号一起比：手册写 `<b>效率模式</b>` 而卡片写「效率模式」，
+        // 那是排版差异不是引错名字；这一维只挡"盘上压根没这个东西"。
+        if (inp.uiText.indexOf(name.slice(1, -1)) < 0) {
+          quoteBad.push(name + '（' + quoteNames[name].join(' / ') + ' 在引它）');
+        }
+      });
+      if (quoteBad.length) {
+        problems.push('有 ' + quoteBad.length + ' 枚 advice 里引的界面字样在盘上扫不到 —— 用户会对着按钮瞎找：' +
+          quoteBad.join(' ／ ') + '（真名去那三份里 grep 回来；确实是站外字样才进 QUOTED_UI_EXEMPT，逐条留名）');
+      }
+    }
+  }
+  if (promiseBad.length) {
+    problems.push('有 ' + promiseBad.length + ' 条 advice 承诺了按钮做不到的那一步（#182 裁①口径：只说做得到的一步，' +
+      '做不到那一步要同句写明它是手动做的）：' + promiseBad.join(' ／ '));
+  }
+  statsPromise = promiseChecked ? String(promiseChecked) : 'none';
+  statsQuote = quoteUiMissing ? 'unreadable' : (quoteTotal ? String(quoteTotal) : 'none');
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -368,6 +476,8 @@ function evaluate(inp) {
       studyRe: statsStudyRe,
       family: Array.isArray(inp.family) ? inp.family.length : 0,
       familyOk: statsFamily,
+      promise: statsPromise,
+      quote: statsQuote,
       minSpeak: inp.minSpeak
     }
   };
@@ -387,8 +497,20 @@ function realInput() {
   try { bgSrc = read(BACKGROUND); } catch (err4) { bgSrc = ''; }
   var diagSrc = '';
   try { diagSrc = read(DIAGNOSE); } catch (err5) { diagSrc = ''; }
+  // 判据 12 的字样落点：按钮真身（popup.html）、卡片按钮字样（pet.js）、教用户按哪个键（manual.html）。
+  var htmlSrc = '';
+  try { htmlSrc = read(POPUP_HTML); } catch (err6) { htmlSrc = ''; }
+  var manSrc = '';
+  try { manSrc = read(MANUAL); } catch (err7) { manSrc = ''; }
+  var ui = uiHaystack([
+    { f: 'popup/popup.html', src: htmlSrc },
+    { f: 'popup/pet.js', src: petSrc },
+    { f: 'docs/manual.html', src: manSrc }
+  ]);
   return {
     rules: D.RULES,
+    uiText: ui.text,
+    uiMissing: ui.missing,
     progress: D.PROGRESS_NEEDLES,
     family: D.GIVEUP_FAMILY,
     minSpeak: minSpeakFrom(contentSrc),
@@ -418,7 +540,9 @@ function audit() {
   console.log('[ok]   医生规则表（' + r.stats.rules + ' 条规则 / ' + r.stats.needles + ' 条 needle / ' +
     r.stats.progress + ' 条推进字样）全部对着代码里真发过的那一句；' +
     '动作 ' + r.stats.actions + ' 种由弹窗接住、按钮字样表 ' + r.stats.labels + ' 行对上，' +
-    '学习页正则两处 ' + r.stats.studyRe + '；selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
+    '学习页正则两处 ' + r.stats.studyRe + '；advice 承诺维扫到 ' + r.stats.promise + ' 条、' +
+    '书名号字样核过 ' + r.stats.quote + ' 枚（三份' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
+    'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
     '（门槛 severity ' + r.stats.minSpeak + ' 从 content.js 读回来）');
@@ -494,6 +618,10 @@ var BASE_LIMITS = { MAX_FINDINGS: 4, TITLE_MAX: 26, ADVICE_MAX: 72, EVIDENCE_MAX
 // 所以 A 格在它身上是 0 条。名单为空时**所有**夹具都会多报一句，同样破格。
 var BASE_FAMILY = ['family give-up line'];
 var BASE_SPEAK = 2;
+// 判据 12 的字样落点夹具：真源那三份在这里合成一枚 haystack，格子只改它不改判据。
+var BASE_UI_TEXT = '<button id="start">开始运行</button><button id="testApi">检测 API 连接</button>\n' +
+  'var DIAG_ACTION_LABEL = { reload: "重载这一页", "open-settings": "去设置里补" };\n' +
+  '<b>效率模式</b>在 edge://settings/system';
 
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
@@ -511,6 +639,8 @@ function baseInput(over) {
     actions: (over.actions || BASE_ACTIONS).slice(),
     labels: over.labels === null ? null : (over.labels || BASE_LABELS).slice(),
     studyRe: over.studyRe || BASE_STUDY_RE,
+    uiText: over.uiText === null ? null : (over.uiText === undefined ? BASE_UI_TEXT : over.uiText),
+    uiMissing: over.uiMissing || [],
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -748,6 +878,58 @@ var CELLS = [
         problems: (drift.indexOf('两处漂了') < 0 ? ['漂移那一支没点名：' + drift.slice(0, 60)] : [])
           .concat(half.indexOf('只读到一处') < 0 ? ['读不到那一支没单独说话：' + half.slice(0, 60)] : [])
       };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'Y advice 承诺按钮做不到的那一步 → 点名那条规则（#182 裁①口径）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '重新加载扩展，再按 F5 刷新学习通页面';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: '承诺了按钮做不到的那一步' }
+  },
+  {
+    pin: 'Z 同句写明那一发是手动做的 → 不报（绿控：不许一刀切禁掉"扩展"两个字）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '先点「重载这一页」；还不行就去 edge://extensions 自己重载扩展';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AA advice 引的界面字样盘上扫不到 → 点名那枚字样与引用它的规则',
+    run: function () {
+      var i = baseInput();
+      i.rules[1].advice = '去设置里填好 Key，再点「检测连接」确认';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: '在盘上扫不到' }
+  },
+  {
+    pin: 'AB 界面字样三份都读不出 → 单独说话（不许打印「都对得上」）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '先点「重载这一页」刷新这一页';
+      i.uiText = null;
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: '三份都读不出来' }
+  },
+  {
+    pin: 'AC 两维一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）',
+    run: function () {
+      var i = baseInput();
+      i.rules.forEach(function (r) { r.action = ''; r.advice = '照建议做一次就行'; });
+      i.actions = [];
+      i.labels = [];
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.promise !== 'none') extra.push('承诺维一条没扫到却打印 ' + r.stats.promise);
+      if (r.stats.quote !== 'none') extra.push('字样维一条没扫到却打印 ' + r.stats.quote);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 0 }
   }

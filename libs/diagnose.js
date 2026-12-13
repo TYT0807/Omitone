@@ -75,7 +75,7 @@
       needles: ['page script no response after tag injection', 'scope lost, bridge stopped',
         'page change restart failed', 'content startup failed'],
       title: '页面里的脚本没接上',
-      advice: '重新加载扩展，再按 F5 刷新学习通页面 —— 只重载不刷新会全线停'
+      advice: '先点「重载这一页」刷新学习通页面；还不行就自己去 edge://extensions 重载扩展 —— 按钮不做那一发'
     },
     {
       code: 'media-dead', severity: 3, action: 'reload',
@@ -172,7 +172,7 @@
       needles: ['skip quiz because api unavailable', 'skip popup quiz because api unavailable',
         'api connection failed, skip quiz', 'quiz blocked by api, holding unit'],
       title: '缺 API 地址或 Key',
-      advice: '去设置里填好 API 地址与 Key，再点「检测连接」确认'
+      advice: '去设置里填好 API 地址与 Key，再点「检测 API 连接」确认'
     },
     {
       code: 'llm-fail', severity: 2, action: 'open-settings',
@@ -185,7 +185,7 @@
       code: 'watchdog', severity: 2, action: 'reload',
       needles: ['tick watchdog: stuck tick force-released'],
       title: '发生卡死后已强制放行',
-      advice: '单次可自愈；反复出现请重载扩展并按 F5，附带这段日志'
+      advice: '单次可自愈；反复出现先点「重载这一页」，仍反复再去 edge://extensions 自己重载扩展（按钮只刷新页面），附上这段日志'
     },
     {
       code: 'quiz-zero', severity: 1, action: 'reload',
