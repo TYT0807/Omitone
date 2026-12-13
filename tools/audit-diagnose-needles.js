@@ -50,6 +50,12 @@
  *   12b. **字样维有两面**（批次 378 / 队列 #185）：`advice` 之外，卡片上按完按钮以后印的那句 `note` 也引界面
  *      字样 —— 批次 377 只钉了 advice，同一枚假按钮名（「检测连接」）在 `petDiagAction` 的 note 里又活了整轮。
  *      note 整发取不出（函数改名／删掉）单独占一格 `unreadable`，与 `none`（note 里根本没书名号）不是一格。
+ *  13. 挂按钮那一型，**按钮的作用域要够得着它抱怨的那份账**（批次 379 / 队列 #184）：`media-giveup` 的名单在
+ *      `WeakMap`（吃 F5）、`task-giveup` 的在 `localStorage`（扛 24 小时），同一枚「重载这一页」不可能两边都治。
+ *      种类抄在 `GIVEUP_STORE_PROOF`，每行一枚逐字盘上探针，扫不到整维读不出（AG–AM）。
+ *  14. 卡片那句话**指认的那一枚页面，必须是账真正住的那一枚**（批次 380 / 队列 #186）：与 13 分工不同 ——
+ *      13 量按钮够不够得着，这一维量话里指的那一页对不对，`action` 为空的型也在射程里。抄的表同规矩
+ *      （`PAGE_LANDING_PROOF` + 逐字探针），`none`／`unreadable` 各占一格（AN–AU；AT 与 AU 把探针失灵的两种成因分开钉）。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -318,6 +324,60 @@ function giveupSrcFrom(srcs, rows) {
 }
 
 /**
+ * 判据 14 的取证面：把表里点到的那几份文件读回来，**剥掉注释**再交出去 ——
+ * 同 `giveupSrcFrom` 的理由：写在注释里的旧说法能把探针喂成假绿。只读表里点名的那几份。
+ */
+function landingSrcFrom(srcs, rows) {
+  var want = {};
+  (rows || PAGE_LANDING_PROOF).forEach(function (r) {
+    (r && r.probes ? r.probes : []).forEach(function (p) { if (p && p.where) want[p.where] = true; });
+  });
+  var out = {};
+  (srcs || []).forEach(function (x) {
+    var rel = path.relative(ROOT, String(x.f || '')).split(path.sep).join('/');
+    if (!want[rel]) return;
+    var src = String(x.src || '');
+    var mask = commentMask(src);
+    var keep = '';
+    for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
+    out[rel] = keep;
+  });
+  return out;
+}
+
+// ---- 判据 14（批次 380 / 队列 #186「话里指的那一页喂不到它」）----
+// 现场形状：`course-home-unreadable` 说的是「刷新课程首页再看一次」，而盘上量到的是两件事：
+//   ① 首页那份进度是**后台自己拼地址抓的**（`background.js` 的 `COURSE_HOME_BASE`），不是读用户开着的那一枚首页；
+//   ② 答案记在**学习页内存**那份 `_courseProbeCache` 里，只有课程尽头那一发 `force` 会重新问一次。
+// 所以刷新首页一个字都改变不了，真正会重新触发的是**重载学习页**那一枚 —— 用户照那句话做完，看到的还是同一条。
+// ⚠️ 句式表按「首页／学习页」写死（这两枚是盘上真被点名的页面）；将来某一行要指别的页面，
+//    给那一行自带 `ask`／`denies`／`retrigger`／`denyThis` 覆盖，别放宽全局那四条。
+var LANDING_ASK_HOME = /(?:刷新|重新加载|重载)[^，。；、—\n]{0,8}首页/;
+var LANDING_DENIED_HOME = /(?:刷新|重新加载|重载)[^，。；、—\n]{0,8}首页[^，。；、—\n]{0,8}(?:没用|无用|不管用|治不了|不解决|不吃|喂不到|管不到|无关)/;
+var LANDING_RETRIGGER = /(?:刷新|重新加载|重载)[^，。；、—\n]{0,8}(?:学习页|这一页)[^，。；、—\n]{0,12}(?:重新问|再问|才会问|会重新|再抓|重新抓)/;
+var LANDING_DENY_THIS = /(?:刷新|重新加载|重载)[^，。；、—\n]{0,8}(?:学习页|这一页)[^，。；、—\n]{0,8}(?:没用|无用|不管用|治不了|不解决|白刷)/;
+// 课程尽头那一族共用的三枚探针：地址在后台拼 / 账记在学习页内存 / 尽头那一发确实重新问。
+var HOME_FETCH_PROOF = [
+  { where: 'background.js', probe: "var url = COURSE_HOME_BASE + '?courseid='" },
+  { where: 'src/page/64-tasks-loop.js', probe: 'this._courseProbeCache = {' },
+  { where: 'src/page/64-tasks-loop.js', probe: 'this._askCourseProbe(now, [{ courseId: cid, clazzId: clazz }], true)' }
+];
+var PAGE_LANDING_PROOF = [
+  {
+    code: 'course-home-unreadable', kind: 'self-fetch', probes: HOME_FETCH_PROOF,
+    says: '首页进度是后台自己拼地址抓的，答案记在学习页内存那份 `_courseProbeCache` 里 —— 刷新用户开着的那一枚首页喂不到它，重载学习页才会重新问一次'
+  },
+  {
+    code: 'course-home-need', kind: 'self-fetch', probes: HOME_FETCH_PROOF,
+    says: '同一族：这一型的「任务点 X/Y」也来自后台那一发 fetch，不是从用户开着的首页读回来的'
+  },
+  {
+    code: 'stuck', kind: 'tab-read', probes: [{ where: 'popup/popup.js', probe: 'await withTimeout(chrome.tabs.reload(pick.tabId)' }],
+    says: '「重载这一页」真 reload 的是判断层挑中的那一枚（有学习页就先重载学习页），这一型的账就在这一页的文档里'
+  }
+];
+
+/**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
  *          limits:Object, selfCheck:Object|null}} inp
@@ -337,6 +397,7 @@ function evaluate(inp) {
   var statsQuote = '';                         // 判据 12：advice 里引号字样扫到几枚
   var statsNote = '';                          // 判据 12 的 note 面（批次 378）：卡片 note 里引号字样扫到几枚
   var statsGiveup = '';                        // 判据 13：落点维核了几型（none / unreadable / 数字各占一格）
+  var statsLanding = '';                       // 判据 14：页面维核了几句指认页面的 advice
 
 
   if (!rules.length) {
@@ -625,6 +686,80 @@ function evaluate(inp) {
     }
   }
 
+  // ---- 判据 14（批次 380 / 队列 #186）：话里指的那一页，是不是账真正住的那一枚 ----
+  // 只判「这句话确实指认了一枚页面」的 advice（`ask`／`denyThis` 任一命中）；没指认的不占射程，
+  // 一条都没指认时印 `none` 而不是「都对得上」（AGENTS §5 批次 315：判据自指 = 永远绿的空尺）。
+  var landingRows = Array.isArray(inp.landingProof) ? inp.landingProof : PAGE_LANDING_PROOF;
+  var landingSrcOk = inp.landingSrc && typeof inp.landingSrc === 'object';
+  var landingScoped = 0;
+  var landingBad = [];
+  var landingRot = [];
+  if (!landingRows.length) {
+    problems.push('页面维那张表是空的 —— 「这句话指对了页面没有」这一维压根没验到，不许打印「都对得上」' +
+      '（要撤掉这一维就连判据 14 与对照格一起撤，别留一把没有行的尺）');
+    statsLanding = 'unreadable';
+  } else if (!landingSrcOk) {
+    problems.push('页面维读不到源码（`background.js`／`src/page/*.js`／`popup/popup.js` 一份都没扫回来？）—— ' +
+      '表里那几条出处一条都没核，这一维压根没验到，不许打印「都对得上」');
+    statsLanding = 'unreadable';
+  } else {
+    landingRows.forEach(function (row) {
+      var seen = {};
+      var where = (row.probes || []).reduce(function (acc, p) {
+        if (p && p.where && !seen[p.where]) { seen[p.where] = 1; acc.push(p.where); }
+        return acc;
+      }, []).join(' + ');
+      (row.probes || []).forEach(function (p) {
+        var blob = inp.landingSrc[p.where];
+        if (typeof blob !== 'string') { landingRot.push(row.code + '（' + p.where + ' 整份读不到）'); return; }
+        if (blob.indexOf(p.probe) < 0) {
+          landingRot.push(row.code + '（在 ' + p.where + ' 里扫不到「' + p.probe + '」）');
+        }
+      });
+      row._where = where;
+    });
+    if (landingRot.length) {
+      problems.push('页面维有 ' + landingRot.length + ' 条探针扫不到盘上的字 —— 那个落点被搬走或改名了，' +
+        '这一维按旧表判等于没判：' + landingRot.join(' ／ ') +
+        '（去那些文件里 grep 回真落点；确实换了地方就同步改这张表，⛔ 不许把探针放宽成扫得到）');
+      statsLanding = 'unreadable';
+    } else {
+      rules.forEach(function (r) {
+        if (!r || !r.code) return;
+        var row = null;
+        landingRows.forEach(function (x) { if (x.code === r.code) row = x; });
+        if (!row) return;
+        var adv = String(r.advice || '');
+        var askRe = row.ask || LANDING_ASK_HOME;
+        var denyRe = row.denies || LANDING_DENIED_HOME;
+        var reRe = row.retrigger || LANDING_RETRIGGER;
+        var denyThisRe = row.denyThis || LANDING_DENY_THIS;
+        var tag = (r.code || '?') + ':「' + adv + '」';
+        if (row.kind === 'tab-read') {
+          if (!denyThisRe.test(adv)) return;
+          landingScoped++;
+          landingBad.push(tag + ' —— ' + row.says + '（出处 ' + row._where + '），话里却说重载它没用：' +
+            '把做得到的那一步说成做不到，用户白去开 F12');
+          return;
+        }
+        if (!askRe.test(adv)) return;
+        landingScoped++;
+        if (!denyRe.test(adv)) {
+          landingBad.push(tag + ' —— 指认了刷新那一页，可' + row.says + '（出处 ' + row._where + '）；' +
+            '照那句话做完看到的还是同一条（#186 口径：落点要由账住在哪指认，不许由型号名字里的页面指认）');
+        } else if (!reRe.test(adv)) {
+          landingBad.push(tag + ' —— 只否了旧落点，没点出真正会重新触发的那一发：' + row.says +
+            '（出处 ' + row._where + '）；用户听完只知道"那条路不对"，不知道走哪条');
+        }
+      });
+      if (landingBad.length) {
+        problems.push('有 ' + landingBad.length + ' 条 advice 指的页面喂不到它抱怨的那份账（#186 口径）：' +
+          landingBad.join(' ／ '));
+      }
+      statsLanding = landingScoped ? String(landingScoped) : 'none';
+    }
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -648,6 +783,7 @@ function evaluate(inp) {
       quote: statsQuote,
       noteQuote: statsNote,
       giveup: statsGiveup,
+      landing: statsLanding,
       minSpeak: inp.minSpeak
     }
   };
@@ -690,6 +826,7 @@ function realInput() {
     actions: uiActionsFrom(popupSrc),
     notes: cardNotesFrom(popupSrc),
     giveupSrc: giveupSrcFrom(srcs, GIVEUP_STORE_PROOF),
+    landingSrc: landingSrcFrom(srcs, PAGE_LANDING_PROOF),
     labels: labelsFrom(petSrc),
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     limits: D.LIMITS,
@@ -716,6 +853,7 @@ function audit() {
     '书名号字样核过 ' + r.stats.quote + ' 枚（advice 与卡片 note 去重后；note 那一面 ' + r.stats.noteQuote +
     ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
     '落点维核过 ' + r.stats.giveup + ' 型（表 ' + GIVEUP_STORE_PROOF.length + ' 行的出处逐字扫回盘上）；' +
+    '页面维核过 ' + r.stats.landing + ' 句指认页面的话（表 ' + PAGE_LANDING_PROOF.length + ' 行的探针逐字扫回盘上）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -811,6 +949,18 @@ var BASE_GIVEUP_SRC = {
   'x.js': 'this._t = new WeakMap(); var OMITONE_FIX_MEMTABLE = 1;',
   'y.js': 'store.set(k, v); var OMITONE_FIX_DISKTABLE = 1;'
 };
+// 判据 14 的夹具：`demo` 默认按**后台自抓型**登记（话里没指页面时不参与红绿），`demo2` 按**就在这一页型**登记。
+// 两行都带一枚假探针（`OMITONE_FIX_*`），格子只改 advice 与 `kind`，不改判据。
+var BASE_LANDING_PROOF = [
+  { code: 'demo', kind: 'self-fetch', probes: [{ where: 'z.js', probe: 'OMITONE_FIX_SELFFETCH' }],
+    says: '夹具：这一份数是后台自己抓的' },
+  { code: 'demo2', kind: 'tab-read', probes: [{ where: 'w.js', probe: 'OMITONE_FIX_TABREAD' }],
+    says: '夹具：这一份账就在这一页的文档里' }
+];
+var BASE_LANDING_SRC = {
+  'z.js': 'var OMITONE_FIX_SELFFETCH = 1;',
+  'w.js': 'var OMITONE_FIX_TABREAD = 1;'
+};
 
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
@@ -833,6 +983,8 @@ function baseInput(over) {
     notes: over.notes === null ? null : (over.notes === undefined ? BASE_NOTES.slice() : over.notes.slice()),
     giveupProof: over.giveupProof === undefined ? JSON.parse(JSON.stringify(BASE_GIVEUP_PROOF)) : over.giveupProof,
     giveupSrc: over.giveupSrc === undefined ? JSON.parse(JSON.stringify(BASE_GIVEUP_SRC)) : over.giveupSrc,
+    landingProof: over.landingProof === undefined ? JSON.parse(JSON.stringify(BASE_LANDING_PROOF)) : over.landingProof,
+    landingSrc: over.landingSrc === undefined ? JSON.parse(JSON.stringify(BASE_LANDING_SRC)) : over.landingSrc,
     limits: BASE_LIMITS,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
@@ -1231,7 +1383,7 @@ var CELLS = [
       if (r.stats.giveup !== 'unreadable') extra.push('探针扫不到却打印 ' + r.stats.giveup + '（分档没钉住就是空尺）');
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
-    want: { fatal: false, count: 1, has: '行抄的表对不上盘' }
+    want: { fatal: false, count: 1, has: '落点维有' }
   },
   {
     pin: 'AM 那一型换了动作（不再挂重载按钮）→ 不报，但射程要印成 none（绿控：缩了要看得见）',
@@ -1247,6 +1399,103 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AN 后台自抓那一型让用户刷新首页却不讲清 → 点名假落点（#186 现场形状）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '刷新课程首页再看一次，读不出就停在这一门等';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== '1') extra.push('射程里的句子数报 ' + r.stats.landing + '（应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '指认了刷新那一页' }
+  },
+  {
+    pin: 'AO 否了旧落点又点出真正会重新触发的那一发 → 不报（绿控：只许讲清，不许一刀切禁掉"首页"两个字）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '刷新课程首页没用：数是后台抓的；重载学习页那一枚才会重新问一次';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== '1') extra.push('合规那句也不许退出射程，却打印 ' + r.stats.landing);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AP 只否了旧落点、没给真正会重新触发的那一发 → 点名（同一族的第二张脸）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '刷新课程首页没用：那个数不是从这一页读的';
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: '没点出真正会重新触发的那一发' }
+  },
+  {
+    pin: 'AQ 就在这一页那一型却说"重载这一页没用" → 点名低估出路（反方向）',
+    run: function () {
+      var i = baseInput();
+      i.rules[1].advice = '重载这一页没用，得去手动点一次下一节';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== '1') extra.push('反方向那一发也占射程，却打印 ' + r.stats.landing);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '话里却说重载它没用' }
+  },
+  {
+    pin: 'AR 「回课程首页看未完成的任务点」不是刷新指认 → 不报且射程印 none（绿控：防误报去补作业那句）',
+    run: function () {
+      var i = baseInput();
+      i.rules[0].advice = '回课程首页看未完成的任务点，补齐才会换下一门';
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== 'none') extra.push('没有一句指认刷新却打印 ' + r.stats.landing);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'AS 页面维那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    run: function () {
+      var i = baseInput();
+      i.landingProof = [];
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== 'unreadable') extra.push('表空却打印 ' + r.stats.landing);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面维那张表是空的' }
+  },
+  {
+    pin: 'AT 页面维的探针扫不到盘上的字（落点被搬走或改名）→ 单独说话并给出处',
+    run: function () {
+      var i = baseInput();
+      // 两份源码都在，只是探针那行字没了 —— 只走「扫不到字」这一支，不许靠「整份读不到」凑数
+      i.landingSrc = { 'z.js': 'var moved = 1;', 'w.js': 'var OMITONE_FIX_TABREAD = 1;' };
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== 'unreadable') extra.push('探针扫不到却打印 ' + r.stats.landing + '（分档没钉住就是空尺）');
+      if (r.problems.join(' ').indexOf('在 z.js 里扫不到') < 0) extra.push('没点名扫不到的那一处落在哪个文件');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面维有 1 条探针扫不到盘上的字' }
+  },
+  {
+    pin: 'AU 页面维的出处整份读不到（文件被删或改名）→ 单独说话并点名是哪一份',
+    run: function () {
+      var i = baseInput();
+      // 反过来的形状：字都在，只是少了一份文件 —— 只走「整份读不到」这一支
+      i.landingSrc = { 'z.js': 'var OMITONE_FIX_SELFFETCH = 1;' };
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.landing !== 'unreadable') extra.push('文件缺了却打印 ' + r.stats.landing + '（分档没钉住就是空尺）');
+      if (r.problems.join(' ').indexOf('w.js 整份读不到') < 0) extra.push('没点名读不到的是哪一份出处');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面维有 1 条探针扫不到盘上的字' }
   }
 ];
 
@@ -1310,5 +1559,7 @@ module.exports = {
   evaluate: evaluate,
   realInput: realInput,
   GIVEUP_STORE_PROOF: GIVEUP_STORE_PROOF,
+  PAGE_LANDING_PROOF: PAGE_LANDING_PROOF,
+  landingSrcFrom: landingSrcFrom,
   CELLS: CELLS
 };

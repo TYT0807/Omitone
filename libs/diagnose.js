@@ -126,7 +126,7 @@
       code: 'course-home-unreadable', severity: 2, action: '',
       needles: ['course leave blocked by unreadable course home'],
       title: '课程首页进度读不出来',
-      advice: '刷新课程首页再看一次；读不出既不当成刷完也不硬换课，所以会停在这一门等'
+      advice: '刷新课程首页没用：进度是后台自己抓的；重载学习页那一枚才会重新问一次。读不出既不当刷完也不硬换课，所以停在这一门等'
     },
     {
       code: 'disc-leave-blocked', severity: 2, action: '',
