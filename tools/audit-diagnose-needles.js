@@ -61,6 +61,14 @@
  *      而 `git show aeca5ed:libs/diagnose.js` 量回来那一发同样是两型（`reload` + `open-settings`）——
  *      它不是被后来的改动甩下的，是照直觉写的。锚句整行扫不到与数词读不出各占一格（AX／AY），
  *      都不许塌进"没有散文可核 = 通过"；对上那一格是绿控（AV），对不上点名（AW）。
+ *  16. **页面那一侧那一发承载了什么**（批次 382 / 队列 #188）：判据 5／11／12／13／14 量的全是弹窗
+ *      「本地体检」那张卡片，学习页上那枚气泡历来零尺 —— 于是「卡片那一侧都对得上」会被读成
+ *      「医生说的那一句都对得上」。盘上量回来的形状是：气泡只印标题（`let line = String(f.title || '')`）、
+ *      advice 唯一的去处是问模型的提示词、三段函数体（`doctorDeliver`／`pagePetSayFrom`／`pagePetSay`）
+ *      零枚按钮零次点击绑定、CSS 还是 `pointer-events:none`，且超过 60 字只留 57 字加省略号。
+ *      六枚探针逐字扫回 `content.js` 剥注释那一份（注释里写一句"只印标题"喂不出真绿）；
+ *      建议／落点是**从函数体里数出来的**、不是写死 0 —— 有人把 #188 那道裁决落地了，这一维先红并点名。
+ *      表空／整份读不到／探针扫不到／函数体取不出各占一格（BE／BF／BD），不许塌进「页面侧没话说」。
  *
  * 用法：
  *   node tools/audit-diagnose-needles.js            // 核真仓库；红了退出非 0
@@ -403,6 +411,86 @@ function cnToArabic(word) {
   return '';
 }
 
+// ---- 判据 16（批次 382 / 队列 #188「页面那一侧对全部结论都是 silent」）----
+// 判据 5/11/12/13/14 量的**全是弹窗「本地体检」那张卡片**：按钮接不接得住、那句话引的界面字样在不在盘上、
+// 落点够不够得着那份账。学习页上那一发气泡历来零尺 —— 于是「卡片那一侧都对得上」会被读成「医生说的
+// 那一句都对得上」，而页面这一侧压根不印建议、不挂落点（AGENTS §2 #12：这一格不单独占着就会塌进旁边那格）。
+// 形状（2026-12-14 从 content.js 量回来，六枚探针逐字抄在表里）：
+//   气泡初值只取标题 → 模型回话整句替换 → 说出去那一发只带文字 → advice 唯一的去处是问模型的提示词
+//   → 低于门槛的型一个字都不说 → 超过 60 字只留 57 字加省略号。
+// ⚠️ 探针表与函数体标记**都抄自盘上原文**：改这些行为的那一轮必须先让这一维红，把台账（手册／#188／#193）
+//    一起搬过去，不许把探针放宽成扫得到 —— 同判据 13/14 那条规矩。
+var PAGE_SPEAK_PROOF = [
+  {
+    key: 'title-only', says: '气泡那句话的初值只取结论标题',
+    probe: "let line = String(f.title || '');"
+  },
+  {
+    key: 'relay', says: '模型回话是整句替换（建议只能经转述进来）',
+    probe: "if (a && a.ok === true && a.text) line = String(a.text);"
+  },
+  {
+    key: 'say-shape', says: '说出去那一发只带文字，不带建议也不带落点',
+    probe: "const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');"
+  },
+  {
+    key: 'advice-to-prompt', says: 'advice 在页面侧唯一的去处是问模型那一句提示词',
+    probe: "'\\n依据：' + String(f.evidence || '') + '\\n建议：' + String(f.advice || '');"
+  },
+  {
+    key: 'gate', says: '低于说话门槛的型在学习页一个字都不说',
+    probe: "if (!(Number(f.severity) >= DOCTOR_MIN_SEVERITY)) return doctorMark('quiet');"
+  },
+  {
+    key: 'cap', says: '气泡超过 60 字只留 57 字加省略号',
+    probe: "bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;"
+  }
+];
+// 三段函数体：页面那一发经过的全部路径。建议／落点要进页面，只会落在这三段里。
+var BUBBLE_BODIES = [
+  { name: 'doctorDeliver', marker: 'async function doctorDeliver' },
+  { name: 'pagePetSayFrom', marker: 'function pagePetSayFrom(name, line, ms, period, band, fam)' },
+  { name: 'pagePetSay', marker: 'function pagePetSay(text, ms)' }
+];
+var BUBBLE_LANDING_PROBE = ['addEventListener', 'onclick', 'createElement("button")', "createElement('button')", 'pointer-events:auto'];
+
+/**
+ * 从源码里取一整段函数体（花括号配对）。标记扫不到交空串 —— 由调用方那一格单独说话，
+ * 函数改名或整发删掉不能读成「这一段没有建议」。
+ * @returns {string} 命中的那一段原文（含函数头）；取不出交 ''
+ */
+function bubbleBodyOf(src, marker) {
+  var s = String(src || '');
+  var i = s.indexOf(marker);
+  if (i < 0) return '';
+  var j = s.indexOf('{', i);
+  if (j < 0) return '';
+  var depth = 0;
+  for (var k = j; k < s.length; k++) {
+    if (s[k] === '{') depth += 1;
+    else if (s[k] === '}') { depth -= 1; if (!depth) return s.slice(i, k + 1); }
+  }
+  return '';
+}
+
+function countHits(text, needle) {
+  return String(text || '').split(needle).length - 1;
+}
+
+/**
+ * 判据 16 的取证面：把 `content.js` **剥掉注释**再交出去 —— 注释里写一句「气泡只印标题」
+ * 喂不出真绿（同 `giveupSrcFrom`／`landingSrcFrom` 的规矩：抄的表会烂，探针要落在代码上）。
+ * @returns {string} 剥完那一份；整份读不到交 ''（由调用方那一格单独说话）
+ */
+function bubbleSrcFrom(src) {
+  var s = String(src || '');
+  if (!s) return '';
+  var mask = commentMask(s);
+  var keep = '';
+  for (var i = 0; i < s.length; i++) if (!mask[i]) keep += s[i];
+  return keep;
+}
+
 /**
  * 核对。所有输入都可注入，好让 `--selftest` 逐格单独破一道闸。
  * @param {{rules:Array, progress:string[], nameTexts:string[], actions:string[],
@@ -425,6 +513,11 @@ function evaluate(inp) {
   var statsGiveup = '';                        // 判据 13：落点维核了几型（none / unreadable / 数字各占一格）
   var statsLanding = '';                       // 判据 14：页面维核了几句指认页面的 advice
   var statsProse = '';                         // 判据 15：注释里数动作那一维（match / drift / missing / unreadable 各占一格）
+  var statsBubble = '';                        // 判据 16：页面那一发承载维（silent / moved / no-source / unreadable 各占一格）
+  var statsBubbleAdvice = '';                  // 判据 16：三段函数体里扫到的「advice」字样
+  var statsBubbleLand = '';                    // 判据 16：三段函数体里扫到的落点（按钮／点击绑定／可点 CSS）
+  var bubbleSpeak = 0;                         // 判据 16 的旁证：门槛以上、页面开得了口的型数
+  var bubbleQuiet = 0;                         // 判据 16 的旁证：门槛以下、永远只在卡片的型数
 
 
   if (!rules.length) {
@@ -822,6 +915,69 @@ function evaluate(inp) {
     }
   }
 
+  // ---- 判据 16（批次 382 / 队列 #188）：页面那一侧那一发到底承载了什么 ----
+  // 三种"读不出"分开钉：content.js 整份拿不到 / 探针扫不到（措辞改了或那一发搬走了）/
+  // 函数体取不出（改名或删除）—— 合成一格就分不开"文件被删"和"行为被改了"，处置方向相反（AGENTS §2 #12）。
+  var bubbleRows = Array.isArray(inp.bubbleProof) ? inp.bubbleProof : PAGE_SPEAK_PROOF;
+  var bubbleSrcOk = typeof inp.bubbleSrc === 'string' && inp.bubbleSrc.length > 0;
+  if (!bubbleRows.length) {
+    problems.push('页面承载维那张表是空的 —— 「学习页那一发印了什么、挂没挂落点」这一维压根没验到，' +
+      '不许打印「页面维都对得上」（要撤掉这一维就连判据 16 与对照格一起撤，别留一把没有行的尺）');
+    statsBubble = 'unreadable';
+  } else if (!bubbleSrcOk) {
+    problems.push('判据 16 读不到 `content.js`（文件被改名或删除？）—— 页面那一发没有对象可核，' +
+      '不许把"读不到"打印成「页面侧本来就没话说」');
+    statsBubble = 'no-source';
+  } else {
+    var bubbleMiss = [];
+    bubbleRows.forEach(function (row) {
+      if (!row || !row.probe) { bubbleMiss.push((row && row.key) || '?（表里这一行没有探针）'); return; }
+      if (inp.bubbleSrc.indexOf(row.probe) < 0) bubbleMiss.push(row.key + '「' + row.probe + '」');
+    });
+    var bodyMiss = [];
+    var bodies = BUBBLE_BODIES.map(function (b) {
+      var body = bubbleBodyOf(inp.bubbleSrc, b.marker);
+      if (!body) bodyMiss.push(b.name);
+      return { name: b.name, body: body };
+    });
+    if (bubbleMiss.length || bodyMiss.length) {
+      var why = [];
+      if (bodyMiss.length) why.push('函数体取不出：' + bodyMiss.join(' / ') + '（改名或整发删了）');
+      if (bubbleMiss.length) why.push('探针扫不到：' + bubbleMiss.join(' ／ '));
+      problems.push('页面承载维有 ' + (bubbleMiss.length + bodyMiss.length) + ' 处对不上盘上的字 —— ' +
+        why.join('；') + '。这一维按旧表判等于没判：' +
+        '去 content.js 里 grep 回真落点；确实改了行为就同步搬台账（手册那一段、板上 #188、#193），' +
+        '⛔ 不许把探针放宽成扫得到');
+      statsBubble = 'unreadable';
+    } else {
+      var adviceIn = [];
+      var landIn = [];
+      bodies.forEach(function (b) {
+        if (countHits(b.body, 'advice')) adviceIn.push(b.name + '×' + countHits(b.body, 'advice'));
+        BUBBLE_LANDING_PROBE.forEach(function (p) {
+          if (countHits(b.body, p)) landIn.push(b.name + ' 里的「' + p + '」×' + countHits(b.body, p));
+        });
+      });
+      if (adviceIn.length) {
+        problems.push('页面那一发开始把建议印进气泡了（' + adviceIn.join(' / ') + '）—— 这正是 #188 那道' +
+          '方向裁决要裁的事：落地了就把这一维的账与手册里「在学习页上轻声说一句」那一句一起搬（号现读 `grep -n "轻声说一句" docs/manual.html`），别只改行为留下尺上的旧形状');
+      }
+      if (landIn.length) {
+        problems.push('页面那一发开始挂落点了（' + landIn.join(' / ') + '）—— 盘上原先量到的是三段函数体' +
+          '零枚按钮、零次点击绑定，气泡 CSS 还是 `pointer-events:none`；加了落点就是 #188 裁了"页面侧也给按钮"，' +
+          '台账与手册要跟着走');
+      }
+      if (typeof inp.minSpeak === 'number') {
+        rules.forEach(function (r) {
+          if (Number(r.severity) >= inp.minSpeak) bubbleSpeak += 1; else bubbleQuiet += 1;
+        });
+      }
+      statsBubble = adviceIn.length || landIn.length ? 'moved' : 'silent';
+      statsBubbleAdvice = adviceIn.length ? adviceIn.join('/') : '0';
+      statsBubbleLand = landIn.length ? landIn.join('/') : '0';
+    }
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -847,6 +1003,12 @@ function evaluate(inp) {
       giveup: statsGiveup,
       landing: statsLanding,
       prose: statsProse,
+      bubble: statsBubble,
+      bubbleAdvice: statsBubbleAdvice,
+      bubbleLand: statsBubbleLand,
+      bubbleSpeak: bubbleSpeak,
+      bubbleQuiet: bubbleQuiet,
+      bubbleRows: bubbleRows.length,
       rulesAct: actSet.length,
       minSpeak: inp.minSpeak
     }
@@ -884,6 +1046,7 @@ function realInput() {
     progress: D.PROGRESS_NEEDLES,
     family: D.GIVEUP_FAMILY,
     minSpeak: minSpeakFrom(contentSrc),
+    bubbleSrc: bubbleSrcFrom(contentSrc),
     nameTexts: e.texts,
     sites: e.sites,
     dropped: e.dropped,
@@ -920,6 +1083,11 @@ function audit() {
     '落点维核过 ' + r.stats.giveup + ' 型（表 ' + GIVEUP_STORE_PROOF.length + ' 行的出处逐字扫回盘上）；' +
     '页面维核过 ' + r.stats.landing + ' 句指认页面的话（表 ' + PAGE_LANDING_PROOF.length + ' 行的探针逐字扫回盘上）；' +
     '散文数维 ' + r.stats.prose + '（注释里数的动作个数与表里读到的 ' + r.stats.rulesAct + ' 型并排核）；' +
+    '页面承载维 ' + r.stats.bubble + '（表 ' + r.stats.bubbleRows + ' 枚探针逐字扫回 content.js 剥注释那一份；' +
+    '三段函数体里建议 ' + (r.stats.bubbleAdvice || '未核') + ' 枚、落点 ' + (r.stats.bubbleLand || '未核') + ' 枚' +
+    (typeof r.stats.minSpeak === 'number'
+      ? '；门槛 severity≥' + r.stats.minSpeak + ' 的 ' + r.stats.bubbleSpeak + ' 型开得了口、' + r.stats.bubbleQuiet + ' 型永远只在卡片'
+      : '；说话门槛读不出，开口那两格不参与') + '）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -1030,6 +1198,35 @@ var BASE_LANDING_SRC = {
 // 判据 15 的夹具：默认写的是**与表里读到的型数一致**的那句（BASE_RULES 两型），A 格才是 0 条。
 var BASE_ACTION_PROSE = '  // action：\'\' = 没有安全的自动动作（只能照建议手动做）；其余两个都是界面里本来就有的按钮\n';
 
+// 判据 16 的夹具份：六枚探针 + 三段函数体都在，函数体里零枚建议、零个落点 —— 盘上量到的就是这个形状。
+var BASE_BUBBLE_SRC = [
+  '  function doctorAskModel(f) {',
+  "    const user = '下面是本地体检给出的结论：\\n' +",
+  "      '结论：' + String(f.title || '') + '\\n依据：' + String(f.evidence || '') + '\\n建议：' + String(f.advice || '');",
+  '    return { body: user };',
+  '  }',
+  '  async function doctorDeliver(res) {',
+  '    const f = res.findings[0];',
+  "    if (!(Number(f.severity) >= DOCTOR_MIN_SEVERITY)) return doctorMark('quiet');",
+  "    let line = String(f.title || '');",
+  '    const a = await doctorAskBounded(f);',
+  '    if (a && a.ok === true && a.text) line = String(a.text);',
+  "    const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');",
+  '    return said;',
+  '  }',
+  '  function pagePetSayFrom(name, line, ms, period, band, fam) {',
+  "    const text = String(line || '');",
+  '    if (!pagePet || !text || !pagePetSay(text, ms)) return \'\';',
+  '    return text;',
+  '  }',
+  '  function pagePetSay(text, ms) {',
+  '    const clean = String(text || \'\');',
+  "    bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;",
+  '    return true;',
+  '  }',
+  ''
+].join('\n');
+
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
 function baseInput(over) {
@@ -1040,6 +1237,8 @@ function baseInput(over) {
     progress: over.progress || [],
     family: over.family === null ? null : (over.family || BASE_FAMILY).slice(),
     minSpeak: over.minSpeak === undefined ? BASE_SPEAK : over.minSpeak,
+    bubbleSrc: over.bubbleSrc === null ? '' : (over.bubbleSrc === undefined ? BASE_BUBBLE_SRC : over.bubbleSrc),
+    bubbleProof: over.bubbleProof === undefined ? JSON.parse(JSON.stringify(PAGE_SPEAK_PROOF)) : over.bubbleProof,
     nameTexts: e.texts,
     sites: e.sites,
     dropped: e.dropped,
@@ -1630,6 +1829,80 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '读不到 `libs/diagnose.js` 的源码' }
+  },
+  {
+    pin: 'BA 页面承载维探针全中、函数体里零枚建议零个落点 → 不报（绿控：这一维对上时不许顺手多报一句）',
+    run: function () {
+      var r = evaluate(baseInput());
+      var extra = [];
+      if (r.stats.bubble !== 'silent') extra.push('形状对上却打印 ' + r.stats.bubble);
+      if (r.stats.bubbleSpeak !== 2 || r.stats.bubbleQuiet !== 1) {
+        extra.push('开口旁证算错：门槛以上 ' + r.stats.bubbleSpeak + ' / 以下 ' + r.stats.bubbleQuiet + '（夹具应 2 / 1）');
+      }
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'BB 气泡开始把建议印进去 → 点名哪一段（#188 落地了要先搬台账）',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("let line = String(f.title || '');",
+        "let line = String(f.title || '');\n    line = line + ' —— ' + String(f.advice || '');");
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'moved') extra.push('行为变了却打印 ' + r.stats.bubble + '（探针仍全中，这一格必须认得出"改了行为"）');
+      if (r.stats.bubbleSpeak !== 2) extra.push('改了承载就不算开口数？报 ' + r.stats.bubbleSpeak);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面那一发开始把建议印进气泡了（doctorDeliver×1）' }
+  },
+  {
+    pin: 'BC 页面那一发开始挂落点 → 点名是哪一段的哪一种',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;",
+        "bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;\n    bubble.addEventListener('click', openPanel);");
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'moved') extra.push('挂了落点却打印 ' + r.stats.bubble);
+      if (String(r.stats.bubbleLand).indexOf('pagePetSay') < 0) extra.push('没点名落点长在哪一段：' + r.stats.bubbleLand);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: "开始挂落点了（pagePetSay 里的「addEventListener」×1）" }
+  },
+  {
+    pin: 'BD 承载探针扫不到（那一发改了措辞或搬走了）→ 单独说话并给原文',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');",
+        "pagePetSay('体检：' + line, 4600);");
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'unreadable') extra.push('探针扫不到却打印 ' + r.stats.bubble + '（分档没钉住就是空尺）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面承载维有 1 处对不上盘上的字' }
+  },
+  {
+    pin: 'BE content.js 整份读不到 → 单独说话（不许读成「页面侧本来就没话说」）',
+    run: function () {
+      var r = evaluate(baseInput({ bubbleSrc: null }));
+      var extra = [];
+      if (r.stats.bubble !== 'no-source') extra.push('源码缺了却打印 ' + r.stats.bubble + '（与"探针扫不到"不是一格）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '读不到 `content.js`' }
+  },
+  {
+    pin: 'BF 承载那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    run: function () {
+      var r = evaluate(baseInput({ bubbleProof: [] }));
+      var extra = [];
+      if (r.stats.bubble !== 'unreadable') extra.push('表空却打印 ' + r.stats.bubble);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '页面承载维那张表是空的' }
   }
 ];
 
@@ -1695,5 +1968,9 @@ module.exports = {
   GIVEUP_STORE_PROOF: GIVEUP_STORE_PROOF,
   PAGE_LANDING_PROOF: PAGE_LANDING_PROOF,
   landingSrcFrom: landingSrcFrom,
+  PAGE_SPEAK_PROOF: PAGE_SPEAK_PROOF,
+  BUBBLE_BODIES: BUBBLE_BODIES,
+  bubbleBodyOf: bubbleBodyOf,
+  bubbleSrcFrom: bubbleSrcFrom,
   CELLS: CELLS
 };
