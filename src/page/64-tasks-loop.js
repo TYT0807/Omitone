@@ -1408,7 +1408,7 @@
           // warn 只给「结构上永远不会自己消掉」的那几格；还有得做的那些属于常态，别淹掉环。
           var endLoud = endBlock.cell === 'not-ready' || endBlock.cell === 'leaf-unreadable' ||
             endBlock.cell === 'locked-open' || endBlock.cell === 'legacy-unreadable';
-          emitRuntimeLog(endLoud ? 'warn' : 'info', 'course leave held, not at course end', {
+          emitRuntimeLog(endLoud ? 'warn' : 'info', endLoud ? 'course leave held, not at course end' : 'course leave held, work still open', {
             why: endBlock.cell,
             by: String(reason || ''),
             leaves: endBlock.leaves,

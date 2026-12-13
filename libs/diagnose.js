@@ -47,7 +47,10 @@
   var GIVEUP_FAMILY = ['media recovery exhausted, element quarantined',
     'ppt-audio media quarantined, stop flipping',
     'task point given up (stuck without progress)',
-    'discussion reply keeps failing, give up for now'];
+    'discussion reply keeps failing, give up for now',
+    // 尽头闸是放弃名单**直接造成**的那道换课闸：它拦住时用户看到的症状是
+    // 「这门一直不换」，针掉了医生就只剩一句「没进展」，所以一并钉进名单（批次 374）。
+    'course leave held, not at course end', 'course leave blocked by discussion'];
 
   // ── 规则表 ──────────────────────────────────────────────────────────
   // severity：3=停下活来了 2=这一路走不通 1=可能只是形状 0=正常收尾的话
@@ -85,6 +88,33 @@
       needles: ['discussion reply keeps failing, give up for now'],
       title: '讨论任务点发不出去',
       advice: '手动回一次帖；24 小时内不再自动重试'
+    },
+    // 尽头闸（`_courseEndBlock`）那一族：四格各占一条，**不许并成一句「这门卡着」**——
+    // 拦①是目录计数与放弃名单的差值、拦②是站点首页进度、还有一格是根本没读出来（§2 第 12 条）。
+    // 名字逐字抄自 src/page/64-tasks-loop.js 的 emitRuntimeLog（号现读：grep -n "course leave " src/page/64-tasks-loop.js）。
+    {
+      code: 'course-end-held', severity: 2, action: '',
+      needles: ['course leave held, not at course end'],
+      title: '这门走到尽头却没换课',
+      advice: '剩下的多半是刚放弃过的任务点或带闯关锁的章节；24 小时后会自己重试，也可以手动做一次那一节'
+    },
+    {
+      code: 'course-home-need', severity: 2, action: '',
+      needles: ['course leave blocked by course-home unfinished'],
+      title: '课程首页说这门还没刷完',
+      advice: '回课程首页看未完成的任务点：前章没交的作业或考试也算在这里，补齐才会换下一门'
+    },
+    {
+      code: 'course-home-unreadable', severity: 2, action: '',
+      needles: ['course leave blocked by unreadable course home'],
+      title: '课程首页进度读不出来',
+      advice: '刷新课程首页再看一次；读不出既不当成刷完也不硬换课，所以会停在这一门等'
+    },
+    {
+      code: 'disc-leave-blocked', severity: 2, action: '',
+      needles: ['course leave blocked by discussion'],
+      title: '讨论没发出去扣着这门',
+      advice: '手动回一次帖就放行；一直发不出去就等它 24 小时后自己放弃再换'
     },
     {
       code: 'start-stuck', severity: 2, action: 'reload',
@@ -402,6 +432,17 @@
     ], want: 'issue', code: 'task-giveup', why: '有放弃名单时不许只报「没进展」那一级' },
     { id: 'discgiveup', logs: [{ time: 3000, level: 'warn', message: 'discussion reply keeps failing, give up for now' }],
       want: 'issue', code: 'disc-giveup' },
+    // 尽头闸四格各占一格（批次 374 / 队列 #180）：消息带上负载形状，验的是「前缀命中」不是整句相等。
+    { id: 'endheld', logs: [{ time: 3000, level: 'warn', message: 'course leave held, not at course end {"why":"locked-open"}' }],
+      want: 'issue', code: 'course-end-held' },
+    { id: 'homeneed', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by course-home unfinished {"jobs":"3"}' }],
+      want: 'issue', code: 'course-home-need' },
+    { id: 'homeunread', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by unreadable course home {"why":"no-row"}' }],
+      want: 'issue', code: 'course-home-unreadable' },
+    { id: 'discblock', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by discussion {"blocked":1}' }],
+      want: 'issue', code: 'disc-leave-blocked' },
+    // 还有得做那一发不许报警（批次 374）：这一门自己没刷完、不换课是对的，名字必须与拦住那一发分开
+    { id: 'endwork', logs: [{ time: 3000, level: 'info', message: 'course leave held, work still open {"why":"has-work"}' }], want: 'healthy' },
     { id: 'bounded', logs: (function () {
       var arr = [];
       RULES.forEach(function (r, i) {

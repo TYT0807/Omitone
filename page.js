@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'b95d61d9c0';
+var OMITONE_CODE_REV = 'ec9505cd38';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -12230,7 +12230,7 @@ var OMITONE_CODE_REV = 'b95d61d9c0';
           // warn 只给「结构上永远不会自己消掉」的那几格；还有得做的那些属于常态，别淹掉环。
           var endLoud = endBlock.cell === 'not-ready' || endBlock.cell === 'leaf-unreadable' ||
             endBlock.cell === 'locked-open' || endBlock.cell === 'legacy-unreadable';
-          emitRuntimeLog(endLoud ? 'warn' : 'info', 'course leave held, not at course end', {
+          emitRuntimeLog(endLoud ? 'warn' : 'info', endLoud ? 'course leave held, not at course end' : 'course leave held, work still open', {
             why: endBlock.cell,
             by: String(reason || ''),
             leaves: endBlock.leaves,

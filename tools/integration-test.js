@@ -8524,11 +8524,93 @@ async function testLocalDoctor() {
   var restored = D.RULES.every(function (r, ix) {
     return r.code === saved[ix].code && (r.needles || []).join('|') === saved[ix].needles.join('|');
   });
+
   check('㊽ 反向验证（承重）：把放弃／媒体隔离一族的针逐条摘掉 → 她**当场一个字都不说**，' +
     '装回去 → 又开口；摘了还说得测的是别处，装了还哑的这格本身坏了。' +
     '这就是「要确保这玩意有用」的机器凭据，不是交接词里的一句宣称',
     revBad.length === 0 && restored,
     JSON.stringify({ seed: SEED, family: famCopy.length, bad: revBad.slice(0, 4), restored: restored }));
+
+  // ---- ㊾ 尽头闸那一族**四格分开点名**（批次 374 / 队列 #180）----
+  // 症状是同一句「这门怎么一直不换」，成因却是四件事：目录尽头被放弃名单/闯关锁按住、
+  // 站点首页进度没满、首页进度**根本没读出来**、讨论回帖没发出去。§2 第 12 条要求读不出单独占一格，
+  // 所以断言的是**四条结论互不相同** —— 并成一句就等于医生也没看见差在哪。
+  var vetoBad = [];
+  var vetoTitles = [];
+  var vetoCases = [
+    ['course leave held, not at course end {"why":"locked-open","lockedGate":13}', 'course-end-held'],
+    ['course leave blocked by course-home unfinished {"jobs":"3"}', 'course-home-need'],
+    ['course leave blocked by unreadable course home {"why":"no-row"}', 'course-home-unreadable'],
+    ['course leave blocked by discussion {"blocked":1}', 'disc-leave-blocked']
+  ];
+  for (var vci = 0; vci < vetoCases.length; vci++) {
+    var vc = vetoCases[vci];
+    var vRule = D.RULES.filter(function (r) {
+      return (r.needles || []).some(function (k) { return vc[0].indexOf(k) !== -1; });
+    })[0];
+    if (!vRule) { vetoBad.push(vc[0].slice(0, 34) + '：没有规则针它'); continue; }
+    if (vRule.code !== vc[1]) { vetoBad.push(vc[0].slice(0, 34) + '：点名 ' + vRule.code + '，期望 ' + vc[1]); continue; }
+    if (!(Number(vRule.severity) >= Number(MIN_SEV))) {
+      vetoBad.push(vRule.code + '：severity ' + vRule.severity + ' 低于门槛 ' + MIN_SEV + ' —— 针立了她也闭嘴');
+      continue;
+    }
+    var vh = mkDoctor({ storeVal: 1 });
+    vh.clock.t = T0;
+    vh.api.note('warn', vc[0]);
+    await flush();
+    if (vh.says.length !== 1 || vh.says[0].line !== SAY_PREFIX + vRule.title) {
+      vetoBad.push(vRule.code + '：' + (vh.says.length ? '说的是「' + vh.says[0].line + '」' : '一个字都没说/' + vh.api.skip()));
+      continue;
+    }
+    vetoTitles.push(vRule.title);
+  }
+  if (new Set(vetoTitles).size !== vetoCases.length) vetoBad.push('四格结论撞了：' + vetoTitles.join(' / '));
+  check('㊾ 尽头闸那一族' + vetoCases.length + ' 格分开点名（标题不许撞）：目录尽头按住／课程首页没满／' +
+    '首页读不出／讨论没发出去，走的是**真医生块**（note→判断→开口），说的是各自那句结论 —— ' +
+    '「这门一直不换」从一句糊话变成四条可分别处置的话',
+    vetoBad.length === 0 && vetoTitles.length === vetoCases.length,
+    JSON.stringify({ codes: vetoCases.map(function (v) { return v[1]; }), titles: vetoTitles, bad: vetoBad.slice(0, 4), minSev: MIN_SEV }));
+
+  // ---- ㊿ 放行那一枚**既不算毛病、也不算真前进**（批次 374 / 队列 #180）----
+  // 现场证据：批次 373 那门课拦①被放弃名单放行后**仍然没换课**（13 枚闯关锁照旧拦住）。
+  // 所以这一枚只许不出声，不许塞进 PROGRESS_NEEDLES —— 一旦算成推进，「这段时间没推进」那把尺
+  // 就正好在最需要它的时候闭嘴（§2 第 13 条：防空转的记账只在"事情真前进"的证据前才让路）。
+  var pvBad = [];
+  var pvNoise = [];
+  for (var pvi = 0; pvi < 4; pvi++) pvNoise.push({ time: T0 + pvi * 100000, level: 'info', message: 'performance profile' });
+  var pvWaive = { time: T0 + 400000, level: 'info', message: 'course leave active-left waived by give-up list {"activeLeft":2}' };
+  var pvHeld = { time: T0 + 400000, level: 'warn', message: 'course leave held, not at course end {"why":"locked-open"}' };
+  var pvNow = T0 + 420000, pvWin = 3600000;
+  var pvCodes = function (r) { return r.findings.map(function (x) { return x.code; }).join(',') || '-'; };
+  var pvQuiet = D.analyze(pvNoise.concat([pvWaive]), { now: pvNow, windowMs: pvWin });
+  if (pvQuiet.findings.some(function (x) { return x.code !== 'no-progress'; })) {
+    pvBad.push('放行那一枚被当成了毛病：' + pvCodes(pvQuiet));
+  }
+  if (pvQuiet.verdict !== 'issue' || pvCodes(pvQuiet) !== 'no-progress') {
+    pvBad.push('放行被算成了真前进（实得 ' + pvQuiet.verdict + '/' + pvCodes(pvQuiet) + '，期望 no-progress）—— 防空转那把尺被吞');
+  }
+  var pvLoud = D.analyze(pvNoise.concat([pvHeld]), { now: pvNow, windowMs: pvWin });
+  if (pvLoud.findings.filter(function (x) { return x.code === 'course-end-held'; }).length !== 1) {
+    pvBad.push('同一批日志换成拦住那一枚却没点 course-end-held（实得 ' + pvCodes(pvLoud) + '）—— 这格没在比这两枚');
+  }
+  // 第三张脸：同一批日志换成**还有得做**那一发，既不许点成结构拦、也不许因此闭嘴（只留 no-progress）
+  var pvWork = { time: T0 + 400000, level: 'info', message: 'course leave held, work still open {"why":"has-work"}' };
+  var pvNormal = D.analyze(pvNoise.concat([pvWork]), { now: pvNow, windowMs: pvWin });
+  if (pvNormal.findings.some(function (x) { return x.code === 'course-end-held'; })) {
+    pvBad.push('还有得做那一发被点成「走到尽头却没换课」（实得 ' + pvCodes(pvNormal) + '）—— 常态与结构拦必须分名');
+  }
+  if (pvNormal.verdict !== 'issue' || pvCodes(pvNormal) !== 'no-progress') {
+    pvBad.push('还有得做那一发把「这段时间没推进」那把尺挤掉了（实得 ' + pvNormal.verdict + '/' + pvCodes(pvNormal) + '）');
+  }
+  if (D.PROGRESS_NEEDLES.some(function (k) { return 'course leave active-left waived by give-up list'.indexOf(k) !== -1; })) {
+    pvBad.push('PROGRESS_NEEDLES 里混进了放行那一枚 —— 它不该算推进');
+  }
+  check('㊿ 放行那一枚双面都不许站错边：不点成毛病、也不许挤掉「这段时间没推进」那把尺（' + D.PROGRESS_NEEDLES.length +
+    ' 枚推进字样里没有它）；对照是同一时间轴换成拦住那一枚必须点 course-end-held —— 批次 373 现场正是放行后仍没换课',
+    pvBad.length === 0,
+    JSON.stringify({ progress: D.PROGRESS_NEEDLES.length, quiet: pvQuiet.verdict + '/' + pvCodes(pvQuiet),
+      loud: pvLoud.verdict + '/' + pvCodes(pvLoud), bad: pvBad.slice(0, 3) }));
+
 }
 
 async function testPreviewChannelNotice() {
@@ -17845,7 +17927,8 @@ async function testCourseEndBlockCells() {
   });
   leaveFn.call(workApp, 'tick');
   check('69-X 「还有得做」走 info 而不是 warn（常态不许淹掉 200 条的环）',
-    logs69.length === 1 && logs69[0].level === 'info' && logs69[0].meta.why === 'has-work' &&
+    logs69.length === 1 && logs69[0].level === 'info' && logs69[0].msg === 'course leave held, work still open' &&
+    logs69[0].meta.why === 'has-work' &&
     logs69[0].meta.hasWork === 2, JSON.stringify(logs69[0] && { level: logs69[0].level, meta: logs69[0].meta }));
 
   logs69.length = 0;
