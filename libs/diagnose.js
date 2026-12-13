@@ -208,7 +208,7 @@
       needles: ['course switch declined: switch budget used up',
         'course switch declined: auto switch is off'],
       title: '自动换课被上限或开关拦住',
-      advice: '设置「任务点」那一栏里开「刷完自动换下一门」；上限没有界面入口，也可手动切下一门'
+      advice: '设置「任务点」那一栏里开「刷完自动换下一门」；上限没有界面入口，也可手动进下一门，或关掉再打开刷课重新起账'
     },
     {
       code: 'unsupported', severity: 1, action: '',
