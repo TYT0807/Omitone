@@ -17880,6 +17880,186 @@ async function testCourseEndBlockCells() {
     doneApp._courseEndBlockLogAt === undefined,
     JSON.stringify(logs69.map(function (x) { return x.msg; })));
 
+  // ---- 批次 373（队列 #137 判据轮）：拦①能被我们自己的放弃名单解释掉，拦②照旧但三格分开 ----
+  var LEAF69 = 'cur705027882';
+  function gateRows69(n) {
+    var g69rows = [];
+    for (var g69i = 0; g69i < n; g69i++) {
+      g69rows.push({ id: 'cur90000000' + g69i, state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' });
+    }
+    return g69rows;
+  }
+  function giveIdx69(rows, counts) {
+    return { counts: Object.assign({ 'has-work': 0, conflict: 0, locked: 0, unreadable: 0, completed: 60, 'zero-task': 1 }, counts || {}), rows: rows };
+  }
+  function givenRow69() { return { id: LEAF69, state: 'zero-task', reason: 'given-up', count: 1 }; }
+  function giveScan69(o) {
+    return mkScan69(Object.assign({ activeLeft: 1, index: giveIdx69([givenRow69()]) }, o || {}));
+  }
+  function askApp69(app, scan) {
+    var out69 = blockFn.call(app, scan);
+    out69.agrees = (out69.cell === '') === (atEndFn.call(app, scan) === true);
+    return out69;
+  }
+  function giveApp69(map, live, chapter) {
+    return app69({
+      _getCurrentChapterId: function () { return chapter === undefined ? '705027882' : chapter; },
+      _taskGiveUpMap: function () { return map || {}; },
+      _isTaskGivenUp: function (k) { return (live || []).indexOf(k) > -1; }
+    });
+  }
+  function askGive69(scan, map, live, chapter) { return askApp69(giveApp69(map, live, chapter), scan); }
+
+  var aa69 = askGive69(giveScan69(), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AA 当前叶那几个待完成全部算得进放弃名单：拦①放行（`cell` 空、`giveUpRelease` 说得出是谁放的）',
+    aa69.giveUpState === 'full' && aa69.giveUpRelease === 'active-left-givenup' && aa69.cell === '' &&
+    aa69.agrees && aa69.disagree === 'index-says-zero' && aa69.giveUpCovered === 1,
+    JSON.stringify({ cell: aa69.cell, st: aa69.giveUpState, rel: aa69.giveUpRelease }));
+
+  var fieldScan69 = giveScan69({ index: giveIdx69([givenRow69()].concat(gateRows69(13)), { locked: 13 }) });
+  var ab69 = askGive69(fieldScan69, { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AB 两拦同根：放行拦①之后拦②照旧拦住，但 `giveUpRelease` 还在（现场那一门从此分得开是谁挡的）',
+    ab69.cell === 'locked-open' && ab69.giveUpRelease === 'active-left-givenup' && ab69.lockedGate === 13 &&
+    ab69.lockedOpen === 13 && ab69.agrees,
+    JSON.stringify({ cell: ab69.cell, rel: ab69.giveUpRelease, gate: ab69.lockedGate }));
+
+  var ac69 = askGive69(giveScan69({ activeLeft: 2 }), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AC 站点说还有 2 枚、我们只认输过 1 枚：`partial` 照旧拦，那句人话里带着 1/2 这本账',
+    ac69.cell === 'active-left' && ac69.giveUpState === 'partial' && ac69.giveUpCovered === 1 &&
+    ac69.giveUpRelease === '' && ac69.agrees && ac69.hint.indexOf('1/2') > -1,
+    JSON.stringify({ cell: ac69.cell, st: ac69.giveUpState, hint: ac69.hint.slice(-40) }));
+
+  var ad69 = askGive69(giveScan69({ index: giveIdx69([{ id: LEAF69, state: 'zero-task', count: 0 }]) }),
+    { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AD 这一叶的"没得做"不是放弃名单说的（站点自己写 0）：`row-not-given-up` 条数够也不放',
+    ad69.giveUpState === 'row-not-given-up' && ad69.cell === 'active-left' && ad69.giveUpRelease === '' && ad69.agrees,
+    JSON.stringify({ st: ad69.giveUpState, cov: ad69.giveUpCovered, cell: ad69.cell }));
+
+  var ae69 = askGive69(giveScan69(), { 'job:88': { leaf: '' } }, ['job:88']);
+  check('69-AE 不带叶归属的活记录（`vote-ended` 那一族）不许冒充覆盖：`giveUpLeft` 单独记，结论照旧是拦',
+    ae69.giveUpCovered === 0 && ae69.giveUpLeft === 1 && ae69.cell === 'active-left' &&
+    ae69.giveUpState === 'partial' && ae69.agrees,
+    JSON.stringify({ cov: ae69.giveUpCovered, left: ae69.giveUpLeft, cell: ae69.cell }));
+
+  // 归属指着**别家叶**那一格：它既不是这一枚的覆盖、也不是这一枚"活着没归属"的账 —— 两头都不许进。
+  var ap69 = askGive69(giveScan69(), { 'job:99': { leaf: 'cur600000001' } }, ['job:99']);
+  check('69-AP 记录挂在别的小节上：既不算这一叶的覆盖也不算这一叶的未归属（拿别家的认输数凑这一门的账就是放行造假）',
+    ap69.giveUpCovered === 0 && ap69.giveUpLeft === 0 && ap69.giveUpState === 'partial' &&
+    ap69.cell === 'active-left' && ap69.giveUpRelease === '' && ap69.agrees,
+    JSON.stringify({ cov: ap69.giveUpCovered, left: ap69.giveUpLeft, cell: ap69.cell }));
+
+  var af69 = askGive69(giveScan69(), { 'job:77': { leaf: LEAF69 } }, ['job:77'], 'https://mooc1.chaoxing.com/x');
+  check('69-AF 章节号读成一串网址、当前叶认不出目录 id：`no-leaf` 单独占一格（认不出不许读成"没有分歧"）',
+    af69.giveUpState === 'no-leaf' && af69.cell === 'active-left' && af69.giveUpCovered === 0 && af69.agrees,
+    JSON.stringify({ st: af69.giveUpState, cell: af69.cell }));
+
+  var ag69 = ask69(giveScan69());
+  check('69-AG 尺不在场（没有 `_taskGiveUpMap`／`_isTaskGivenUp`）读成 `no-reader` 照旧拦 —— 放行只能由盘上那本账证出来',
+    ag69.giveUpState === 'no-reader' && ag69.cell === 'active-left' && ag69.giveUpRelease === '' && ag69.agrees,
+    JSON.stringify({ st: ag69.giveUpState, cell: ag69.cell }));
+
+  var ah69 = askApp69(app69({
+    _getCurrentChapterId: function () { return '705027882'; },
+    _taskGiveUpMap: function () { throw new Error('localStorage exploded'); },
+    _isTaskGivenUp: function () { return true; }
+  }), giveScan69());
+  check('69-AH 放弃名单自己读炸了进 `unreadable`（异常不许塌进"名单是空的"），照旧拦',
+    ah69.giveUpState === 'unreadable' && ah69.cell === 'active-left' && ah69.agrees,
+    JSON.stringify({ st: ah69.giveUpState, cell: ah69.cell }));
+
+  var ai69 = askGive69(mkScan69({ unfinished: 0, activeLeft: 1, index: null }), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AI 没有七态索引那一族本轮不放宽（那条路上没有"索引说没得做"这句前提）：`no-idx` 照旧拦',
+    ai69.giveUpState === 'no-idx' && ai69.cell === 'active-left' && ai69.giveUpRelease === '' && ai69.agrees,
+    JSON.stringify({ st: ai69.giveUpState, cell: ai69.cell }));
+
+  var aj69 = ask69(mkScan69({
+    index: giveIdx69([
+      { state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' },
+      { state: 'locked', expired: false, tip: '该章节暂未开放，至 2030-01-01 00:00' },
+      { state: 'locked', expired: false },
+      { state: 'locked', expired: true, tip: '至 2020-01-01 00:00' }
+    ], { locked: 4 }) }));
+  check('69-AJ 未过期的锁按成因分三格（闯关／未到开放时间／读不出）且三格相加等于 `lockedOpen`，已过期那一格不混进来',
+    aj69.lockedGate === 1 && aj69.lockedWindow === 1 && aj69.lockedUnknown === 1 &&
+    aj69.lockedOpen === 3 && aj69.lockedExpired === 1 && aj69.cell === 'locked-open' && aj69.agrees,
+    JSON.stringify({ gate: aj69.lockedGate, win: aj69.lockedWindow, unk: aj69.lockedUnknown, open: aj69.lockedOpen }));
+
+  logs69.length = 0;
+  var ak69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  ak69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  ak69App._catalogCourseScan = function () { return fieldScan69; };
+  var ak69 = leaveFn.call(ak69App, 'next-noop');
+  var ak69Meta = logs69[0] && logs69[0].meta;
+  check('69-AK 拦住那一发把"放行过拦①"与三格锁一起交回（只看日志的人要能一句读完这两拦的关系）',
+    ak69 === false && logs69.length === 1 && ak69Meta.why === 'locked-open' &&
+    ak69Meta.giveUpRelease === 'active-left-givenup' && ak69Meta.giveUpState === 'full' &&
+    ak69Meta.lockedGate === 13 && ak69Meta.lockedWindow === 0 && ak69Meta.lockedUnknown === 0 &&
+    /放弃名单放行掉/.test(String(ak69Meta.hint || '')),
+    JSON.stringify({ why: ak69Meta && ak69Meta.why, rel: ak69Meta && ak69Meta.giveUpRelease }));
+
+  logs69.length = 0;
+  var al69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  var al69Scan = giveScan69();
+  al69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  al69App._catalogCourseScan = function () { return al69Scan; };
+  al69App._courseHomeVeto = function () { return { state: 'unknown' }; };
+  al69App._courseSwitchAt = 0;
+  al69App.configs = { autoNextCourse: false };
+  al69App._codeRev = function () { return ''; };
+  var al69 = leaveFn.call(al69App, 'tick');
+  var waive69 = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; })[0] || null;
+  check('69-AL 真放行那一发单独出声（放行不许只留"换了课"一个痕迹）：by/leaves/activeLeft/covered/hint 齐，且不占用拦住那一句的节流键',
+    al69 === true && !!waive69 && waive69.level === 'info' && waive69.meta.by === 'tick' &&
+    waive69.meta.leaves === 15 && waive69.meta.activeLeft === 1 && waive69.meta.giveUpCovered === 1 &&
+    waive69.meta.giveUpState === 'full' && typeof waive69.meta.hint === 'string' && waive69.meta.hint.length > 8 &&
+    al69App._courseEndBlockLogAt === undefined && Number(al69App._courseEndWaiveLogAt) > 0,
+    JSON.stringify(waive69 && { level: waive69.level, meta: waive69.meta }));
+
+  // ⚠️ 这一格必须**自己量第一发**：上一版只数第二发（`=== 0`），于是把整块出声摘掉那一刀
+  //   照样绿 —— 「没刷屏」和「压根没出声」在盘上是两件事，缺席的证据不能当证据（§2 第 20 条）。
+  var am69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  var am69Scan = giveScan69();
+  am69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  am69App._catalogCourseScan = function () { return am69Scan; };
+  am69App._courseHomeVeto = function () { return { state: 'unknown' }; };
+  am69App._courseSwitchAt = 0;
+  am69App.configs = { autoNextCourse: false };
+  am69App._codeRev = function () { return ''; };
+  logs69.length = 0;
+  var am69First = leaveFn.call(am69App, 'tick');
+  var am69FirstWaive = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; }).length;
+  logs69.length = 0;
+  am69App._courseSwitchAt = 0;   // 只动放行那枚键：换课节流键不复位，第二发连「自动换课关着」都不出声，量的就不是这一维
+  var am69Second = leaveFn.call(am69App, 'tick');
+  var am69SecondWaive = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; }).length;
+  check('69-AM 放行那一句第一发真出声、60 秒内第二发不刷屏（节流与摘掉出声是两件事，但结论照旧都是放行）',
+    am69First === true && am69FirstWaive === 1 && am69Second === true && am69SecondWaive === 0 &&
+    logs69.length === 1 && logs69[0].msg === 'course finished, auto switch is off',
+    JSON.stringify({ first: am69FirstWaive, second: am69SecondWaive, msgs: logs69.map(function (x) { return x.msg; }) }));
+
+  var waiveGateLine69 = lineWith69("'course leave active-left waived by give-up list'");
+  check('69-AN 放行那一句认的是自己那枚节流键（与拦住／首页探针／讨论闸门共用任何一枚都会互相静音）',
+    waiveGateLine69 > 0 && gateAbove69(waiveGateLine69 - 1) === '_courseEndWaiveLogAt' &&
+    gateAbove69(waiveGateLine69 - 1) !== gateAbove69(heldLine69 - 1),
+    JSON.stringify({ waiveGate: gateAbove69(waiveGateLine69 - 1), heldGate: gateAbove69(heldLine69 - 1) }));
+
+  var gs69 = [];
+  var gs69Lines = bodyBlock.split('\n');
+  for (var gs69i = 0; gs69i < gs69Lines.length; gs69i++) {
+    // 只认「往这两格里写」那一手（`= 'x'` / `: 'x'`）—— 上一版扫整行，把
+    // `typeof giveMap !== 'object'` 那枚 `'object'` 数成了格子名：尺要扫的是判据词汇，不是引号。
+    var gs69Re = /(?:info\.)?(?:giveUpState|giveUpRelease)\s*(?:=|:)\s*'([a-z][a-z-]*)'/g;
+    var gs69m;
+    while ((gs69m = gs69Re.exec(gs69Lines[gs69i]))) {
+      if (gs69.indexOf(gs69m[1]) < 0) gs69.push(gs69m[1]);
+    }
+  }
+  var gs69Missing = gs69.filter(function (x) { return docBlock69.indexOf(x) < 0; });
+  check('69-AO 放行判据的每一格都写在方法上那段注释里（九格 `giveUpState` + `giveUpRelease`）—— 一格都没扫到不算通过',
+    gs69.length >= 10 && gs69.indexOf('no-idx') > -1 && gs69.indexOf('full') > -1 &&
+    gs69Missing.length === 0 && docBlock69.indexOf('giveUpRelease') > -1,
+    JSON.stringify({ cells: gs69.length, missing: gs69Missing }));
+
 }
 
 async function main() {

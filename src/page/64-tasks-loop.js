@@ -1086,10 +1086,14 @@
      * 被哪一拦挡的（AGENTS §2 #14「不许停在决定不做还不说话」/ §5「让『为什么没做』本身
      * 变成一个读得回来的值」，做法与批次 61 的 `pagePetActBlock()` 同一族）。
      *
-     * ⚠️ **本轮只立尺，不改判据**：`cell === ''` 与旧代码走到 `return true` 逐条等价，
-     *    判定次序也是旧代码的书写次序（谁先拦谁说话）。两拦该不该放宽 —— 放弃名单盖住当前叶
-     *    时 `activeLeft` 跟着归零吗、闯关锁该不该单独占一格 —— 是 #137 要裁的两问，**没裁**，
-     *    所以这里只做"把读数抄出来 + 每格带一句能照着办的人话"，一格的结论都没动。
+     * ⚠️ **批次 342 只立尺，那一轮一格的结论都没动**；判据的两问由作者在 2026-12-13 裁定，
+     *    这一轮落的是裁定后的形状：
+     *  - **拦①（`active-left`）可以放弃名单解释掉**：索引把当前那一叶算成没得做，而站点写在
+     *    同一枚叶上的计数还说有 —— 若这份差值全部算得进我们自己的 24 小时放弃名单，
+     *    就不拿它拦换课（放弃一枚任务点只该换来那一枚的沉默，不该把整门课扣在原地）。
+     *  - **拦②（`locked-open`）照旧拦**，但「闯关锁」不再和「还没到开放时间」混说一句 ——
+     *    前者天生不带日期，等不会自己解开；放行过拦①时还要说得出这一门的锁可能正压在那枚被放弃的任务点上。
+     *    判定次序仍是旧代码的书写次序（谁先拦谁说话），放宽只发生在这一个格子里。
      *
      * `cell`：'' / not-ready / has-work / conflict / leaf-unreadable / active-left /
      *        locked-open / legacy-unfinished / legacy-unreadable / quiz-job
@@ -1097,12 +1101,20 @@
      *   `indexCell` = ok / absent / err —— absent 走的是整课计数那一族老判据，不是"索引说没有"
      *   `attach`    = ok / job / err / no-reader —— 旧代码那个空 catch 把"读不出"当"没有必做题"
      *   `disagree`  = index-says-zero —— 索引说这门没得做了、站点写在当前小节上的计数还说有（拦①的成因）
+     *   `giveUpState` = no-idx / no-need / no-reader / unreadable / no-leaf / row-absent /
+     *        row-not-given-up / partial / full —— 拦①那份差值能不能全部算进放弃名单，**只有 `full` 放行**，
+     *        其余每一格都照旧拦（数得平只证明"至少这么多枚我们认过输"，不证明"就是这几个"）
+     *   `giveUpCovered` / `giveUpLeft` —— 指向当前叶的活放弃记录枚数 / 活着但不带叶归属的枚数
+     *   `giveUpRelease` = '' / active-left-givenup —— 拦①被放行那一格的名字（放行也要说得出是谁放的）
+     *   `lockedGate` / `lockedWindow` / `lockedUnknown` —— 未过期锁定叶按锁的成因分三格，加起来等于 `lockedOpen`
      */
     _courseEndBlock: function (scan) {
       var info = {
         cell: '', hint: '', leaves: 0, unfinished: 'unreadable', activeLeft: 'unreadable',
         hasWork: 0, conflict: 0, leafUnreadable: 0, lockedOpen: 0, lockedExpired: 0,
-        lockedTips: [], idxErr: 0, indexCell: 'absent', attach: 'no-reader', disagree: ''
+        lockedTips: [], idxErr: 0, indexCell: 'absent', attach: 'no-reader', disagree: '',
+        giveUpState: 'no-idx', giveUpCovered: 0, giveUpLeft: 0, giveUpRelease: '',
+        lockedGate: 0, lockedWindow: 0, lockedUnknown: 0
       };
       var s = scan || this._catalogCourseScan();
       if (!(s && s.ready && s.leaves > 0)) {
@@ -1125,16 +1137,74 @@
         info.hasWork = Number(cnt['has-work'] || 0) || 0;
         info.conflict = Number(cnt.conflict || 0) || 0;
         info.leafUnreadable = Number(cnt.unreadable || 0) || 0;
+        info.giveUpState = 'no-need';
+        var curLeafId = '';
+        try {
+          var chpId = typeof this._getCurrentChapterId === 'function' ? String(this._getCurrentChapterId() || '') : '';
+          if (/^\d+$/.test(chpId)) curLeafId = 'cur' + chpId;
+        } catch (eChpId) { curLeafId = ''; }
         for (var ri = 0; ri < rows.length; ri++) {
           var row = rows[ri] || {};
           if (row.err) info.idxErr++;
           if (row.state !== 'locked') continue;
-          if (row.expired) info.lockedExpired++;
-          else {
-            info.lockedOpen++;
-            if (info.lockedTips.length < 2) info.lockedTips.push(String(row.tip || row.text || '').slice(0, 60));
+          if (row.expired) { info.lockedExpired++; continue; }
+          info.lockedOpen++;
+          // 未过期的锁按"锁的成因"分三格（#137 第二问）：闯关锁天生不带日期，等到什么时候都不会自己解开；
+          // 带「至 + 年月日」而窗口还没过的那种才是"还没到开放时间"；两种都读不出的单独占一格。
+          var lockTip = String(row.tip || '');
+          if (/需完成之前闯关任务点|闯关/.test(lockTip)) info.lockedGate++;
+          else if (/至\s*\d{4}/.test(lockTip)) info.lockedWindow++;
+          else info.lockedUnknown++;
+          if (info.lockedTips.length < 2) info.lockedTips.push(String(row.tip || row.text || '').slice(0, 60));
+        }
+        /**
+         * 拦①那份差值的归属（#137 第一问，作者 2026-12-13 裁定）。放行要两件事同时成立：
+         *   ① 索引里当前那一枚叶自己写着 `reason:'given-up'` —— 是放弃名单把它压成"没得做"的，
+         *      不是站点本来就说 0（`_catalogLeafStates` 里那一处降级是这句话唯一的来源）；
+         *   ② 指向这一枚叶的**活**放弃记录条数 ≥ 站点写在当前叶上的那几个计数。
+         * ⚠️ 只按条数对账，不按任务点身份：记录里的 `leaf` 来自附件 `otherInfo` 的 `nodeId_`，
+         *    站点那一枚是 `input.jobUnfinishCount`，两边没有共用的身份键 —— 数得平只证明
+         *    "至少这么多枚我们认过输"，不证明"就是这几个"。所以只有 `full` 那一格放行，
+         *    其余各格一律照旧拦（§2 #12：拿不准不许塌进"够了"，也不许塌进"没有"）。
+         */
+        if (al > 0) {
+          if (typeof this._taskGiveUpMap !== 'function' || typeof this._isTaskGivenUp !== 'function') {
+            info.giveUpState = 'no-reader';
+          } else {
+            var giveMap = null;
+            try { giveMap = this._taskGiveUpMap() || {}; } catch (eGiveMap) { giveMap = null; }
+            if (!giveMap || typeof giveMap !== 'object') info.giveUpState = 'unreadable';
+            else if (!curLeafId) info.giveUpState = 'no-leaf';
+            else {
+              var curLeafRow = null;
+              for (var gi = 0; gi < rows.length; gi++) {
+                if (rows[gi] && rows[gi].id === curLeafId) { curLeafRow = rows[gi]; break; }
+              }
+              if (!curLeafRow) info.giveUpState = 'row-absent';
+              else if (curLeafRow.reason !== 'given-up') info.giveUpState = 'row-not-given-up';
+              else {
+                info.giveUpState = 'partial';
+                try {
+                  for (var gk in giveMap) {
+                    if (!Object.prototype.hasOwnProperty.call(giveMap, gk)) continue;
+                    var gLeaf = String((giveMap[gk] && giveMap[gk].leaf) || '');
+                    if (gLeaf !== curLeafId && gLeaf) continue;
+                    if (!this._isTaskGivenUp(gk)) continue;
+                    if (gLeaf === curLeafId) info.giveUpCovered++;
+                    else info.giveUpLeft++;
+                  }
+                } catch (eGiveCover) {
+                  info.giveUpState = 'unreadable';
+                  info.giveUpCovered = 0;
+                }
+                if (info.giveUpState === 'partial' && info.giveUpCovered >= al) info.giveUpState = 'full';
+              }
+            }
           }
         }
+        var lockHint = '还有 ' + info.lockedOpen + ' 枚小节被锁着且读不到已过期的开放窗口（先按没到尽头处理）：' +
+          '闯关锁 ' + info.lockedGate + ' 枚（天生不带日期，等不会自己解开）、' +
+          '未到开放时间 ' + info.lockedWindow + ' 枚、锁的成因读不出 ' + info.lockedUnknown + ' 枚';
         if (info.hasWork > 0) {
           info.cell = 'has-work';
           info.hint = '目录里还有可做的小节，这一门没到尽头';
@@ -1145,12 +1215,23 @@
           info.cell = 'leaf-unreadable';
           info.hint = '有小节读不出状态（是没读到，不是没得做），先按没到尽头处理';
         } else if (al > 0) {
-          info.cell = 'active-left';
           info.disagree = 'index-says-zero';
-          info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0，哪怕索引已把这一叶算成没得做（含已放弃的）';
+          if (info.giveUpState === 'full') {
+            // 拦①被我们自己的放弃名单解释掉了：这一格不拦，但要说得出是谁放的（§2 #16 静音≠忘记）。
+            info.giveUpRelease = 'active-left-givenup';
+            if (info.lockedOpen > 0) {
+              info.cell = 'locked-open';
+              info.hint = lockHint + '（这一门剩下的锁很可能正压在那枚刚被放弃名单放行掉的任务点上）';
+            }
+          } else {
+            info.cell = 'active-left';
+            info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0，哪怕索引已把这一叶算成没得做（含已放弃的）；' +
+              '这一轮的差值没能全部算到我们自己的放弃名单上（' + info.giveUpState + '，覆盖 ' +
+              info.giveUpCovered + '/' + al + ' 枚）';
+          }
         } else if (info.lockedOpen > 0) {
           info.cell = 'locked-open';
-          info.hint = '还有小节被锁着且读不到已过期的开放窗口（闯关锁本来就没有日期），先按没到尽头处理';
+          info.hint = lockHint;
         }
       } else if (s.unfinished !== 0) {
         // 不是数字 0 的那些形状（NaN／字符串）一律进「读不出」那一格，不许当"还剩得做"，
@@ -1342,10 +1423,36 @@
             indexCell: endBlock.indexCell,
             attach: endBlock.attach,
             disagree: endBlock.disagree,
+            giveUpState: endBlock.giveUpState,
+            giveUpCovered: endBlock.giveUpCovered,
+            giveUpLeft: endBlock.giveUpLeft,
+            giveUpRelease: endBlock.giveUpRelease,
+            lockedGate: endBlock.lockedGate,
+            lockedWindow: endBlock.lockedWindow,
+            lockedUnknown: endBlock.lockedUnknown,
             hint: endBlock.hint
           });
         }
         return false;
+      }
+      if (endBlock.giveUpRelease) {
+        // 放行那一发也要出声：这一门的「当前叶还有几个待完成」是我们自己放弃出来的，
+        // 24 小时后那枚任务点会重新被尝试 —— 不说这一句，事后只看得见"换了课"，看不见"为什么敢换"。
+        var nowWaive = Date.now();
+        if (!this._courseEndWaiveLogAt || nowWaive - this._courseEndWaiveLogAt > 60000) {
+          this._courseEndWaiveLogAt = nowWaive;
+          emitRuntimeLog('info', 'course leave active-left waived by give-up list', {
+            by: String(reason || ''),
+            leaves: endBlock.leaves,
+            activeLeft: endBlock.activeLeft,
+            giveUpState: endBlock.giveUpState,
+            giveUpCovered: endBlock.giveUpCovered,
+            giveUpLeft: endBlock.giveUpLeft,
+            lockedOpen: endBlock.lockedOpen,
+            hint: '当前小节那几个待完成全部躺在我们自己的 24 小时放弃名单里，尽头闸不再拿它拦换课；' +
+              '这一门还会在名单过期后被重新尝试（控制台 xxtAI.clearTaskGiveUp() 可以立刻放出来）'
+          });
+        }
       }
       var homeVeto = this._courseHomeVeto(scan, Date.now());
       if (homeVeto.state !== 'ok' && homeVeto.state !== 'unknown') {
