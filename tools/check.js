@@ -921,7 +921,7 @@ function collectHtmlScriptRefs() {
 // ---------------------------------------------------------------------------
 // 13. 测试数字守卫：文档里写的场景数必须等于代码里真实的场景数
 //
-// 这个数字散在五份文档里，全靠手工同步 —— 历史上已经漂过三轮（14 → 18 → 19），
+// 这个数字散在六份文档里（含 docs/DEVELOPER.md，批次 376 接进来），全靠手工同步 —— 历史上已经漂过三轮（14 → 18 → 19），
 // 每次都要人工找出"哪几份忘了改"。
 //
 // 场景数是**静态可数**的（browser-e2e.js 里几个 `SCENARIOS.push` 就是几个场景），
@@ -1020,6 +1020,9 @@ function checkTestCounts() {
     ['README.md', null],
     ['tools/README.md', null],
     ['HANDOVER.md', null],
+    // 批次 376（队列 #181）：这一页是「怎么跑测试」的门面，此前全仓没有一把尺扫过它
+    // （`grep -rn "DEVELOPER" tools/*.js` 曾量回 0 命中），三处手抄计数漂了多久都不响。
+    ['docs/DEVELOPER.md', null],
     ['CHANGELOG.md', latest]
   ].map(function (t) {
     var text = t[1];
