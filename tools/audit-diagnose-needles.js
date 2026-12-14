@@ -468,9 +468,26 @@ var BUBBLE_LANDING_PROBE = ['addEventListener', 'onclick', 'createElement("butto
 // 这一维只钉**手册已经写给用户、却没有出现在 advice 里**的那几条出路 —— 书名号里的界面字样另有
 // 判据 12 的「字样维」承重（那条核的是"引起来的按钮名盘上真找得到"），这里不重复钉，免得同一句话两把尺各红一次。
 // ⚠️ 一枚 `remedy` 必须能在 `docs/manual.html` 里**逐字**扫到：手册把那一句改写或搬走，这一维单独红（不许读成通过）。
+// ⚠️⚠️ **这一维的射程 = 这张表的射程**，不是全书 24 型的射程。批次 391（队列 #196）把三档都按盘上量过再裁：
+//    · **A 扩表（逐型对手册）否**：判据 17 要成立，同一枚字样必须**同时**逐字见于手册与该型 advice。
+//      只读探针（`.workbuddy/t391-probe3-1fd1c8df.js`，一个字节不写产品）量回 24 型里 **14 型连 6 字共用字样
+//      都没有**；剩下 10 型共用的全是书名号 label 与碎片（`「重载这一页`／`点一下「开始`／` 24 小时`／
+//      `的作业或考试`／`载学习页那一`），逐型看过没有一型能凑出第二枚"出路"⇒ 扩面＝一次性造 ~24 枚假红。
+//    · **B 加反方向（advice 的出路短句必须逐字见于手册）否**：盘上 advice 带出路标记的短句 **12 枚（散在 10 型里），
+//      手册逐字命中 0**；而这 12 枚按名词逐枚回扫，11 枚手册**实质都教过**（验证码／讨论回复／下一节／`edge://extensions`…），
+//      只是措辞不同；剩 1 枚（`unsupported`「这类任务点先手动做一次」）探针认不出对应名词 —— 这一格既不许读成"教过"
+//      也不许读成"没教"（§2 #12），它不影响结论：**逐字反方向今天就是 0/12，装上即一台恒误报机**。
+//      （该问的真问题是「advice 承诺的事做不做得到」，钥匙是**能力**不是手册字样，
+//      由判据 13／16／18 与 `PROMISE_BAN` 各按自己的键承重，不在这里重复钉。）
+//    · **C 采**：这一维是**人维护的同步表**，手册新教一条出路就手工加一行；射程的分母由代码现算进绿话，不手抄。
+// ⚠️ 表里第三栏批次 391 换过一次血：原来的 `says` 两枚值**都不是手册的原话**（盘上写的是那句
+//    「到上限了日志会直说，想继续就手动进下一门，或者关掉再打开刷课重新起账」，表里却记成
+//    「到上限时手动挑下一门」与「换课账本在 sessionStorage…」），而判据 17 一个字都不读这一栏 ——
+//    假出处 + 零尺，正是 §2 #19/#21 那一族。换成 `manualLine`（手册**逐字**原话）并上尺。
+var REMEDY_MANUAL_LINE = '到上限了日志会直说，想继续就手动进下一门，或者关掉再打开刷课重新起账';
 var REMEDY_COVER = [
-  { code: 'switch-budget', remedy: '手动进下一门', says: '到上限时手动挑下一门' },
-  { code: 'switch-budget', remedy: '关掉再打开刷课重新起账', says: '换课账本在 sessionStorage，关掉那一页再开就重新起账' }
+  { code: 'switch-budget', remedy: '手动进下一门', manualLine: REMEDY_MANUAL_LINE },
+  { code: 'switch-budget', remedy: '关掉再打开刷课重新起账', manualLine: REMEDY_MANUAL_LINE }
 ];
 
 // ---- 判据 18（批次 384 / 队列 #190「日志里那句 hint 把开关写成出路」）----
@@ -622,12 +639,13 @@ function evaluate(inp) {
   var statsBubbleLand = '';                    // 判据 16：四段函数体里扫到的落点（按钮／点击绑定／可点 CSS）
   var bubbleSpeak = 0;                         // 判据 16 的旁证：门槛以上、页面开得了口的型数
   var bubbleQuiet = 0;                         // 判据 16 的旁证：门槛以下、永远只在卡片的型数
-  var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / no-rule / no-doc / unreadable 各占一格）
+  var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / doc-rewritten / no-anchor / no-rule / no-doc / unreadable 各占一格）
   var statsHint = '';                          // 判据 18：hint 出路维（false-way / rot / no-body / no-source / unreadable / covered / none 各占一格）
   var hintScopedN = 0;                         // 判据 18：点名的行退出射程之后剩下的行数（不许把 0 打印成通过）
   var hintOkN = 0;                             // 判据 18：里面真读那枚开关的函数体行数（正控用，别只报"没红"）
   var hintDenyN = 0;                           // 判据 18：点名开关但同句否认它管用的行数（#190 修完的形状）
   var coverRowsN = 0;                          // 判据 17：这一维实际核了几枚出路（0 枚不许读成「都对得上」）
+  var coverTypesN = 0;                         // 判据 17：这张表真覆盖到几型（分母是 `rules.length`，批次 391 现算不手抄）
 
 
   if (!rules.length) {
@@ -1095,6 +1113,15 @@ function evaluate(inp) {
   var coverOff = !!(coverIn && coverIn.off === true);
   var coverRows = Array.isArray(coverIn) ? coverIn : [];
   coverRowsN = coverOff ? 0 : coverRows.length;
+  // 射程分母**与判定无关**：它回答的是「这张表点名了几型」，不是「这几型核过了没有」——
+  // 放在判定里算，手册一读不到就印成 0 型，把「读不出」偷偷写成了「没覆盖」（§2 #12）。
+  // 表里点名的型在规则表里没了，由 `no-rule` 那一格单独喊，不靠这个数说话。
+  var coverScope = Object.create(null);
+  coverRows.forEach(function (row) {
+    var c = String((row && row.code) || '');
+    if (c) coverScope[c] = 1;
+  });
+  coverTypesN = Object.keys(coverScope).length;
   var manText = (typeof inp.manualText === 'string') ? inp.manualText : '';
   if (coverOff) {
     statsCover = 'not-covered';
@@ -1110,13 +1137,22 @@ function evaluate(inp) {
     var coverNoRule = [];
     var coverDoc = [];
     var coverMiss = [];
+    var coverNoAnchor = [];
+    var coverRewritten = [];
     coverRows.forEach(function (row) {
       var code = String((row && row.code) || '');
       var phrase = String((row && row.remedy) || '');
+      var line = String((row && row.manualLine) || '');
       if (!code || !phrase) { coverMiss.push((code || '?') + '（表里这一行没有 code／remedy）'); return; }
       var hit = rules.filter(function (r) { return String(r.code) === code; });
       if (!hit.length) { coverNoRule.push(code + '「' + phrase + '」'); return; }
+      // 锚栏被抹掉 = 这一行从此只对 advice 与 remedy 说话，「手册那一句还在不在」再也没人核。
+      // 单独占一格而不是并进 doc-moved：那格的处置是"把手册那句搬回来"，这格的处置是"把表里那栏补回来"。
+      if (!line) { coverNoAnchor.push(code + '「' + phrase + '」（这一行没写 `manualLine`）'); return; }
       if (manText.indexOf(phrase) < 0) coverDoc.push(code + '「' + phrase + '」');
+      else if (manText.indexOf(line) < 0) {
+        coverRewritten.push(code + '「' + phrase + '」的原句「' + line.slice(0, 24) + '…」');
+      }
       if (!hit.some(function (r) { return String(r.advice || '').indexOf(phrase) >= 0; })) {
         coverMiss.push(code + '「' + phrase + '」（该型 advice 现 ' + String(hit[0].advice || '').length + ' 字）');
       }
@@ -1126,14 +1162,24 @@ function evaluate(inp) {
         '这一维就没有对象可核：把表里那一行一起搬，或回 `libs/diagnose.js` 里 grep 真 code 补上。' +
         '⛔ 不许把表清空来让它绿（清空红在上面那一格）');
       statsCover = 'no-rule';
+    } else if (coverNoAnchor.length) {
+      problems.push('出路覆盖那张表有 ' + coverNoAnchor.length + ' 行没写 `manualLine`（' + coverNoAnchor.join(' ／ ') +
+        '）—— 手册那一整句没人核了，"覆盖"这一维塌回只剩短语。补法只有把盘上那句原话逐字填回去' +
+        '（号现读 `grep -n "到上限了日志会直说" docs/manual.html`）；⛔ 不许顺手把整维关掉来让它绿');
+      statsCover = 'no-anchor';
     } else if (coverDoc.length) {
       problems.push('出路覆盖维有 ' + coverDoc.length + ' 枚出路在 `docs/manual.html` 里逐字扫不到（' + coverDoc.join(' ／ ') +
         '）—— 手册那一句被改写或搬走了。这一维钉的是「手册教的那条字样 == advice 里那条」，' +
         '任一边动了都要把另一边与表里这一行一起搬（号现读 `grep -n "关掉再打开刷课" docs/manual.html`）');
       statsCover = 'doc-moved';
+    } else if (coverRewritten.length) {
+      problems.push('出路短语在手册里还扫得到，可它所在的那一整句已被改写（' + coverRewritten.join(' ／ ') +
+        '）—— 短语漂在别的句子里也算"对得上"，这一维要的是那句上下文还在。' +
+        '`manualLine` 与 `remedy` 是两把不同的钉子：改写整句只红这一格，红 `doc-moved` 的那格看不见它');
+      statsCover = 'doc-rewritten';
     } else if (coverMiss.length) {
       problems.push('医生那句 advice 漏了手册教过的出路（' + coverMiss.join(' ／ ') + '）—— 队列 #189 登记的就是这一族：' +
-        '手册写着「想继续就手动进下一门，或者关掉再打开刷课重新起账」，卡片却只给到前两条。' +
+        '手册写着「' + REMEDY_MANUAL_LINE + '」，卡片却只给到前两条。' +
         '补法只有同行替换（超 `ADVICE_MAX` 这把尺自己会点名，截了就缺半截）；' +
         '⛔ 不许把表里那一行删掉、也不许把字样改成 advice 里现成那句来让它绿');
       statsCover = 'missing';
@@ -1251,6 +1297,8 @@ function evaluate(inp) {
       bubbleRows: bubbleRows.length,
       cover: statsCover,
       coverRows: coverRowsN,
+      coverTypes: coverTypesN,
+      rulesTotal: rules.length,
       hint: statsHint,
       hintScoped: hintScopedN,
       hintOk: hintOkN,
@@ -1308,7 +1356,7 @@ function realInput() {
     actionProse: diagSrc ? diagSrc : null,
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
     manualText: manSrc,
-    coverProof: REMEDY_COVER.map(function (r) { return { code: r.code, remedy: r.remedy, says: r.says }; }),
+    coverProof: REMEDY_COVER.map(function (r) { return { code: r.code, remedy: r.remedy, manualLine: r.manualLine }; }),
     limits: D.LIMITS,
     selfCheck: D.selfCheck()
   };
@@ -1342,7 +1390,9 @@ function audit() {
       : '；说话门槛读不出，开口那两格不参与') + '）；' +
     (r.stats.cover === 'not-covered'
       ? '出路覆盖维未核（夹具那一格不带这一维的对象，真跑才带）；'
-      : '出路覆盖维 ' + r.stats.cover + '（表 ' + r.stats.coverRows + ' 枚出路，同一枚字样要同时出现在手册与那一型的 advice 里）；') +
+      : '出路覆盖维 ' + r.stats.cover + '（表 ' + r.stats.coverRows + ' 枚出路，只覆盖规则 ' + r.stats.rulesTotal +
+        ' 型里的 ' + r.stats.coverTypes + ' 型 —— 其余 ' + (r.stats.rulesTotal - r.stats.coverTypes) +
+        ' 型这一维一个字都不核；核法是同一枚字样与它所在那整句要同时出现在手册与那一型的 advice 里）；') +
     'hint 出路维 ' + r.stats.hint + '（表 ' + r.stats.hintRows + ' 行、点名开关又当作出路的 ' + r.stats.hintScoped +
     ' 行进射程、其中 ' + r.stats.hintOk + ' 行的出路真读那枚开关、' + r.stats.hintDeny +
     ' 行同句否认它管用；核的是"那句提示点名的开关，放行这一本账的那条路读不读它"）；' +
@@ -1425,12 +1475,16 @@ var COVER_NOT_APPLICABLE = { off: true };
 var BASE_MANUAL_TEXT = '夹具手册那一句：去设置里补一下，照建议做一次就行。';
 // 判据 17 那六格共用的夹具件：形状照着盘上真的那一型（`switch-budget`）抄，字样用假的那一枚，
 // 免得夹具格一红就把真仓库那一行也顶脏（同 §5「每把刀只动一个维度」）。
+var COVER_LINE = '想继续就手动进下一门，或者关掉再打开刷课重新起账';
 var COVER_FIX = [
-  { code: 'demo2', remedy: '手动进下一门' },
-  { code: 'demo2', remedy: '关掉再打开刷课重新起账' }
+  { code: 'demo2', remedy: '手动进下一门', manualLine: COVER_LINE },
+  { code: 'demo2', remedy: '关掉再打开刷课重新起账', manualLine: COVER_LINE }
 ];
-var COVER_MANUAL = '夹具手册那一句：想继续就手动进下一门，或者关掉再打开刷课重新起账。';
+var COVER_MANUAL = '夹具手册那一句：' + COVER_LINE + '。';
 var COVER_MANUAL_MOVED = '夹具手册那一句被改写了：想继续就自己挑下一门，或者等六小时自动起账。';
+// ⚠️ 这一枚只换**上下文**、两枚 `remedy` 短语原样留着 —— 钉的是 `manualLine` 那一把独立的钉子：
+//    手册把整句改写而短语漂在别的句子里时，`doc-moved` 那一格看不见，只有这一格看得见（批次 391 / 队列 #196）。
+var COVER_MANUAL_REWRITTEN = '夹具手册换了上下文：你也可以手动进下一门，或者关掉再打开刷课重新起账。';
 var COVER_ADVICE = '去设置里补一下；也可手动进下一门，或关掉再打开刷课重新起账';
 var COVER_ADVICE_SHORT = '去设置里补一下；也可手动进下一门';
 // 名单里只放这一枚 —— 它真发得出（BASE_FAMILY_SRC）、被 severity 2 的规则针住（giveup），
@@ -2308,6 +2362,44 @@ var CELLS = [
       var r = evaluate(baseInput({ coverProof: COVER_FIX.slice(), manualText: null }));
       var extra = [];
       if (r.stats.cover !== 'no-doc') extra.push('手册读不到却打印 ' + r.stats.cover);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '读不到 `docs/manual.html`' }
+  },
+  {
+    pin: 'BL-2 手册短语还在、整句被改写 → 单独说话（`manualLine` 是第二把钉子，不许被 `doc-moved` 顶掉）（批次 391）',
+    run: function () {
+      var rules = JSON.parse(JSON.stringify(BASE_RULES));
+      rules.forEach(function (r) { if (r.code === 'demo2') r.advice = COVER_ADVICE; });
+      var r = evaluate(baseInput({ rules: rules, coverProof: COVER_FIX.slice(), manualText: COVER_MANUAL_REWRITTEN }));
+      var extra = [];
+      if (r.stats.cover !== 'doc-rewritten') extra.push('整句改写却打印 ' + r.stats.cover + '（`doc-moved` 看不见这一族）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '所在的那一整句已被改写' }
+  },
+  {
+    pin: 'BL-3 表里那一行没写手册原句 → 单独说话并点名（抹掉锚栏比改写手册更安静，不许读成「锚过了」）（批次 391）',
+    run: function () {
+      var rules = JSON.parse(JSON.stringify(BASE_RULES));
+      rules.forEach(function (r) { if (r.code === 'demo2') r.advice = COVER_ADVICE; });
+      var rows = COVER_FIX.map(function (x) { return { code: x.code, remedy: x.remedy }; });
+      var r = evaluate(baseInput({ rules: rules, coverProof: rows, manualText: COVER_MANUAL }));
+      var extra = [];
+      if (r.stats.cover !== 'no-anchor') extra.push('锚栏被抹却打印 ' + r.stats.cover);
+      // 射程分母与判定无关：这一格表照样点名 1 型，不许跟着判定一起塌成 0。
+      if (r.stats.coverTypes !== 1) extra.push('射程型数印成 ' + r.stats.coverTypes + '（夹具应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '没写 `manualLine`' }
+  },
+  {
+    pin: 'BL-4 手册整份读不到时射程分母照印（读不出≠没覆盖：这一格钉的是数与判定各自说话）（批次 391）',
+    run: function () {
+      var r = evaluate(baseInput({ coverProof: COVER_FIX.slice(), manualText: null }));
+      var extra = [];
+      if (r.stats.cover !== 'no-doc') extra.push('手册读不到却打印 ' + r.stats.cover);
+      if (r.stats.coverTypes !== 1) extra.push('读不到手册却把射程印成 ' + r.stats.coverTypes + ' 型（表明明点名 1 型）');
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '读不到 `docs/manual.html`' }
