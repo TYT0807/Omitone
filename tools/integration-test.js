@@ -13424,6 +13424,42 @@ async function testCourseHomeVeto() {
   check('50-B 探针还没答 → pending（这一拍不导航）；读不出 → unreadable（不冒充没有未交卷）',
     pending.state === 'pending' && fail.state === 'unreadable' && asked === 1,
     JSON.stringify({ pending: pending, fail: fail, asked: asked }));
+
+  // ---- 批次 385 / 队列 #191：「答过而名单里没有这一门」那一格的永久性与可达面 ----
+  // 永久性质（两种答案形状各占一格，都不再问第二发）与「这一格在盘上只有一条来路」是两件事，
+  // 必须分开钉：只钉前者，下一次有人给 force 那一发放宽成多枚、或把回抄键改了形，
+  // 永久格会**从不可达变成可达**，而前者那把尺照样绿（AGENTS §2 #12：两格不合并）。
+  var asked2 = 0;
+  var app2 = {
+    _courseProbeCache: { scope: 'current', answered: true, ok: true, rows: {} },
+    _askCourseProbe: function () { asked2++; }
+  };
+  var noRow = fn.call(app2, scan, 2000);
+  app2._courseProbeCache = { scope: 'current', answered: true, ok: false, rows: {}, why: '后台没给答案' };
+  var failWhy = fn.call(app2, scan, 2000);
+  check('50-C 答过而名单里没有这一门 → 「读不出」且**不再问第二发**；两种答案形状各点名各的因（`no-row` / 上游 `why`）',
+    noRow.state === 'unreadable' && noRow.why === 'no-row' &&
+    failWhy.state === 'unreadable' && failWhy.why === '后台没给答案' && asked2 === 0,
+    JSON.stringify({ noRow: noRow, failWhy: failWhy, asked: asked2 }));
+
+  var bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8').replace(/\r\n/g, '\n');
+  var oneWay = [
+    { name: 'force 那一发只送一枚，送的就是算 key 的那两个变量', re: /_askCourseProbe\(now, \[\{ courseId: cid, clazzId: clazz \}\], true\)/g },
+    { name: '出门那条只带课号与班号（与 key 同源）', re: /list\.push\(\{ cid: String\(card\.courseId\), clazz: String\(card\.clazzId\) \}\)/g },
+    { name: '回抄进缓存的键与算 key 的键同形', re: /map\[String\(r\.cid\) \+ ':' \+ String\(r\.clazz \|\| ''\)\] = r/g },
+    { name: '否决算 key 用的就是那一对', re: /var key = cid \+ ':' \+ clazz;/g }
+  ];
+  var missing = [];
+  oneWay.forEach(function (m) {
+    var hits = loop.match(m.re) || [];
+    if (hits.length !== 1) missing.push(m.name + '（命中 ' + hits.length + ' 次，应 1 次）');
+  });
+  // 上限从后台真源读，不从测试里抄数字（同 ⑦ 那条规矩）
+  var limitM = bgSrc.match(/var COURSE_PROBE_LIMIT\s*=\s*(\d+)/);
+  if (!limitM) missing.push('后台那一轮上限 `COURSE_PROBE_LIMIT` 读不出来');
+  else if (Number(limitM[1]) < 1) missing.push('后台那一轮上限读成 ' + limitM[1] + '（≤0 会把这一枚裁掉，`no-row` 从此可达）');
+  check('50-D 「答过却没有这一门」那一格在盘上只有一条来路，而那条路被四枚钉着（单发 / 键三处同形 / 上限裁不掉这一枚）—— 扫不到就指名扫不到，不许读成通过',
+    missing.length === 0, JSON.stringify({ missing: missing, limit: limitM ? limitM[1] : null }));
 }
 
 async function testCatalogUnfinishedCount() {
