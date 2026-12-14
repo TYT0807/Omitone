@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'ec2b29f5f4';
+var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2744,17 +2744,26 @@ var OMITONE_CODE_REV_BRIDGE = 'ec2b29f5f4';
     try { return Number(pagePet && pagePet.host.dataset.saidAt) || 0; } catch (e) { return 0; }
   }
 
+  /** 气泡里真落字的那一份 —— **可见文本的唯一真源**（队列 #194）。
+   *  ⚠️ 屏幕上那一句与归因格必须共用这一发：分成两处各写一份，取证照的就是"她说了什么"
+   *   而不是"用户看见了什么"，于是被上限咬掉的半句在证格里看不见（模型回话封顶 280 字，
+   *   气泡只装 58 字）。防重复用的 `pagePetLastLine` 仍存整句 —— 那是行为输入，不是证据。 */
+  function pagePetBubbleText(text) {
+    const clean = String(text || '');
+    // 长句在卡片里最多 4 行（CSS 已限 max-height）；这里再兜一刀，
+    // 免得某条成就文案把气泡撑成一块挡板（用户说的"一大坨"）。
+    // ⚠️ 上限按**卡片实际能装多少字**定：内容宽 224-22≈200px、一行约 16 个汉字、5 行 ——
+    //   96 字那时已经有 6 行，最后一行被 max-height 裁成半截，看起来更乱。
+    return clean.length > 60 ? clean.slice(0, 57) + '…' : clean;
+  }
+
   function pagePetSay(text, ms) {
     if (!pagePet) return false;
     try {
       const bubble = pagePet.els.bubble;
       const clean = String(text || '');
       pagePetSaid();
-      // 长句在卡片里最多 4 行（CSS 已限 max-height）；这里再兜一刀，
-      // 免得某条成就文案把气泡撑成一块挡板（用户说的"一大坨"）。
-      // ⚠️ 上限按**卡片实际能装多少字**定：内容宽 224-22≈200px、一行约 16 个汉字、5 行 ——
-      //   96 字那时已经有 6 行，最后一行被 max-height 裁成半截，看起来更乱。
-      bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;
+      bubble.textContent = pagePetBubbleText(clean);
       // 靠哪边的屏幕边缘，气泡就往反方向长 —— 否则贴右边缘时右半边直接出界。
       const base = pagePet.els.card || pagePet.els.wrap;
       const rect = base.getBoundingClientRect();
@@ -2807,7 +2816,7 @@ var OMITONE_CODE_REV_BRIDGE = 'ec2b29f5f4';
     if (pagePetRecentLines.length > PAGE_PET_RECENT_LINES) pagePetRecentLines.length = PAGE_PET_RECENT_LINES;
     try {
       pagePet.host.dataset.sayFrom = String(name);
-      pagePet.host.dataset.sayLine = text;
+      pagePet.host.dataset.sayLine = pagePetBubbleText(text);
       pagePet.host.dataset.sayPeriod = String(period || '');
       pagePet.host.dataset.sayBand = String(band || '');
       pagePet.host.dataset.sayFam = String(fam || '');

@@ -3378,6 +3378,12 @@ function buildFontResidueHtml() {
 // 它内置一个**独立的提示词解析器**（不 import libs/prompt.js）：
 // 如果提示词格式变得不可解析，它会直接答不上来，测试随即失败。
 // ===========================================================================
+/** 假模型给医生那一句的**长回话**（队列 #194）：台词池最长一枚 25 字，永远咬不到气泡上限，
+ *  所以"可见文本 vs 登记文本"这一格只能靠模型这条自由文本路来量。
+ *  ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
+ *   那两个数（280 与 60）—— 抄一份就漂一份。 */
+var DOCTOR_LONG_REPLY = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
+
 function startMockServer() {
   var requests = [];
   /**
@@ -3633,6 +3639,11 @@ function startMockServer() {
             content = '[' + junk.join(',') + ',';
             finishReason = 'length';
           }
+        } else if (responseMode === 'doctor-long') {
+          // 队列 #194：让假模型回一句**长过气泡上限**的话，好量"屏幕上那一句"与"证格里那一句"
+          // 是不是同一份。⚠️ 开头不许是 `[` 或 `{` —— content.js 那道 ask-shape 闸会把 JSON 形状的
+          // 回话整个退掉（③-bis 量的就是那一格），退掉之后长句根本说不到气泡上。
+          content = DOCTOR_LONG_REPLY;
         }
 
         var payload = {
@@ -7350,6 +7361,38 @@ SCENARIOS.push({
       junk.sayFrom === 'diagnose' && junk.bubble === wantLine && junk.sayLine === wantLine &&
         junk.skip === '' && junk.role === 'doctor',
       JSON.stringify({ want: wantLine, got: junk }));
+
+    // ── ③-ter 模型回一句长过气泡上限的话：**证格里那一句必须就是屏幕上那一句**（队列 #194）──
+    // 为什么必须单独一格：台词池最长一枚只有 25 字（实测见 HANDOVER 批次 389），永远咬不到气泡上限；
+    // 上面那一族短回话的断言里「长度没被上限咬掉」是**前提**而不是被测对象，所以结构上量不到这一件。
+    // ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
+    //    那两个数（回话封顶 280、气泡 60）—— 抄一份就漂一份，漂了还是绿的。
+    ctx.mock.setResponseMode('doctor-long');
+    await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
+    var b3t = await doctorWait(ctx.client);
+    check('前提：③-ter 换到一页干净的（重载之后节流与医生装都归零，否则读到的是 ③-bis 那一格的账）',
+      !!b3t && b3t.gone === false && b3t.sayFrom !== 'diagnose', JSON.stringify(b3t));
+    if (!b3t) { ctx.mock.setResponseMode(''); return; }
+    await sleep(1200);
+    var full = '体检：' + DOCTOR_LONG_REPLY;
+    var lng = await doctorEmit(ctx.client, 'warn', T.media.needle);
+    check('③-ter 模型回长句时，**归因格记的就是屏幕上那一句**：两者逐字相同、这一句真被气泡上限咬短了、' +
+      '咬短那一份仍是整句的前缀加省略号（不是另写一份），「为什么没说」那一格擦干净、气泡亮着',
+      lng.skip === '' && lng.sayFrom === 'diagnose' && lng.shown === true &&
+      lng.sayLine === lng.bubble && lng.bubble.length > 0 && lng.bubble.length < full.length &&
+      lng.bubble === full.slice(0, lng.bubble.length - 1) + '…',
+      JSON.stringify({ fullLen: full.length, bubbleLen: lng.bubble.length, got: lng }));
+    // 假红面就地量掉：这一格要成立，前提是"读 bubble.textContent 不用跟那 4600ms 赛跑"。
+    // 暗下去之后 textContent 还在不在，从这里读回来 —— 不在的话上面那格的绿就是运气给的。
+    var tHide = Date.now();
+    await sleep(5200);
+    var after = await ctx.client.evaluate(DOC_READ);
+    check('③-ter-b 气泡暗下去之后屏幕上那一句**没有被清掉**（`show` 类掉了、`textContent` 不动），' +
+      '所以「可见文本 vs 登记文本」这一格不靠时机 —— 探针晚几秒读回来也是同一句',
+      Date.now() - tHide >= 4600 && after.shown === false &&
+      after.bubble === lng.bubble && after.sayLine === lng.bubble,
+      JSON.stringify({ waitedMs: Date.now() - tHide, after: after }));
+    ctx.mock.setResponseMode('');        // §2 #24：测试台的残留跑完就清，别留给后面任何一场
 
     // ── ④ 她被收起来时不换装也不开口（再重开一页拿干净的判断窗口）──────────
     // 先给旧文档打标记，doctorWait 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。

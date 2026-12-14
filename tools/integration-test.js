@@ -7523,6 +7523,154 @@ async function testPetChatRequest() {
       verbatim: verbatim, cells: metaCells, said: sentMeta.map(function (m) { return m === null ? '(不说话)' : String(m.sentence).slice(0, 18); }) }));
 }
 
+/** 宠物气泡：屏幕上那一句与证格里那一句必须是**同一份**（批次 389 / 队列 #194）。
+ *
+ *  为什么要单独立一格：气泡有一刀 60 字封顶（`pagePetBubbleText`），而归因格 `dataset.sayLine`
+ *  以前存的是**截断前**那一份 —— 于是"取证照的是她说了什么，不是用户看见了什么"。
+ *  台词池最长一枚只有 25 字（实测，见 HANDOVER 批次 389），永远咬不到那一刀；
+ *  能咬到的只有医生那条自由文本路（模型回话封顶 280 字），而它在真浏览器里才走得通。
+ *  这一层把 `pagePetSay` / `pagePetSayFrom` 从 content.js **原样取出来真调用**，
+ *  所以这一格是秒级、确定性的，不靠时机（真浏览器那一格在 `tools/browser-e2e.js` ③-ter）。
+ */
+async function testPetBubbleVisibility() {
+  console.log('\n宠物气泡：屏幕上那一句 == 证格里那一句（批次 389 / 队列 #194）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var cTxt = read('content.js');
+
+  // 顶层函数抓取器：与 `testPetChatRequest` 那一台同一套取法（花括号配对），
+  // 真源只有这一份切法 —— 另写一份就是改了切法只有一边跟着变（§4「掩码函数只许有一份」同族）。
+  var topFn = function (src, name) {
+    var at = src.indexOf('function ' + name + '(');
+    if (at < 0) return null;
+    var depth = 0;
+    for (var i = src.indexOf('{', at); i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(at, i + 1); }
+    }
+    return null;
+  };
+
+  var fnBubble = topFn(cTxt, 'pagePetBubbleText');
+  var fnSaid = topFn(cTxt, 'pagePetSaid');
+  var fnSay = topFn(cTxt, 'pagePetSay');
+  var fnSayFrom = topFn(cTxt, 'pagePetSayFrom');
+  check('① 四件都从 content.js 原样取出真跑（pagePetBubbleText / pagePetSaid / pagePetSay / pagePetSayFrom）—— ' +
+    '取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
+    !!fnBubble && !!fnSaid && !!fnSay && !!fnSayFrom,
+    JSON.stringify({ bubble: !!fnBubble, said: !!fnSaid, say: !!fnSay, sayFrom: !!fnSayFrom }));
+  if (!fnBubble || !fnSaid || !fnSay || !fnSayFrom) return;
+
+  var make;
+  try {
+    make = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;' +
+      fnSaid + '\n' + fnSay + '\n' + fnSayFrom + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom, bubbleText:pagePetBubbleText, lastLine:function(){return pagePetLastLine;}};');
+  } catch (eMk) {
+    check('①-b 那一台立不起来（把四件拼进同一个作用域时炸了）', false, String(eMk && eMk.message));
+    return;
+  }
+
+  // 夹具照着 content.js 读死的那几格搭：`els.bubble` 收 textContent、`host.dataset` 收归因、
+  // `els.card || els.wrap` 要能 `getBoundingClientRect`（贴边判据读它），`window.innerWidth` 读它。
+  var mk = function () {
+    var calls = { add: [], remove: [], toggle: [] };
+    var bubble = {
+      textContent: '',
+      classList: {
+        add: function (c) { calls.add.push(c); },
+        remove: function (c) { calls.remove.push(c); },
+        toggle: function (c) { calls.toggle.push(c); }
+      }
+    };
+    var host = { isConnected: true, dataset: {} };
+    var wrap = { getBoundingClientRect: function () { return { left: 10, width: 100 }; } };
+    var pet = { els: { bubble: bubble, wrap: wrap, card: null }, host: host };
+    var api = make(pet, { innerWidth: 800 }, function () { return 1; }, function () {});
+    return { api: api, bubble: bubble, host: host, calls: calls, pagePet: pet };
+  };
+
+  // 长句：真长度不手抄，让断言只认关系（同一份 / 被咬短 / 前缀＋省略号）
+  // ⚠️ 这一句必须**长过气泡上限**，否则 ② 量的是"没咬到"那一档、恒绿 —— 与 tools/browser-e2e.js
+  //    的 `DOCTOR_LONG_REPLY` 同一句（两层量同一个形状，别一边长一边短）。
+  var LONG = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。' +
+    '建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
+  var full = '体检：' + LONG;
+  check('前提：这一句真长过气泡那一刀（整句 ' + full.length + ' 字）—— 短于此的话 ② 量的是"没咬到"那一档，恒绿',
+    full.length > 60, JSON.stringify({ fullLen: full.length }));
+  var t1 = mk();
+  var said1 = t1.api.sayFrom('diagnose', full, 4600, '', '', '');
+  check('② 长回话：归因格记的那一句 == 气泡里真落字的那一句（逐字相同），且这一句**真被上限咬短了**、' +
+    '咬短那一份仍是整句的前缀加省略号 —— 三条一起才叫「取证 == 用户看见」，只比长度或只比前缀都放得过关',
+    !!said1 && t1.host.dataset.sayLine === t1.bubble.textContent &&
+    t1.bubble.textContent.length > 0 && t1.bubble.textContent.length < full.length &&
+    t1.bubble.textContent === full.slice(0, t1.bubble.textContent.length - 1) + '…',
+    JSON.stringify({ fullLen: full.length, sayLineLen: t1.host.dataset.sayLine.length,
+      bubbleLen: t1.bubble.textContent.length, bubble: t1.bubble.textContent,
+      sayLine: t1.host.dataset.sayLine }));
+  check('③ 长回话：气泡真亮着（`show` 类加了）、「她刚才开口了」那一格也落了 —— 归因格不许在没开口时先记',
+    t1.calls.add.indexOf('show') >= 0 && !!t1.host.dataset.saidAt,
+    JSON.stringify({ added: t1.calls.add, saidAt: t1.host.dataset.saidAt }));
+  check('④ 防重复用的那一格仍存**整句**（`pagePetLastLine` 是行为输入，不是证据）—— ' +
+    '把它一起截断会让「刚说过就别再说」拿半句去比，那正好把这一格修成另一处缺陷',
+    t1.api.lastLine() === full && t1.host.dataset.sayLine !== full,
+    JSON.stringify({ lastLineLen: t1.api.lastLine().length, sayLineLen: t1.host.dataset.sayLine.length }));
+
+  // 短句：上限不许咬到它，两格照旧同一份（这一格挡的是"为了长句把短句也改坏"）
+  var SHORT = '刚见面，请多指教';
+  var t2 = mk();
+  t2.api.sayFrom('greet', SHORT, 2600, '', '', '');
+  check('⑤ 短句一个字都没被动过：两格逐字相同、没有省略号、归因格点名的就是这一句',
+    t2.host.dataset.sayLine === t2.bubble.textContent && t2.host.dataset.sayLine === SHORT &&
+    t2.bubble.textContent.indexOf('…') < 0,
+    JSON.stringify({ sayLine: t2.host.dataset.sayLine, bubble: t2.bubble.textContent }));
+
+  // 空句／没开口：不许留一份上一句的归因（批次 61 那一族的反向面）
+  var t3 = mk();
+  t3.api.sayFrom('idle', '上一句', 2600, '', '', '');
+  var saidEmpty = t3.api.sayFrom('idle', '', 2600, '', '', '');
+  check('⑥ 空句她不开口，也**不覆写**归因格与气泡（写着"气泡没亮也登记"更坏：探针会把上一句当这一句）',
+    saidEmpty === '' && t3.host.dataset.sayLine === '上一句' && t3.bubble.textContent === '上一句',
+    JSON.stringify({ saidEmpty: saidEmpty, sayLine: t3.host.dataset.sayLine, bubble: t3.bubble.textContent }));
+
+  // 上限那一眼：纯函数对**边界长度**的说法（60 不咬、61 咬），但不把 57/60 写进断言 ——
+  // 只量"跨过那一刀前后行为不同"，刀口挪了这两格照样说得清。
+  var b60 = mk().api.bubbleText(new Array(61).join('字'));      // 恰好 60 字
+  var b61 = mk().api.bubbleText(new Array(62).join('字'));      // 61 字
+  check('⑦ 上限那一刀的两边各量一次：60 字原样出来、61 字才咬短（咬短那一份比原文短且以省略号收尾）—— ' +
+    '两格一起才说明"刀还在原位"，只量一边会被"上限改成 200"这类改动骗过去',
+    b60.length === 60 && b60.indexOf('…') < 0 && b61.length < 61 && b61.slice(-1) === '…',
+    JSON.stringify({ len60: b60.length, len61: b61.length, tail: b61.slice(-1) }));
+
+  // 反向自证（§5「注入必须改到真实状态」的测试台版本）：把归因格改回"存截断前那一份"，
+  var t5 = mk();
+  t5.api.sayFrom('diagnose', full, 4600, '', '', '');   // 先按正典说一遍：此刻两格是同一份
+  // ② 那格的判据必须当场不成立。摘的只改**测试台手里那一串副本**，盘上正典一个字没动。
+  var brokenSrc = fnSayFrom.replace(
+    'pagePet.host.dataset.sayLine = pagePetBubbleText(text)',
+    'pagePet.host.dataset.sayLine = text');
+  check('⑧-a 反向自证的前提：归因格那一行真在取出来的那一段里（摘不到就说明取法漂了，这一格会假绿）',
+    brokenSrc !== fnSayFrom, JSON.stringify({ len: brokenSrc.length }));
+  var apiBroken = null;
+  try {
+    apiBroken = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;' +
+      fnSaid + '\n' + fnSay + '\n' + brokenSrc + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom};')(t5.pagePet, { innerWidth: 800 },
+      function () { return 1; }, function () {});
+  } catch (eB) { apiBroken = null; }
+  check('⑧ 反向自证：同一枚夹具先按正典说一遍、再按"存截断前那一份"说一遍 —— 后者让归因格与气泡当场分家' +
+    '（归因格变成整句、气泡仍是咬短那一份），② 那格的判据因此红得起来',
+    !!apiBroken && apiBroken.sayFrom('diagnose', full, 4600, '', '', '') === full &&
+    t5.host.dataset.sayLine === full && t5.bubble.textContent !== full &&
+    t5.host.dataset.sayLine !== t5.bubble.textContent,
+    JSON.stringify({ sayLineLen: t5.host.dataset.sayLine.length,
+      bubbleLen: t5.bubble.textContent.length, bubble: t5.bubble.textContent }));
+}
+
 async function testLocalDoctor() {
   console.log('\n[27] 本地自愈「医生」：判断层四态与有界 + 页面/弹窗两侧接线 + 联网搜索那一发带不带（批次 130 / 任务 #183）');
 
@@ -18340,6 +18488,7 @@ async function main() {
   await testPopupQuizLocalComboGroup();
   await testCourseHomeProbeSignals();
   await testPetChatRequest();
+  await testPetBubbleVisibility();
   await testLocalDoctor();
   await testPreviewChannelNotice();
   await testFillAnswerSeparatorTolerance();
