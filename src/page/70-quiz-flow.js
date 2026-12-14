@@ -802,7 +802,7 @@
           reason: skipReason,
           heldMs: Date.now() - blockedSince,
           who: this._quizApiWhoForLog(),
-          hint: '按住整节超过 3 分钟仍未恢复，改判跳过 —— 这些题**没做过**，配好链路后请开重学把这节补回来'
+          hint: '按住整节超过 3 分钟仍未恢复，这一拍放手（这一卷暂停 15 秒）—— 没记进放弃名单，也没把没做的题写成已完成；配好链路后还会按目录扫到它，不必开「已完成任务重学」——它管不到还没做完的卷子（那一枚只重刷平台已经判「已完成」的点）'
         });
       }
       this._setQuizForceSkip(15000);

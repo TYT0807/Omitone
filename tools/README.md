@@ -635,6 +635,18 @@
     于是本判据落九格：`covered`／`missing`／`doc-moved`（短语被搬走）／`doc-rewritten`（短语还在、所在整句被改写）／
     `no-anchor`（表里那一行没写 `manualLine`）／`no-rule`／`no-doc`／`not-covered`（这一维被整块关掉）／`unreadable`（表被清空），
     **各占一格、都不许塌进「都对得上」**。
+    第 18 判据（批次 384 / 队列 #190 立的**hint 出路维**，批次 392 / 队列 #197 加第 4 行）：
+    表真源 = `HINT_RELEASE_PROOF`，核的是「**那句日志提示点名的开关，放行这一本账的那条路到底读不读它**」——
+    键是「这条记录真被谁放行」，不是「开关名字里有没有『重学』」。读数七格各占一格：
+    `covered`／`none`／`false-way`／`no-body`／`rot`／`no-source`／`unreadable`（表被清空），
+    另带 `hintDeny`／`hintScoped` 两枚计数：同句否认它管用 = 真话，数进 `hintDeny` 退出射程，**不许悄悄消失**，
+    也不许为凑绿把否认半句删掉（删了就走进 `rot`）。⚠️ 批次 392 反向验证据盘量到一条**射程边界**：
+    `names` 那枚字样是按**逐字**扫的，而咬过用户的那句原话写的是简称「请开重学」，一个字都不带「已完成任务」——
+    按全名配表，退回假话的那一发行会直接 `return` 掉、整维照旧绿（实测：`covered`／点名 0）。
+    所以 `giveup-unit-hint` 那一行的 `names` 用简称 `重学`；**全名那一档只在正控与 62 那两行成立**，
+    别把它当这一族的通用配法。⚠️ 这一维的取证面只有 `sourceFiles()`（`src/page/*.js` + `content.js` +
+    `background.js` + `popup/popup.js`）并 `libs/diagnose.js` —— **`popup/popup.html` 那份复述不在里面**
+    （它只进判据 12 的字样落点），改这一族文案时弹窗那一面历来零尺，已按 §1.0 排进队尾，不许顺手扩 corpus。
 
 36. **联网搜索那枚「会花钱的开关」有没有接牢** —— `tools/check.js` 的 `checkWebSearchGate()`（批次 160 / 会话任务 #183）
     **为什么要单独占一项**：它坏了的表现是「用户没碰开关、余额却在往下掉」，而且**一条日志都不留**。

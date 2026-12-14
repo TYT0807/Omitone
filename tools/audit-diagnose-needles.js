@@ -505,6 +505,9 @@ var REMEDY_COVER = [
 // ⚠️ 批次 384 修完 #190，前两行的 `needle` 当场按盘上原话重锚成**否认式**（「…管不到这本账」），从此走
 //    `hintDeny` 那一格、退出射程 —— 前两行的 `names`／`configKey`／`path` 一律**保留不许抹**：抹掉就是
 //    把假话改回真话以后再也没人盯，回归会静默通过（BT 那一格证的就是这条豁免只在同句成立）。
+// ⚠️ 第 4 行 `giveup-unit-hint`（批次 392 / 队列 #197）的 `names` 是**简称** `重学`，与前三行的全名不同一档：
+//    咬过用户的那句原话写「配好链路后请开重学把这节补回来」，一个字都不带「已完成任务」——按全名配表，
+//    退回假话那一发连射程都不进、整维照旧绿（批次 392 反向验证据盘量过，另见 `tools/README.md` 第 35 项）。
 var GIVEUP_RELEASE_PATH = [
   { file: 'src/page/64-tasks-loop.js', marker: '_isTaskGivenUp: function' },
   { file: 'src/page/64-tasks-loop.js', marker: '_releaseTaskGiveUp: function' },
@@ -523,6 +526,18 @@ var HINT_RELEASE_PROOF = [
     needle: '只有控制台 `xxtAI.clearTaskGiveUp()` 能立刻清掉；弹窗「已完成任务重学」管不到这本账',
     names: '已完成任务重学', configKey: 'restudy', path: GIVEUP_RELEASE_PATH,
     says: '注释是下一轮接手的人读的依据：同一句假话写在注释里同样按盘上读法不成立（同判据 15：被核的对象就是注释，取证面不许剥）'
+  },
+  {
+    key: 'giveup-unit-hint', where: 'src/page/70-quiz-flow.js',
+    needle: '不必开「已完成任务重学」——它管不到还没做完的卷子',
+    // ⚠️ 这一行的 `names` 用简称 `重学`，跟上面两行不一样：咬过用户的那句原话写的是「请开重学」，
+    //    一个字都不带「已完成任务」——按全名扫，退回假话的那一发会直接退出射程、整维照旧绿（批次 392 反向验证实测）。
+    names: '重学', configKey: 'restudy',
+    path: [
+      { file: 'src/page/70-quiz-flow.js', marker: '_resetQuizStateForSkip: function' },
+      { file: 'src/page/64-tasks-loop.js', marker: '_gotoNextUnfinishedCatalogLeaf: function' }
+    ],
+    says: '按住用完后放行这一节的只有「15 秒暂停键 + 复位 + 按目录找下一处未完成」这一串（`restudy` 在这两份文件里逐字命中 0 次，号现读 `grep -c restudy src/page/70-quiz-flow.js src/page/64-tasks-loop.js`），把它写成出路等于让用户去拧一颗不接这条线的旋钮'
   },
   {
     key: 'finished-rescan-advice', where: 'libs/diagnose.js',
