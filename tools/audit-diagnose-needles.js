@@ -66,7 +66,7 @@
  *      「医生说的那一句都对得上」。盘上量回来的形状是：气泡只印标题（`let line = String(f.title || '')`）、
  *      advice 唯一的去处是问模型的提示词、四段函数体（`doctorDeliver`／`pagePetSayFrom`／`pagePetSay`／
  *      `pagePetBubbleText`）零枚按钮零次点击绑定、CSS 还是 `pointer-events:none`，且超过 60 字只留 57 字加省略号。
- *      七枚探针逐字扫回 `content.js` 剥注释那一份（注释里写一句"只印标题"喂不出真绿）；
+ *      八枚探针逐字扫回 `content.js` 剥注释那一份（注释里写一句"只印标题"喂不出真绿）；
  *      建议／落点是**从函数体里数出来的**、不是写死 0 —— 有人把 #188 那道裁决落地了，这一维先红并点名。
  *      表空／整份读不到／探针扫不到／函数体取不出各占一格（BE／BF／BD），不许塌进「页面侧没话说」。
  *
@@ -415,11 +415,13 @@ function cnToArabic(word) {
 // 判据 5/11/12/13/14 量的**全是弹窗「本地体检」那张卡片**：按钮接不接得住、那句话引的界面字样在不在盘上、
 // 落点够不够得着那份账。学习页上那一发气泡历来零尺 —— 于是「卡片那一侧都对得上」会被读成「医生说的
 // 那一句都对得上」，而页面这一侧压根不印建议、不挂落点（AGENTS §2 #12：这一格不单独占着就会塌进旁边那格）。
-// 形状（2026-12-14 从 content.js 量回来，七枚探针逐字抄在表里）：
+// 形状（2026-12-14 从 content.js 量回来，八枚探针逐字抄在表里）：
 //   气泡初值只取标题 → 模型回话整句替换 → 说出去那一发只带文字 → advice 唯一的去处是问模型的提示词
-//   → 低于门槛的型一个字都不说 → 超过 60 字只留 57 字加省略号 → 气泡那一格消费的就是那一份上限
+//   → 低于门槛的型一个字都不说 → 问回来的整句先被 280 字截一刀 → 超过 60 字只留 57 字加省略号
+//   → 气泡那一格消费的就是那一份上限
 //   （最后那枚是批次 389 / 队列 #194 加的：上限搬进 `pagePetBubbleText` 之后，"搬走了但调用点自己抄一份"
-//    只钉前一枚是绿的，而那正是本条要防的分家）。
+//    只钉前一枚是绿的，而那正是本条要防的分家。`ask-cap` 那一枚是批次 393 / 队列 #193 加的（现排倒数第三）：#193 登记时量到
+//    「A 档改的就是那一枚常量，而 tools/ 里一个字都不钉它」—— 判据 16 会绿着把台账留成假话）。
 // ⚠️ 探针表与函数体标记**都抄自盘上原文**：改这些行为的那一轮必须先让这一维红，把台账（手册／#188／#193）
 //    一起搬过去，不许把探针放宽成扫得到 —— 同判据 13/14 那条规矩。
 var PAGE_SPEAK_PROOF = [
@@ -442,6 +444,12 @@ var PAGE_SPEAK_PROOF = [
   {
     key: 'gate', says: '低于说话门槛的型在学习页一个字都不说',
     probe: "if (!(Number(f.severity) >= DOCTOR_MIN_SEVERITY)) return doctorMark('quiet');"
+  },
+  {
+    // 批次 393 / 队列 #193：这一枚进表之前，全域 `grep -rn "DOCTOR_ASK_MAX_CHARS" tools/` 命中 **0 处** ——
+    // 把封顶压到看得见的水位那一档改完，整维照旧绿，只把下面 `cap` 那句写死的行为说明留成假话。
+    key: 'ask-cap', says: '模型回话先按 280 字截一刀，那一句才轮到气泡的 60／57',
+    probe: "const DOCTOR_ASK_MAX_CHARS = 280;"
   },
   {
     key: 'cap', says: '气泡超过 60 字只留 57 字加省略号',
@@ -1540,8 +1548,9 @@ var BASE_LANDING_SRC = {
 // 判据 15 的夹具：默认写的是**与表里读到的型数一致**的那句（BASE_RULES 两型），A 格才是 0 条。
 var BASE_ACTION_PROSE = '  // action：\'\' = 没有安全的自动动作（只能照建议手动做）；其余两个都是界面里本来就有的按钮\n';
 
-// 判据 16 的夹具份：七枚探针 + 四段函数体都在，函数体里零枚建议、零个落点 —— 盘上量到的就是这个形状。
+// 判据 16 的夹具份：八枚探针 + 四段函数体都在，函数体里零枚建议、零个落点 —— 盘上量到的就是这个形状。
 var BASE_BUBBLE_SRC = [
+  '  const DOCTOR_ASK_MAX_CHARS = 280;',
   '  function doctorAskModel(f) {',
   "    const user = '下面是本地体检给出的结论：\\n' +",
   "      '结论：' + String(f.title || '') + '\\n依据：' + String(f.evidence || '') + '\\n建议：' + String(f.advice || '');",
@@ -2291,6 +2300,22 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '页面承载维有 1 处对不上盘上的字' }
+  },
+  {
+    // 批次 393 / 队列 #193：`ask-cap` 没进表之前，这一发改的是那一枚常量的**值**，整维照旧绿。
+    // 这一格钉的是"这一枚真在射程里"：把写死的 280 换成读自环境，`ask-cap` 必须单独红并点名。
+    pin: 'BD-2 问模型的 280 封顶挪走（换成读自环境）→ ask-cap 单独红并点名，不许整维照旧绿',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("  const DOCTOR_ASK_MAX_CHARS = 280;",
+        "  const DOCTOR_ASK_MAX_CHARS = Number(process.env.OMITONE_ASK_CAP) || 280;");
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'unreadable') extra.push('封顶挪走了却打印 ' + r.stats.bubble + '（这一枚没进射程就是死行）');
+      if (String(r.problems.join(' ')).indexOf('ask-cap') < 0) extra.push('没点名是哪一枚探针扫不到：' + r.problems.join(' ／ '));
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: 'ask-cap' }
   },
   {
     pin: 'BE content.js 整份读不到 → 单独说话（不许读成「页面侧本来就没话说」）',
