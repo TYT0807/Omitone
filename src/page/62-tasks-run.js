@@ -1249,7 +1249,7 @@
         this._closeVoteOverlay(voteDoc);
         var endedRec = this._noteVoteTry(job, 'ended', VOTE_ENDED_COOLDOWN_MS);
         // 数到第 4 发，把证据交给**已有的**持久放弃账（`localStorage['omitone_task_giveup']`，24 小时、
-        // 扛刷新，`xxtAI.clearTaskGiveUp()` 与弹窗「已完成任务重学」都能恢复）。
+        // 扛刷新，只有控制台 `xxtAI.clearTaskGiveUp()` 能立刻清掉；弹窗「已完成任务重学」管不到这本账）。
         // 为什么必须落盘：`_voteTryMap` 只在页面内存里，整页刷新即清零 —— 于是"4 发预算 + 冷却"
         // **结构上永远走不完一轮**（用完 → 刷新 → 归零 → 再用完），而投票交不出任何"放弃"证据，
         // 读取侧那道 `skip task point in give-up list` 对投票型形同不存在，
@@ -1272,7 +1272,7 @@
             jobid: job.jobid, key: parkedKey, tries: Number(endedRec.n || 0),
             hint: '这一份问卷已按平台的"已结束"判满 ' + VOTE_MAX_TRIES + ' 发，记入 24 小时跳过名单' +
               '（同一份卷子不再点开封面，这一节接着往下走）。老师中途重新开放时：' +
-              '弹窗「已完成任务重学」或控制台 xxtAI.clearTaskGiveUp() 立刻恢复。'
+              '只有控制台 xxtAI.clearTaskGiveUp() 立刻放出来（弹窗「已完成任务重学」管不到这本账），否则等它自己过期。'
           });
         }
         return true;

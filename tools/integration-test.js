@@ -11121,13 +11121,15 @@ async function testVoteEndedParkPersistent() {
   var closedSaid = lastSaid('vote survey closed');
   check('④ 第 ' + MAX + ' 发认成「已结束」时，证据交给**已有的** 24 小时跳过名单：键是 `job:<jobid>`、'
     + 'reason 点名 vote-ended、attempts 等于预算，而且两句话并存 —— 30 分钟那句照旧说（还没落盘之前它是真话），'
-    + '新那句必须讲清 24 小时 + 两个恢复出口（AGENTS §2 #7：跳过必须留日志且可恢复）',
+    + '新那句必须讲清 24 小时 + **只有一个立刻出口**（控制台那一发），并且当场否认弹窗那枚开关管不到这本账'
+    + '（AGENTS §2 #7：跳过必须留日志且可恢复；#190：那枚开关根本不读这本账，把它写成出路等于让用户白按）',
     Object.keys(map4).length === 1 && !!park4 && park4.reason === 'vote-ended' &&
       Number(park4.attempts) === MAX && String(park4.name || '').length > 0 &&
       saidOf('vote survey closed, parked 24h') === 1 && saidOf('vote survey closed') === MAX &&
       !!parkedSaid && parkedSaid.meta.key === EXPECT_KEY && Number(parkedSaid.meta.tries) === MAX &&
       /24 小时/.test(parkedSaid.meta.hint) && /clearTaskGiveUp/.test(parkedSaid.meta.hint) &&
-      /已完成任务重学/.test(parkedSaid.meta.hint) &&
+      /已完成任务重学[^。]{0,12}管不到/.test(String(parkedSaid.meta.hint)) &&
+      !/弹窗「已完成任务重学」[或与]/.test(String(parkedSaid.meta.hint)) &&
       !!closedSaid && closedSaid.meta.retryInMs === ENDED,
     JSON.stringify({
       keys: Object.keys(map4), rec: park4, closedCount: saidOf('vote survey closed'),

@@ -463,6 +463,91 @@ var REMEDY_COVER = [
   { code: 'switch-budget', remedy: '关掉再打开刷课重新起账', says: '换课账本在 sessionStorage，关掉那一页再开就重新起账' }
 ];
 
+// ---- 判据 18（批次 384 / 队列 #190「日志里那句 hint 把开关写成出路」）----
+// 给用户指出路的话一共有四条，前三条各有尺：弹窗按钮（判据 13）、页面气泡（判据 16）、医生 advice
+// （判据 17）。**第四条是日志行自己带的 `hint`** —— 它由页面代码直接发进面板，不经过按钮也不经过规则表，
+// 历轮零尺。于是 #184 把 advice 修完了，同一句假出路仍原封不动躺在 hint 里（AGENTS §2 #12：这一格不单独
+// 占着，就会被读成「医生那句话已经修干净了」）。
+// 这一维不判文案好不好，只判**这句话点名的那枚开关，够不够得着它承诺放行的一本账**。
+// 盘上量到的形状（按史实，2026-12-14 批次 383 那一轮量回）：能放行一枚放弃记录的路只经过 `64-tasks-loop.js` 那四枚函数体，
+// 全盘调 `_clearTaskGiveUp(` 的只有 `src/page/90-console-api-startup.js` 一处，四枚函数体对
+// `configs.restudy` 逐字命中 **0** 次 —— 所以当时那句「弹窗『已完成任务重学』…立刻恢复」是假出路。
+// ⚠️ 表抄在守卫脚本里而不进运行代码（同判据 13 的理由）；抄的代价由盘上复量兜：每行 `needle` 必须逐字扫得到。
+// ⚠️ 正控那一行（`finished-rescan-advice`）是**故意留在表里的真话**：它同样点名这枚开关，而它指的那条路
+//    真读 `configs.restudy`。修完 #190 之后前两条退出射程，若没有这一行，整维会塌成 `none` = 一把不再承重的尺。
+// ⚠️ 批次 384 修完 #190，前两行的 `needle` 当场按盘上原话重锚成**否认式**（「…管不到这本账」），从此走
+//    `hintDeny` 那一格、退出射程 —— 前两行的 `names`／`configKey`／`path` 一律**保留不许抹**：抹掉就是
+//    把假话改回真话以后再也没人盯，回归会静默通过（BT 那一格证的就是这条豁免只在同句成立）。
+var GIVEUP_RELEASE_PATH = [
+  { file: 'src/page/64-tasks-loop.js', marker: '_isTaskGivenUp: function' },
+  { file: 'src/page/64-tasks-loop.js', marker: '_releaseTaskGiveUp: function' },
+  { file: 'src/page/64-tasks-loop.js', marker: '_releaseGivenUpIfRecovered: function' },
+  { file: 'src/page/64-tasks-loop.js', marker: '_clearTaskGiveUp: function' }
+];
+var HINT_RELEASE_PROOF = [
+  {
+    key: 'parked-24h-hint', where: 'src/page/62-tasks-run.js',
+    needle: '只有控制台 xxtAI.clearTaskGiveUp() 立刻放出来（弹窗「已完成任务重学」管不到这本账）',
+    names: '已完成任务重学', configKey: 'restudy', path: GIVEUP_RELEASE_PATH,
+    says: '放行一枚放弃记录只经过 `64-tasks-loop.js` 那四枚函数体（号现读 `grep -n "_clearTaskGiveUp(" src/page/*.js content.js popup/popup.js`），它们一个字都不读这枚开关'
+  },
+  {
+    key: 'parked-24h-note', where: 'src/page/62-tasks-run.js', raw: true,
+    needle: '只有控制台 `xxtAI.clearTaskGiveUp()` 能立刻清掉；弹窗「已完成任务重学」管不到这本账',
+    names: '已完成任务重学', configKey: 'restudy', path: GIVEUP_RELEASE_PATH,
+    says: '注释是下一轮接手的人读的依据：同一句假话写在注释里同样按盘上读法不成立（同判据 15：被核的对象就是注释，取证面不许剥）'
+  },
+  {
+    key: 'finished-rescan-advice', where: 'libs/diagnose.js',
+    needle: '想重刷就去设置里开「已完成任务重学」',
+    names: '已完成任务重学', configKey: 'restudy',
+    path: [{ file: 'src/page/60-tasks-detect.js', marker: '' }],
+    says: '正控：这一句是真的 —— 「已完成」那一拦确实读这枚开关（号现读 `grep -c "configs.restudy" src/page/60-tasks-detect.js`）'
+  }
+];
+
+/**
+ * 这句话是不是在**否认**那枚开关管得到这本账（而不是把它当出路推荐）。
+ * 同判据 13 那条规矩：先判否定式再判肯定式 —— 修好的那句写法正是「弹窗『已完成任务重学』管不到这本账」，
+ * 它也点名开关；不按同句否认分档的话，**把假话改成真话的那一发会继续红**，
+ * 下一轮为了绿灯能做的就只有把否认半句删掉（AGENTS §5「判据自指 = 永远绿的空尺」的反面）。
+ * @returns {boolean} 点名了开关且同一小句里否认它管用
+ */
+function hintDenies(needle, names) {
+  var s = String(needle || '');
+  var i = s.indexOf(String(names || ''));
+  if (i < 0) return false;
+  var tail = s.slice(i + String(names).length).split(/[，。；、\n]/)[0];
+  return /管不到|不管|治不了|碰不到|不负责|不涵盖|动不了|不吃|不解决|不是/.test(tail);
+}
+
+/**
+ * 判据 18 的取证面：把表里点名的那几份文件读回来，**默认剥掉注释**（同 `giveupSrcFrom`：
+ * 写在注释里的旧说法能把探针喂成假绿），`raw: true` 那一行另走**未剥**那一份 —— 因为它核的对象就是注释。
+ * 只读表里点名的那几份，不通读全书（AGENTS §0「别通读代码」）。
+ * @param {boolean} raw 未剥注释那一面交 `true`
+ */
+function hintSrcFrom(srcs, rows, raw) {
+  var want = {};
+  (rows || HINT_RELEASE_PROOF).forEach(function (r) {
+    if (!r) return;
+    if (r.where) want[r.where] = true;
+    (r.path || []).forEach(function (p) { if (p && p.file) want[p.file] = true; });
+  });
+  var out = {};
+  (srcs || []).forEach(function (x) {
+    var rel = path.relative(ROOT, String(x.f || '')).split(path.sep).join('/');
+    if (!want[rel]) return;
+    var src = String(x.src || '');
+    if (raw) { out[rel] = src; return; }
+    var mask = commentMask(src);
+    var keep = '';
+    for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
+    out[rel] = keep;
+  });
+  return out;
+}
+
 /**
  * 从源码里取一整段函数体（花括号配对）。标记扫不到交空串 —— 由调用方那一格单独说话，
  * 函数改名或整发删掉不能读成「这一段没有建议」。
@@ -528,6 +613,10 @@ function evaluate(inp) {
   var bubbleSpeak = 0;                         // 判据 16 的旁证：门槛以上、页面开得了口的型数
   var bubbleQuiet = 0;                         // 判据 16 的旁证：门槛以下、永远只在卡片的型数
   var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / no-rule / no-doc / unreadable 各占一格）
+  var statsHint = '';                          // 判据 18：hint 出路维（false-way / rot / no-body / no-source / unreadable / covered / none 各占一格）
+  var hintScopedN = 0;                         // 判据 18：点名的行退出射程之后剩下的行数（不许把 0 打印成通过）
+  var hintOkN = 0;                             // 判据 18：里面真读那枚开关的函数体行数（正控用，别只报"没红"）
+  var hintDenyN = 0;                           // 判据 18：点名开关但同句否认它管用的行数（#190 修完的形状）
   var coverRowsN = 0;                          // 判据 17：这一维实际核了几枚出路（0 枚不许读成「都对得上」）
 
 
@@ -1043,6 +1132,82 @@ function evaluate(inp) {
     }
   }
 
+  // ---- 判据 18（批次 384 / 队列 #190）：日志那句 hint 指的路，真放行得了这一本账吗 ----
+  // 「表被清空」「两份取证面都缺」「抄的 needle 扫不到」「函数体取不出」四种读不出各占一格 ——
+  // 它们处置方向不同（撤维 / 文件改名 / 文案被搬 / 方法被改名），合成一格就只剩一句"红"（§2 #12）。
+  var hintRows = Array.isArray(inp.hintProof) ? inp.hintProof : HINT_RELEASE_PROOF;
+  var hintFace = (inp.hintSrc && typeof inp.hintSrc === 'object') ? inp.hintSrc : null;
+  var hintRaw = (inp.hintRawSrc && typeof inp.hintRawSrc === 'object') ? inp.hintRawSrc : null;
+  if (!hintRows.length) {
+    problems.push('hint 出路维那张表是空的 —— 「那句提示指的路放不放得了行」这一维压根没验到，' +
+      '不许打印「出路都对得上」（要撤掉这一维就连判据 18 与对照格一起撤，别留一把没有行的尺）');
+    statsHint = 'unreadable';
+  } else if (!hintFace || !hintRaw) {
+    problems.push('判据 18 读不到取证面（剥注释与未剥两份至少有一份压根没交回来）—— 表里那几句提示一条都没核，' +
+      '这一维压根没验到，不许打印「都对得上」');
+    statsHint = 'no-source';
+  } else {
+    var hintRot = [];
+    var hintBody = [];
+    var hintBad = [];
+    hintRows.forEach(function (row) {
+      var key = String((row && row.key) || '?');
+      var rawFace = !!(row && row.raw === true);
+      var where = String((row && row.where) || '');
+      var tag = key + '（' + where + ' 的' + (rawFace ? '未剥注释' : '剥注释') + '那一面）';
+      var blob = rawFace ? hintRaw[where] : hintFace[where];
+      if (typeof blob !== 'string') { hintRot.push(tag + ' 整份读不到'); return; }
+      var needle = String((row && row.needle) || '');
+      if (!needle) { hintRot.push(key + '（表里这一行没有 needle）'); return; }
+      if (blob.indexOf(needle) < 0) { hintRot.push(tag + ' 逐字扫不到「' + needle + '」'); return; }
+      var names = String((row && row.names) || '');
+      // 这句话不再点名那枚开关 → 退出射程。#190 修完就是这一形状，不许因此把整维读成"核过且没问题"。
+      if (!names || needle.indexOf(names) < 0) return;
+      // 点名了但同句否认它管用 = 真话，也退出射程（数进 `hintDeny`，别让它悄悄消失）
+      if (hintDenies(needle, names)) { hintDenyN++; return; }
+      hintScopedN++;
+      var pathBlob = '';
+      var miss = [];
+      ((row && row.path) || []).forEach(function (p) {
+        var file = String((p && p.file) || '');
+        var code = hintFace[file];
+        if (typeof code !== 'string') { hintRot.push(key + '（出路那一头的 ' + file + ' 整份读不到）'); return; }
+        if (!p || !p.marker) { pathBlob += code; return; }
+        var body = bubbleBodyOf(code, p.marker);
+        if (!body) { miss.push(file + ' 里的 ' + p.marker); return; }
+        pathBlob += body;
+      });
+      if (miss.length) { hintBody.push(key + '：' + miss.join(' / ')); return; }
+      var ck = String((row && row.configKey) || '');
+      if (!ck) { hintRot.push(key + '（表里这一行没有 configKey）'); return; }
+      var reads = countHits(pathBlob, 'configs.' + ck);
+      if (!reads) {
+        hintBad.push(tag + ' 点名「' + names + '」—— ' + (row.says || '') + '，可这条路对 `configs.' + ck +
+          '` 逐字命中 0 次；用户照做完看到的还是同一条（#190 口径：出路要由"这条记录真被谁放行"指认，' +
+          '不许由开关名字里的"重学"指认）');
+      } else {
+        hintOkN++;
+      }
+    });
+    if (hintRot.length) {
+      problems.push('hint 出路维有 ' + hintRot.length + ' 行抄的表对不上盘 —— 那句提示被改写、搬走或换了文件，' +
+        '这一维按旧表判等于没判：' + hintRot.join(' ／ ') +
+        '（去那些文件里 grep 回真句子；确实换了地方就同步搬这张表，⛔ 不许把探针放宽成扫得到、也不许删行凑绿）');
+      statsHint = 'rot';
+    } else if (hintBody.length) {
+      problems.push('hint 出路维有 ' + hintBody.length + ' 行取不出"放行那本账"的函数体（改名或整发删了）：' +
+        hintBody.join(' ／ ') + ' —— 出路那一头读不回原文，这一维就没有对照面：' +
+        '回上面点名的文件里 grep 真方法名搬表，⛔ 不许把 `path` 缩成整份文件来蒙过这一格');
+      statsHint = 'no-body';
+    } else if (hintBad.length) {
+      problems.push('有 ' + hintBad.length + ' 句日志提示把开关写成了立刻放行的出路，而那条路根本不读它（#190）：' +
+        hintBad.join(' ／ '));
+      statsHint = 'false-way';
+    } else {
+      statsHint = hintScopedN ? 'covered' : 'none';
+    }
+  }
+
   if (inp.selfCheck && inp.selfCheck.ok !== true) {
     problems.push('libs/diagnose.js 的 selfCheck() 没通过: ' + (inp.selfCheck.problems || []).join('；'));
   }
@@ -1076,6 +1241,11 @@ function evaluate(inp) {
       bubbleRows: bubbleRows.length,
       cover: statsCover,
       coverRows: coverRowsN,
+      hint: statsHint,
+      hintScoped: hintScopedN,
+      hintOk: hintOkN,
+      hintDeny: hintDenyN,
+      hintRows: Array.isArray(inp.hintProof) ? inp.hintProof.length : HINT_RELEASE_PROOF.length,
       rulesAct: actSet.length,
       minSpeak: inp.minSpeak
     }
@@ -1121,6 +1291,9 @@ function realInput() {
     notes: cardNotesFrom(popupSrc),
     giveupSrc: giveupSrcFrom(srcs, GIVEUP_STORE_PROOF),
     landingSrc: landingSrcFrom(srcs, PAGE_LANDING_PROOF),
+    // 判据 18 的两份取证面：`libs/diagnose.js` 不在 `sourceFiles()` 里，单独并进来（正控那一行的出处）
+    hintSrc: hintSrcFrom(srcs.concat([{ f: DIAGNOSE, src: diagSrc }]), HINT_RELEASE_PROOF, false),
+    hintRawSrc: hintSrcFrom(srcs.concat([{ f: DIAGNOSE, src: diagSrc }]), HINT_RELEASE_PROOF, true),
     labels: labelsFrom(petSrc),
     actionProse: diagSrc ? diagSrc : null,
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
@@ -1160,6 +1333,9 @@ function audit() {
     (r.stats.cover === 'not-covered'
       ? '出路覆盖维未核（夹具那一格不带这一维的对象，真跑才带）；'
       : '出路覆盖维 ' + r.stats.cover + '（表 ' + r.stats.coverRows + ' 枚出路，同一枚字样要同时出现在手册与那一型的 advice 里）；') +
+    'hint 出路维 ' + r.stats.hint + '（表 ' + r.stats.hintRows + ' 行、点名开关又当作出路的 ' + r.stats.hintScoped +
+    ' 行进射程、其中 ' + r.stats.hintOk + ' 行的出路真读那枚开关、' + r.stats.hintDeny +
+    ' 行同句否认它管用；核的是"那句提示点名的开关，放行这一本账的那条路读不读它"）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -1314,6 +1490,43 @@ var BASE_BUBBLE_SRC = [
   ''
 ].join('\n');
 
+// 判据 18 的夹具两份面。`h.js` 的**注释**里躺着一句「弹窗『已完成任务重学』…都能恢复」：
+// 剥注释那一面逐字扫不到它 —— 这正是 BS 那一刀要证的「raw 那一手不是摆设」，也是"注释里的假话
+// 不许被静默忽略"两格分家的根据（同判据 15：被核的对象本身就是注释时取证面不许剥）。
+var BASE_HINT_CODE = [
+  "  var a = 'OMITONE_HINT_PLAIN 立刻恢复。';",
+  '  _isGivenUp: function (k) { return !!k && false; },',
+  '  if (this.configs.restudy) { app._redoFinished(); }',
+  "  var b = '想重刷就去设置里开「已完成任务重学」';",
+  ''
+].join('\n');
+var BASE_HINT_COMMENT = '  // 老说明：弹窗「已完成任务重学」与 xxtAI.clear() 都能恢复\n';
+var BASE_HINT_SRC = { 'h.js': BASE_HINT_CODE };
+var BASE_HINT_SRC_RAW = { 'h.js': BASE_HINT_COMMENT + BASE_HINT_CODE };
+// 两行夹具：一行**没点名**开关（退出射程，就是 #190 修完的形状），一行点名且出路真读它（正控）。
+// 假探针 `_isGivenUp: function` 与假字样 `OMITONE_HINT_*` 都刻意不像盘上名字，免得夹具红顶脏真表。
+var BASE_HINT_PROOF = [
+  {
+    key: 'demo-hint', where: 'h.js', needle: 'OMITONE_HINT_PLAIN 立刻恢复。',
+    names: '已完成任务重学', configKey: 'restudy',
+    path: [{ file: 'h.js', marker: '_isGivenUp: function' }],
+    says: '夹具：这句只提控制台那一发，没点名开关'
+  },
+  {
+    key: 'demo-true', where: 'h.js', needle: '想重刷就去设置里开「已完成任务重学」',
+    names: '已完成任务重学', configKey: 'restudy',
+    path: [{ file: 'h.js', marker: '' }],
+    says: '夹具：正控 —— 这一句点名的开关真被读到'
+  }
+];
+var BASE_HINT_RAW_ROW = {
+  key: 'demo-note', where: 'h.js', raw: true,
+  needle: '弹窗「已完成任务重学」与 xxtAI.clear() 都能恢复',
+  names: '已完成任务重学', configKey: 'restudy',
+  path: [{ file: 'h.js', marker: '_isGivenUp: function' }],
+  says: '夹具：注释里那句同样按盘上读法是假出路'
+};
+
 /** @param {{srcs?:Array, rules?:Array, actions?:Array, progress?:Array, selfCheck?:Object,
  *           family?:Array|null, minSpeak?:number|null}} over */
 function baseInput(over) {
@@ -1345,6 +1558,11 @@ function baseInput(over) {
     // 真跑走 realInput 交给它的那张表 —— 要测这一维的格子自己把 coverProof/manualText 塞进来。
     coverProof: over.coverProof === undefined ? COVER_NOT_APPLICABLE : over.coverProof,
     manualText: over.manualText === undefined ? BASE_MANUAL_TEXT : (over.manualText === null ? '' : over.manualText),
+    // 判据 18 默认给一份**自洽**的表与两份面：表里既有点名开关的行（正控），也有不点名的行（射程缩看得见），
+    // 五十多格只改自己那一维时不会被这一维顺带红一次（AGENTS §5「一条注入只破一层」同一族）。
+    hintProof: over.hintProof === undefined ? JSON.parse(JSON.stringify(BASE_HINT_PROOF)) : over.hintProof,
+    hintSrc: over.hintSrc === undefined ? JSON.parse(JSON.stringify(BASE_HINT_SRC)) : over.hintSrc,
+    hintRawSrc: over.hintRawSrc === undefined ? JSON.parse(JSON.stringify(BASE_HINT_SRC_RAW)) : over.hintRawSrc,
     selfCheck: over.selfCheck || { ok: true, total: 1, problems: [] }
   };
 }
@@ -2063,6 +2281,127 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '读不到 `docs/manual.html`' }
+  },
+  {
+    pin: 'BM hint 出路维正控：一行不点名开关、一行点名且出路真读它 → 不报，射程印 1（批次 384）',
+    run: function () {
+      var r = evaluate(baseInput());
+      var extra = [];
+      if (r.stats.hint !== 'covered') extra.push('正控却打印 ' + r.stats.hint);
+      if (r.stats.hintScoped !== 1) extra.push('点名开关的行数报 ' + r.stats.hintScoped + '（夹具应 1：另一行没点名，要看得见它退出了射程）');
+      if (r.stats.hintOk !== 1) extra.push('出路真读到开关的行数报 ' + r.stats.hintOk + '（夹具应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'BN hint 点名那枚开关而出路一个字都不读它 → 点名假出路（#190 现场形状）',
+    run: function () {
+      var r = evaluate(baseInput({ hintProof: [{
+        key: 'demo-false', where: 'h.js', needle: '想重刷就去设置里开「已完成任务重学」',
+        names: '已完成任务重学', configKey: 'restudy',
+        path: [{ file: 'h.js', marker: '_isGivenUp: function' }], says: '夹具：出路只在那枚函数体里'
+      }] }));
+      var extra = [];
+      if (r.stats.hint !== 'false-way') extra.push('假出路却打印 ' + r.stats.hint);
+      if (r.stats.hintOk !== 0) extra.push('没有任何一行核得过却把正控数印成 ' + r.stats.hintOk);
+      var joined = r.problems.join(' ');
+      if (joined.indexOf('configs.restudy') < 0 || joined.indexOf('命中 0 次') < 0) {
+        extra.push('红话里没把"那条路读了几次开关"这个数印出来，等于只说不对不说凭什么：' + joined.slice(0, 80));
+      }
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '把开关写成了立刻放行的出路' }
+  },
+  {
+    pin: 'BO hint 那句被改写或搬走（needle 逐字扫不到）→ 单独说话（不许读成「这条提示不存在，所以没假话」）',
+    run: function () {
+      var r = evaluate(baseInput({ hintSrc: { 'h.js': 'var moved = 1;' }, hintRawSrc: { 'h.js': 'var moved = 1;' } }));
+      var extra = [];
+      if (r.stats.hint !== 'rot') extra.push('表对不上盘却打印 ' + r.stats.hint + '（与"整份读不到"不是一格）');
+      if (r.problems.join(' ').indexOf('h.js') < 0) extra.push('没点名扫不到的是哪一份文件');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '抄的表对不上盘' }
+  },
+  {
+    pin: 'BP 出路那一头的函数体取不出（方法改名或整发删了）→ 单独说话（不许拿整份文件顶班）',
+    run: function () {
+      var r = evaluate(baseInput({ hintProof: [{
+        key: 'demo-nobody', where: 'h.js', needle: '想重刷就去设置里开「已完成任务重学」',
+        names: '已完成任务重学', configKey: 'restudy',
+        path: [{ file: 'h.js', marker: '_isGivenUpRenamed: function' }], says: '夹具：出路那一枚改了名'
+      }] }));
+      var extra = [];
+      if (r.stats.hint !== 'no-body') extra.push('函数体取不出却打印 ' + r.stats.hint + '（与"扫不到那句提示"不是一格）');
+      if (r.problems.join(' ').indexOf('_isGivenUpRenamed') < 0) extra.push('没点名是哪一枚函数体读不回');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '取不出"放行那本账"的函数体' }
+  },
+  {
+    pin: 'BQ hint 那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    run: function () {
+      var r = evaluate(baseInput({ hintProof: [] }));
+      var extra = [];
+      if (r.stats.hint !== 'unreadable') extra.push('表空却打印 ' + r.stats.hint);
+      if (r.stats.hintRows !== 0) extra.push('表空却把行数印成 ' + r.stats.hintRows);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: 'hint 出路维那张表是空的' }
+  },
+  {
+    pin: 'BR 取证面缺一份（剥注释与未剥两份只交回一份）→ 单独说话（不许拿在手的那一份冒充核过）',
+    run: function () {
+      var one = evaluate(baseInput({ hintRawSrc: null }));
+      var none = evaluate(baseInput({ hintSrc: null, hintRawSrc: null }));
+      var extra = [];
+      if (one.stats.hint !== 'no-source') extra.push('只交回一份面却打印 ' + one.stats.hint);
+      if (none.stats.hint !== 'no-source') extra.push('两份都没有却打印 ' + none.stats.hint);
+      if (one.problems.join(' ').indexOf('至少有一份') < 0) extra.push('没说清缺的是哪一份面：' + one.problems.join(' ').slice(0, 80));
+      return { fatal: one.fatal, problems: one.problems.concat(none.problems).concat(extra), stats: one.stats };
+    },
+    want: { fatal: false, count: 2, has: '读不到取证面' }
+  },
+  {
+    pin: 'BS 注释里那句假话只有未剥面扫得到：raw 行走未剥面→点名，关掉 raw→当场报"扫不到"（两格各占各的）',
+    run: function () {
+      var asRaw = JSON.parse(JSON.stringify(BASE_HINT_PROOF));
+      asRaw.push(JSON.parse(JSON.stringify(BASE_HINT_RAW_ROW)));
+      var asCode = JSON.parse(JSON.stringify(BASE_HINT_PROOF));
+      var row = JSON.parse(JSON.stringify(BASE_HINT_RAW_ROW));
+      delete row.raw;
+      asCode.push(row);
+      var r1 = evaluate(baseInput({ hintProof: asRaw }));
+      var r2 = evaluate(baseInput({ hintProof: asCode }));
+      var extra = [];
+      if (r1.stats.hint !== 'false-way') extra.push('注释那一行走未剥面应进射程并报红，实得 ' + r1.stats.hint);
+      if (r2.stats.hint !== 'rot') extra.push('同一枚 needle 走剥注释面扫不到，应当场说"扫不到"而不是悄悄退出射程，实得 ' + r2.stats.hint);
+      if (r1.stats.hintScoped !== 2) extra.push('注释那一行没算进射程：报 ' + r1.stats.hintScoped + '（应 2）');
+      return { fatal: r1.fatal, problems: r1.problems.concat(r2.problems).concat(extra), stats: r1.stats };
+    },
+    want: { fatal: false, count: 2, has: '把开关写成了立刻放行的出路' }
+  },
+  {
+    pin: 'BT 点名开关却同句否认它管用 → 不报并数进 hintDeny；把否认挪到下一句 → 照样红（绿控：不许一刀切禁掉开关名）',
+    run: function () {
+      var deny = "  var c = 'OMITONE_HINT_DENY 立刻恢复，弹窗「已完成任务重学」管不到这本账';\n";
+      var rows = JSON.parse(JSON.stringify(BASE_HINT_PROOF));
+      rows[0].needle = deny.match(/'([^']+)'/)[1];
+      var ok = evaluate(baseInput({ hintSrc: { 'h.js': deny + BASE_HINT_CODE }, hintRawSrc: { 'h.js': deny + BASE_HINT_CODE } , hintProof: rows }));
+      // 反脸：否认写在**下一句**，豁免不许跨句生效（同判据 12 的「豁免必须同句命中」）
+      var split = "  var d = 'OMITONE_HINT_SPLIT 立刻恢复。弹窗「已完成任务重学」是另一码事';\n";
+      var rows2 = JSON.parse(JSON.stringify(BASE_HINT_PROOF));
+      rows2[0].needle = split.match(/'([^']+)'/)[1];
+      var bad = evaluate(baseInput({ hintSrc: { 'h.js': split + BASE_HINT_CODE }, hintRawSrc: { 'h.js': split + BASE_HINT_CODE }, hintProof: rows2 }));
+      var extra = [];
+      if (ok.stats.hintDeny !== 1) extra.push('同句否认那一行没数进否认格：报 ' + ok.stats.hintDeny + '（应 1）');
+      if (ok.stats.hintScoped !== 1) extra.push('否认那一行还占着射程：报 ' + ok.stats.hintScoped + '（应 1，只剩正控）');
+      if (bad.stats.hintDeny !== 0) extra.push('否认挪到下一句却仍被认成豁免：报 ' + bad.stats.hintDeny);
+      if (bad.stats.hint !== 'false-way') extra.push('跨句豁免挡不住，应报假出路，实得 ' + bad.stats.hint);
+      return { fatal: ok.fatal, problems: ok.problems.concat(bad.problems).concat(extra), stats: ok.stats };
+    },
+    want: { fatal: false, count: 1, has: '把开关写成了立刻放行的出路' }
   }
 ];
 
@@ -2131,6 +2470,8 @@ module.exports = {
   PAGE_SPEAK_PROOF: PAGE_SPEAK_PROOF,
   REMEDY_COVER: REMEDY_COVER,
   COVER_NOT_APPLICABLE: COVER_NOT_APPLICABLE,
+  HINT_RELEASE_PROOF: HINT_RELEASE_PROOF,
+  hintSrcFrom: hintSrcFrom,
   BUBBLE_BODIES: BUBBLE_BODIES,
   bubbleBodyOf: bubbleBodyOf,
   bubbleSrcFrom: bubbleSrcFrom,

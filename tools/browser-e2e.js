@@ -7436,7 +7436,10 @@ var DOC_RANDOM = (function () {
   out.rnd = function (n) {
     if (!(n > 0)) return 0;
     out.rndState = (Math.imul(out.rndState, 1103515245) + 12345) & 0x7fffffff;   // imul：普通乘法会掉低 5 位以上
-    return out.rndState % n;
+    // ⚠️ **取高位**：LCG 的第 k 位周期只有 2^(k+1)，`% n`（n ≤ 24）只看低 5 位 ⇒ 连抽必然同号。
+    //   批次 384 实测（`.workbuddy/t384-seedreplay-1fd1c8df.txt`）：低位版一万枚种子里**三轮抽到同一条规则
+    //   2.46%**（均匀应 0.17%），把"每轮换规则"这句场景名抽成了掷骰子，且当场红过一发（种子 1932187727）。
+    return (out.rndState >>> 16) % n;
   };
   // 一轮 = 2-5 行 info 噪声 + 末尾一句**代码真发出去的那行日志**（warn/error）。
   // ⚠️ 故障句必须是源码里真发出去的一句（在 out.texts 里逐字存在），不许直接发针本身 —— 发针的话，
@@ -7460,9 +7463,16 @@ var DOC_RANDOM = (function () {
     }
     return null;                      // 这条规则在源码里发不出来 —— 调用方要单独说话，不许悄悄换一条
   };
-  out.plan = function () {
+  // ⚠️ `avoid`：已经用过的故障句。三轮抽查的意义在**换面孔**，而"换不换得到"是夹具该保证的性质，
+  //   不该交给掷骰子（下面「原料自证」那一句断的就是它）。凑不满三张不同的脸时返回 null ——
+  //   那是真红（规则表塌了 / 只剩一句发得出来），不是运气差。
+  out.plan = function (avoid) {
     var f = null;
-    for (var t = 0; t < 24 && !f; t++) f = out.pickFault(out.rules[out.rnd(out.rules.length)]);
+    for (var t = 0; t < 24 && !f; t++) {
+      var cand = out.pickFault(out.rules[out.rnd(out.rules.length)]);
+      if (cand && avoid && avoid.indexOf(cand.emit) !== -1) continue;
+      f = cand;
+    }
     if (!f) return null;
     f.noise = [];
     for (var i = 0, k = 2 + out.rnd(4); i < k; i++) f.noise.push(out.pool[out.rnd(out.pool.length)]);
@@ -7481,7 +7491,7 @@ SCENARIOS.push({
   run: async function (ctx) {
     var R = DOC_RANDOM, T = DOC_TRUTH;
     var rounds = [];
-    for (var pi = 0; pi < 3; pi++) rounds.push(R.plan ? R.plan() : null);
+    for (var pi = 0; pi < 3; pi++) rounds.push(R.plan ? R.plan(rounds.map(function (p) { return p && p.emit; })) : null);
     check('原料自证：噪声池（代码真发过、却没有针命中的名字）、规则表、门槛 DOCTOR_MIN_SEVERITY、' +
       '气泡前缀都从真源读回来了，且三轮的故障句不全同 —— 拿不到原料时后面每一格都读成「她哑了」，' +
       '而症状与「根本没跑到」一模一样（种子 ' + R.seed + ' 印在这里，可原样重放）',
