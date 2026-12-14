@@ -742,7 +742,9 @@ function probe(opts) {
   applyWindow(g, s, cw);                     // 顺序要紧：窗口先定，applyStamp 才拿它对「新鲜」判定
   applyStamp(g, s, now);
 
-  var st = gitJsonish(['status', '--porcelain']);
+  // `-c core.quotePath=false`：git 默认把非 ASCII 路径打成八进制转义，于是 CJK 名的跟踪文件在
+  // `parsePorcelain` 这一侧是转义串、在 `--mine` 那一侧照原样 —— 两侧永远碰不上（队列 #199）。
+  var st = gitJsonish(['-c', 'core.quotePath=false', 'status', '--porcelain']);
   if (st.err) g.gitErr = st.err;
   else {
     var inputs = buildInputs();
