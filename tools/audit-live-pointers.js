@@ -20,9 +20,15 @@
  *      这正是批次 309 起 §5 那句「改用引句锚，不再写行号」的机器面。
  *
  * 判据口径（**故意做窄**，同 §5「会误报的守卫和没有守卫一样害人」）：
- *   ① 只扫三页「活指针面」：`AGENTS.md`、`tools/README.md`、`src/page/README.md`。
- *      `CHANGELOG.md` 与 `HANDOVER.md` 不在名单里 —— 那是台账，按史实不回改（§4 末），
- *      把它们拖进来等于把每一轮的历史读数判成违纪。
+ *   ① 活指针面分**两档**，判据只有一份（都走 `auditFiles` 那一支），区别只在喂进去的文本：
+ *      · **整页档** `PAGES`：`AGENTS.md`、`tools/README.md`、`src/page/README.md` —— 整页判。
+ *      · **台账档** `LEDGER_SECTIONS`：`CHANGELOG.md` 与 `HANDOVER.md` **只判「最新那一批的段」**。
+ *        台账 append-only（§4 末：只追加不回改），历史段本该按史实读。批次 390 的只读探针
+ *        （`.workbuddy/t390-ptrscope-1fd1c8df.js`，gitignore 区，数抄在这里）量过整页扩面的假红面：
+ *        `CHANGELOG.md` **164 枚写死／6 枚越界／31 枚目标读不到**、`HANDOVER.md` **60／2／24** ——
+ *        那三百多条全是"历轮当时的账"，抓红它等于要人去改史；而只扫最新那一段当天是 **0／0／0**。
+ *        ⇒ 扩面的形状只能是「最新那一段」，不是「整页」。`.workbuddy/partners/board.md` 另量到
+ *        71／1／21，但它不在 git 跟踪里、段序也不是 newest 在前，**不纳入**（纳入的理由要单独裁）。
  *   ② 只认**反引号片段之内**的形状（`src/page/30-log.js:364` 或裸的 `:364`），散文里的「364 行」不算引用；
  *      围栏代码块整段跳过（那是命令实录，不是承诺）。
  *   ③ 只判**代码文件**（`.js` / `.cjs` / `.mjs` / `.ts`）的指针。文档目标（`notes/*.md`、`*.html`）天生出界 ——
@@ -39,8 +45,9 @@
  *
  * 用法：
  *   node tools/audit-live-pointers.js            # 核盘上那三页，有问题退出 1
+ *   node tools/audit-live-pointers.js --ledger   # 核台账那两页「最新那一批的段」（历史段一枚都不判）
  *   node tools/audit-live-pointers.js --json     # 同上，机器可读
- *   node tools/audit-live-pointers.js --report   # 把识别到的每一枚指针原样列出来（只读，不改判据）
+ *   node tools/audit-live-pointers.js --report   # 把识别到的每一枚指针原样列出来（只读，不改判据；与 `--ledger` 可同给）
  *   node tools/audit-live-pointers.js --selftest # 逐格自证（纯内存，一个字节都不落盘），不过退出 2
  */
 'use strict';
@@ -52,8 +59,13 @@ var cp = require('child_process');
 var ROOT = path.resolve(__dirname, '..');
 var NAME = 'audit-live-pointers.js';
 
-// ① 活指针面 —— 台账那两页故意不在这里（见头注口径 ①）
+// ① 活指针面 —— 整页档（台账那两页走下面的台账档，只判最新那一批的段）
 var PAGES = ['AGENTS.md', 'tools/README.md', 'src/page/README.md'];
+// ① 台账档 —— **按页给段锚**，不许一律取第一个／最后一个 `### `（见 latestBatchSection 的注释）
+var LEDGER_SECTIONS = [
+  { page: 'CHANGELOG.md', anchor: /^### 批次 / },
+  { page: 'HANDOVER.md', anchor: /^### 1\./ }
+];
 // ③ 只有代码文件受「不许写死」这条纪律管
 var CODE_EXT = ['js', 'cjs', 'mjs', 'ts'];
 // 认得的扩展名（判不判是另一回事，先要认得出这是不是指针）
@@ -106,10 +118,26 @@ function trackedFromGit(targets) {
 
 /**
  * 纯函数核账入口（自测走这一支，不落盘也不联网）。
- * @param {{pages:Object<string,string>, lineCountOf?:Function, trackedOf?:Function}} opts
+ * @param {{pages:Object<string,string>, pageList?:Array<string>, lineCountOf?:Function, trackedOf?:Function}} opts
+ *
+ * ⚠️ `pageList` 与下面两个都是**量具的接缝**，不是产品开关（队列 #195）：这一把尺的判据只该有一份，
+ *   所以要问「台账那几页假如扫了会说什么」时，**必须把台账喂进这一支**，
+ *   而不是另抄一份走针逻辑 —— 抄一份就会漂，漂了两边各自都自洽。默认仍是 `PAGES` 整页，行为不变。
+ * @param {Object<string,number>} [opts.lineBase] 每一页那一片文本的**首行是盘上第几行**（1 基）。
+ *   台账档只喂「最新那一段」那几行，报出来的号必须还是盘上的绝对号，否则人照着找过去是别的事。
+ * @param {boolean} [opts.zeroPointerGuard] 「一枚都没认出来 = 最坏的绿」那一格。默认开；
+ *   **台账档要关掉** —— 台账那一段合法地可以一枚指针都没有，拿卫生格去红它是每轮都来的假红。
+ *   关掉之后那一格改成在 `stats` 里单独说一句（「只说明这段没写指针，不说明判据在跑」），
+ *   §5 要的「一处都没扫到就单独说话」由台账档自己的「这一档没跑」那一格承担。
  */
 function auditFiles(opts) {
   var pages = opts.pages || {};
+  // 页名单：没给／给了个空数组／给了非数组，一律退回 PAGES —— 三种成因分开说，不塌成同一格（§2 #12）
+  var pageListRaw = opts.pageList;
+  var pageList = Array.isArray(pageListRaw) && pageListRaw.length ? pageListRaw : PAGES;
+  var lineBaseRaw = opts.lineBase || {};
+  // 只有明确给 `false` 才关；给别的（含读不出）一律当开着 —— 不知道 ≠ 可以不要这道卫生格（§2 #12）
+  var zeroGuard = opts.zeroPointerGuard !== false;
   var lineCountOf = opts.lineCountOf || function () { return null; };
   var tracked = opts.trackedOf || function () { return { known: true, tracked: new Set() }; };
 
@@ -119,10 +147,13 @@ function auditFiles(opts) {
   var unattributed = 0;
   var missingPages = [];
 
-  PAGES.forEach(function (page) {
+  pageList.forEach(function (page) {
     var text = pages[page];
     if (text == null) { missingPages.push(page); return; }
     var lines = String(text).split(/\r?\n/);
+    // 台账档只喂一片文本时，报出来的行号要换算回盘上的绝对号（没给或给坏了就退回 1）
+    var base = Number(lineBaseRaw[page]);
+    if (!isFinite(base) || base < 1) base = 1;
     var inFence = false;
     for (var i = 0; i < lines.length; i++) {
       var L = lines[i];
@@ -145,7 +176,7 @@ function auditFiles(opts) {
         }
         if (!file) { unattributed++; continue; }
         ptrs.push({
-          page: page, line: i + 1, file: file, num: p.line, bare: p.bare,
+          page: page, line: base + i, file: file, num: p.line, bare: p.bare,
           code: isCode(file), masked: MASK.test(L), raw: '`' + m[1] + '`'
         });
       }
@@ -195,17 +226,21 @@ function auditFiles(opts) {
   });
 
   // ⑤ 卫生：一枚都没认出来 = 正则或口径被整体改写，那是最坏的绿
-  if (!ptrs.length && !missingPages.length) {
-    problems.push('三页活指针面里一枚 `文件:行号` 都没认出来（识别 ' + ptrs.length + ' 枚）—— '
+  //    ⚠️ 台账档关掉这一格（那一段合法地可以没有指针），但关掉不等于闭嘴 —— 见下面 stats 那一行
+  if (!ptrs.length && !missingPages.length && zeroGuard) {
+    problems.push('活指针面（这一轮 ' + pageList.length + ' 页）里一枚 `文件:行号` 都没认出来（识别 ' + ptrs.length + ' 枚）—— '
       + '要么形状被整体改写、要么正则已经失效，这把尺从此扫不到东西（§2 #21）');
   }
 
   var stats = [
-    '扫 ' + (PAGES.length - missingPages.length) + '/' + PAGES.length + ' 页',
+    '扫 ' + (pageList.length - missingPages.length) + '/' + pageList.length + ' 页',
     '识别指针 ' + ptrs.length + ' 枚（代码 ' + codePtrs.length + ' / 文档 ' + (ptrs.length - codePtrs.length) + '）',
     '写死未指出口 ' + codePtrs.filter(function (p) { return !p.masked; }).length + ' 枚',
     '裸号归因不到 ' + unattributed + ' 枚（只计数不判）'
   ];
+  if (!ptrs.length && !missingPages.length && !zeroGuard) {
+    stats.push('这一档里一枚指针都没有 —— **只说明这一段没写指针，不说明判据在跑**（台账档合法地可以没有，所以这一格不红）');
+  }
   return {
     ok: problems.length === 0, problems: problems, warnings: warnings,
     stats: stats, ptrs: ptrs, unattributed: unattributed, codeCount: codePtrs.length
@@ -218,6 +253,81 @@ function readRealPages() {
     try { out[p] = fs.readFileSync(path.join(ROOT, p), 'utf8'); } catch (e) { /* 交 missing → 单独一格 */ }
   });
   return out;
+}
+
+/** 认「最新那一批的段」：返回 {start,end,title,count}（0 基、含头不含尾）；一段都认不出交 null。
+ *
+ *  ⚠️ 段锚**按页给**（`LEDGER_SECTIONS`），不许一律取第一个／最后一个 `### `：
+ *    `HANDOVER.md` 的第一个 `### ` 是 `### 0.1`、最后一个是 `### 7.10`，两处都不是批次段 ——
+ *    批次 390 的只读探针量过，一律取末段那一档会把 16 枚旧段读数当成"最新段的"抓进来。
+ *  ⚠️ 「最新」按**盘上段序**认，前提是这一页 newest 在前（CHANGELOG 的 `### 批次 NNN` 与
+ *    HANDOVER 的 `### 1.NN` 都是）。前提不成立时这一把尺会认错落点，所以 `auditLedger`
+ *    把认出来的段题与行号区间**打印出来**给人对一眼 —— 那一眼是判据的一部分，不是装饰。
+ *  ⚠️ 一段都认不出时交 `null`，**不许退回整页**：退回整页就把历史段整批抓红了（头注口径 ①）。
+ */
+function latestBatchSection(text, anchor) {
+  var lines = String(text).split(/\r?\n/);
+  var marks = [];
+  for (var i = 0; i < lines.length; i++) { if (anchor.test(lines[i])) marks.push(i); }
+  if (!marks.length) return null;
+  return {
+    start: marks[0],
+    end: marks.length > 1 ? marks[1] : lines.length,
+    title: lines[marks[0]].slice(0, 60),
+    count: marks.length
+  };
+}
+
+/** 台账档对账：只判 `LEDGER_SECTIONS` 那两页「最新那一批的段」，历史段一枚都不判。
+ *  判据与整页档是**同一份**（都走 `auditFiles`），差别只在喂进去的文本与那两把接缝。
+ *  @param {{readOf?:Function, lineCountOf?:Function, trackedOf?:Function}} opts 全部可注入，自测不落盘。
+ */
+function auditLedger(opts) {
+  var readOf = opts.readOf || function (rel) {
+    try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+  };
+  var pages = {}, pageList = [], lineBase = {}, sections = [], unreadable = [];
+  LEDGER_SECTIONS.forEach(function (spec) {
+    var text = readOf(spec.page);
+    if (text == null) { unreadable.push(spec.page + '（整页读不出来）'); return; }
+    var sec = latestBatchSection(text, spec.anchor);
+    if (!sec) {
+      unreadable.push(spec.page + '（认不出「最新那一批的段」：段锚 ' + spec.anchor + ' 一段都没命中）');
+      return;
+    }
+    pages[spec.page] = String(text).split(/\r?\n/).slice(sec.start, sec.end).join('\n');
+    pageList.push(spec.page);
+    lineBase[spec.page] = sec.start + 1;
+    sections.push({ page: spec.page, title: sec.title, from: sec.start + 1, to: sec.end, matched: sec.count });
+  });
+
+  // ⚠️ 两页都认不出时**不许**把空名单交给 `auditFiles` —— 它会把空名单退回 `PAGES`（整页档），
+  //    于是「台账档没跑」会伪装成「整页档跑过了」。这一格单独红（§2 #12：不知道 ≠ 没问题）。
+  if (!pageList.length) {
+    return {
+      ok: false, sections: sections, unreadable: unreadable, ptrs: [], warnings: [], codeCount: 0, unattributed: 0,
+      problems: ['台账档这一轮**没跑**：' + unreadable.join(' / ')
+        + ' —— 段锚认不出时不许退回整页、也不许读成「台账里没有指针」（§2 #21 最坏的绿）'],
+      stats: ['台账档 0/' + LEDGER_SECTIONS.length + ' 页认到了段']
+    };
+  }
+
+  var res = auditFiles({
+    pages: pages, pageList: pageList, lineBase: lineBase,
+    zeroPointerGuard: false,
+    lineCountOf: opts.lineCountOf || lineCountFromDisk,
+    trackedOf: opts.trackedOf || trackedFromGit
+  });
+  // 认不出的那一页单独红，不许塌进「这一段没有指针」
+  var problems = unreadable.map(function (u) {
+    return '台账档这一页**没跑**：' + u + ' —— 不许读成「这一段没有指针」（§2 #21）';
+  }).concat(res.problems);
+  return {
+    ok: problems.length === 0, problems: problems, warnings: res.warnings,
+    stats: ['台账档 ' + sections.length + '/' + LEDGER_SECTIONS.length + ' 页认到了段'].concat(res.stats),
+    ptrs: res.ptrs, sections: sections, unreadable: unreadable,
+    codeCount: res.codeCount, unattributed: res.unattributed
+  };
 }
 
 /* ------------------------------------------------------------------ 自测 */
@@ -370,6 +480,103 @@ function runSelfTest() {
       && noFence.problems.some(function (x) { return /越界/.test(x); }),
     '拆围栏红=' + noFence.problems.join(' | '));
 
+  // ---- 台账档（队列 #195 裁的 B 档：只判「最新那一批的段」，历史段一枚都不判）----
+  // 夹具故意把「最新段」与「旧段」各放一枚**没掩码**的代码指针：
+  //   最新段那枚靠出口句／历史句豁免，旧段那枚**压根不该被扫到** —— 扫到了就会多红一条，
+  //   于是「历史段不判」这一手有证人，不是靠「正好没写死」蒙过去的。
+  function ledgerFixture() {
+    return {
+      'CHANGELOG.md': [
+        '## 1.3.3（实验线）',
+        '',
+        '### 批次 390',
+        '',
+        '- 本轮把 `tools/check.js:7000` 那一段改了，号现读 `grep -n checkLivePointers tools/check.js`。',
+        '- 旧读数按史实留着：`src/page/30-log.js:416` 是当时的。',
+        '',
+        '### 批次 389',
+        '',
+        '- 旧段里写死一枚 `tools/check.js:1234`。',
+        ''
+      ].join('\n'),
+      'HANDOVER.md': [
+        '## 交接',
+        '',
+        '### 1.18',
+        '',
+        '- 本轮改了 `content.js:12`，号不写死，现读即可。',
+        '',
+        '### 1.17',
+        '',
+        '- 旧段里写死 `content.js:99`。',
+        ''
+      ].join('\n')
+    };
+  }
+  function runLedger(docs) {
+    return auditLedger({
+      readOf: function (rel) {
+        return Object.prototype.hasOwnProperty.call(docs, rel) ? docs[rel] : null;
+      },
+      lineCountOf: fakeLineCount({ 'content.js': 5000 }),
+      trackedOf: fakeTracked([])
+    });
+  }
+  function lswap(docs, from, to) {
+    var out = {};
+    Object.keys(docs).forEach(function (k) { out[k] = String(docs[k]).split(from).join(to); });
+    return out;
+  }
+
+  var anchC = latestBatchSection(ledgerFixture()['CHANGELOG.md'], LEDGER_SECTIONS[0].anchor);
+  var anchH = latestBatchSection(ledgerFixture()['HANDOVER.md'], LEDGER_SECTIONS[1].anchor);
+  record('⑬台账段锚按页认：newest 在前时认出来的是**第一个**匹配段，段题／行号区间／全页同形段数都报得出来',
+    anchC && anchC.title === '### 批次 390' && anchC.start === 2 && anchC.end === 7 && anchC.count === 2
+      && anchH && anchH.title === '### 1.18' && anchH.start === 2 && anchH.end === 6 && anchH.count === 2,
+    JSON.stringify(anchC) + ' / ' + JSON.stringify(anchH));
+
+  var ledClean = runLedger(ledgerFixture());
+  record('⑭台账档只判最新那一段：干净夹具 0 红、识别 3 枚，**历史段那两枚不在里面**（旧段两枚都没掩码，扫到了必红）',
+    ledClean.ok && ledClean.problems.length === 0 && ledClean.ptrs.length === 3
+      && !ledClean.ptrs.some(function (p) { return p.num === 1234 || p.num === 99; })
+      && ledClean.sections.length === 2,
+    '红=' + ledClean.problems.join(' | ') + ' / ' + ledClean.ptrs.map(function (p) {
+      return p.page + ':' + p.line + '=' + p.file + ':' + p.num;
+    }).join(' '));
+
+  var ledNaked = runLedger(lswap(ledgerFixture(),
+    '号现读 `grep -n checkLivePointers tools/check.js`', '号就这么写着'));
+  record('⑮最新段里摘掉出口句 → 红 1 条，且报的是盘上绝对号（CHANGELOG:5 那一行，不是切片里的第 3 行）',
+    !ledNaked.ok && ledNaked.problems.length === 1 && /写死了/.test(ledNaked.problems[0])
+      && /CHANGELOG\.md:5/.test(ledNaked.problems[0]) && !/CHANGELOG\.md:3/.test(ledNaked.problems[0]),
+    ledNaked.problems.join(' | '));
+
+  var ledHalf = runLedger({
+    'CHANGELOG.md': ledgerFixture()['CHANGELOG.md'],
+    'HANDOVER.md': '## 交接\n\n- 这一页的段题被改掉了，一个批次段都没有。\n'
+  });
+  record('⑯一页的段题被改掉 → 半页认不出单独红，另一页照常判（两档读数不许互相兜着）',
+    !ledHalf.ok && ledHalf.problems.length === 1 && /没跑/.test(ledHalf.problems[0])
+      && /HANDOVER\.md/.test(ledHalf.problems[0]) && ledHalf.sections.length === 1
+      && ledHalf.ptrs.length === 2 && ledHalf.unreadable.length === 1,
+    '红=' + ledHalf.problems.join(' | ') + ' / 认到 ' + ledHalf.sections.length + ' 页');
+
+  var ledNone = runLedger({ 'CHANGELOG.md': '# 台账\n\n- 没有任何段题。\n', 'HANDOVER.md': '## 交接\n' });
+  record('⑰两页都认不出 → 两页都认不出单独红，且**不许退回整页档**（退回就会去扫 AGENTS.md 那三页）',
+    !ledNone.ok && ledNone.problems.length === 1 && /没跑/.test(ledNone.problems[0])
+      && !/AGENTS\.md/.test(ledNone.problems.join(' ')) && ledNone.ptrs.length === 0
+      && /0\/2/.test(ledNone.stats.join(' ')),
+    '红=' + ledNone.problems.join(' | ') + ' / ' + ledNone.stats.join(' | '));
+
+  var ledEmpty = runLedger({
+    'CHANGELOG.md': '## 1.3.3\n\n### 批次 390\n\n- 这一段一枚指针都没有。\n',
+    'HANDOVER.md': '## 交接\n\n### 1.18\n\n- 也没有。\n'
+  });
+  record('⑱最新段里一枚指针都没有 → 不红（台账那一段合法地可以没有指针），但统计里单独说一句「不说明判据在跑」',
+    ledEmpty.ok && ledEmpty.problems.length === 0 && ledEmpty.ptrs.length === 0
+      && ledEmpty.stats.some(function (s) { return /不说明判据在跑/.test(s); }),
+    ledEmpty.stats.join(' | '));
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -389,6 +596,32 @@ function main() {
   if (argv.indexOf('--selftest') >= 0) {
     var r = runSelfTest();
     process.exit(r.ok ? 0 : 2);
+  }
+  if (argv.indexOf('--ledger') >= 0) {
+    var lr = auditLedger({});
+    lr.stats.forEach(function (s) { console.log('  · ' + s); });
+    // ⚠️ 段题与区间**必须印出来**：「最新那一段」是按盘上段序认的，段序一旦反过来就会认错落点，
+    //    而格数照样够、闸门照样绿 —— 那一眼是判据的一部分（§2 #12：看不见不等于对）。
+    lr.sections.forEach(function (s) {
+      console.log('  · ' + s.page + ' 认到「' + s.title + '」行 ' + s.from + '…' + s.to
+        + '（全页同形段 ' + s.matched + ' 段，只判这一段）');
+    });
+    if (argv.indexOf('--report') >= 0) {
+      lr.ptrs.forEach(function (p) {
+        console.log('    ' + p.page + ':' + p.line + '  →  ' + (p.bare ? '裸号 ' : '') + p.file + ':' + p.num
+          + (p.code ? '  [代码]' : '  [文档·不判]') + (p.masked ? '  已指出口/历史' : '  **写死未指出口**'));
+      });
+    }
+    lr.warnings.forEach(function (w) { console.log('  [warn] ' + w); });
+    if (!lr.ok) {
+      lr.problems.forEach(function (p) { console.log('  [FAIL] ' + p); });
+      console.log('台账档活指针对账未通过：' + lr.problems.length + ' 条');
+      process.exit(1);
+    }
+    console.log('台账档活指针对账：' + lr.sections.length + '／' + LEDGER_SECTIONS.length
+      + ' 页「最新那一批的段」共 ' + lr.ptrs.length + ' 枚指针，代码那一族 ' + lr.codeCount
+      + ' 枚全部指到出口或写成历史（**历史段一枚都不判**，§4 末 append-only）');
+    process.exit(0);
   }
   var res = auditFiles({
     pages: readRealPages(),
@@ -420,8 +653,9 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
-  NAME: NAME, PAGES: PAGES, CODE_EXT: CODE_EXT, MASK: MASK,
+  NAME: NAME, PAGES: PAGES, CODE_EXT: CODE_EXT, MASK: MASK, LEDGER_SECTIONS: LEDGER_SECTIONS,
   parseSpan: parseSpan, auditFiles: auditFiles, readRealPages: readRealPages,
+  latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
   cleanFixture: cleanFixture, runSelfTest: runSelfTest
 };

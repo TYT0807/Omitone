@@ -9321,7 +9321,7 @@ function checkLivePointers() {
   }
   // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
-  var LIVE_POINTER_SELF_MIN_CELLS = 12;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  var LIVE_POINTER_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格
   if (selfErr) {
     bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
@@ -9332,7 +9332,9 @@ function checkLivePointers() {
   //    缺任何一族，这把尺就退化成"只拦越界"（而越界今天正好拦不住本轮那批错号）。
   // ⚠️ 自测整份没跑时 `selfOut` 是空的：不许逐格喊「少了这一格」（那是假红因），单独占一格（§2 #12）。
   var LIVE_POINTER_MASKS = ['只剩「实测」', '只留「号不写死」', '历史句摘成', '围栏代码块里那枚',
-    '一处指针都扫不到', 'git 读不出', '某一页整个读不到'];
+    '一处指针都扫不到', 'git 读不出', '某一页整个读不到',
+    // ⑬～⑱（批次 390／队列 #195）：台账档那六格各钉一手，缺任何一手「只判最新段」就退化成整页扫或整档不扫
+    '台账段锚按页认', '历史段那两枚不在里面', '盘上绝对号', '半页认不出', '两页都认不出', '不说明判据在跑'];
   if (!selfErr) {
     LIVE_POINTER_MASKS.forEach(function (needle) {
       if (selfOut.indexOf(needle) < 0) {
@@ -9463,6 +9465,40 @@ function checkLivePointers() {
       }
     }
   }
+  // ---- f. 台账档（批次 390 / 队列 #195）：只判「最新那一批的段」，历史段一枚都不判 ----
+  //    量过的假红面写在真源头注与 tools/README：整页扫是 CHANGELOG 164 枚／HANDOVER 60 枚写死，
+  //    那全是"历轮当时的账"（§4 末 append-only 不许回改），抓红它只能靠改史；只判最新那一段当天 0 红
+  //    —— 所以扩面的形状只能是"那一段"，不是"整页"，也不是"不扩"。
+  //    ⚠️ 边界（说清才不算又一把空尺）：**这一格自己被删时没有证人** —— 它就是自己的证人，
+  //    a～e 五格同此。跨文件那一层由 `LIVE_POINTER_MASKS` 里 ⑬～⑱ 那六枚 needle 兜：
+  //    把工具里的台账格删掉，本项当场红；把本格删掉，只有下一轮读台账的人会发现少了一档。
+  var led = null;
+  var ledNote = '台账档没跑（真源读不出）';
+  if (mod) {
+    try {
+      led = mod.auditLedger({ lineCountOf: mod.lineCountFromDisk, trackedOf: mod.trackedFromGit });
+    } catch (e) {
+      bad.push('台账档对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  }
+  if (led) {
+    if (!led.ok) {
+      bad.push('台账「最新那一批的段」里有 ' + led.problems.length + ' 条不成：\n      '
+        + led.problems.join('\n      ')
+        + '\n      改法是**在本轮那一段里把号写成出口句或历史句**（`grep -n <真名> <文件>` 现读），'
+        + '不是回改历史段（§4 末：台账 append-only），也不是放宽掩码词表迁就它');
+    }
+    led.warnings.forEach(function (w) { warn('活指针·台账档（只告警不红）：' + w); });
+    // ⚠️ 段题与行号区间一定要印出来：「最新那一段」是按盘上段序认的，段序一旦反过来就认错落点，
+    //    而格数照样够、闸门照样绿 —— 那一眼是判据的一部分（§2 #12：看不见不等于对）。
+    ledNote = '台账档 ' + led.sections.length + ' 页认到段（'
+      + led.sections.map(function (s) {
+          return s.page + '「' + s.title.slice(0, 14) + '」行 ' + s.from + '…' + s.to;
+        }).join(' / ') + '，识别 ' + led.ptrs.length + ' 枚）';
+  } else {
+    bad.push('台账档对账没跑成 —— 台账那一档今天一个证人都没有，不许读成「台账里没有写死的号」（§2 #12）');
+  }
+
   assertEarlyExitShape(bad, selfSrc43, 'checkLivePointers', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '活指针顶部真源', true);
   if (bad.length) {
     fail('活指针对账不成立（症状：台账里的 `文件:行号` 上面插了一行就漂，而漂了没有任何东西会红）：\n      ' +
@@ -9472,7 +9508,7 @@ function checkLivePointers() {
   }
 
   pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
-    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；判据接在 check.js 执行段；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；' + ledNote + '；判据接在 check.js 执行段；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 
