@@ -851,8 +851,100 @@ function checkUserEntryPoints() {
     problemsHere.push('体积账本这一格跑挂了：' + String((sizeErr && sizeErr.message) || sizeErr));
   }
 
+  // 9) 说明书 PDF 必须**印自当前这一份** HTML —— 只认打印那一刻写下的记录（队列 #192）
+  //
+  // 真出过的事：批次 381 修了手册里两枚被界面截掉的按钮名，HTML 进了仓库，PDF 却停在五天前 ——
+  // 上面第 6 条核的是**源文件**的版本号，第 6/7 条那两枚核的是 README 抄过去的页数，
+  // `npm run release` 只比 PDF 自己的 sha。三道尺全绿，而**用户实际下载的那份 PDF 里名字照旧错着**。
+  //
+  // ⛔ 为什么不做「抽文本比对」—— 本轮实测的假红面（`.workbuddy/t386-pdfprobe-1fd1c8df.js`）：
+  //   pdftotext 抽出的文本（41 枚换页符＝41 页，与记录里的 pages 对上），逐字含口径 **545/2164 段漏 = 25.2%**；
+  //   把两边空白全删掉仍有 **6/2164 = 0.3%** 漏。那 6 段逐枚定性，定论那一发是 `.workbuddy/t386-qual3-1fd1c8df.js`
+  //   （前两发 qual1／qual2 的方法错了、已被取代），分成两族、**没有一枚是真丢了字**：
+  //   ① **四枚是折行吃掉了连字符** —— 版面口径里上一行以 `no-` / `server-says-` / `kimi-` / `compatible-` 收尾、
+  //      下一行以断开的后半起头，抽取器按「行尾连字符＝断词」那条通行启发式把连字符吃了；
+  //   ② **两枚是邻列表格列串进来** —— `自动识别验证码（和答题开关各自独立）` 中间插进了左邻那一列的「开」。
+  //   ⇒ 当聚合尺要么恒红（25.2% 那一档根本没法用），要么挂一张逐串白名单（0.3% 那一档每一枚都是抽取器的锅）——
+  //   §5「会误报的守卫和没有守卫一样害人」，所以这条**不比对 PDF 里的字**，只比对印刷记录的身份。
+  //
+  // ⛔ 为什么也不能只比时间：PDF 自己带着明文 `/CreationDate`（零依赖读得到），但
+  //   「先改 HTML 后印 PDF」（AGENTS §4 checklist 那个顺序）与「先印 PDF 后改 HTML」（#192 那次）
+  //   在时间轴上是**同一个形状**，拿 CreationDate 比提交时刻或比 mtime 都必然一头误报。
+  //   ⇒ 唯一站得住的判据是 `npm run manual` 在打印那一刻自己写下的摘要记录。
+  var printReadout = '';
+  try {
+    var mpdf = require('./manual-pdf.js');
+    var REC_FILE = 'docs/manual-print.json';
+    if (!exists(MANUAL_FILE)) {
+      // 缺 PDF 上面第 1 条已经报过，这里只闭嘴，不再给同一个故障补第二条（§2 同一故障一条信息）
+    } else if (!exists(REC_FILE)) {
+      problemsHere.push(REC_FILE + ' 不存在 —— 盘上没有"这一份 PDF 印自哪一份 HTML"的凭据，' +
+        '手册的新鲜度就没人量过（队列 #192 那一族）。跑一次 `npm run manual` 生成');
+    } else {
+      var rec = null, recBad = null;
+      try { rec = JSON.parse(read(REC_FILE).replace(/^\uFEFF/, '')); } catch (recErr) { recBad = String((recErr && recErr.message) || recErr); }
+      var NEED = ['at', 'version', 'pages', 'srcSha256', 'stampedSha256', 'pdfSha256', 'pdfCreated', 'stamps'];
+      var lack = rec && typeof rec === 'object'
+        ? NEED.filter(function (k) { return rec[k] === undefined || rec[k] === null || rec[k] === ''; })
+        : NEED.slice();
+      if (!rec || typeof rec !== 'object') {
+        problemsHere.push(REC_FILE + ' 读不出 JSON（' + (recBad || '不是对象') + '）—— ' +
+          '这条尺没法判，重跑 `npm run manual`');
+      } else if (lack.length) {
+        problemsHere.push(REC_FILE + ' 缺字段：' + lack.join('、') + ' —— 记录不完整时不许当成"已对账"，' +
+          '重跑 `npm run manual`');
+      } else {
+        // 摘要口径必须与打印那一发**同一个真源**，两侧各写一份会算出两个 sha（§2 #18）
+        var nowSrc = mpdf.textSha(manualHtml);
+        var nowStamp = mpdf.stamp(manualHtml, manualVer);
+        var nowStamped = mpdf.textSha(nowStamp.html);
+        var nowPdfSha = mpdf.sha256(fs.readFileSync(path.join(ROOT, MANUAL_FILE)));
+        var nowCreated = mpdf.readPdfCreated(fs.readFileSync(path.join(ROOT, MANUAL_FILE)).toString('latin1'));
+
+        if (nowPdfSha !== rec.pdfSha256) {
+          problemsHere.push(MANUAL_FILE + ' 的摘要与 ' + REC_FILE + ' 对不上（盘上 ' +
+            nowPdfSha.slice(0, 12) + ' ≠ 记录 ' + String(rec.pdfSha256).slice(0, 12) + '）—— ' +
+            'PDF 被换过而记录没跟上，或记录是手改的。跑 `npm run manual` 重出成对的一份');
+        }
+        if (!nowCreated) {
+          problemsHere.push(MANUAL_FILE + ' 里读不出 `/CreationDate` —— 没法证明这条记录描述的就是' +
+            '这一次打印（**读不出单独占一格，不许读成"已核对"**）。换一份能读出打印时刻的 PDF 或重跑 `npm run manual`');
+        } else if (nowCreated !== rec.pdfCreated) {
+          problemsHere.push(REC_FILE + ' 说的打印时刻（' + rec.pdfCreated + '）与 PDF 自己带的（' +
+            nowCreated + '）不是同一次 —— 记录和产物串了，重跑 `npm run manual`');
+        }
+        if (nowStamped !== rec.stampedSha256) {
+          // 盖完版本那一份对不上。两种成因方向不同，必须分开说（§2 #12）：
+          nowSrc === rec.srcSha256
+            ? problemsHere.push('docs/manual.html 一个字没改，但 `manifest.json` 升到 ' + manualVer +
+              ' 而 ' + MANUAL_FILE + ' 还是按 ' + rec.version + ' 印的 —— 说明书里的版本号是旧的那一枚，跑 `npm run manual`')
+            : problemsHere.push(MANUAL_FILE + ' 印的是 ' + (rec.at || '时刻读不出') + ' 那一份 HTML，' +
+              '而 docs/manual.html 已经变了（盖完版本后的摘要 ' + String(rec.stampedSha256).slice(0, 12) +
+              ' ≠ 现在 ' + nowStamped.slice(0, 12) + '）—— 改过手册没重印，' +
+              '用户下载的那份 PDF 里还是旧内容（队列 #192 那一族），跑 `npm run manual` 并把 README 那句页数跟着核一遍');
+        } else if (JSON.stringify(nowStamp.counts) !== JSON.stringify(rec.stamps || {})) {
+          // 只有两侧内容都对得上时才比这三枚计数：那时唯一的变量就是 `stamp()` 本身。
+          // 这才是"钉住那三枚盖入计数"的正确形状 —— 钉**两侧算得一样**，不钉 4/2/0 那三个字面数
+          // （字面数是实现细节，手册加一行版本提及就会红，§5 自指空尺那一族）。
+          problemsHere.push('`tools/manual-pdf.js` 的盖入计数与记录对不上：现算 ' +
+            JSON.stringify(nowStamp.counts) + ' ≠ ' + REC_FILE + ' 里的 ' + JSON.stringify(rec.stamps) +
+            ' —— 记录是旧口径 stamp() 写的，重跑 `npm run manual` 让两侧同基准');
+        } else {
+          printReadout = '，说明书印自 src ' + nowSrc.slice(0, 12) + '（' + rec.pages +
+            ' 页 · 印于 ' + rec.at + ' · 盖入 ' + Object.keys(rec.stamps).map(function (k) {
+              return k + ' ' + rec.stamps[k];
+            }).join('/') + '）';
+        }
+      }
+    }
+  } catch (printErr) {
+    // 尺自己跑挂 ≠ 手册没问题（§2 #12：拿不到就是拿不到，单独一格）
+    problemsHere.push('说明书印刷对账这一格跑挂了：' + String((printErr && printErr.message) || printErr) +
+      ' —— 这一格没量到，不许读成通过');
+  }
+
   if (problemsHere.length) fail('用户入口检查未通过:\n      ' + problemsHere.join('\n      '));
-  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + '）');
+  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + '）');
 }
 
 // ---------------------------------------------------------------------------
