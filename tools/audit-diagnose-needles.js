@@ -95,7 +95,15 @@ var POPUP_HTML = path.join(ROOT, 'popup', 'popup.html');
 var MANUAL = path.join(ROOT, 'docs', 'manual.html');
 
 
-/** 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）。 */
+/**
+ * 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）+ 弹窗那份 html。
+ * ⚠️ 收进 `popup/popup.html` 这一枚是队列 #202 裁下的 A 档，**今天它是惰性的**（批次 399 量到）：
+ *   四个消费面里只有 `emitNameTexts` 不过滤文件，而弹窗 html 里 `emitRuntimeLog(` 命中 0 次 ⇒ 读数一字未动；
+ *   `giveupSrcFrom`／`landingSrcFrom`／`hintSrcFrom` 三面都按各自那张表点名的文件筛
+ *   （`if (!want[rel]) return;`），弹窗 html 不在任何一张表里 ⇒ 塞进来也进不去。
+ * ⇒ 它的作用是**铺管道**：要让判据 18 真看见弹窗那句话，还得在 `HINT_RELEASE_PROOF` 里单开一行点名它
+ *   （没有这一枚 push，那一行会当场报「整份读不到」）。⛔ 别把这一枚 push 当成「弹窗已被核过」。
+ */
 function sourceFiles() {
   var files = [];
   var sliceDir = path.join(ROOT, 'src', 'page');
@@ -105,6 +113,7 @@ function sourceFiles() {
   files.push(path.join(ROOT, 'content.js'));
   files.push(path.join(ROOT, 'background.js'));
   files.push(POPUP);
+  files.push(POPUP_HTML);
   return files;
 }
 
