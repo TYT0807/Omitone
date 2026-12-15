@@ -7489,6 +7489,64 @@ SCENARIOS.push({
 // ⚠️「摘掉某条规则会红」那一手**不在这一场**：真浏览器里 diagnose.js 活在 isolated world，测试台碰不到
 //   页面那一份 RULES，硬摘只会摘到别处（§5「注入必须改到真实状态」）。摘针反向验证落在集成层 ㊽
 //   （tools/integration-test.js 的 testLocalDoctor）—— 那才是改得动正典的地方。
+// ── 规则表四拍（批次 397 / 队列 #198，作者 2026-12-15 裁「e2e 照集成层立四拍」）──────────────────
+// 上面那句 `out.rules = (D.RULES || []).slice()` 是**浅**切片：元素就是 `libs/diagnose.js` 里那些**活对象**，
+// 而 require 缓存让同一份模块在整个 e2e 进程里只加载一次 —— 任何一格往规则对象里写一笔，毒液顺着缓存传给
+// 后面每一场（批次 384 实测：一把「证明尺能红」的刀下在 `C.rules[i].needles` 上，把本该 0 红的绿控读成
+// 「400/400 全是 null」）。集成层早有正解（`tools/integration-test.js` ㊽ 那一族：改之前存 `{code, needles}`、
+// 用完逐条写回、再复量「还原完全」），本轮把它抄到 e2e，并钉成两格会红的尺：场景内的四拍自证 + 全程绿控。
+// ⚠️ 快照按**当时盘上的键名**枚举，不写死 `code/needles` 那六枚 —— 以后往规则里加字段，还原照样覆盖到它；
+//   但「在对象内部原地改一枚正则／方法」这一族四拍管不到，那是形状尺的射程（#198 的 B 档条件，未裁）。
+var RULE_CANON = (function () {
+  var api = { state: 'unreadable', why: '', pristine: null };
+  var D = null;
+  try { D = require(path.join(ROOT, 'libs/diagnose.js')); } catch (eReq) {
+    api.why = 'libs/diagnose.js require 不动：' + String((eReq && eReq.message) || eReq); return api;
+  }
+  if (!D || !Array.isArray(D.RULES)) { api.why = 'D.RULES 读回来不是数组'; return api; }
+  function snap() {
+    return D.RULES.map(function (r) {
+      var o = Object.create(null), src = r || {};
+      Object.keys(src).forEach(function (k) { o[k] = Array.isArray(src[k]) ? src[k].slice() : src[k]; });
+      return o;
+    });
+  }
+  api.pristine = snap();
+  api.state = api.pristine.length ? 'ok' : 'empty';
+  if (api.state === 'empty') api.why = '正典规则表 0 枚 —— 没有可比的对象，四拍与绿控都不许读成通过';
+  api.diff = function () {
+    var now = snap(), bad = [];
+    if (now.length !== api.pristine.length) bad.push('枚数 ' + api.pristine.length + '→' + now.length);
+    var n = Math.min(now.length, api.pristine.length);
+    for (var i = 0; i < n; i++) {
+      var a = api.pristine[i], b = now[i], keys = Object.keys(a);
+      Object.keys(b).forEach(function (k) { if (keys.indexOf(k) === -1) keys.push(k); });
+      for (var ki = 0; ki < keys.length; ki++) {
+        var k = keys[ki], x = JSON.stringify(a[k]), y = JSON.stringify(b[k]);
+        if (x !== y) bad.push(i + '.' + k + '：' + x + '→' + y);
+      }
+    }
+    return bad;
+  };
+  api.restore = function () {
+    api.pristine.forEach(function (s, i) {
+      var r = D.RULES[i];
+      if (!r || typeof r !== 'object') return;                 // 那一枚整个没了 —— 交给 diff() 报，不在这里凭空造对象
+      Object.keys(r).forEach(function (k) { if (!(k in s)) delete r[k]; });
+      Object.keys(s).forEach(function (k) { r[k] = Array.isArray(s[k]) ? s[k].slice() : s[k]; });
+    });
+    if (D.RULES.length > api.pristine.length) D.RULES.length = api.pristine.length;  // 多出来那几枚是夹具自己造的
+  };
+  api.sandbox = function (mutate) {
+    var st = { state: api.state, entered: false, poisoned: false, restored: false, problems: [], err: '' };
+    if (api.state !== 'ok') return st;
+    try { mutate(D.RULES, st); st.entered = true; } catch (eBox) { st.err = String((eBox && eBox.message) || eBox); }
+    finally { api.restore(); st.problems = api.diff(); st.restored = st.problems.length === 0; }
+    return st;
+  };
+  return api;
+})();
+
 var DOC_RANDOM = (function () {
   var out = { why: '', pool: [], rules: [], texts: [], family: [], minSev: NaN, seed: 0 };
   var cg = '';
@@ -7723,6 +7781,23 @@ SCENARIOS.push({
     await sleep(250);
     var stored = await cwEnd.evaluate('new Promise(function (res) { chrome.storage.local.get(' +
       JSON.stringify([T.key, 'config']) + ', function (r) { res(Object.keys(r || {}).length); }); })');
+    // 四拍自证（#198）：一刀只红该红的格不算数，**改得动还得回去**才是这一场的承重性质 —— 所以这一格
+    // 不许写成「`api.sandbox` 这个函数还在」（§5 判据自指＝永远绿的空尺）。
+    var sbCanon = RULE_CANON.sandbox(function (rules, st) {
+      var r = rules && rules[0];
+      if (!r) { st.poisoned = false; return; }
+      var poison = '__#198 这一发只许活在四拍里__';
+      r.needles = [poison];
+      st.poisoned = String((rules[0].needles || []).join('|')) === poison;
+      st.code = r.code;
+    });
+    check('⑦ 规则表四拍（存—改—还原—复量）：故意把正典第一条规则的针换成一句谁都不会发的话 → 里子读回「确实换了」' +
+      '→ 出里子后逐键回到进程刚加载那一份。浅切片时代（批次 384）一把刀毒的就是绿控，缺的正是这一拍；' +
+      '读不出正典（state 非 ok）时这一格直接红，不许塌进「没东西可改所以通过」',
+      RULE_CANON.state === 'ok' && sbCanon.entered && sbCanon.poisoned && sbCanon.restored,
+      JSON.stringify({ state: RULE_CANON.state, why: RULE_CANON.why, entered: sbCanon.entered,
+        poisoned: sbCanon.poisoned, restored: sbCanon.restored, code: sbCanon.code,
+        残留: sbCanon.problems.slice(0, 3), err: sbCanon.err }));
     check('收尾：医生开关与那枚 `config` 都从存储里擦干净（键缺席 = 默认关着）—— ' +
       '这两枚键整轮共用，留着会让后面任何一场读到「有 Key」或「她本来就不该说话」（§5 夹具自己钉共享状态）',
       stored === 0, JSON.stringify({ stored: stored }));
@@ -29443,6 +29518,16 @@ async function main() {
     console.log('\n  临时 profile: ' + tmpRoot + '（跑完自动清理，不再等人手动删）');
     console.log('  ' + await sweepE2eProfiles());
   }
+
+  // 全局绿控（批次 397 / 队列 #198）：正典那份规则表全进程只加载一次，任何一场写脏它，后面读到的都不是
+  // 盘上那一份 —— 所以复量必须在**所有场景跑完、写计数账之前**做一次，且只 diff 不 restore（替现场擦掉
+  // 痕迹的尺等于没有尺）。它只报「有没有脏」，修它是那些格子自己的事。
+  var canonRest = RULE_CANON.state === 'ok' ? RULE_CANON.diff() : null;
+  check('全局绿控：整套场景跑完，`libs/diagnose.js` 那份规则表与进程刚加载时逐键相同（批次 384 那发「绿控被刀毒」' +
+    '就是这么来的）；正典读不出时单独占一格，不许读成通过',
+    RULE_CANON.state === 'ok' && canonRest.length === 0,
+    JSON.stringify({ state: RULE_CANON.state, why: RULE_CANON.why,
+      残留: canonRest ? canonRest.slice(0, 3) : '未比对（正典读不出）', 枚数: RULE_CANON.pristine ? RULE_CANON.pristine.length : -1 }));
 
   // 把本次真实项数落盘，供 tools/check.js 校验文档里的数字。
   // 断言总数是**运行期**才算出来的（含每场景动态断言），静态数不出来 ——
