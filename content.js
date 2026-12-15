@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
+var OMITONE_CODE_REV_BRIDGE = '3a50e1723a';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2353,6 +2353,16 @@ var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
   const DOCTOR_MIN_SEVERITY = 2;        // 她自己开口只在"这一路走不通"以上；提醒级交给卡片
   const DOCTOR_ASK_TIMEOUT_MS = 15000;  // 问模型那一发的硬超时（不到手就照本地结论说，绝不挂着等）
   const DOCTOR_ASK_MAX_CHARS = 280;     // 模型回话封顶：气泡是一句话，不是一份报告
+  // 气泡的**档位**（队列 #193，作者 2026-12-15 裁「气泡单独分档」）。通用台词仍走 `PET_BUBBLE_MAX` 那一刀 ——
+  // 台词池最长一枚只有 25 字，永远咬不到它；只有医生问回来的自由文本会撞上限。
+  // 医生档那一个数是按 CSS 真源算出来的，不是拍数：现读 `grep -n '\.bubble{position' content.js` 那一行 ——
+  //   max-height 104 − 上下 padding 14 = 90px，line-height 1.5 × font-size 12 = 18px ⇒ 装 **5 行**；
+  //   内容宽 224 − 左右 padding 22 = 202px ÷ 12px ≈ **16 字/行** ⇒ 装满约 80 字，
+  //   当时留 2 字给省略号与折行 ⇒ 立成 **78**（含「体检：」那 3 字前缀，模型那一句可见少 3 字）。
+  const PET_BUBBLE_MAX = 60;            // 通用档：没传档位时 `petBubbleCap` 退回来就是它
+  const PET_BUBBLE_DOCTOR_MAX = 78;     // 医生档
+  const DOCTOR_SAY_MS = 10000;          // 医生档的停留：整档字量按每分钟约 450 字默读要 10 秒，与医生袍那 12 秒同一档
+
   let doctorRing = [];
   // null = 开关真值还没读到（**不许抢在真值前面说话**，同精简模式那条竞态）；
   // true = 用户明确打开（这一档开口前会花 Key）；false = 关掉或缺席 —— 三态分开，别把"还不知道"压成别的。
@@ -2574,11 +2584,22 @@ var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
     if (pagePet.els.wrap && pagePet.els.wrap.classList.contains('mode-hidden')) return doctorMark('hidden-late');
     const dressed = pagePetRoleOn('doctor');
     // ⚠️ `'体检：' +` 这个字面形状别拆 —— e2e 的 DOC_TRUTH 契约按它抓说话前缀（browser-e2e.js）
-    const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');
+    const said = pagePetSayFrom('diagnose', '体检：' + line, DOCTOR_SAY_MS, '', '', '', PET_BUBBLE_DOCTOR_MAX);
     if (!said) {
       if (dressed) pagePetRoleOff();
       return doctorMark('bubble-blocked');
     }
+    // 完整那一句落进运行日志环 —— 队列 #193 的另一半。气泡只装一档、到点自己暗下去，
+    // 「看过还能翻回来」在盘上只有这一条路（弹窗「查看日志」与「复制日志」都读这一本）。
+    // ⚠️ 一律用 **info**：`doctorNote` 只在 warn/error 那一支重新起判断（现读
+    //   `grep -n "level !== 'warn'" content.js`），医生自己的话不许回头当体检的输入。
+    appendRuntimeLog('info', 'doctor said', {
+      code: String(f.code || ''),
+      answerChars: line.length,
+      bubbleChars: said.length,
+      bubbleCap: PET_BUBBLE_DOCTOR_MAX,
+      full: line
+    });
     doctorLastCode = String(f.code);
     doctorLastCodeAt = now2;
     doctorMark('');   // 说了 → 把"为什么没说"那一格擦干净，现场读到的才是这一拍
@@ -2744,26 +2765,36 @@ var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
     try { return Number(pagePet && pagePet.host.dataset.saidAt) || 0; } catch (e) { return 0; }
   }
 
+  /** 气泡上限**实际生效的那一档**（队列 #193）。
+   *  没传、传 0、传一串认不出是数的东西 —— 一律退回通用档，**不许读成"不截"**。
+   *  真档位由这一发算出来，调用方与 `dataset.sayCap` 都读它，别各写一份判断（§2 #18）。 */
+  function petBubbleCap(max) {
+    const n = Number(max);
+    return n > 0 ? n : PET_BUBBLE_MAX;
+  }
+
   /** 气泡里真落字的那一份 —— **可见文本的唯一真源**（队列 #194）。
    *  ⚠️ 屏幕上那一句与归因格必须共用这一发：分成两处各写一份，取证照的就是"她说了什么"
-   *   而不是"用户看见了什么"，于是被上限咬掉的半句在证格里看不见（模型回话封顶 280 字，
-   *   气泡只装 58 字）。防重复用的 `pagePetLastLine` 仍存整句 —— 那是行为输入，不是证据。 */
-  function pagePetBubbleText(text) {
+   *   而不是"用户看见了什么"，于是被上限咬掉的半句在证格里看不见（模型回话封顶见 `DOCTOR_ASK_MAX_CHARS`，
+   *   两档的字数量只住在 `PET_BUBBLE_MAX` / `PET_BUBBLE_DOCTOR_MAX` 那两枚常量里）。防重复用的 `pagePetLastLine` 仍存整句 —— 那是行为输入，不是证据。
+   *  @param {number} [max] 这一族的上限；省略或读不出都走通用档，见 `petBubbleCap` */
+  function pagePetBubbleText(text, max) {
     const clean = String(text || '');
+    const cap = petBubbleCap(max);
     // 长句在卡片里最多 4 行（CSS 已限 max-height）；这里再兜一刀，
     // 免得某条成就文案把气泡撑成一块挡板（用户说的"一大坨"）。
     // ⚠️ 上限按**卡片实际能装多少字**定：内容宽 224-22≈200px、一行约 16 个汉字、5 行 ——
     //   96 字那时已经有 6 行，最后一行被 max-height 裁成半截，看起来更乱。
-    return clean.length > 60 ? clean.slice(0, 57) + '…' : clean;
+    return clean.length > cap ? clean.slice(0, cap - 3) + '…' : clean;
   }
 
-  function pagePetSay(text, ms) {
+  function pagePetSay(text, ms, max) {
     if (!pagePet) return false;
     try {
       const bubble = pagePet.els.bubble;
       const clean = String(text || '');
       pagePetSaid();
-      bubble.textContent = pagePetBubbleText(clean);
+      bubble.textContent = pagePetBubbleText(clean, max);
       // 靠哪边的屏幕边缘，气泡就往反方向长 —— 否则贴右边缘时右半边直接出界。
       const base = pagePet.els.card || pagePet.els.wrap;
       const rect = base.getBoundingClientRect();
@@ -2807,16 +2838,20 @@ var OMITONE_CODE_REV_BRIDGE = 'da413f4c90';
    *  @param {string} [fam] 这一句抽自哪一族：'bond'（阶段）/ 'period'（时段）/ ''（两族都没参与）
    *         ⚠️ **每一句都覆写**，包括空串 —— 留着上一句的归因，探针就会把"摸头那一句"
    *           读成"阶段那一族又走过一次"（批次 61 同一族：归因格必须是当次那一拍的）。
-   *  @returns {string} 真说出来的话；空串 = 气泡没亮（调用方什么都不记） */
-  function pagePetSayFrom(name, line, ms, period, band, fam) {
+   *  @returns {string} 真说出来的话；空串 = 气泡没亮（调用方什么都不记）
+   *  @param {number} [max] 这一族的气泡上限（队列 #193 的分档）；省略就走通用档。
+   *         生效的那一档**每一句都覆写**进 `dataset.sayCap`，与 `sayLine` 同一拍 ——
+   *         留着上一句的档位，探针会把"通用档那一句"读成"医生档又走过一次"。 */
+  function pagePetSayFrom(name, line, ms, period, band, fam, max) {
     const text = String(line || '');
-    if (!pagePet || !text || !pagePetSay(text, ms)) return '';
+    if (!pagePet || !text || !pagePetSay(text, ms, max)) return '';
     pagePetLastLine = text;
     pagePetRecentLines.unshift(text);
     if (pagePetRecentLines.length > PAGE_PET_RECENT_LINES) pagePetRecentLines.length = PAGE_PET_RECENT_LINES;
     try {
       pagePet.host.dataset.sayFrom = String(name);
-      pagePet.host.dataset.sayLine = pagePetBubbleText(text);
+      pagePet.host.dataset.sayLine = pagePetBubbleText(text, max);
+      pagePet.host.dataset.sayCap = String(petBubbleCap(max));
       pagePet.host.dataset.sayPeriod = String(period || '');
       pagePet.host.dataset.sayBand = String(band || '');
       pagePet.host.dataset.sayFam = String(fam || '');

@@ -64,9 +64,11 @@
  *  16. **页面那一侧那一发承载了什么**（批次 382 / 队列 #188）：判据 5／11／12／13／14 量的全是弹窗
  *      「本地体检」那张卡片，学习页上那枚气泡历来零尺 —— 于是「卡片那一侧都对得上」会被读成
  *      「医生说的那一句都对得上」。盘上量回来的形状是：气泡只印标题（`let line = String(f.title || '')`）、
- *      advice 唯一的去处是问模型的提示词、四段函数体（`doctorDeliver`／`pagePetSayFrom`／`pagePetSay`／
- *      `pagePetBubbleText`）零枚按钮零次点击绑定、CSS 还是 `pointer-events:none`，且超过 60 字只留 57 字加省略号。
- *      八枚探针逐字扫回 `content.js` 剥注释那一份（注释里写一句"只印标题"喂不出真绿）；
+ *      advice 唯一的去处是问模型的提示词、五段函数体（`doctorDeliver`／`pagePetSayFrom`／`pagePetSay`／
+ *      `pagePetBubbleText`／`petBubbleCap`）零枚按钮零次点击绑定、CSS 还是 `pointer-events:none`，
+ *      超出**当时生效那一档**才截断（档位枚数与那两档的值现读 `grep -n "PET_BUBBLE_MAX\|PET_BUBBLE_DOCTOR_MAX" content.js` ——
+ *      这一句在批次 396 之前写的是「超过 60 字只留 57 字」，那正是 #205 要立的尺盯的形状：复述一个数就是造一枚没人维护的指针）。
+ *      探针枚数不写在这里（那张表 `PAGE_SPEAK_PROOF` 自己数得出），逐字扫回 `content.js` 剥注释那一份（注释里写一句"只印标题"喂不出真绿）；
  *      建议／落点是**从函数体里数出来的**、不是写死 0 —— 有人把 #188 那道裁决落地了，这一维先红并点名。
  *      表空／整份读不到／探针扫不到／函数体取不出各占一格（BE／BF／BD），不许塌进「页面侧没话说」。
  *
@@ -415,15 +417,16 @@ function cnToArabic(word) {
 // 判据 5/11/12/13/14 量的**全是弹窗「本地体检」那张卡片**：按钮接不接得住、那句话引的界面字样在不在盘上、
 // 落点够不够得着那份账。学习页上那一发气泡历来零尺 —— 于是「卡片那一侧都对得上」会被读成「医生说的
 // 那一句都对得上」，而页面这一侧压根不印建议、不挂落点（AGENTS §2 #12：这一格不单独占着就会塌进旁边那格）。
-// 形状（2026-12-14 从 content.js 量回来，八枚探针逐字抄在表里）：
+// 形状（2026-12-15 从 content.js 量回来，表里每一枚都逐字抄）：
 //   气泡初值只取标题 → 模型回话整句替换 → 说出去那一发只带文字 → advice 唯一的去处是问模型的提示词
-//   → 低于门槛的型一个字都不说 → 问回来的整句先被 280 字截一刀 → 超过 60 字只留 57 字加省略号
+//   → 低于门槛的型一个字都不说 → 问回来的整句先被 280 字截一刀 → 超过档位只留「档位 − 3」字加省略号
 //   → 气泡那一格消费的就是那一份上限
 //   （最后那枚是批次 389 / 队列 #194 加的：上限搬进 `pagePetBubbleText` 之后，"搬走了但调用点自己抄一份"
 //    只钉前一枚是绿的，而那正是本条要防的分家。`ask-cap` 那一枚是批次 393 / 队列 #193 加的（现排倒数第三）：#193 登记时量到
-//    「A 档改的就是那一枚常量，而 tools/ 里一个字都不钉它」—— 判据 16 会绿着把台账留成假话）。
-// ⚠️ 探针表与函数体标记**都抄自盘上原文**：改这些行为的那一轮必须先让这一维红，把台账（手册／#188／#193）
-//    一起搬过去，不许把探针放宽成扫得到 —— 同判据 13/14 那条规矩。
+//    「A 档改的就是那一枚常量，而 tools/ 里一个字都不钉它」—— 判据 16 会绿着把台账留成假话。
+//    `doctor-cap` 与 `say-cap` 是批次 396 / 队列 #193 **裁定落地**那一轮加的：作者裁「气泡单独分档」之后，
+//    盘上多出两样东西 —— 一枚医生档常量、一「这一句实际生效的是哪一档」的取证格。
+//    只钉通用档那两枚的话，「分档根本没落地」「档位算了却没地方读」两种坏法都还是绿的（§2 #12）。）
 var PAGE_SPEAK_PROOF = [
   {
     key: 'title-only', says: '气泡那句话的初值只取结论标题',
@@ -434,8 +437,8 @@ var PAGE_SPEAK_PROOF = [
     probe: "if (a && a.ok === true && a.text) line = String(a.text);"
   },
   {
-    key: 'say-shape', says: '说出去那一发只带文字，不带建议也不带落点',
-    probe: "const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');"
+    key: 'say-shape', says: '说出去那一发只带文字，不带建议也不带落点，且带的是医生那一档',
+    probe: "const said = pagePetSayFrom('diagnose', '体检：' + line, DOCTOR_SAY_MS, '', '', '', PET_BUBBLE_DOCTOR_MAX);"
   },
   {
     key: 'advice-to-prompt', says: 'advice 在页面侧唯一的去处是问模型那一句提示词',
@@ -448,27 +451,40 @@ var PAGE_SPEAK_PROOF = [
   {
     // 批次 393 / 队列 #193：这一枚进表之前，全域 `grep -rn "DOCTOR_ASK_MAX_CHARS" tools/` 命中 **0 处** ——
     // 把封顶压到看得见的水位那一档改完，整维照旧绿，只把下面 `cap` 那句写死的行为说明留成假话。
-    key: 'ask-cap', says: '模型回话先按 280 字截一刀，那一句才轮到气泡的 60／57',
+    key: 'ask-cap', says: '模型回话先按 280 字截一刀，那一句才轮到气泡的档位',
     probe: "const DOCTOR_ASK_MAX_CHARS = 280;"
   },
   {
-    key: 'cap', says: '气泡超过 60 字只留 57 字加省略号',
-    probe: "return clean.length > 60 ? clean.slice(0, 57) + '…' : clean;"
+    key: 'cap', says: '气泡超过实际生效的那一档只留「档位 − 3」字加省略号',
+    probe: "return clean.length > cap ? clean.slice(0, cap - 3) + '…' : clean;"
+  },
+  {
+    // 批次 396 / 队列 #193（B 档落地）：医生档是一枚**常量**，不是散在调用点的数 ——
+    // 把它换成读自环境或干脆删掉，`cap` 与 `say-shape` 两枚都还绿（那两枚钉的是形状，不是档位存在）。
+    key: 'doctor-cap', says: '医生那一档的上限真有一枚常量钉着（78 字）',
+    probe: "const PET_BUBBLE_DOCTOR_MAX = 78;"
   },
   {
     // 批次 389 / 队列 #194：那一刀搬进 `pagePetBubbleText` 之后，"气泡真消费它"要单独钉一枚 ——
     // 只钉上一枚的话，把调用点改回自己抄一份上限，两枚一起还绿，而那正是本条要防的分家。
     key: 'cap-wired', says: '气泡那一格消费的就是那一份上限（可见文本与归因格同源）',
-    probe: "bubble.textContent = pagePetBubbleText(clean);"
+    probe: "bubble.textContent = pagePetBubbleText(clean, max);"
+  },
+  {
+    // 批次 396 / 队列 #193：分档之后「屏幕上那一句有多长」不再由一枚常数解释 ——
+    // 取证面必须能读回**这一句实际生效的是哪一档**，否则现场只能看到一串字符数、分不清是没分档还是档被改小。
+    key: 'say-cap', says: '生效档位逐句覆写进取证格（与 sayLine 同一拍）',
+    probe: "pagePet.host.dataset.sayCap = String(petBubbleCap(max));"
   }
 ];
-// 四段函数体：页面那一发经过的全部路径（气泡上限那一发是批次 389 搬进去的第四段）。
-// 建议／落点要进页面，只会落在这四段里。
+// 五段函数体：页面那一发经过的全部路径（气泡上限那一发是批次 389 搬进去的第四段，
+// 档位那一发是批次 396 为队列 #193 立的第五段 —— 上限怎么定出来的也要在这几段之外有处可查）。
 var BUBBLE_BODIES = [
   { name: 'doctorDeliver', marker: 'async function doctorDeliver' },
-  { name: 'pagePetSayFrom', marker: 'function pagePetSayFrom(name, line, ms, period, band, fam)' },
-  { name: 'pagePetSay', marker: 'function pagePetSay(text, ms)' },
-  { name: 'pagePetBubbleText', marker: 'function pagePetBubbleText(text)' }
+  { name: 'pagePetSayFrom', marker: 'function pagePetSayFrom(name, line, ms, period, band, fam, max)' },
+  { name: 'pagePetSay', marker: 'function pagePetSay(text, ms, max)' },
+  { name: 'pagePetBubbleText', marker: 'function pagePetBubbleText(text, max)' },
+  { name: 'petBubbleCap', marker: 'function petBubbleCap(max)' }
 ];
 var BUBBLE_LANDING_PROBE = ['addEventListener', 'onclick', 'createElement("button")', "createElement('button')", 'pointer-events:auto'];
 
@@ -658,8 +674,8 @@ function evaluate(inp) {
   var statsLanding = '';                       // 判据 14：页面维核了几句指认页面的 advice
   var statsProse = '';                         // 判据 15：注释里数动作那一维（match / drift / missing / unreadable 各占一格）
   var statsBubble = '';                        // 判据 16：页面那一发承载维（silent / moved / no-source / unreadable 各占一格）
-  var statsBubbleAdvice = '';                  // 判据 16：四段函数体里扫到的「advice」字样
-  var statsBubbleLand = '';                    // 判据 16：四段函数体里扫到的落点（按钮／点击绑定／可点 CSS）
+  var statsBubbleAdvice = '';                  // 判据 16：各段函数体里扫到的「advice」字样
+  var statsBubbleLand = '';                    // 判据 16：各段函数体里扫到的落点（按钮／点击绑定／可点 CSS）
   var bubbleSpeak = 0;                         // 判据 16 的旁证：门槛以上、页面开得了口的型数
   var bubbleQuiet = 0;                         // 判据 16 的旁证：门槛以下、永远只在卡片的型数
   var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / doc-rewritten / no-anchor / no-rule / no-doc / unreadable 各占一格）
@@ -1114,7 +1130,7 @@ function evaluate(inp) {
           '方向裁决要裁的事：落地了就把这一维的账与手册里「在学习页上轻声说一句」那一句一起搬（号现读 `grep -n "轻声说一句" docs/manual.html`），别只改行为留下尺上的旧形状');
       }
       if (landIn.length) {
-        problems.push('页面那一发开始挂落点了（' + landIn.join(' / ') + '）—— 盘上原先量到的是四段函数体' +
+        problems.push('页面那一发开始挂落点了（' + landIn.join(' / ') + '）—— 盘上原先量到的是那几段函数体' +
           '零枚按钮、零次点击绑定，气泡 CSS 还是 `pointer-events:none`；加了落点就是 #188 裁了"页面侧也给按钮"，' +
           '台账与手册要跟着走');
       }
@@ -1407,7 +1423,7 @@ function audit() {
     '页面维核过 ' + r.stats.landing + ' 句指认页面的话（表 ' + PAGE_LANDING_PROOF.length + ' 行的探针逐字扫回盘上）；' +
     '散文数维 ' + r.stats.prose + '（注释里数的动作个数与表里读到的 ' + r.stats.rulesAct + ' 型并排核）；' +
     '页面承载维 ' + r.stats.bubble + '（表 ' + r.stats.bubbleRows + ' 枚探针逐字扫回 content.js 剥注释那一份；' +
-    '四段函数体里建议 ' + (r.stats.bubbleAdvice || '未核') + ' 枚、落点 ' + (r.stats.bubbleLand || '未核') + ' 枚' +
+    '各段函数体里建议 ' + (r.stats.bubbleAdvice || '未核') + ' 枚、落点 ' + (r.stats.bubbleLand || '未核') + ' 枚' +
     (typeof r.stats.minSpeak === 'number'
       ? '；门槛 severity≥' + r.stats.minSpeak + ' 的 ' + r.stats.bubbleSpeak + ' 型开得了口、' + r.stats.bubbleQuiet + ' 型永远只在卡片'
       : '；说话门槛读不出，开口那两格不参与') + '）；' +
@@ -1548,9 +1564,15 @@ var BASE_LANDING_SRC = {
 // 判据 15 的夹具：默认写的是**与表里读到的型数一致**的那句（BASE_RULES 两型），A 格才是 0 条。
 var BASE_ACTION_PROSE = '  // action：\'\' = 没有安全的自动动作（只能照建议手动做）；其余两个都是界面里本来就有的按钮\n';
 
-// 判据 16 的夹具份：八枚探针 + 四段函数体都在，函数体里零枚建议、零个落点 —— 盘上量到的就是这个形状。
+// 判据 16 的夹具份：表里每一枚探针 + 五段函数体都在，函数体里零枚建议、零个落点 —— 盘上量到的就是这个形状。
+// ⚠️ 档位那一发（批次 396 / 队列 #193）之后，这份夹具里**必须**同时有 `PET_BUBBLE_MAX`（通用档）与
+//    `PET_BUBBLE_DOCTOR_MAX`（医生档）两枚常量和 `petBubbleCap` 那第五段：只留一枚的话，
+//    「分档根本没落地」与「档位算了却没处读」两种坏法都能靠这份夹具蒙过去。
 var BASE_BUBBLE_SRC = [
   '  const DOCTOR_ASK_MAX_CHARS = 280;',
+  '  const PET_BUBBLE_MAX = 60;',
+  '  const PET_BUBBLE_DOCTOR_MAX = 78;',
+  '  const DOCTOR_SAY_MS = 10000;',
   '  function doctorAskModel(f) {',
   "    const user = '下面是本地体检给出的结论：\\n' +",
   "      '结论：' + String(f.title || '') + '\\n依据：' + String(f.evidence || '') + '\\n建议：' + String(f.advice || '');",
@@ -1562,22 +1584,31 @@ var BASE_BUBBLE_SRC = [
   "    let line = String(f.title || '');",
   '    const a = await doctorAskBounded(f);',
   '    if (a && a.ok === true && a.text) line = String(a.text);',
-  "    const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');",
+  "    const said = pagePetSayFrom('diagnose', '体检：' + line, DOCTOR_SAY_MS, '', '', '', PET_BUBBLE_DOCTOR_MAX);",
   '    return said;',
   '  }',
-  '  function pagePetSayFrom(name, line, ms, period, band, fam) {',
+  '  function pagePetSayFrom(name, line, ms, period, band, fam, max) {',
   "    const text = String(line || '');",
-  '    if (!pagePet || !text || !pagePetSay(text, ms)) return \'\';',
+  '    if (!pagePet || !text || !pagePetSay(text, ms, max)) return \'\';',
+  '    if (pagePet) {',
+  '      pagePet.host.dataset.sayLine = pagePetBubbleText(text, max);',
+  '      pagePet.host.dataset.sayCap = String(petBubbleCap(max));',
+  '    }',
   '    return text;',
   '  }',
-  '  function pagePetSay(text, ms) {',
+  '  function petBubbleCap(max) {',
+  '    const n = Number(max);',
+  '    return n > 0 ? n : PET_BUBBLE_MAX;',
+  '  }',
+  '  function pagePetSay(text, ms, max) {',
   '    const clean = String(text || \'\');',
-  '    bubble.textContent = pagePetBubbleText(clean);',
+  '    bubble.textContent = pagePetBubbleText(clean, max);',
   '    return true;',
   '  }',
-  '  function pagePetBubbleText(text) {',
+  '  function pagePetBubbleText(text, max) {',
   '    const clean = String(text || \'\');',
-  "    return clean.length > 60 ? clean.slice(0, 57) + '…' : clean;",
+  '    const cap = petBubbleCap(max);',
+  "    return clean.length > cap ? clean.slice(0, cap - 3) + '…' : clean;",
   '  }',
   ''
 ].join('\n');
@@ -2262,8 +2293,8 @@ var CELLS = [
     pin: 'BC 页面那一发开始挂落点 → 点名是哪一段的哪一种',
     run: function () {
       var i = baseInput();
-      i.bubbleSrc = BASE_BUBBLE_SRC.replace("bubble.textContent = pagePetBubbleText(clean);",
-        "bubble.textContent = pagePetBubbleText(clean);\n    bubble.addEventListener('click', openPanel);");
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("bubble.textContent = pagePetBubbleText(clean, max);",
+        "bubble.textContent = pagePetBubbleText(clean, max);\n    bubble.addEventListener('click', openPanel);");
       var r = evaluate(i);
       var extra = [];
       if (r.stats.bubble !== 'moved') extra.push('挂了落点却打印 ' + r.stats.bubble);
@@ -2278,7 +2309,7 @@ var CELLS = [
     pin: 'BC-2 上限那一发搬走了、调用点自己抄一份 → cap-wired 单独红（不许只钉 cap 就当对上）',
     run: function () {
       var i = baseInput();
-      i.bubbleSrc = BASE_BUBBLE_SRC.replace("bubble.textContent = pagePetBubbleText(clean);",
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("bubble.textContent = pagePetBubbleText(clean, max);",
         "bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;");
       var r = evaluate(i);
       var extra = [];
@@ -2292,14 +2323,47 @@ var CELLS = [
     pin: 'BD 承载探针扫不到（那一发改了措辞或搬走了）→ 单独说话并给原文',
     run: function () {
       var i = baseInput();
-      i.bubbleSrc = BASE_BUBBLE_SRC.replace("const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');",
-        "pagePetSay('体检：' + line, 4600);");
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("const said = pagePetSayFrom('diagnose', '体检：' + line, DOCTOR_SAY_MS, '', '', '', PET_BUBBLE_DOCTOR_MAX);",
+        "pagePetSay('体检：' + line, DOCTOR_SAY_MS);");
       var r = evaluate(i);
       var extra = [];
       if (r.stats.bubble !== 'unreadable') extra.push('探针扫不到却打印 ' + r.stats.bubble + '（分档没钉住就是空尺）');
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '页面承载维有 1 处对不上盘上的字' }
+  },
+  {
+    // 批次 396 / 队列 #193（B 档落地）：`doctor-cap` 没进表之前，「分档」这件事只活在 `cap` 那一枚的
+    // 变量名里 —— 把医生档常量删掉、调用点退回通用档，`cap`／`cap-wired` 两枚照旧绿（§5「判据自指」）。
+    // 这一格钉的是"医生档那一枚真在射程里"：常量换成读自环境，`doctor-cap` 必须单独红并点名。
+    pin: 'BD-3 医生档那枚常量挪走（换成读自环境）→ doctor-cap 单独红，不许整维照旧绿（#193 落地）',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("  const PET_BUBBLE_DOCTOR_MAX = 78;",
+        "  const PET_BUBBLE_DOCTOR_MAX = Number(process.env.OMITONE_DOC_CAP) || 78;");
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'unreadable') extra.push('档位常量挪走了却打印 ' + r.stats.bubble + '（这一枚没进射程就是死行）');
+      if (String(r.problems.join(' ')).indexOf('doctor-cap') < 0) extra.push('没点名是哪一枚探针扫不到：' + r.problems.join(' ／ '));
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: 'doctor-cap' }
+  },
+  {
+    // 批次 396 / 队列 #193：分档之后「屏幕上这句有多长」不再由一枚常数解释 ——
+    // 取证格若不再逐句覆写，现场只能看到字符数、分不清「压根没分档」与「档被改小」，两种坏法同形。
+    // 这一格钉的就是"那一行真在射程里"：删掉它，`say-cap` 单独红并点名。
+    pin: 'BD-4 生效档位不再覆写进取证格（只写 sayLine）→ say-cap 单独红（档位读不回等于没分档）',
+    run: function () {
+      var i = baseInput();
+      i.bubbleSrc = BASE_BUBBLE_SRC.replace("      pagePet.host.dataset.sayCap = String(petBubbleCap(max));\n", '');
+      var r = evaluate(i);
+      var extra = [];
+      if (r.stats.bubble !== 'unreadable') extra.push('取证格删了却打印 ' + r.stats.bubble + '（档位读不回这一格必须认得出）');
+      if (String(r.problems.join(' ')).indexOf('say-cap') < 0) extra.push('没点名是哪一枚探针扫不到：' + r.problems.join(' ／ '));
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: 'say-cap' }
   },
   {
     // 批次 393 / 队列 #193：`ask-cap` 没进表之前，这一发改的是那一枚常量的**值**，整维照旧绿。

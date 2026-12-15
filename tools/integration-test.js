@@ -7525,10 +7525,12 @@ async function testPetChatRequest() {
 
 /** 宠物气泡：屏幕上那一句与证格里那一句必须是**同一份**（批次 389 / 队列 #194）。
  *
- *  为什么要单独立一格：气泡有一刀 60 字封顶（`pagePetBubbleText`），而归因格 `dataset.sayLine`
+ *  为什么要单独立一格：气泡有一刀封顶（`pagePetBubbleText`），而归因格 `dataset.sayLine`
  *  以前存的是**截断前**那一份 —— 于是"取证照的是她说了什么，不是用户看见了什么"。
  *  台词池最长一枚只有 25 字（实测，见 HANDOVER 批次 389），永远咬不到那一刀；
- *  能咬到的只有医生那条自由文本路（模型回话封顶 280 字），而它在真浏览器里才走得通。
+ *  能咬到的只有医生那条自由文本路（模型回话另有 `DOCTOR_ASK_MAX_CHARS` 那道封顶），而它在真浏览器里才走得通。
+ *  批次 396（队列 #193 裁「气泡单独分档」）之后通用档之外还有一枚医生档：这一台把**两档的声明原样抄进
+ *  测试台作用域**再跑，断言里一个档位数字都不写死 —— 抄数就是再造一枚没人维护的指针（队列 #205 立的正是这一族的尺）。
  *  这一层把 `pagePetSay` / `pagePetSayFrom` 从 content.js **原样取出来真调用**，
  *  所以这一格是秒级、确定性的，不靠时机（真浏览器那一格在 `tools/browser-e2e.js` ③-ter）。
  */
@@ -7557,20 +7559,39 @@ async function testPetBubbleVisibility() {
   var fnSaid = topFn(cTxt, 'pagePetSaid');
   var fnSay = topFn(cTxt, 'pagePetSay');
   var fnSayFrom = topFn(cTxt, 'pagePetSayFrom');
-  check('① 四件都从 content.js 原样取出真跑（pagePetBubbleText / pagePetSaid / pagePetSay / pagePetSayFrom）—— ' +
-    '取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
-    !!fnBubble && !!fnSaid && !!fnSay && !!fnSayFrom,
-    JSON.stringify({ bubble: !!fnBubble, said: !!fnSaid, say: !!fnSay, sayFrom: !!fnSayFrom }));
-  if (!fnBubble || !fnSaid || !fnSay || !fnSayFrom) return;
+  var fnCap = topFn(cTxt, 'petBubbleCap');
+  // 两档的**声明行**原样抄回（不是把值抄进断言）：0 处命中＝被删或改名，多处＝认不出哪一枚才算数，
+  // 两种都不许退回"拿记忆里的 60／78 继续跑"（AGENTS §2 #12）。
+  var declOf = function (name) {
+    var hits = cTxt.split('\n').filter(function (l) {
+      return new RegExp('^\\s*(const|let|var)\\s+' + name + '\\s*=').test(l);
+    });
+    return hits.length === 1 ? hits[0].trim() : null;
+  };
+  var DECL_GEN = declOf('PET_BUBBLE_MAX');
+  var DECL_DOC = declOf('PET_BUBBLE_DOCTOR_MAX');
+  var GEN_CAP = Number(((DECL_GEN || '').match(/=\s*(\d+)/) || [])[1]);
+  var DOC_CAP = Number(((DECL_DOC || '').match(/=\s*(\d+)/) || [])[1]);
+  check('① 几件都从 content.js 原样取出真跑（pagePetBubbleText / pagePetSaid / pagePetSay / pagePetSayFrom / ' +
+    'petBubbleCap），两档的声明也各原样抄回一枚 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
+    !!fnBubble && !!fnSaid && !!fnSay && !!fnSayFrom && !!fnCap && Number.isInteger(GEN_CAP) && GEN_CAP > 0 &&
+    Number.isInteger(DOC_CAP) && DOC_CAP > 0,
+    JSON.stringify({ bubble: !!fnBubble, said: !!fnSaid, say: !!fnSay, sayFrom: !!fnSayFrom, cap: !!fnCap,
+      gen: DECL_GEN, doc: DECL_DOC }));
+  if (!fnBubble || !fnSaid || !fnSay || !fnSayFrom || !fnCap || !Number.isInteger(GEN_CAP) || !Number.isInteger(DOC_CAP)) return;
+  check('①-a 分档真的分了：医生档那一档必须**比通用档宽**（队列 #193 裁的就是这一句）—— ' +
+    '两档相等或医生档更窄时，后面那些格全都在量同一把刀，"单独分档"其实没落地',
+    DOC_CAP > GEN_CAP, JSON.stringify({ gen: GEN_CAP, doc: DOC_CAP }));
 
   var make;
   try {
     make = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
-      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;' +
-      fnSaid + '\n' + fnSay + '\n' + fnSayFrom + '\n' + fnBubble +
-      '\nreturn {sayFrom:pagePetSayFrom, bubbleText:pagePetBubbleText, lastLine:function(){return pagePetLastLine;}};');
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + fnSayFrom + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom, bubbleText:pagePetBubbleText, capOf:petBubbleCap, lastLine:function(){return pagePetLastLine;}};');
   } catch (eMk) {
-    check('①-b 那一台立不起来（把四件拼进同一个作用域时炸了）', false, String(eMk && eMk.message));
+    check('①-b 那一台立不起来（把几件拼进同一个作用域时炸了）', false, String(eMk && eMk.message));
     return;
   }
 
@@ -7599,8 +7620,9 @@ async function testPetBubbleVisibility() {
   var LONG = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。' +
     '建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
   var full = '体检：' + LONG;
-  check('前提：这一句真长过气泡那一刀（整句 ' + full.length + ' 字）—— 短于此的话 ② 量的是"没咬到"那一档，恒绿',
-    full.length > 60, JSON.stringify({ fullLen: full.length }));
+  check('前提：这一句真长过**最宽那一档**（整句 ' + full.length + ' 字，医生档 ' + DOC_CAP + '）—— ' +
+    '短于此的话 ② 与 ⑨ 量的都是"没咬到"那一档，恒绿',
+    full.length > DOC_CAP && full.length > GEN_CAP, JSON.stringify({ fullLen: full.length, gen: GEN_CAP, doc: DOC_CAP }));
   var t1 = mk();
   var said1 = t1.api.sayFrom('diagnose', full, 4600, '', '', '');
   check('② 长回话：归因格记的那一句 == 气泡里真落字的那一句（逐字相同），且这一句**真被上限咬短了**、' +
@@ -7611,6 +7633,10 @@ async function testPetBubbleVisibility() {
     JSON.stringify({ fullLen: full.length, sayLineLen: t1.host.dataset.sayLine.length,
       bubbleLen: t1.bubble.textContent.length, bubble: t1.bubble.textContent,
       sayLine: t1.host.dataset.sayLine }));
+  check('②-b 没传档位时，取证格里落的**就是通用档那一枚**（`sayCap` 与 `sayLine` 同一拍覆写）—— ' +
+    '只钉可见文本的话，"档位算了却没处读"这一格现场量不回来：屏幕上短短一句，分不清是没分档还是档被改小',
+    t1.host.dataset.sayCap === String(GEN_CAP),
+    JSON.stringify({ sayCap: t1.host.dataset.sayCap, gen: GEN_CAP }));
   check('③ 长回话：气泡真亮着（`show` 类加了）、「她刚才开口了」那一格也落了 —— 归因格不许在没开口时先记',
     t1.calls.add.indexOf('show') >= 0 && !!t1.host.dataset.saidAt,
     JSON.stringify({ added: t1.calls.add, saidAt: t1.host.dataset.saidAt }));
@@ -7638,27 +7664,63 @@ async function testPetBubbleVisibility() {
 
   // 上限那一眼：纯函数对**边界长度**的说法（60 不咬、61 咬），但不把 57/60 写进断言 ——
   // 只量"跨过那一刀前后行为不同"，刀口挪了这两格照样说得清。
-  var b60 = mk().api.bubbleText(new Array(61).join('字'));      // 恰好 60 字
-  var b61 = mk().api.bubbleText(new Array(62).join('字'));      // 61 字
-  check('⑦ 上限那一刀的两边各量一次：60 字原样出来、61 字才咬短（咬短那一份比原文短且以省略号收尾）—— ' +
-    '两格一起才说明"刀还在原位"，只量一边会被"上限改成 200"这类改动骗过去',
-    b60.length === 60 && b60.indexOf('…') < 0 && b61.length < 61 && b61.slice(-1) === '…',
-    JSON.stringify({ len60: b60.length, len61: b61.length, tail: b61.slice(-1) }));
+  var bAt = mk().api.bubbleText(new Array(GEN_CAP + 1).join('字'));   // 恰好通用档那一档
+  var bOver = mk().api.bubbleText(new Array(GEN_CAP + 2).join('字'));  // 再多一个字
+  check('⑦ 通用档那一刀的两边各量一次：恰好这一档原样出来、多一个字才咬短（咬短那一份比原文短且以省略号收尾）—— ' +
+    '两格一起才说明"刀还在原位"，只量一边会被"上限改成 200"这类改动骗过去；档位值从盘上抄回，断言里不写死',
+    bAt.length === GEN_CAP && bAt.indexOf('…') < 0 && bOver.length < GEN_CAP + 1 && bOver.slice(-1) === '…',
+    JSON.stringify({ gen: GEN_CAP, lenAt: bAt.length, lenOver: bOver.length, tail: bOver.slice(-1) }));
+
+  // 下面三格是批次 396 / 队列 #193 补的：医生档真宽、档位逐句覆写、档位读不出退回通用档而不是"不截"。
+  var t9 = mk();
+  var said9 = t9.api.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP);
+  check('⑨ 同一句走医生档：咬短那一份**比通用档宽**、档位落进取证格，而且通用档那一份是它的前缀 —— ' +
+    '分档只许多给字，不许换内容（换了就是第二份可见文本真源，队列 #194 那条同源又被拆开）',
+    !!said9 && t9.bubble.textContent.slice(-1) === '…' &&
+    t9.bubble.textContent.length > t1.bubble.textContent.length &&
+    t9.host.dataset.sayCap === String(DOC_CAP) &&
+    t9.bubble.textContent.slice(0, -1).indexOf(t1.bubble.textContent.slice(0, -1)) === 0,
+    JSON.stringify({ doc: DOC_CAP, gen: GEN_CAP, docLen: t9.bubble.textContent.length,
+      genLen: t1.bubble.textContent.length, sayCap: t9.host.dataset.sayCap }));
+  var t10 = mk();
+  t10.api.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP);
+  var docCapSeen = t10.host.dataset.sayCap;
+  t10.api.sayFrom('idle', full, 2600, '', '', '');
+  check('⑩ 档位与归因格一样**逐句覆写**：医生档那一句之后紧接一句通用档，取证格必须跟着回落到通用档 —— ' +
+    '留着上一句的档位，探针就把"通用档那一句"读成"医生档又走过一次"（批次 61 同一族）',
+    docCapSeen === String(DOC_CAP) && t10.host.dataset.sayCap === String(GEN_CAP) &&
+    t10.bubble.textContent.length < t9.bubble.textContent.length &&
+    t10.bubble.textContent.length === t1.bubble.textContent.length &&
+    t10.bubble.textContent === t1.bubble.textContent,
+    JSON.stringify({ docCapSeen: docCapSeen, now: t10.host.dataset.sayCap,
+      bubbleLen: t10.bubble.textContent.length, gen: GEN_CAP }));
+  var bad = [undefined, 0, '', 'abc', null];
+  var badOut = bad.map(function (v) {
+    var t = mk();
+    t.api.sayFrom('diagnose', full, 4600, '', '', '', v);
+    return { arg: typeof v + ':' + String(v), len: t.bubble.textContent.length,
+      bubble: t.bubble.textContent, cap: t.host.dataset.sayCap, capOf: t.api.capOf(v) };
+  });
+  check('⑪ 档位"读不出"不许实现成"不截"：没传 / 传 0 / 传空串 / 传一串认不出是数的东西 / 传 null —— ' +
+    '五样都退回通用档，气泡仍被咬到那一档、取证格仍落通用档（AGENTS §2 #12 与 #14 同一形状）',
+    badOut.every(function (o) { return o.bubble === t1.bubble.textContent && o.cap === String(GEN_CAP) && o.capOf === GEN_CAP; }),
+    JSON.stringify({ gen: GEN_CAP, got: badOut }));
 
   // 反向自证（§5「注入必须改到真实状态」的测试台版本）：把归因格改回"存截断前那一份"，
   var t5 = mk();
   t5.api.sayFrom('diagnose', full, 4600, '', '', '');   // 先按正典说一遍：此刻两格是同一份
   // ② 那格的判据必须当场不成立。摘的只改**测试台手里那一串副本**，盘上正典一个字没动。
   var brokenSrc = fnSayFrom.replace(
-    'pagePet.host.dataset.sayLine = pagePetBubbleText(text)',
+    'pagePet.host.dataset.sayLine = pagePetBubbleText(text, max)',
     'pagePet.host.dataset.sayLine = text');
   check('⑧-a 反向自证的前提：归因格那一行真在取出来的那一段里（摘不到就说明取法漂了，这一格会假绿）',
     brokenSrc !== fnSayFrom, JSON.stringify({ len: brokenSrc.length }));
   var apiBroken = null;
   try {
     apiBroken = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
-      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;' +
-      fnSaid + '\n' + fnSay + '\n' + brokenSrc + '\n' + fnBubble +
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + brokenSrc + '\n' + fnBubble +
       '\nreturn {sayFrom:pagePetSayFrom};')(t5.pagePet, { innerWidth: 800 },
       function () { return 1; }, function () {});
   } catch (eB) { apiBroken = null; }
@@ -7669,6 +7731,26 @@ async function testPetBubbleVisibility() {
     t5.host.dataset.sayLine !== t5.bubble.textContent,
     JSON.stringify({ sayLineLen: t5.host.dataset.sayLine.length,
       bubbleLen: t5.bubble.textContent.length, bubble: t5.bubble.textContent }));
+
+  // ⑫ 档位取证格那一行整发摘掉 → 现场只剩字符数，"没分档"与"档被改小"同形（§2 #12）。
+  var noCapSrc = fnSayFrom.replace('pagePet.host.dataset.sayCap = String(petBubbleCap(max));\n', '');
+  var t12 = mk();
+  var api12 = null;
+  try {
+    api12 = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + noCapSrc + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom};')(t12.pagePet, { innerWidth: 800 },
+      function () { return 1; }, function () {});
+  } catch (e12) { api12 = null; }
+  check('⑫ 反向自证：摘掉档位覆写那一行之后再说一句医生档 —— 气泡仍按医生档咬短（可见面没变），' +
+    '取证格却再也读不回档位（②-b／⑨ 那两格的判据当场不成立）。这一格钉的是"那行真在承重"，' +
+    '不是"那行在文件里"（§5 判据自指）',
+    !!api12 && noCapSrc !== fnSayFrom && api12.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP) === full &&
+    t12.bubble.textContent === t9.bubble.textContent && t12.host.dataset.sayCap === undefined,
+    JSON.stringify({ hasRow: noCapSrc !== fnSayFrom, bubbleLen: t12.bubble.textContent.length,
+      doc: DOC_CAP, sayCap: String(t12.host.dataset.sayCap) }));
 }
 
 async function testLocalDoctor() {
@@ -8029,7 +8111,8 @@ async function testLocalDoctor() {
   // 医生块里引用到块外的名字：问模型那一发要 configs / apiFetch / normalizeApiKey /
   // PROMPT（提示词唯一真源）与三家渠道的 URL 构造器 —— 桩在 mkDoctor 里给。
   var names = ['chrome', 'self', 'pagePet', 'petGameModule', 'pagePetSayFrom', 'Date', 'setTimeout', 'clearTimeout', 'document',
-    'configs', 'apiFetch', 'normalizeApiKey', 'PROMPT', 'buildOpenAICompatibleUrl', 'buildClaudeApiUrl', 'buildGeminiApiUrl'];
+    'configs', 'apiFetch', 'normalizeApiKey', 'PROMPT', 'buildOpenAICompatibleUrl', 'buildClaudeApiUrl', 'buildGeminiApiUrl',
+    'appendRuntimeLog'];
   try {
     DoctorFactory = Reflect.construct(Function, names.concat([dBlock +
       '\n    return { note: doctorNote, speak: doctorDeliver, analyzeNow: doctorAnalyze, roleOn: pagePetRoleOn, ' +
@@ -8157,6 +8240,9 @@ async function testLocalDoctor() {
     // fetchCalls 记账，让「没填 Key 一步都不发」有账可查
     var cfg = o.cfg || { apiType: 'openai', apiKey: '', model: '', apiUrl: '' };
     var fetchCalls = [];
+    // 医生的话落进运行日志环那一发（批次 396 / 队列 #193 的另一半）：块外名字，必须注入桩，
+    // 否则整块构造得了、一开口就 ReferenceError；记账无条件发生，「记了哪一级、带了哪些格」由盘上调用点说话
+    var logs = [];
     // 记账必须无条件发生：桩由调用方换掉时，「一步都没发」那格就变成没人数的假账
     // body 也要记下 —— 「这一发到底带没带 tools」只能从发出去的字节里读，不能由测试自己宣称
     var apiFetchStub = function (url, opts) {
@@ -8172,7 +8258,7 @@ async function testLocalDoctor() {
     if (!o.noWs) selfStub.OmitoneWebSearch = o.wsFake ? o.wsFake : WS;
     var api = DoctorFactory.call(null, chrome, selfStub, pagePet,
       function () { return { ART: { ROLES: roles } }; },
-      function (nme, line) { says.push({ name: nme, line: String(line) }); return o.blockSay ? '' : String(line); },
+      function (nme, line, ms, period, band, fam, max) { says.push({ name: nme, line: String(line), ms: ms, max: max }); return o.blockSay ? '' : String(line); },
       { now: function () { return clock.t; } },
       function (fn, ms) { timers.push({ fn: fn, ms: ms }); return timers.length; },
       function (id) { if (id) timers[id - 1] = null; }, doc,
@@ -8181,10 +8267,11 @@ async function testLocalDoctor() {
       { PET_DOCTOR_SYSTEM: 'stub-system' },
       function (u) { return String(u || '') + '/openai'; },
       function (u) { return String(u || '') + '/claude'; },
-      function (u, m, k) { return String(u || '') + '/gemini'; });
+      function (u, m, k) { return String(u || '') + '/gemini'; },
+      function (lvl, msg, meta) { logs.push({ level: String(lvl), msg: String(msg), meta: meta }); });
     return { api: api, says: says, clock: clock, img: img, pagePet: pagePet, roleProp: roleProp,
       timers: timers, listeners: listeners, writes: writes, gets: gets, baseSrc: baseSrc, wrap: wrap, doc: doc,
-      cfg: cfg, fetchCalls: fetchCalls };
+      cfg: cfg, fetchCalls: fetchCalls, logs: logs };
   };
   var hardNeedle = sev3.needles[0];
   // 换码那几格必须挑**同一等级**的另一条：等级低一格的结论在排序里永远排到第二，
@@ -8467,6 +8554,35 @@ async function testLocalDoctor() {
       hNoKey.says[0].line === localLine,
     JSON.stringify({ asks: hNoKey.api.asks(), calls: hNoKey.fetchCalls.length,
       line: hNoKey.says[0] && hNoKey.says[0].line }));
+
+  // ---- ㉚-b 医生说过的那一句翻得回来，且用的确实是医生那一档（批次 396 / 队列 #193）----
+  // 这一格分两根钉：① **调用点真把档位与停留传出去**（只钉 content.js 里那行字的话，把参数挪到
+  //   别处照样绿 —— 盘上量到的形状是 `pagePetSayFrom(..., DOCTOR_SAY_MS, ..., PET_BUBBLE_DOCTOR_MAX)`）；
+  //   ② **落账那一发带的是整句**（气泡截断、日志不截，否则「查看日志」这一半就是空话）。
+  // 两档的值仍从 content.js 读回来，测试台不写死。
+  var DOC_CAP_PAGE = constOf(contentSrc, 'PET_BUBBLE_DOCTOR_MAX');
+  var SAY_MS_PAGE = constOf(contentSrc, 'DOCTOR_SAY_MS');
+  var saidCell = hNoKey.says[0] || {};
+  var saidLog = hNoKey.logs.filter(function (l) { return l.msg === 'doctor said'; });
+  check('㉚-b 医生开口那一发：传出去的是医生那一档与该档的停留，且日志环里留下一条**带整句**的账' +
+    '（等级必须是 info —— `doctorNote` 只重跑 warn/error，医生自己的话不许回头当体检输入，AGENTS §2 #16(b)）',
+    Number.isInteger(DOC_CAP_PAGE) && Number.isInteger(SAY_MS_PAGE) && saidCell.max === DOC_CAP_PAGE &&
+      saidCell.ms === SAY_MS_PAGE && saidLog.length === 1 && saidLog[0].level === 'info' &&
+      saidLog[0].meta && String(saidLog[0].meta.full) === String(saidCell.line).replace(/^体检：/, '') &&
+      Number(saidLog[0].meta.bubbleCap) === DOC_CAP_PAGE && Number(saidLog[0].meta.answerChars) > 0,
+    JSON.stringify({ docCap: DOC_CAP_PAGE, sayMs: SAY_MS_PAGE, gotMax: saidCell.max, gotMs: saidCell.ms,
+      logs: hNoKey.logs.map(function (l) { return l.level + ':' + l.msg; }),
+      meta: saidLog[0] && saidLog[0].meta ? Object.keys(saidLog[0].meta) : null }));
+  var hBlocked = mkDoctor({ storeVal: 1, blockSay: true });
+  hBlocked.api.note('error', hardNeedle);
+  await flush();
+  check('㉚-c 气泡被挡住（`pagePetSayFrom` 交回空串）时**不落账也不装死**：`doctor said` 那一条 0 处，' +
+    '而收尾那一格仍记 `bubble-blocked` —— 说出去才算说过，没开口却留一条"医生说了"比不记更坏',
+    hBlocked.says.length === 1 &&
+      hBlocked.logs.filter(function (l) { return l.msg === 'doctor said'; }).length === 0 &&
+      hBlocked.api.skip() === 'bubble-blocked',
+    JSON.stringify({ says: hBlocked.says.length, skip: hBlocked.api.skip(),
+      logs: hBlocked.logs.map(function (l) { return l.level + ':' + l.msg; }) }));
 
   // ==================== 联网搜索接进「她自己体检」（任务 #183）====================
   // 三处花钱的出口（弹窗聊天 / 让她解释 / 医生）里，**只有弹窗在 [26] 测到**的话，

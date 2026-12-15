@@ -3381,7 +3381,7 @@ function buildFontResidueHtml() {
 /** 假模型给医生那一句的**长回话**（队列 #194）：台词池最长一枚 25 字，永远咬不到气泡上限，
  *  所以"可见文本 vs 登记文本"这一格只能靠模型这条自由文本路来量。
  *  ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
- *   那两个数（280 与 60）—— 抄一份就漂一份。 */
+ *   那几枚数（回话封顶与气泡档位）—— 抄一份就漂一份；档位真值住在 content.js，测试台从盘上读。 */
 var DOCTOR_LONG_REPLY = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
 
 function startMockServer() {
@@ -6295,11 +6295,11 @@ SCENARIOS.push({
       'var sr=h.shadowRoot;var wrap=sr.getElementById("wrap");var c=sr.getElementById("card");' +
       'var b=sr.getElementById("bubble");' +
       'function tickAt(hour){b.textContent="";b.classList.remove("show");' +
-      'h.dataset.sayPeriod="";h.dataset.sayLine="";h.dataset.sayFam="";h.dataset.sayBand="";' +
+      'h.dataset.sayPeriod="";h.dataset.sayLine="";h.dataset.sayFam="";h.dataset.sayBand="";h.dataset.sayCap="";' +
       'h.dispatchEvent(new CustomEvent("omitone:pet-idle-tick",{detail:{hour:hour}}));' +
       'return {sp:/show/.test(String(b.className)),txt:String(b.textContent||"")+"" ,' +
       'per:String(h.dataset.sayPeriod||""),line:String(h.dataset.sayLine||""),' +
-      'fam:String(h.dataset.sayFam||""),band:String(h.dataset.sayBand||"")};}' +
+      'fam:String(h.dataset.sayFam||""),band:String(h.dataset.sayBand||""),cap:String(h.dataset.sayCap||"")};}' +
       'function quiet(){h.dataset.saidAt=String(Date.now()-200000);}' +
       // 前提自证：三条会让她闭嘴的闸此刻都得是"允许说话"的形状，否则下面全是假绿
       'var o={hidden:document.hidden,drag:c.classList.contains("dragging"),' +
@@ -6310,10 +6310,10 @@ SCENARIOS.push({
       // 连着 24 拍（每拍都先"安静够久"）：两族并池之后要说得出"阶段那族真的走到过"，
       //   也要数得出"最近三句不重样"。24 而不是 12：阶段那族在并池里占 5/9，
       //   12 拍全躲开它的概率还有万分之几 —— 这不是洁癖，是这一族红一次就要人重跑一整趟。
-      'o.series=[];o.fams={};o.bandSeen={};o.stall=null;' +
+      'o.series=[];o.caps=[];o.fams={};o.bandSeen={};o.stall=null;' +
       'for(var i=0;i<24;i++){quiet();var s=tickAt(20);' +
       'if(!s.sp||!s.txt){o.stall={i:i,sp:!!s.sp,fam:s.fam};break;}' +
-      'o.series.push(s.txt);o.fams[s.fam]=(o.fams[s.fam]||0)+1;' +
+      'o.series.push(s.txt);o.caps.push(s.cap);o.fams[s.fam]=(o.fams[s.fam]||0)+1;' +
       'o.bandSeen[s.band]=(o.bandSeen[s.band]||0)+1;}' +
       'b.classList.remove("show");return o;})()'
     );
@@ -6361,6 +6361,20 @@ SCENARIOS.push({
     check('最近三句之内不重样（并池之后只挡上一句会隔一句卡带，⑥-c 那条三时段断言也会随机红）',
       idleSeries.length === 24 && idleRecentDup.length === 0,
       JSON.stringify(idleRecentDup.slice(0, 3)));
+
+    // ⑥-c3 档位取证格（批次 396 / 队列 #193）：自动台词每一拍落的都必须是**通用档**。
+    //   ③-ter 钉的是「医生那一句落医生档」，这一格钉反面「分档没漏进普通台词」，再加上
+    //   「档位格逐拍覆写、没被上一句留着」—— 集成层 ⑩ 在沙盒里量这一件，这里量真浏览器。
+    var idleCapBad = ((idleCtx && idleCtx.caps) || []).filter(function (c) { return Number(c) !== BUBBLE_CAP_TRUTH.gen; });
+    check('⑥-c3 通用台词那 24 拍落的都是通用档那一枚（`dataset.sayCap` 逐拍覆写）—— 档位格恒空说明格压根没写，' +
+      '读到医生档说明分档漏进了普通台词；档位值从 content.js 读回，测试台不抄数（§2 #12 读不出单独红）',
+      !!idleCtx && Number.isInteger(BUBBLE_CAP_TRUTH.gen) && BUBBLE_CAP_TRUTH.gen > 0 &&
+      ((idleCtx.caps || []).length === 24) && idleCapBad.length === 0 &&
+      !!idleCtx.dawn && Number(idleCtx.dawn.cap) === BUBBLE_CAP_TRUTH.gen,
+      JSON.stringify({ gen: BUBBLE_CAP_TRUTH.gen, why: BUBBLE_CAP_TRUTH.why,
+        n: ((idleCtx && idleCtx.caps) || []).length, bad: idleCapBad.slice(0, 3),
+        dawn: idleCtx && idleCtx.dawn && idleCtx.dawn.cap,
+        midday: idleCtx && idleCtx.midday && idleCtx.midday.cap }));
 
     // ⑥-d 大事那几句在**页面这一侧**也点名得到（批次 65：升级／成就以前是两处各抄一句拼接）。
     //     存档从写入器（那一枚 `?ui=lite` 的扩展页）拨过来：主世界读不到 chrome.storage，
@@ -7170,6 +7184,24 @@ SCENARIOS.push({
   }
 });
 
+// ── 气泡的档位与医生档停留（批次 396 / 队列 #193）：值只住在 content.js 那三枚常量里 ──────
+// 两场场景（医生定场 ③-ter 与伴侣 ⑥-c3）读的是同一份读数，测试台里**不许出现第二份档位数字** ——
+// 抄一份就再造一枚没人维护的指针（队列 #205 立的正是这一族的尺）。
+// 读不出单独说话（AGENTS §2 #12）：认不出是数就带着 NaN 传下去，由用它的场景当场红，
+// ⛔ 不许在读数器里补默认值 —— 补了默认值这一族永远绿。
+var BUBBLE_CAP_TRUTH = (function () {
+  var cg = '';
+  try { cg = String(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8')); }
+  catch (eC) { return { gen: NaN, doc: NaN, sayMs: NaN, why: 'content.js 读不出: ' + String(eC) }; }
+  function num(re) { return Number((cg.match(re) || [])[1]); }
+  return {
+    gen: num(/\bPET_BUBBLE_MAX\s*=\s*(\d+)/),
+    doc: num(/\bPET_BUBBLE_DOCTOR_MAX\s*=\s*(\d+)/),
+    sayMs: num(/\bDOCTOR_SAY_MS\s*=\s*(\d+)/),
+    why: ''
+  };
+})();
+
 // ── 上课页本地医生（批次 130）：真实浏览器里才暴露的那三件事 ──────────────────
 // 集成层那 29 格（tools/integration-test.js 的 testLocalDoctor）喂的是**打桩**的伴侣，
 // 它量不到装机时才看得见的东西：
@@ -7201,6 +7233,9 @@ var DOC_TRUTH = (function () {
     key: (cg.match(/PAGE_DOCTOR_KEY\s*=\s*'([^']+)'/) || [])[1] || '',
     prefix: (cg.match(/\('diagnose',\s*'([^']+)'\s*\+/) || [])[1] || '',
     throttle: Number((cg.match(/DOCTOR_ANALYZE_MS\s*=\s*(\d+)/) || [])[1]),
+    sayMs: BUBBLE_CAP_TRUTH.sayMs,
+    genCap: BUBBLE_CAP_TRUTH.gen,
+    docCap: BUBBLE_CAP_TRUTH.doc,
     file: (pg.match(/doctor:\s*\{\s*name:[^,]+,\s*file:\s*'([^']+)'/) || [])[1] || '',
     prop: (pg.match(/doctor:\s*\{\s*name:[^,]+,\s*file:[^,]+,\s*prop:\s*'([^']+)'/) || [])[1] || ''
   };
@@ -7218,7 +7253,7 @@ var DOC_READ = '(function(){var h=document.getElementById("omitone-page-pet-host
   'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
   'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
   'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
-  'sayLine:String(h.dataset.sayLine||""),prop:String(rp&&rp.textContent||""),' +
+  'sayLine:String(h.dataset.sayLine||""),sayCap:String(h.dataset.sayCap||""),prop:String(rp&&rp.textContent||""),' +
   'tuck:!!(wrap&&wrap.classList.contains("mode-hidden")),hidden:document.hidden,' +
   'ready:document.readyState};})()';
 
@@ -7319,7 +7354,7 @@ SCENARIOS.push({
     var wantSrc = 'chrome-extension://' + ctx.extensionId + '/popup/' + T.file;
     check('② 同一句硬伤在开关打开后让她：换上医生装（文件名读自 ROLES.doctor=' + T.file + '）、' +
       '那张图 naturalWidth>0（png 真在 web_accessible_resources 里，否则这里是一只空相框）、道具显影、' +
-      '气泡正好是「' + wantLine + '」这一句且长度没被 60 字上限咬掉、归因格记到 diagnose、' +
+      '气泡正好是「' + wantLine + '」这一句且长度没被气泡上限咬掉、归因格记到 diagnose、' +
       '「为什么没说」那一格擦干净',
       on.skip === '' && on.role === 'doctor' && on.roleFile === T.file && on.src === wantSrc &&
         on.natW > 0 && on.prop === T.prop && on.shown === true && on.bubble === wantLine &&
@@ -7366,7 +7401,7 @@ SCENARIOS.push({
     // 为什么必须单独一格：台词池最长一枚只有 25 字（实测见 HANDOVER 批次 389），永远咬不到气泡上限；
     // 上面那一族短回话的断言里「长度没被上限咬掉」是**前提**而不是被测对象，所以结构上量不到这一件。
     // ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
-    //    那两个数（回话封顶 280、气泡 60）—— 抄一份就漂一份，漂了还是绿的。
+    //    那几枚数（回话封顶与气泡档位）—— 抄一份就漂一份，漂了还是绿的；档位一律从 content.js 读回来。
     ctx.mock.setResponseMode('doctor-long');
     await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
     var b3t = await doctorWait(ctx.client);
@@ -7377,19 +7412,29 @@ SCENARIOS.push({
     var full = '体检：' + DOCTOR_LONG_REPLY;
     var lng = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('③-ter 模型回长句时，**归因格记的就是屏幕上那一句**：两者逐字相同、这一句真被气泡上限咬短了、' +
-      '咬短那一份仍是整句的前缀加省略号（不是另写一份），「为什么没说」那一格擦干净、气泡亮着',
+      '咬短那一份仍是整句的前缀加省略号（不是另写一份），「为什么没说」那一格擦干净、气泡亮着，' +
+      '而且取证格落的档位确实是**医生那一档**、屏幕上那一句比通用档还宽（队列 #193 的分档在真浏览器里成立）',
       lng.skip === '' && lng.sayFrom === 'diagnose' && lng.shown === true &&
       lng.sayLine === lng.bubble && lng.bubble.length > 0 && lng.bubble.length < full.length &&
+      Number(lng.sayCap) === T.docCap && lng.bubble.length > T.genCap &&
       lng.bubble === full.slice(0, lng.bubble.length - 1) + '…',
-      JSON.stringify({ fullLen: full.length, bubbleLen: lng.bubble.length, got: lng }));
-    // 假红面就地量掉：这一格要成立，前提是"读 bubble.textContent 不用跟那 4600ms 赛跑"。
+      JSON.stringify({ fullLen: full.length, bubbleLen: lng.bubble.length, sayCap: lng.sayCap,
+      doc: T.docCap, gen: T.genCap, why: BUBBLE_CAP_TRUTH.why, got: lng }));
+    // 假红面就地量掉：这一格要成立，前提是"读 bubble.textContent 不用跟气泡停留那一窗赛跑"。
     // 暗下去之后 textContent 还在不在，从这里读回来 —— 不在的话上面那格的绿就是运气给的。
+    // 停留值有出处才算证据：三枚读数任一读不回来，这一格当场红在前提行（§2 #12），
+    // 不许退回头脑里那几秒 —— 医生档改了停留，测试跟着改数字正是这一族会漂的地方。
+    check('前提：③-ter-b 的等待时长与档位都有出处 —— `DOCTOR_SAY_MS` / `PET_BUBBLE_DOCTOR_MAX` / ' +
+      '`PET_BUBBLE_MAX` 三枚都从 content.js 读回了正整数，且医生档确实比通用档宽',
+      Number.isInteger(T.sayMs) && T.sayMs > 0 && Number.isInteger(T.docCap) && T.docCap > 0 &&
+      Number.isInteger(T.genCap) && T.genCap > 0 && T.docCap > T.genCap,
+      JSON.stringify({ sayMs: T.sayMs, docCap: T.docCap, genCap: T.genCap, why: BUBBLE_CAP_TRUTH.why }));
     var tHide = Date.now();
-    await sleep(5200);
+    await sleep(T.sayMs + 2000);   // NaN → setTimeout 当 0 处理，那一格随即红，不会假装绿
     var after = await ctx.client.evaluate(DOC_READ);
     check('③-ter-b 气泡暗下去之后屏幕上那一句**没有被清掉**（`show` 类掉了、`textContent` 不动），' +
       '所以「可见文本 vs 登记文本」这一格不靠时机 —— 探针晚几秒读回来也是同一句',
-      Date.now() - tHide >= 4600 && after.shown === false &&
+      Date.now() - tHide >= T.sayMs && after.shown === false &&
       after.bubble === lng.bubble && after.sayLine === lng.bubble,
       JSON.stringify({ waitedMs: Date.now() - tHide, after: after }));
     ctx.mock.setResponseMode('');        // §2 #24：测试台的残留跑完就清，别留给后面任何一场

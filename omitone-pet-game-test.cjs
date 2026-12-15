@@ -278,8 +278,11 @@ function filledOf(s) {
 var TRUNC_READ = (function () {
   try {
     var src = fs.readFileSync(path.join(__dirname, 'content.js'), 'utf8');
-    var m = src.match(/clean\.length > (\d+) \? clean\.slice\(0, (\d+)\)/);
-    return m ? Number(m[1]) : -1;
+    // 批次 396 气泡分档之后那一行不再带字面量（`> cap ? slice(0, cap - 3)`），档位数值只住在常量声明行。
+    // 两样都要读到：物理那一刀的形状 + 通用档的数，缺任一都算读不出（宠物台词走的正是通用档那一刀）。
+    var cut = /clean\.length > cap \? clean\.slice\(0, cap - 3\)/.test(src);
+    var m = src.match(/const PET_BUBBLE_MAX = (\d+);/);
+    return cut && m ? Number(m[1]) : -1;
   } catch (e) { return -1; }
 })();
 var TRUNC = TRUNC_READ;
