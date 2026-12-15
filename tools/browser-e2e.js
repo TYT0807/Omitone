@@ -15833,7 +15833,7 @@ SCENARIOS.push({
         gateRead.reverted === false && gateRead.writes === 0,
       JSON.stringify({ gate: gate, read: gateRead }));
     check('那句证据**只说一次**并照抄站点原话（级别 info、带 condition/hop/marks），' +
-      '重复巡检不再重播（每 1500 毫秒就来一拍，说个不停会把 200 条证据窗吃光）',
+      '重复巡检不再重播（每 1500 毫秒就来一拍，说个不停会把整圈证据窗吃光）',
       gateRead.n0 === 1 && gateRead.hop === 1 && gateRead.marks === 2 &&
         gateRead.condHas === true && gateRepeat.n === 1,
       JSON.stringify({ first: gateRead.n0, hop: gateRead.hop, marks: gateRead.marks, cond: gateRead.cond, repeat: gateRepeat.n }));
@@ -24043,7 +24043,7 @@ SCENARIOS.push({
 /** ---- 42. 批次 37：视频等待日志把整份证据窗挤空 ----
  *
  * 为什么要这一条（2026-11-13，用户一句「现场我就一直挂着了，遇到问题你就去看看」当场撞上的）：
- *   刷课几分钟后再去读日志，**读到的只剩视频心跳** —— SW 那份 runtimeLogs 是 200 条环形，
+ *   刷课几分钟后再去读日志，**读到的只剩视频心跳** —— SW 那份 runtimeLogs 是环形缓冲（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`；批次 37 那一轮它是 200 条），
  *   实测里面 **196 条**是同一句「media pending, delay completion」（每秒两条），
  *   整个窗口只装得下约 100 秒。
  *   也就是说「等一会儿再去看这一节为什么跳过」这件事**结构上做不到**：
@@ -24143,7 +24143,7 @@ SCENARIOS.push({
       JSON.stringify(phase1 && phase1.pending));
     check('37-A：两个调用方交替问同一个视频，8 次只出 **1 条**' +
       '（旧写法这里是 8 条：reason 进了签名 → 签名每秒翻 → 30 秒闸被自己绕过 → ' +
-      '现场 200 条环里 196 条是这一句，证据窗只剩约 100 秒）',
+      '当时现场 200 条环里 196 条是这一句，证据窗只剩约 100 秒）',
       !!after1 && after1.count === 1, JSON.stringify(after1 && after1.count));
     check('37-A：签名里**不许有调用方标识**（reason 一进去，两个调用方交替就能把 30 秒闸绕开）' +
       '—— 断"不含 reason"，不钉它具体拼成什么字（拼法是实现细节，改写法不该让这条变红）',
@@ -25594,7 +25594,7 @@ SCENARIOS.push({
       '于是"还在播"和"任务框都完成了"逐拍轮流成立（现场 12.4 小时里这一对每秒两条）',
       allTrue, JSON.stringify(ticks));
     check('51-B：6 拍里**一条 `clear media pending` 都不许有**，等待心跳只出一条（30 秒一条，不是每拍一条）—— ' +
-      '现场实测"media pending, delay completion"独占 20500 条 = 整份 200 条环形日志的 81%，' +
+      '批次 37 现场实测"media pending, delay completion"独占 20500 条 = 当时那整份 200 条环形日志的 81%，' +
       '证据窗被压到只剩约 100 秒',
       Array.isArray(ticks) && ticks.length === 6 && !!logs && logs.clear === 0 &&
       logs.clearReasons.length === 0 && logs.pending === 1,

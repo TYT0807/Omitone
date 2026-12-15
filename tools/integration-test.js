@@ -2884,7 +2884,7 @@ async function testInjectionWatchdogOwnershipGuard() {
   check('报错那条带得上判据的输入（everSawLog / docConnected / href），下一份日志能自证',
     dog.indexOf('everSawLog') >= 0 && dog.indexOf('docConnected') >= 0 && dog.indexOf('href') >= 0);
   // ⚠️ 这里**故意没有**"日志流最近有新条目就算活着"那种判据 —— 运行日志是**跨文档共享**的
-  //   200 条环形缓冲，别的框架、别的标签页、刷新前那份旧实例都在往里写。
+  //   那圈环形缓冲（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`），别的框架、别的标签页、刷新前那份旧实例都在往里写。
   //   上面三条守卫锁住的就是这一点：说话的前提是"这一份实例还握着这一页"，不是"流里有没有动静"。
 }
 
@@ -5261,7 +5261,7 @@ async function testSeekDeferUntilSeekable() {
   // ---- ⑫ 现场实测（2026-11-18，同一门鉴赏课连刷两支）：一支 `tried/reverted` 双双为真、
   //      另一支**一次都没试**（整支按 1x 白播 22 分钟），而盘上零证据 —— 那四个出口既不写日志
   //      也不登记。现在每一格出口按媒体钥匙留一笔账，探针读得回来。这一族**不发日志**：
-  //      `_trySeekToEnd` 每 1500 毫秒就来一拍，说话会把 200 条的证据窗吃光（AGENTS §2 #16(b)）。
+  //      `_trySeekToEnd` 每 1500 毫秒就来一拍，说话会把整圈证据窗吃光（AGENTS §2 #16(b)）。
   logs.length = 0;
   var a12 = mkApp(), v12 = mkVideo({ duration: DUR, ranges: [[0, DUR]] });
   a12.app._captchaActive = true;
@@ -9580,7 +9580,7 @@ async function testNinetyAdvanceBoundToSeek() {
   var vOff2 = mkMedia({ src: 'bound-off-2' });
   shouldAdvance.call(appOff, vOff2);
   var heldKeysOff = appOff._ninetyHeldBackKeys ? Object.keys(appOff._ninetyHeldBackKeys).length : 'none';
-  check('⑦ 同一支媒体重复巡检只说一次（每 1500 毫秒就来一拍，说个不停会把 200 条证据窗吃光，AGENTS §2 #16(b)）；换一支才算新事',
+  check('⑦ 同一支媒体重复巡检只说一次（每 1500 毫秒就来一拍，说个不停会把整圈证据窗吃光，AGENTS §2 #16(b)）；换一支才算新事',
     afterRepeat === 1 && logs.length === 2 && heldKeysOff === 2,
     JSON.stringify({ afterRepeat: afterRepeat, total: logs.length, keys: heldKeysOff }));
 
@@ -15153,7 +15153,7 @@ async function testPlayheadRewindAttribution() {
   beat(aSite, mSite, 1180);
   var site = beat(aSite, mSite, 940);
   var metaOf = function (l) { return (l && l.meta) || {}; };
-  check('③ 六种成因分得开：ours／unknown／chapter／remount／site 各叫各的名，other-clip 一条都不出（换支每节都发生，说话会把 200 条证据窗吃光）',
+  check('③ 六种成因分得开：ours／unknown／chapter／remount／site 各叫各的名，other-clip 一条都不出（换支每节都发生，说话会把整圈证据窗吃光）',
     ours && ours.level === 'warn' && metaOf(ours).cause === 'ours' &&
     metaOf(unk).cause === 'unknown' && metaOf(unk).clip === '(no-key)' &&
     rewindLogs().length - clipCountBefore === 3 && String(clipSample.key || '').indexOf('910000002') >= 0 &&
