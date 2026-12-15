@@ -6027,6 +6027,31 @@ function checkChannelGate() {
 
   // ---- b + c + d. 发版工具那几半（先剥注释：头部大段散文写着 release / replace-asset，拿原文数就是把散文当调用） ----
   var relCode = stripComments(read('tools/github-release.js'));
+  // ---- 进包脏闸那份名单必须纯 ASCII（队列 #201 裁下的第二把尺）----
+  //
+  // 那道「进包的那批文件不许有未提交改动」的闸**故意不带** quote-off（理由写在它自己那一页），
+  // 而这份安全完全建立在「名单按构造是纯 ASCII」上。名单一旦被塞进一枚中文／带空格的名，
+  // git 会把它打成八进制转义，于是那枚文件真被改脏时闸看不见 —— 而且照样全绿。
+  // 所以钉的是**前提**：名单非空、每一枚纯 ASCII。读不出单独占一格（§2 #12）。
+  var packBlock = relCode.match(/var PACKAGED_FOR_DIRTY_CHECK = \[[\s\S]*?\];/);
+  if (!packBlock) {
+    bad.push('tools/github-release.js 里找不到 PACKAGED_FOR_DIRTY_CHECK 声明 —— 那道脏闸的名单读不出来，' +
+      '「它故意不带 quote-off 所以安全」这条前提就没有基准可比，单独红（读不出 ≠ 没问题）');
+  } else {
+    var packNames = packBlock[0].match(/'([^']*)'/g) || [];
+    if (!packNames.length) {
+      bad.push('PACKAGED_FOR_DIRTY_CHECK 一枚名字都没读出来 —— 空名单等于那道脏闸永远看不见任何改动，单独红');
+    }
+    var packBad = [];
+    packNames.forEach(function (q) {
+      var n = q.slice(1, -1);
+      if (/[^\x20-\x7e]/.test(n)) packBad.push(n);
+    });
+    if (packBad.length) {
+      bad.push('PACKAGED_FOR_DIRTY_CHECK 里有 ' + packBad.length + ' 枚不是纯 ASCII（' + packBad.join(' / ') + '）—— ' +
+        '那道脏闸不带 quote-off，git 会把这一枚打成八进制转义，于是它真被改脏时闸看不见（漏报 + 假话）');
+    }
+  }
   if (relCode.indexOf("require('./channel-gate.js')") === -1) {
     bad.push("tools/github-release.js 没有 require 通道闸 —— 闸写着却没人问，等于还是那句「别跑这条命令」");
   }
@@ -8348,6 +8373,47 @@ function checkConcurrencyGate() {
       bad.push('probe() 自己没把条目那一维并进总判定（probe 体内找不到 `applyTask(v, taskReadout({`）—— ' +
         '两维各说各话时，起手那句 exit 码永远只反映文件那一维');
     }
+    // argv 那一发（队列 #201）：判据是**调用点普查**，不是「那枚字面量命中几处」。
+    // 两种数法都会读成假话：字面量在形状判据与反面证人里本来就要各出现一次（数命中处数会把它们
+    // 报成「手敲了第二份」），而 `gitJsonish` 还兼着发另一发 `git log -1`（数调用点时那一发是合法的）。
+    // 所以只问一件事：凡是发 status 的调用点，必须消费那份常数；摘掉 quote-off 由形状那一维管。
+    var argvNoDef = srcTxt.replace(/function gitJsonish\(/g, 'function ARGV_DEF(');
+    var argvCalls = argvNoDef.match(/gitJsonish\(([^)]*)\)/g) || [];
+    if (!argvCalls.length) {
+      bad.push(SRC + ' 里一处 `gitJsonish(` 调用点都没有 —— 那一发 git status 没人发，读不出单独红（§2 #12）');
+    }
+    var argvConsuming = 0, argvStray = [];
+    argvCalls.forEach(function (call) {
+      var arg = call.slice('gitJsonish('.length, -1);
+      if (arg === 'GIT_STATUS_ARGV') { argvConsuming++; return; }
+      if (arg.indexOf("'status'") >= 0 || arg.indexOf("'--porcelain'") >= 0) argvStray.push(arg);
+    });
+    if (!argvConsuming) {
+      bad.push(SRC + ' 没有一个调用点消费 GIT_STATUS_ARGV —— 常数写着却没人发它，等于又回到手敲那一版');
+    }
+    if (argvStray.length) {
+      bad.push(SRC + ' 里有 ' + argvStray.length + ' 处手敲的 status argv（' + argvStray.join(' / ') + '）—— ' +
+        '两处必然各自漂移，摘掉其中一处照样全绿');
+    }
+    if (!mod || mod.GIT_STATUS_ARGV === undefined) {
+      bad.push(SRC + " 没导出 GIT_STATUS_ARGV —— 形状只能靠对照表里那句话自证，闸门问不到常数本体");
+    } else if (typeof mod.argvShapeProblems !== 'function') {
+      bad.push(SRC + " 没导出 argvShapeProblems —— 形状判据被抄第二份就是两处各自漂移（口径同『掩码只许有一份』）");
+    } else {
+      var shapeBad = mod.argvShapeProblems(mod.GIT_STATUS_ARGV);
+      if (shapeBad.length) bad.push(SRC + " 那份常数的形状不对：" + shapeBad.join('；'));
+      var witnessArgv = ['-c', 'core.quotePath=false', 'status', '--porcelain'];
+      witnessArgv.splice(1, 1);
+      if (!mod.argvShapeProblems(witnessArgv).length) {
+        bad.push(SRC + " 的反面证人失效：摘掉 quote-off 的那一份没被判红 —— 这一维是永远绿的空尺（AGENTS §5）");
+      }
+    }
+    var prBody2 = iBody('probe');
+    if (prBody2 === null) {
+      bad.push(SRC + " 里找不到 `function probe(` —— 调用点有没有消费那份常数量不到，单独红，不许因『全文有锚点』就算通过");
+    } else if (prBody2.indexOf('gitJsonish(GIT_STATUS_ARGV)') < 0) {
+      bad.push(SRC + " 的 probe() 里没有 `gitJsonish(GIT_STATUS_ARGV)` —— 常数写着却没人消费，等于又回到手敲那一版");
+    }
     var apBody = iBody('applyTask');
     if (apBody === null) {
       bad.push(SRC + ' 里找不到合并函数 `function applyTask(` —— 两维不许压成一维，压了就没有证人');
@@ -8408,7 +8474,8 @@ function checkConcurrencyGate() {
     '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源，' +
     '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源，' +
     '`--task=#NN` 只接起手那一发且条目归属那一维（state 名单 ' + ((iStates && iStates.length) || 0) +
-    ' 型 / blockedFiles 单独一格）四页都教了');
+    ' 型 / blockedFiles 单独一格）四页都教了；' +
+    '那一发 git status 的 argv 收成**冻住的一份常数**、由 probe() 消费（门自己 kind:argv 那一格 + 本项问形状、反面证人与调用点普查）');
 }
 
 // ---------------------------------------------------------------------------

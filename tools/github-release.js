@@ -1840,6 +1840,8 @@ async function cmdPreview() {
 
   var branch = String(git(['rev-parse', '--abbrev-ref', 'HEAD'], true)).trim();
   var localHead = String(git(['rev-parse', 'HEAD'], true)).trim();
+  // ⚠️ 这一发**故意不带** `-c core.quotePath=false`：名单按构造全是纯 ASCII，git 那枚八进制转义咬不到它
+  //    （队列 #201 裁下）。前提由 `tools/check.js` 盯着 —— 名单里塞进一枚非 ASCII 名，当场红。
   var dirty = String(git(['status', '--porcelain', '--'].concat(PACKAGED_FOR_DIRTY_CHECK), true)).trim();
   if (dirty) {
     throw new Error('进包的那批文件里有未提交的改动：\n      ' + dirty.split(/\r?\n/).join('\n      ') +

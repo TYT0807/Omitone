@@ -706,6 +706,11 @@ function applyStamp(g, s, now) {
   return g;
 }
 
+// 那一发 `git status --porcelain` 的 argv —— **只有一份**，由 probe() 消费它（队列 #201）。
+// 冻住防的是 #198 那一族：常数被某一场夹具原地改脏，后面每一拍读到的都不是盘上这份。
+// 形状两侧盯着：selftest 里 kind:'argv' 那一格 + `tools/check.js` 第 38 项问「调用点有没有人再手敲一份」。
+var GIT_STATUS_ARGV = Object.freeze(['-c', 'core.quotePath=false', 'status', '--porcelain']);
+
 function gitJsonish(args) {
   var r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true });
   if (r.error) return { err: String((r.error && r.error.message) || r.error) };
@@ -742,9 +747,10 @@ function probe(opts) {
   applyWindow(g, s, cw);                     // 顺序要紧：窗口先定，applyStamp 才拿它对「新鲜」判定
   applyStamp(g, s, now);
 
-  // `-c core.quotePath=false`：git 默认把非 ASCII 路径打成八进制转义，于是 CJK 名的跟踪文件在
-  // `parsePorcelain` 这一侧是转义串、在 `--mine` 那一侧照原样 —— 两侧永远碰不上（队列 #199）。
-  var st = gitJsonish(['-c', 'core.quotePath=false', 'status', '--porcelain']);
+  // git 默认把非 ASCII 路径打成八进制转义，于是 CJK 名的跟踪文件在 `parsePorcelain` 这一侧是转义串、
+  // 在 `--mine` 那一侧照原样 —— 两侧永远碰不上（队列 #199）。argv 取自上面那份常数，不在这一发手敲
+  // （手敲过一版：摘掉那枚 quote-off，三套套件与门的 selftest 全绿，队列 #201 量到的形状）。
+  var st = gitJsonish(GIT_STATUS_ARGV);
   if (st.err) g.gitErr = st.err;
   else {
     var inputs = buildInputs();
@@ -1694,6 +1700,11 @@ var CELLS = [
       '  条目 #121 归谁：板上 #121 的 owner=sessB，不是本会话（sessA）—— 这一件别领：同做一件就是批次 315 现场那次',
       '  条目处置：按板上的顺序换下一条无主的领；要交回由**它自己**把 owner= 改成 none，不许替别人改板（AGENTS §1.06）'
     ]
+  },
+  {
+    kind: 'argv',
+    tag: '90那一发 git status 的 argv 收成冻住的常数：quote-off 在位、`-c` 排在配置串之前、`status`／`--porcelain` 原位（摘掉它这一格当场红）',
+    g: null
   }
 ];
 
@@ -1864,6 +1875,36 @@ function checkWin(c, tag, bad) {
   if (why.length) bad.push(tag + ' 窗口口子走岔：' + why.join('；'));
 }
 
+/**
+ * 那一发 argv 的形状判据 —— 纯函数，selftest 与别的工具问的是同一把尺（口径只许有一份）。
+ * 每一格单独说话：读不回／枚数不对／哪一枚错位，都印出来，不许压成一句「形状不对」。
+ */
+function argvShapeProblems(a) {
+  var bad = [];
+  if (!Array.isArray(a)) { bad.push('读回来不是数组（' + (a === undefined ? '常数缺席' : typeof a) + '）'); return bad; }
+  if (a.length !== 4) bad.push('枚数 ' + a.length + '，期望 4');
+  if (a[0] !== '-c') bad.push('第 0 枚是「' + a[0] + '」，期望 -c');
+  if (a[1] !== 'core.quotePath=false') bad.push('第 1 枚是「' + a[1] + '」—— quote-off 不在位，CJK 名的跟踪文件会被打成八进制转义（队列 #199 那一族）');
+  if (a[2] !== 'status') bad.push('第 2 枚是「' + a[2] + '」，期望 status');
+  if (a[3] !== '--porcelain') bad.push('第 3 枚是「' + a[3] + '」，期望 --porcelain');
+  return bad;
+}
+
+// kind:'argv' 那一格（队列 #201）：钉的是「摘掉 quote-off 会红」，不是「这个函数还在」。
+// 三样缺一不可：真常数形状对／反面证人真能被同一把尺判红／常数冻住（#198 那一族）。
+function checkArgv(c, tag, bad) {
+  var p = argvShapeProblems(GIT_STATUS_ARGV);
+  if (p.length) bad.push(tag + ' 那一发 argv 形状不对：' + p.join('；'));
+  var witness = ['-c', 'core.quotePath=false', 'status', '--porcelain'];
+  witness.splice(1, 1);                       // 摘掉 quote-off 的那一份
+  if (!argvShapeProblems(witness).length) {
+    bad.push(tag + ' 的反面证人失效：摘掉 quote-off 的那一份没被判红 —— 这一格只是复读常数，是永远绿的空尺（AGENTS §5）');
+  }
+  if (!Object.isFrozen(GIT_STATUS_ARGV)) {
+    bad.push(tag + ' 那份常数没有 Object.freeze —— 任何一场夹具原地改它，后面每一拍读到的都不是盘上那份（#198 同族）');
+  }
+}
+
 function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
@@ -1871,6 +1912,8 @@ function selftest() {
     // 条目归属那一型不看条子/脏文件，它问的是板上那一行 —— 放在 cellG 之前，
     // 否则这一发的 g 会被判成"没有 stamp"，把文件那一维的读数当成条目那一维的结果（两维压成一维）。
     if (c.kind === 'task') { checkTask(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // argv 那一型问的是模块里那份常数，不看条子也不看脏文件 —— 放在 cellG 之前，与 win／task 同一族。
+    if (c.kind === 'argv') { checkArgv(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -1899,7 +1942,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -1961,7 +2004,8 @@ function selftest() {
     CELLS.filter(function (c) { return c.kind === 'win'; }).length + ' 格（命令行那两个窗口口子） + ' +
     CELLS.filter(function (c) { return c.kind === 'plan'; }).length + ' 格（收尾交回 --done） + ' +
     CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节） + ' +
-    CELLS.filter(function (c) { return c.kind === 'task'; }).length + ' 格（条目归属 --task=#NN）' +
+    CELLS.filter(function (c) { return c.kind === 'task'; }).length + ' 格（条目归属 --task=#NN） + ' +
+    CELLS.filter(function (c) { return c.kind === 'argv'; }).length + ' 格（那一发 argv 的形状）' +
     '，覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '）与 state ' + TASK_STATES.length + ' 种，出口码 0/1/2 分家');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
@@ -2068,6 +2112,8 @@ module.exports = {
   mineCensus: mineCensus, normPath: normPath,
   claimBase: claimBase, CLAIM_BASES: CLAIM_BASES, REF_SRC_TXT: REF_SRC_TXT,
   buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS,
+  // argv 那一发（批次 398 / 队列 #201）导出去给第 38 项直接问形状 —— 形状判据只许有一份
+  GIT_STATUS_ARGV: GIT_STATUS_ARGV, argvShapeProblems: argvShapeProblems,
   VERDICTS: VERDICTS,
   // 条目归属那一维（批次 319 / 队列 #121）导出来给第 38 项直接问性质，不靠对照表里那句话
   taskReadout: taskReadout, ownerCensus: ownerCensus, parseTaskArg: parseTaskArg, applyTask: applyTask,
