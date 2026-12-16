@@ -97,12 +97,12 @@ var MANUAL = path.join(ROOT, 'docs', 'manual.html');
 
 /**
  * 真源文件：发运行日志的那几份 + 弹窗（她那一族的日志只在弹窗里发）+ 弹窗那份 html。
- * ⚠️ 收进 `popup/popup.html` 这一枚是队列 #202 裁下的 A 档，**今天它是惰性的**（批次 399 量到）：
- *   四个消费面里只有 `emitNameTexts` 不过滤文件，而弹窗 html 里 `emitRuntimeLog(` 命中 0 次 ⇒ 读数一字未动；
- *   `giveupSrcFrom`／`landingSrcFrom`／`hintSrcFrom` 三面都按各自那张表点名的文件筛
- *   （`if (!want[rel]) return;`），弹窗 html 不在任何一张表里 ⇒ 塞进来也进不去。
- * ⇒ 它的作用是**铺管道**：要让判据 18 真看见弹窗那句话，还得在 `HINT_RELEASE_PROOF` 里单开一行点名它
- *   （没有这一枚 push，那一行会当场报「整份读不到」）。⛔ 别把这一枚 push 当成「弹窗已被核过」。
+ * ⚠️ 收进 `popup/popup.html` 这一枚是队列 #202 裁下的 A 档，**批次 399 量到它当时是惰性的**：
+ *   `emitNameTexts` 之外那三个消费面都按各自那张表点名的文件筛（`if (!want[rel]) return;`），
+ *   表里没点名弹窗 html 时塞进来也进不去 —— 所以管道本身不等于覆盖。
+ *   **批次 404 / 队列 #207 起它是活的**：`HINT_RELEASE_PROOF` 第五行 `skip-quiz-popup-note` 点名了它，
+ *   判据 18 从此真扫弹窗那句「不用开「已完成任务重学」」。
+ * ⇒ ⛔ 但覆盖只到**表里逐行点名的那几句**，别把这一枚 push 读成「弹窗整页已被核过」。
  */
 function sourceFiles() {
   var files = [];
@@ -573,6 +573,21 @@ var HINT_RELEASE_PROOF = [
     says: '按住用完后放行这一节的只有「15 秒暂停键 + 复位 + 按目录找下一处未完成」这一串（`restudy` 在这两份文件里逐字命中 0 次，号现读 `grep -c restudy src/page/70-quiz-flow.js src/page/64-tasks-loop.js`），把它写成出路等于让用户去拧一颗不接这条线的旋钮'
   },
   {
+    // 批次 404 / 队列 #207：**弹窗那段给用户看的行为复述**也进了这一维，走第三支（散文说不需要 ⇒ 出路必须不读）。
+    // ⚠️ 这一行落进来之前先量过一发假红（`.workbuddy/t404-probe-red-1fd1c8df.txt`）：朴素配表时 `hintDenies`
+    //   只切名字**后面**那半句，弹窗这句的尾巴是 `」</b>`、一个否认词都没有 ⇒ 被读成"推荐出路"⇒ 要求那条路
+    //   真读它 ⇒ `reads=0` ⇒ 对一句真话报 `hint=false-way`；同一行换成假承诺（把 html 在内存里替身）报的是
+    //   **同一句红、同一组 stats**（`t404-probe-same-1fd1c8df.js` 实测），所以修的是分档而不是把表行删掉。
+    key: 'skip-quiz-popup-note', where: 'popup/popup.html',
+    needle: '<b>不用开「已完成任务重学」</b>，那一枚只管平台已判「已完成」的点。',
+    names: '已完成任务重学', configKey: 'restudy',
+    path: [
+      { file: 'src/page/70-quiz-flow.js', marker: '_resetQuizStateForSkip: function' },
+      { file: 'src/page/64-tasks-loop.js', marker: '_gotoNextUnfinishedCatalogLeaf: function' }
+    ],
+    says: '按住到点放手这一串走的是「暂停 + 复位 + 按目录找最前面那条未完成」，`restudy` 在这两份函数体里逐字命中 0 次（号现读 `grep -c configs.restudy src/page/70-quiz-flow.js src/page/64-tasks-loop.js`）'
+  },
+  {
     key: 'finished-rescan-advice', where: 'libs/diagnose.js',
     needle: '想重刷就去设置里开「已完成任务重学」',
     names: '已完成任务重学', configKey: 'restudy',
@@ -586,6 +601,11 @@ var HINT_RELEASE_PROOF = [
  * 同判据 13 那条规矩：先判否定式再判肯定式 —— 修好的那句写法正是「弹窗『已完成任务重学』管不到这本账」，
  * 它也点名开关；不按同句否认分档的话，**把假话改成真话的那一发会继续红**，
  * 下一轮为了绿灯能做的就只有把否认半句删掉（AGENTS §5「判据自指 = 永远绿的空尺」的反面）。
+ * ⚠️ 否认词有**两个位置**（批次 404 / 队列 #207 量到第二型）：「X 管不到这本账」把否认写在名字**后面**，
+ *   「不用开 X」把它写在名字**前面**。老那一版只切名字后面的小句，于是弹窗那句真话被读成"推荐出路"、
+ *   与一句假承诺报同一发红（`.workbuddy/t404-probe-same-1fd1c8df.js` 实测两发 `stats` 一字不差）。
+ *   头部这一族只认「不用／不必／无需／无须／不需要／犯不着 ＋ 开」，**不收裸「别／不要」**：那两枚在
+ *   「不要开太大声，开 X 就能重刷」这类句子里会把推荐读成否认 —— 方向反了就是放行假话。
  * @returns {boolean} 点名了开关且同一小句里否认它管用
  */
 function hintDenies(needle, names) {
@@ -593,7 +613,10 @@ function hintDenies(needle, names) {
   var i = s.indexOf(String(names || ''));
   if (i < 0) return false;
   var tail = s.slice(i + String(names).length).split(/[，。；、\n]/)[0];
-  return /管不到|不管|治不了|碰不到|不负责|不涵盖|动不了|不吃|不解决|不是/.test(tail);
+  // 名字前面那一小截同句（在名字之前、且不越过句读与引号尖括号）；引号紧贴名字，取段要**跳过空段**
+  var head = s.slice(Math.max(0, i - 12), i).split(/[，。；、\n“”「」<>]/).filter(Boolean).pop() || '';
+  return /管不到|不管|治不了|碰不到|不负责|不涵盖|动不了|不吃|不解决|不是/.test(tail) ||
+    /(?:不用|不必|无需|无须|不需要|犯不着)\s*(?:去)?开/.test(head);
 }
 
 /**
@@ -692,6 +715,8 @@ function evaluate(inp) {
   var hintScopedN = 0;                         // 判据 18：点名的行退出射程之后剩下的行数（不许把 0 打印成通过）
   var hintOkN = 0;                             // 判据 18：里面真读那枚开关的函数体行数（正控用，别只报"没红"）
   var hintDenyN = 0;                           // 判据 18：点名开关但同句否认它管用的行数（#190 修完的形状）
+  var hintDenyOkN = 0;                         // 判据 18：第三支核过的否认行 —— 出路那条路对 `configs.<键>` 确实 0 次命中
+  var hintDenyBad = [];                        // 判据 18：散文说不需要、出路却在读它（#207 第三支要抓的那一发）
   var coverRowsN = 0;                          // 判据 17：这一维实际核了几枚出路（0 枚不许读成「都对得上」）
   var coverTypesN = 0;                         // 判据 17：这张表真覆盖到几型（分母是 `rules.length`，批次 391 现算不手抄）
 
@@ -1267,9 +1292,11 @@ function evaluate(inp) {
       var names = String((row && row.names) || '');
       // 这句话不再点名那枚开关 → 退出射程。#190 修完就是这一形状，不许因此把整维读成"核过且没问题"。
       if (!names || needle.indexOf(names) < 0) return;
-      // 点名了但同句否认它管用 = 真话，也退出射程（数进 `hintDeny`，别让它悄悄消失）
-      if (hintDenies(needle, names)) { hintDenyN++; return; }
-      hintScopedN++;
+      // 第三支（批次 404 / 队列 #207 裁 B）：散文否认它管用 ⇒ 不再"信一句就放行"，改成**核那条路真不读它**。
+      // 老那一版这里直接 `return`，于是「弹窗那句是真话」与「弹窗改成假承诺」两发报同一句红、而「那条路
+      // 真开始读这枚开关」却一个字都不红 —— 恒红尺与恒绿尺在同一格里住着。
+      var deniedRow = hintDenies(needle, names);
+      if (deniedRow) hintDenyN++; else hintScopedN++;
       var pathBlob = '';
       var miss = [];
       ((row && row.path) || []).forEach(function (p) {
@@ -1285,6 +1312,15 @@ function evaluate(inp) {
       var ck = String((row && row.configKey) || '');
       if (!ck) { hintRot.push(key + '（表里这一行没有 configKey）'); return; }
       var reads = countHits(pathBlob, 'configs.' + ck);
+      if (deniedRow) {
+        if (reads) {
+          hintDenyBad.push(tag + ' 散文说不用开「' + names + '」—— ' + (row.says || '') + '，可这条路对 `configs.' +
+            ck + '` 逐字命中 ' + reads + ' 次；话与代码已经分家：用户照那句省下来的开关其实是这条路要的（#207 第三支）');
+        } else {
+          hintDenyOkN++;
+        }
+        return;
+      }
       if (!reads) {
         hintBad.push(tag + ' 点名「' + names + '」—— ' + (row.says || '') + '，可这条路对 `configs.' + ck +
           '` 逐字命中 0 次；用户照做完看到的还是同一条（#190 口径：出路要由"这条记录真被谁放行"指认，' +
@@ -1303,12 +1339,23 @@ function evaluate(inp) {
         hintBody.join(' ／ ') + ' —— 出路那一头读不回原文，这一维就没有对照面：' +
         '回上面点名的文件里 grep 真方法名搬表，⛔ 不许把 `path` 缩成整份文件来蒙过这一格');
       statsHint = 'no-body';
+    } else if (hintDenyBad.length && hintBad.length) {
+      // 两族语义不同（一句把不需要说成出路、一句把出路说成不需要），谁都不顶掉谁，判定单占一格
+      problems.push('有 ' + hintDenyBad.length + ' 行散文说不需要这枚开关、出路却在读它，另有 ' + hintBad.length +
+        ' 行把开关写成立刻放行的出路、那条路却不读它（#207 第三支 ／ #190）：' +
+        hintDenyBad.join(' ／ ') + ' ／ ' + hintBad.join(' ／ '));
+      statsHint = 'deny-broken+false-way';
+    } else if (hintDenyBad.length) {
+      problems.push('有 ' + hintDenyBad.length + ' 行散文说不用开这枚开关，出路那条路却在读它（#207 第三支）：' +
+        hintDenyBad.join(' ／ ') + ' —— 这一支钉的是"话与代码分家"：要么改文案（改成推荐就走 #190 那一支，' +
+        '必须真读才绿），要么这条路本不该碰这枚开关');
+      statsHint = 'deny-broken';
     } else if (hintBad.length) {
       problems.push('有 ' + hintBad.length + ' 句日志提示把开关写成了立刻放行的出路，而那条路根本不读它（#190）：' +
         hintBad.join(' ／ '));
       statsHint = 'false-way';
     } else {
-      statsHint = hintScopedN ? 'covered' : 'none';
+      statsHint = (hintScopedN || hintDenyOkN) ? 'covered' : 'none';
     }
   }
 
@@ -1351,6 +1398,8 @@ function evaluate(inp) {
       hintScoped: hintScopedN,
       hintOk: hintOkN,
       hintDeny: hintDenyN,
+      hintDenyOk: hintDenyOkN,
+      hintDenyBad: hintDenyBad.length,
       hintRows: Array.isArray(inp.hintProof) ? inp.hintProof.length : HINT_RELEASE_PROOF.length,
       rulesAct: actSet.length,
       minSpeak: inp.minSpeak
@@ -1443,7 +1492,8 @@ function audit() {
         ' 型这一维一个字都不核；核法是同一枚字样与它所在那整句要同时出现在手册与那一型的 advice 里）；') +
     'hint 出路维 ' + r.stats.hint + '（表 ' + r.stats.hintRows + ' 行、点名开关又当作出路的 ' + r.stats.hintScoped +
     ' 行进射程、其中 ' + r.stats.hintOk + ' 行的出路真读那枚开关、' + r.stats.hintDeny +
-    ' 行同句否认它管用；核的是"那句提示点名的开关，放行这一本账的那条路读不读它"）；' +
+    ' 行同句否认它管用（其中 ' + r.stats.hintDenyOk + ' 行核过那条路确实一个字都不读、' + r.stats.hintDenyBad +
+    ' 行说不用开却在读）；核的是"那句提示点名的开关，放行这一本账的那条路读不读它"）；' +
     'selfCheck ' + (inp.selfCheck.total || 0) + ' 格全过' +
     '（发日志的调用点 ' + r.stats.sites + ' 处，取不出名字的 ' + r.stats.dropped + ' 处已计入旁证）');
   console.log('[ok]   放弃／媒体隔离一族 ' + r.stats.family + ' 个名字全都有针且够说话' +
@@ -2637,6 +2687,129 @@ var CELLS = [
       return { fatal: ok.fatal, problems: ok.problems.concat(bad.problems).concat(extra), stats: ok.stats };
     },
     want: { fatal: false, count: 1, has: '把开关写成了立刻放行的出路' }
+  },
+  // ── 第三支（批次 404 / 队列 #207 裁 B）：散文说这枚开关**不需要** ⇒ 那条路必须**不读**它 ──
+  // 老那一版 `hintDenies` 命中就 `return`（＝信一句），所以「弹窗那句是真话」与「弹窗改成假承诺」报同一句红、
+  // 「那条路真开始读它」却一片绿。下面五格把这三向分别钉住，外加两枚边界（裸否认词过界、两族同时在场）。
+  {
+    pin: 'BU 第三支正控：散文把否认写在开关名**前面**（不用开 X）且那条路确实不读 → 不报，数进 hintDenyOk 而不是射程（批次 404 / #207）',
+    run: function () {
+      var line = "  var e = 'OMITONE_HINT_NOHEAD 不用开「已完成任务重学」这一枚';\n";
+      var src = line + BASE_HINT_CODE;
+      var r = evaluate(baseInput({
+        hintProof: [{
+          key: 'demo-deny-head', where: 'h.js',
+          needle: line.match(/'([^']+)'/)[1], names: '已完成任务重学', configKey: 'restudy',
+          path: [{ file: 'h.js', marker: '_isGivenUp: function' }], says: '夹具：出路体里没有那枚开关'
+        }],
+        hintSrc: { 'h.js': src }, hintRawSrc: { 'h.js': src }
+      }));
+      var extra = [];
+      if (r.stats.hint !== 'covered') extra.push('第三支正控却打印 ' + r.stats.hint);
+      if (r.stats.hintDeny !== 1) extra.push('名字前面的否认没被认出来：hintDeny 报 ' + r.stats.hintDeny + '（应 1）');
+      if (r.stats.hintDenyOk !== 1) extra.push('否认行没核过就不许算数：hintDenyOk 报 ' + r.stats.hintDenyOk + '（应 1）');
+      if (r.stats.hintScoped !== 0) extra.push('否认那一行还占着推荐支的射程：报 ' + r.stats.hintScoped + '（应 0）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'BV 第三支反脸：散文说不用开，出路那条路却在读这枚开关 → 当场红并印出命中数（话与代码分家）（批次 404 / #207）',
+    run: function () {
+      var line = "  var e = 'OMITONE_HINT_NOHEAD 不用开「已完成任务重学」这一枚';\n";
+      var src = line + BASE_HINT_CODE;
+      var r = evaluate(baseInput({
+        hintProof: [{
+          key: 'demo-deny-reads', where: 'h.js',
+          needle: line.match(/'([^']+)'/)[1], names: '已完成任务重学', configKey: 'restudy',
+          path: [{ file: 'h.js', marker: '' }], says: '夹具：整份里有一句 if (this.configs.restudy)'
+        }],
+        hintSrc: { 'h.js': src }, hintRawSrc: { 'h.js': src }
+      }));
+      var joined = r.problems.join(' ');
+      var extra = [];
+      if (r.stats.hint !== 'deny-broken') extra.push('否认却真读了应打印 deny-broken，实得 ' + r.stats.hint);
+      if (r.stats.hintDenyOk !== 0) extra.push('没核过去却把 denyOk 印成 ' + r.stats.hintDenyOk);
+      if (r.stats.hintDenyBad !== 1) extra.push('失信那一行没计数：hintDenyBad 报 ' + r.stats.hintDenyBad + '（应 1）');
+      if (joined.indexOf('命中 1 次') < 0) extra.push('红话里没印出命中几枚，等于只说不对不说凭什么：' + joined.slice(0, 90));
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '出路那条路却在读它' }
+  },
+  {
+    pin: 'BW 第三支不是免死金牌：同一行把「不用开 X」改成「要开 X」（推荐）→ 掉进推荐支、reads=0 照样红（两向都分辨）（批次 404 / #207）',
+    run: function () {
+      var line = "  var f = 'OMITONE_HINT_FLIP 要开「已完成任务重学」才能补回来';\n";
+      var src = line + BASE_HINT_CODE;
+      var r = evaluate(baseInput({
+        hintProof: [{
+          key: 'demo-flip', where: 'h.js',
+          needle: line.match(/'([^']+)'/)[1], names: '已完成任务重学', configKey: 'restudy',
+          path: [{ file: 'h.js', marker: '_isGivenUp: function' }], says: '夹具：把开关写成出路却不读它'
+        }],
+        hintSrc: { 'h.js': src }, hintRawSrc: { 'h.js': src }
+      }));
+      var extra = [];
+      if (r.stats.hint !== 'false-way') extra.push('改成推荐后应走推荐支报假出路，实得 ' + r.stats.hint);
+      if (r.stats.hintDeny !== 0) extra.push('一句推荐被认成了否认（豁免过界）：hintDeny 报 ' + r.stats.hintDeny);
+      if (r.stats.hintScoped !== 1) extra.push('推荐那一行没进射程：报 ' + r.stats.hintScoped + '（应 1）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '把开关写成了立刻放行的出路' }
+  },
+  {
+    pin: 'BX 头部否认要**紧贴**开关名：「不必着急，开 X 就能补回来」是推荐，不许被半句外的裸「不必」读成否认（批次 404 / #207）',
+    run: function () {
+      var line = "  var g = 'OMITONE_HINT_TRAP 不必着急，开「已完成任务重学」就能补回来';\n";
+      var src = line + BASE_HINT_CODE;
+      var r = evaluate(baseInput({
+        hintProof: [{
+          key: 'demo-trap', where: 'h.js',
+          needle: line.match(/'([^']+)'/)[1], names: '已完成任务重学', configKey: 'restudy',
+          path: [{ file: 'h.js', marker: '_isGivenUp: function' }], says: '夹具：这是一句推荐，不是否认'
+        }],
+        hintSrc: { 'h.js': src }, hintRawSrc: { 'h.js': src }
+      }));
+      var extra = [];
+      if (r.stats.hintDeny !== 0) extra.push('句读之外的裸否认词把推荐豁免掉了：hintDeny 报 ' + r.stats.hintDeny + '（应 0）');
+      if (r.stats.hint !== 'false-way') extra.push('被豁免就没人核这句假出路了，应报 false-way，实得 ' + r.stats.hint);
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '把开关写成了立刻放行的出路' }
+  },
+  {
+    pin: 'BY 两族同时在场各说各的：一行把不需要说成出路、一行把出路说成不需要 → 判定单占一格，谁都不顶掉谁（批次 404 / #207）',
+    run: function () {
+      var denyLine = "  var e = 'OMITONE_HINT_NOHEAD 不用开「已完成任务重学」这一枚';\n";
+      var recLine = "  var f = 'OMITONE_HINT_FLIP 要开「已完成任务重学」才能补回来';\n";
+      var src = denyLine + recLine + BASE_HINT_CODE;
+      var r = evaluate(baseInput({
+        hintProof: [
+          {
+            key: 'demo-both-deny', where: 'h.js', needle: denyLine.match(/'([^']+)'/)[1],
+            names: '已完成任务重学', configKey: 'restudy',
+            path: [{ file: 'h.js', marker: '' }], says: '夹具：说不用开却在读'
+          },
+          {
+            key: 'demo-both-rec', where: 'h.js', needle: recLine.match(/'([^']+)'/)[1],
+            names: '已完成任务重学', configKey: 'restudy',
+            path: [{ file: 'h.js', marker: '_isGivenUp: function' }], says: '夹具：说开它却不读'
+          }
+        ],
+        hintSrc: { 'h.js': src }, hintRawSrc: { 'h.js': src }
+      }));
+      var extra = [];
+      if (r.stats.hint !== 'deny-broken+false-way') extra.push('两族同时红应单占一格，实得 ' + r.stats.hint);
+      if (r.stats.hintDenyBad !== 1 || r.stats.hintScoped !== 1 || r.stats.hintOk !== 0) {
+        extra.push('两族计数互相顶掉了：denyBad=' + r.stats.hintDenyBad + ' scoped=' + r.stats.hintScoped + ' ok=' + r.stats.hintOk);
+      }
+      var joined = r.problems.join(' ');
+      if (joined.indexOf('demo-both-deny') < 0 || joined.indexOf('demo-both-rec') < 0) {
+        extra.push('合并那一格只报一句、把另一族的名字吞了：' + joined.slice(0, 90));
+      }
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '出路却在读它，另有' }
   }
 ];
 
