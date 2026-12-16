@@ -131,7 +131,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（175 个场景 / 1899 项）
 ### 7.2 换 shell 会让 `npm run e2e` 全线失败 —— 但错不在扩展
 打包扩展 ID = `SHA256(目录绝对路径, UTF-16LE)`，大小写敏感。判据：先看 `扩展 ID:` 那一行再怀疑代码。
 
-### 7.3 `git push` 用不了 —— 但**不是网络问题，是缺凭据**
+### 7.3 `git push` 用不了 —— 但**先分凭据与通路两格**
 ```bash
 TOKEN=$(cat ~/.omitone-release.ghtoken|tr -d '\r\n')
 git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT0807/Omitone.git" exp/1.3.3
