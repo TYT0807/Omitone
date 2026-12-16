@@ -133,8 +133,14 @@ function kindOf(rel) { return /\.html?$/i.test(String(rel || '')) ? 'html' : 'js
  * @param {'js'|'html'} [kind] **按文件分派**（批次 407 / 队列 #210，判断栏裁 C）：
  *        `html` 才额外认 `<!-- … -->`（没闭合就一路遮到文件尾 —— 宁可多遮，少遮等于把注释读成在场）；
  *        省略或 `js` 时口径**逐字符不变**，历轮钉在 JS 面上的读数不会被这一维顺带翻掉。
- *        ⛔ 只有两枚消费面真吃得到 html：语料里 `.html` 恰一份（`popup/popup.html`，盘上 `<!--` 12 枚），
- *        分派后比 JS 口径多剥 1134 字（`.workbuddy/t407-probe-1fd1c8df.txt`）。
+ *        ⛔ 只有两枚消费面真吃得到 html：语料里 `.html` 恰两份（`popup/popup.html` 盘上 `<!--` 12 枚、
+ *        `docs/manual.html` 30 枚），分派后比 JS 口径多剥 1134 字与 968 字（`.workbuddy/t409-probe3-1fd1c8df.txt`）。
+ *        ⚠️ `html` 时**不认 `//` 行注释**（批次 409 / 队列 #212，判断栏裁 A）：HTML 正文里的
+ *        `edge://settings/system`、`chrome://extensions` 这类串不是注释，那一支会把同一物理行后面的
+ *        **可见字样**一路吃掉 —— 盘上实测手册因此少 575 字活文本，并把真在场的「效率模式」读成缺席。
+ *        两盘 html 今天内联 `<script>` 为零（`popup/popup.html` 12 段全是外链、手册 0 段），
+ *        所以「脚本块内仍认 `//`」这一支没有对象，刻意不写。块注释那一形（斜杠星开头、星斜杠收尾）保留：
+ *        `<style>` 里的 CSS 注释是真的，两盘 html 今天因此仍剥 6797 字与 208 字。
  */
 function commentMask(src, kind) {
   var html = kind === 'html';
@@ -149,7 +155,7 @@ function commentMask(src, kind) {
       i = end;
       continue;
     }
-    if (c === '/' && src[i + 1] === '/') {
+    if (!html && c === '/' && src[i + 1] === '/') {
       while (i < src.length && src[i] !== '\n') { mask[i] = true; i++; }
       continue;
     }
@@ -247,14 +253,27 @@ function minSpeakFrom(src) {
  * 判据 12 的界面字样落点：把「按钮真身写在哪几份文件里」拼成一枚 haystack。
  * 三份全都读不到才交 null（这一维算没验到，单独说话）；只读到一两份照常比，
  * 但少读到的那一份会在 ok 行里点名 —— 否则改天手册改名，这一维会静默缩射程。
+ *
+ * ⚠️ 拼之前**逐份按文件种类剥注释**（批次 409 / 队列 #212）：这一维原来直接拼原文，于是
+ * `popup/popup.html` 里那枚按钮一旦被人写进 `<!-- -->`，用户看不见它、尺照样读成「盘上有这个东西」
+ * —— 真注入一枚（把写着「效率模式」那一整行包进 HTML 注释）在原文面上**一条都不红**，
+ * 在剥注释面上立刻点名（`.workbuddy/t409-knife-1fd1c8df.txt` 刀④，含"同一次注入把面退回原文 ⇒ 红 0 条"的对照腿；`t409-probe4` 那一发因靶字样在三份里多处出现、不作证）。这就是 AGENTS §2 第 12 条那张
+ * 「注释里的不算」的假在场的脸，只是这一维压根没剥。交回的 `stripped` 是给 ok 行当证人的：
+ * 少了那个数，「接了剥注释」这件事和「没接」在打印上一模一样。
  */
 function uiHaystack(parts) {
   var got = [];
   var miss = [];
+  var stripped = 0;
   parts.forEach(function (p) {
-    if (p.src && p.src.length) got.push(p.f + '\n' + p.src); else miss.push(p.f);
+    if (!p.src || !p.src.length) { miss.push(p.f); return; }
+    var mask = commentMask(p.src, kindOf(p.f));
+    var kept = '';
+    for (var i = 0; i < p.src.length; i++) if (!mask[i]) kept += p.src.charAt(i);
+    stripped += p.src.length - kept.length;
+    got.push(p.f + '\n' + kept);
   });
-  return { text: got.length ? got.join('\n') : null, missing: miss };
+  return { text: got.length ? got.join('\n') : null, missing: miss, stripped: stripped };
 }
 
 /**
@@ -1453,6 +1472,7 @@ function realInput() {
     rules: D.RULES,
     uiText: ui.text,
     uiMissing: ui.missing,
+    uiStripped: ui.stripped,
     progress: D.PROGRESS_NEEDLES,
     family: D.GIVEUP_FAMILY,
     minSpeak: minSpeakFrom(contentSrc),
@@ -1494,7 +1514,9 @@ function audit() {
     '动作 ' + r.stats.actions + ' 种由弹窗接住、按钮字样表 ' + r.stats.labels + ' 行对上，' +
     '学习页正则两处 ' + r.stats.studyRe + '；advice 承诺维扫到 ' + r.stats.promise + ' 条、' +
     '书名号字样核过 ' + r.stats.quote + ' 枚（advice 与卡片 note 去重后；note 那一面 ' + r.stats.noteQuote +
-    ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') + '）；' +
+    ' 枚，三份落点' + ((inp.uiMissing || []).length ? '少 ' + inp.uiMissing.join(' / ') : '齐全') +
+    '、字样面按文件剥注释少 ' + (typeof inp.uiStripped === 'number' ? inp.uiStripped : '?') +
+    ' 字（证人：这个数不为 0 才说明这一维真吃了剥注释面）' + '）；' +
     '落点维核过 ' + r.stats.giveup + ' 型（表 ' + GIVEUP_STORE_PROOF.length + ' 行的出处逐字扫回盘上）；' +
     '页面维核过 ' + r.stats.landing + ' 句指认页面的话（表 ' + PAGE_LANDING_PROOF.length + ' 行的探针逐字扫回盘上）；' +
     '散文数维 ' + r.stats.prose + '（注释里数的动作个数与表里读到的 ' + r.stats.rulesAct + ' 型并排核）；' +
@@ -2920,6 +2942,60 @@ var CELLS = [
       if (h.texts.indexOf('cd fired once') >= 0) problems.push('.html 那一路没分派：注释里的调用点被读成"发过"（假在场）');
       if (j.texts.indexOf('cd fired once') < 0) problems.push('.js 那一路被 HTML 注释支波及（分派写成了全局，JS 面读数被顺带翻）');
       if (h.sites !== 0 || j.sites !== 1) problems.push('调用点计数跟着掩码跑偏：html sites=' + h.sites + '（要 0）／js sites=' + j.sites + '（要 1）');
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CE 判据 12 的字样面吃剥注释：`.html` 里被 `<!-- -->` 包住的按钮字样必须算扫不到，同一份里注释外的活字样不许被吞（批次 409 / #212 的假在场那一形）',
+    run: function () {
+      var label = '效率模式';
+      var hidden = uiHaystack([
+        { f: 'a.html', src: '<div><!-- <b>' + label + '</b> --></div>\n' },
+        { f: 'b.js', src: 'var x = 1;\n' },
+        { f: 'c.html', src: '<p>无关的一句</p>\n' }
+      ]);
+      var live = uiHaystack([
+        { f: 'a.html', src: '<div><b>' + label + '</b></div>\n<p><!-- 别的注释 --></p>\n' },
+        { f: 'b.js', src: 'var x = 1; // ' + label + ' 写在行注释里\n' },
+        { f: 'c.html', src: '<p>无关的一句</p>\n' }
+      ]);
+      var problems = [];
+      if (hidden.text.indexOf(label) >= 0) problems.push('HTML 注释里的字样仍留在面上 ⇒ 按钮一被注释掉这一维就哑（正是 #212 那张脸）');
+      if (live.text.indexOf(label) < 0) problems.push('注释之外的活字样被吞了（过度遮蔽会把真在场读成缺席）');
+      if (live.text.indexOf('别的注释') >= 0) problems.push('同一份里另一枚 HTML 注释没被剥 ⇒ 逐份掩码没生效');
+      if (!(hidden.stripped > 0 && live.stripped > 0)) {
+        problems.push('stripped 证人报 ' + hidden.stripped + ' / ' + live.stripped + ' ⇒ 拼接面压根没吃掩码，接了等于没接');
+      }
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CF html 那一路不认 `//`：正文里 `edge://…` 后面那枚可见字样必须留在面上、也不许一路遮到文件尾；同一串写成 `.js` 时行注释照旧（批次 409 / #212 判据 A）',
+    run: function () {
+      var src = '<p>顺手去 <code>edge://settings/system</code> 看一眼<b>效率模式</b>：\n<span>下一行仍然活</span>\n';
+      var mh = commentMask(src, 'html'), mj = commentMask(src, 'js');
+      var kh = '', kj = '';
+      for (var i = 0; i < src.length; i++) { if (!mh[i]) kh += src.charAt(i); if (!mj[i]) kj += src.charAt(i); }
+      var problems = [];
+      if (kh.indexOf('效率模式') < 0) problems.push('HTML 正文里的 `//` 被当行注释，连同一行的可见字样一起吃掉 ⇒ 真在场读成缺席、凭空假红');
+      if (kh.indexOf('下一行仍然活') < 0) problems.push('`//` 在 html 那一路遮到了文件尾（比遮到行尾更坏）');
+      if (kj.indexOf('效率模式') >= 0) problems.push('.js 那一路不再认 `//` 行注释 ⇒ 分派塌成全局，历轮钉在 JS 面上的读数被顺带翻掉');
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CG 真仓三面：剥注释之后被引的界面字样仍全部扫得到，手册 `edge://settings` 那一行的「效率模式」还在面上，且字样面真剥掉 3000 字以上（证人脸：接了掩码不等于掩码在空转）（批次 409 / #212）',
+    run: function () {
+      var inp = realInput();
+      var r = evaluate(inp);
+      var problems = [];
+      var q = (r.problems || []).filter(function (p) { return /界面字样/.test(p); });
+      if (q.length) problems.push('真仓字样维今天红 ' + q.length + ' 条：' + q[0].slice(0, 120));
+      if (String(inp.uiText || '').indexOf('效率模式') < 0) problems.push('手册里 `edge://settings/system` 那一行的「效率模式」不在面上 ⇒ `//` 那一支又回来咬活文本了');
+      if (!(inp.uiStripped > 3000)) problems.push('字样面只剥掉 ' + inp.uiStripped + ' 字（要 > 3000）⇒ 掩码像在空转');
       return { fatal: false, problems: problems, stats: {} };
     },
     want: { fatal: false, count: 0 }
