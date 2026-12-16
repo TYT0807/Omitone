@@ -8466,6 +8466,124 @@ function checkConcurrencyGate() {
     }
   }
 
+  // ---- j. 盘证与复跑那两维要真接线（批次 406 / 队列 #209）----
+  //
+  // 现场那一族的形状：同一发 `node tools/check-concurrency.js` 两分钟给出两种判定，而印出来的
+  // 「条子距今 14 分钟」与按 OS 时钟独立算那枚 mtime（651 分钟）对不上 —— 因为**门从来没问过盘**：
+  // 全文 `grep -n "STAMP" | grep statSync` 命中 0 发，腿 1 的新鲜度 100% 建立在手敲的文本上。
+  // 这一格治四族"改完等于没改"：
+  //  ① 对撞函数写了、probe() 却没去 stat 那枚文件 —— selftest 全在合成读数上跑，真盘那一条永远量不到（与 f / i 格同一族）。
+  //  ② 函数在、判据没接到拦线上 —— 门照样按文本放行，盘证只活在 `--json` 的字段里给人看。
+  //  ③ 符号写反（把"文本比盘新"当成保守方向）—— 现场那一族被读成 disk-newer，那一维永不响。
+  //  ④ `--recheck` 只打印不复跑（或只 probe 一发再和自己对撞）—— 恒绿的自指，正是 §5 那句「判据自指 = 永远绿的空尺」。
+  var jMissing = [];
+  ['stampCorr', 'STAMP_CORRS', 'STAMP_CORR_TOL_MS', 'recheckShape', 'recheckCensus', 'RECHECK_KEYS', 'CORR_NOW'].forEach(function (k) {
+    if (!mod || mod[k] === undefined) jMissing.push(k);
+  });
+  if (jMissing.length) {
+    bad.push(SRC + ' 少了盘证／复跑那一头的出口：' + jMissing.join(' / ') +
+      ' —— 判据不能被复用时，闸只能重抄一份口径，两处必然各自漂移（与「没导出 classify」同一族）');
+  }
+  var jCorrs = mod && Object.prototype.toString.call(mod.STAMP_CORRS) === '[object Array]' ? mod.STAMP_CORRS : null;
+  if (!jCorrs || !jCorrs.length) {
+    bad.push(SRC + ' 读不回 STAMP_CORRS 那份名单 —— 文档里那句「盘证 N 态」没有基准可比，单独红（§2 #12）');
+  }
+  var jProbe = typeof iBody === 'function' ? iBody('probe') : null;
+  var jClassify = typeof iBody === 'function' ? iBody('classify') : null;
+  if (jProbe === null || jClassify === null) {
+    bad.push(SRC + ' 里找不到 `function probe(` / `function classify(` —— 盘证接到哪儿了量不到，不许因"全文有锚点"就算通过');
+  } else {
+    if (jProbe.indexOf('fs.statSync(STAMP)') < 0) {
+      bad.push('probe() 没有 `fs.statSync(STAMP)` —— 现场那一族（文本 14 分／盘 651 分）就是这么藏住的：' +
+        '对撞函数写得再全，盘上那枚独立读数没人取，腿 1 还是只认自己填的票');
+    }
+    if (jClassify.indexOf("stamp-uncorroborated") < 0) {
+      bad.push('classify() 里没有 `stamp-uncorroborated` 那一格 —— 盘证读回来了却没接到拦线上，取证时只多一个字段、放行照旧');
+    }
+    if (jClassify.indexOf('stampSelf &&') < 0 || jClassify.indexOf("corr === 'text-newer'") < 0) {
+      bad.push('classify() 那道闸没写明「归本会话 + 文本比盘新」两个条件 —— 无条件拦会把只读轮也锁死，不拦则现场那一族照旧过关');
+    }
+  }
+  if (srcTxt.indexOf("hasFlag('recheck')") < 0 || srcTxt.indexOf('recheckCensus(recheckShape(v), recheckShape(v2))') < 0) {
+    bad.push(SRC + ' 的 CLI 没有 `--recheck` 那发对账（开关或 recheckCensus(两发) 读不回）—— 复跑只是模块里的函数，命令行上没人执行得到');
+  }
+  if (mod && typeof mod.stampCorr === 'function' && typeof mod.classify === 'function') {
+    var jNow = Number(mod.CORR_NOW) || Date.parse('2026-12-16T10:00:00Z');
+    // 现场那一族原样重放：文本 14 分、盘 651 分 ⇒ 必须读成"没有盘证"，且**符号**要站在拦线这一侧
+    var j现场 = mod.stampCorr({ stampState: 'fresh', stampAgeMs: 14 * 60000, stampMtimeMs: 651 * 60000 }, jNow);
+    if (j现场 !== 'text-newer') {
+      bad.push('现场那一族（文本距今 14 分／mtime 距今 651 分）被 stampCorr 读成 ' + JSON.stringify(j现场) +
+        '，该是 text-newer —— 读成 disk-newer 就是把"造假"当成"保守方向"，那一维等于没立');
+    }
+    var j同刻 = mod.stampCorr({ stampState: 'fresh', stampAgeMs: 14 * 60000, stampMtimeMs: 14 * 60000 }, jNow);
+    if (j同刻 !== 'agree') {
+      bad.push('文本与 mtime 同刻却读成 ' + JSON.stringify(j同刻) + '（该是 agree）—— 恒拦的闸与没有闸一样害人（AGENTS §5 会误报的守卫）');
+    }
+    var jBlock = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'me-j', selfSession: 'me-j', stampCorr: 'text-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jBlock.verdict !== 'writing' || jBlock.via !== 'stamp-uncorroborated' || !jBlock.blocked || jBlock.exit !== 1) {
+      bad.push('本会话的新鲜条子没有盘证却被读成 verdict=' + jBlock.verdict + ' via=' + jBlock.via +
+        ' exit=' + jBlock.exit + ' blocked=' + jBlock.blocked + ' —— 应当整体撤回放行（这一族的通行证是手敲的）');
+    }
+    var jPass = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'me-j', selfSession: 'me-j', stampCorr: 'disk-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jPass.blocked) {
+      bad.push('盘比文本新（保守方向）也被拦了（via=' + jPass.via + '）—— 新维度误伤：写完再碰一次条子就把自己锁死');
+    }
+    var jForeign = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'other-j', selfSession: 'me-j', stampCorr: 'text-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jForeign.via !== 'stamp-fresh') {
+      bad.push('别家的新鲜条子被新维度抢了话（via=' + jForeign.via + '，该是 stamp-fresh）—— 两族各说各的，归因证据不能混');
+    }
+    if (typeof mod.recheckCensus === 'function' && typeof mod.recheckShape === 'function') {
+      var jA = mod.recheckShape(mod.rcV ? mod.rcV({ stampCorr: 'agree' }) : { verdict: 'quiet', via: 'clean', exit: 0, raw: { windowMs: 720000, dirty: [], stampCorr: 'agree' } });
+      var jB = mod.recheckShape({ verdict: 'writing', via: 'stamp-uncorroborated', exit: 1, raw: { windowMs: 720000, dirty: [], stampCorr: 'text-newer' } });
+      var jSame = mod.recheckCensus(jA, jA);
+      if (!jSame.same) bad.push('复跑对账把同一发读数和它自己判成漂移（' + jSame.drift.join(' / ') + '）—— 恒红的尺');
+      var jOne = mod.recheckCensus(jA, null);
+      if (jOne.same || jOne.exit !== (mod.EXIT ? mod.EXIT.unreadable : 2)) {
+        bad.push('只跑到一发却被读成 same=' + jOne.same + ' / exit=' + jOne.exit +
+          ' —— "没有第二次读数"必须单独占读不出那一格（2），不许塌进一致（§2 #12）');
+      }
+      var jDrift = mod.recheckCensus(jA, jB);
+      if (jDrift.same || jDrift.exit !== (mod.EXIT ? mod.EXIT.blocked : 1)) {
+        bad.push('两发给出不同判定却被读成 same=' + jDrift.same + ' / exit=' + jDrift.exit +
+          ' —— 不可复跑的放行照样放行，正是 #209 要拦的那件事');
+      } else if (!jDrift.drift.length || jDrift.drift.join(' / ').indexOf('判定') < 0) {
+        bad.push('复跑漂移说不出**哪一格**变了（实际 ' + JSON.stringify(jDrift.drift.join(' / ')) + '）—— 只剩一句"不稳定"就没了取证');
+      }
+    }
+    var jPrint = String(typeof out === 'string' ? out : '').match(/盘证\s+(\d+)\s+态/);
+    if (!jPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「盘证 N 态」—— 这一维的覆盖格数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (jCorrs && Number(jPrint[1]) !== jCorrs.length) {
+      bad.push(SRC + ' 打印盘证 ' + jPrint[1] + ' 态，而 STAMP_CORRS 有 ' + jCorrs.length +
+        ' 态 —— 新加那一态没进对照表就是"那一态坏了没人知道"（与 b 格同一族）');
+    }
+  }
+  var jDocs = [];
+  if (mod && hVerdictPages && hVerdictPages.length && jCorrs) {
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) return;
+      if (p.body.indexOf('--recheck') < 0) {
+        bad.push(p.name + ' 没提 `--recheck` 这一问 —— 复跑对账只活在代码里，下一轮照旧拿一发不可复跑的读数开工');
+      } else if (p.body.indexOf('盘证') < 0) {
+        bad.push(p.name + ' 提了 `--recheck` 却没说「盘证」（文本 × mtime 对撞）—— 开关名与判据分开写，读者只会以为复跑是重试');
+      } else {
+        jDocs.push(p.name);
+      }
+    });
+    if (!jDocs.length) {
+      bad.push('四页登记里没有一处提到盘证／`--recheck` —— 一把只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中（§2 #21 同一族）');
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
