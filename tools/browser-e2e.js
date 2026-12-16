@@ -27735,7 +27735,7 @@ SCENARIOS.push({
       })[0] || {}).hint || '').indexOf('重新起账') !== -1, JSON.stringify(a4));
     var a4b = await fire({ ledger: '{cid:"' + sh.triple[0] + '",tries:3,at:Date.now()-60000}' });
     check('同一份文档里同一条拒绝理由**只说一次**（`_homeEnterSaid`）—— 这一页不会因为我们重试就变样，' +
-      '每拍重播只会把 200 条日志环刷满、盖掉真正要看的「为什么跳过这一节」',
+      '每拍重播只会把整圈日志环刷满、盖掉真正要看的「为什么跳过这一节」',
       a4b.claimed === true && said(a4b, 'course home declined: still not in after 3 tries') === 0,
       JSON.stringify(a4b.logs));
 

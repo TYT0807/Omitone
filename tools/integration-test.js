@@ -2586,7 +2586,7 @@ async function testThinkingLevels() {
     hold.call(holdApp, holdDoc, [{}, {}]);
     var firstCount = holds.length;
     hold.call(holdApp, holdDoc, [{}, {}]);
-    check('同一卷子只说一次（否则 200 条日志环被它冲成复读机）',
+    check('同一卷子只说一次（否则日志环被它冲成复读机）',
       firstCount === 1 && holds.length === 1 && String(holds[0].line).indexOf('quiz hold') >= 0,
       '说的话语数=' + holds.length + '，首条=' + JSON.stringify(holds[0] || ''));
     hold.call(holdApp, { quizKey: 'k2' }, [{}]);
@@ -9370,7 +9370,7 @@ async function testFillAnswerSeparatorTolerance() {
   note.call(ctx, {}, 3, ['甲///乙///丙'], 'loose-count-off:///');
   note.call(ctx, {}, 4, ['甲'], 'none');
   var lastTwo = logs.slice(1);
-  check('⑧「拆不出来」按「题号 + 框数 + 段数 + 分隔符」记账：同一形状第二轮复读一条都不许出，换个形状才算新事（200 条环被同一句话吃满是真事）',
+  check('⑧「拆不出来」按「题号 + 框数 + 段数 + 分隔符」记账：同一形状第二轮复读一条都不许出，换个形状才算新事（整圈环被同一句话吃满是真事）',
     oncePerKey === 1 && logs.length === 3,
     JSON.stringify({ afterTwice: oncePerKey, total: logs.length }));
   // ⚠️ 三格都先 `logs[i] &&` 再读 `.meta`：直接 `lastTwo[1].meta` 在生产被改坏、日志少一条时
@@ -10089,7 +10089,7 @@ async function testRateAskBound() {
   var asksMade = roundWrites[roundWrites.length - 1];
   var writesPastBound = roundWrites.slice(askBound).map(function (n) { return n - roundWrites[askBound - 1]; });
   check('② 连问 ' + askBound + ' 发问不出之后**一次都不再写播放器**，而 warn 恰好一句'
-    + '（不许退化成每 1.5 秒和站点对打一次，也不许三发各说一句把 200 条环吃空）',
+    + '（不许退化成每 1.5 秒和站点对打一次，也不许三发各说一句把整圈环吃空）',
     asksMade === askBound && writesPastBound.every(function (d) { return d === 0; })
       && roundWarns[roundWarns.length - 1] === 1,
     JSON.stringify({ asks: asksMade, past: writesPastBound, warns: roundWarns[roundWarns.length - 1], bound: askBound }));
@@ -16875,7 +16875,7 @@ async function testAutoplayMuteSingleDoor() {
     JSON.stringify({ says: p1.logs, passed: pass }));
 
   var el1again = await p1.app._muteForAutoplayRetry.call(p1.app, el1, 'pause-resume');
-  check('⑨ 同一支第二次**不再占日志**（`_handleVideoPause` 在隐藏标签页里约每秒一拍，不节流就把 200 格环冲满），' +
+  check('⑨ 同一支第二次**不再占日志**（`_handleVideoPause` 在隐藏标签页里约每秒一拍，不节流就把整圈环冲满），' +
     '但静音与重播照做 —— 只减说话，不减动手',
     p1.logs.length === 1 && el1.playCalls === 2 && el1.muted === true && el1again === 'RESOLVED-VALUE',
     JSON.stringify({ says: p1.logs.length, playCalls: el1.playCalls, muted: el1.muted, passed: el1again }));
@@ -18203,7 +18203,7 @@ async function testCourseEndBlockCells() {
         { state: 'locked', expired: false, tip: longTip69 }, { state: 'locked', expired: false, tip: longTip69 }]
     }
   }));
-  check('69-G 过期与未过期分开数，标语只抄两枚且各截 60 字（200 条的环不许塞一整页站点文案）',
+  check('69-G 过期与未过期分开数，标语只抄两枚且各截 60 字（整圈环不许塞一整页站点文案）',
     g69.cell === 'locked-open' && g69.lockedOpen === 3 && g69.lockedExpired === 1 &&
     g69.lockedTips.length === 2 &&
     g69.lockedTips.every(function (t) { return typeof t === 'string' && t.length <= 60; }),
@@ -18343,7 +18343,7 @@ async function testCourseEndBlockCells() {
     _catalogCourseScan: function () { return mkScan69({ index: mkIdx({ 'has-work': 2 }) }); }
   });
   leaveFn.call(workApp, 'tick');
-  check('69-X 「还有得做」走 info 而不是 warn（常态不许淹掉 200 条的环）',
+  check('69-X 「还有得做」走 info 而不是 warn（常态不许淹掉整圈环）',
     logs69.length === 1 && logs69[0].level === 'info' && logs69[0].msg === 'course leave held, work still open' &&
     logs69[0].meta.why === 'has-work' &&
     logs69[0].meta.hasWork === 2, JSON.stringify(logs69[0] && { level: logs69[0].level, meta: logs69[0].meta }));

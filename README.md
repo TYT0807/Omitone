@@ -833,6 +833,9 @@ xxtAI.reload()          // 重新从 storage 拉配置并显示面板
 页面右下角状态浮窗只有约 220 字符摘要，想让它显示新关键字要去 `content.js`
 的 `runtimeLogToStatus` 加映射，否则只进不显。
 
+⚠️ 那个数是**复述**：环容量真源是 `runtime-log-store.js` 里的 `var RING_MAX`，扩容只改那一行。
+`npm run check` 第 50 项（真源 `tools/audit-ring-restated.js`）扫全盘散文里"现在时写环容量"的句子，要求要么等值、要么带史实掩码（当时／按史实／批次 N／日期）。
+
 ---
 
 ## 4. 运行机制：三层环境与调度

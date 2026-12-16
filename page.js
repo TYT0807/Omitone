@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'c9a09e455e';
+var OMITONE_CODE_REV = '09c5ee738f';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -770,7 +770,7 @@ var OMITONE_CODE_REV = 'c9a09e455e';
     _mediaQuarantine: null,
 
     // 已经说过「这一支是静音兜底起来的」的元素（队列 #80）。每支只说一次，
-    // 因为 `_handleVideoPause` 在隐藏标签页里约每秒就来一拍，不节流会占满 200 格日志环。
+    // 因为 `_handleVideoPause` 在隐藏标签页里约每秒就来一拍，不节流会占满整圈日志环。
     // 同样**不随换节清理**：静音是元素身上的既成事实，复位会把同一句重新刷一遍。
     _autoplayMutedEls: null,
 

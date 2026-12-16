@@ -163,7 +163,7 @@ xxtAI.reload()          // 重新从 storage 拉配置并显示面板
 | 选择器有命中但容器全被过滤 | `_collectQuestionContainers` 的可见性/文本过滤过严 | 看 `samples[].cls` 实际是什么 |
 | 容器找到了但 `_parseQuestionElement` 全返回 null | 题干与选项都没抠出来 | 补 `titleSelectors` / `_getOptionItems` |
 
-**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 200 条）；
+**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 1200 条）；
 页面右下角状态浮窗只有约 220 字符摘要，想让它显示新关键字要去 `content.js`
 的 `runtimeLogToStatus` 加映射，否则只进不显。
 

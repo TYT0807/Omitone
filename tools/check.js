@@ -10610,6 +10610,187 @@ function checkToolIndexCoverage() {
 }
 
 // ---------------------------------------------------------------------------
+// 50. 运行日志环容量复述对账（真源 tools/audit-ring-restated.js，队列 #205 / 批次 402）
+//     现场来历（批次 395 猎手轮量到、批次 402 复量仍在）：`runtime-log-store.js` 里那枚 `var RING_MAX`
+//     从 200 扩到 1200 时只同步了身边那几页，`docs/DEVELOPER.md` 那句「最近 200 条」到今天还是现在时 ——
+//     而全仓没有一把尺问过"别的句子还写着几"（当年 `grep -rn "环容量\|RING_CLAIM" tools/ src/` 命中 0）。
+//     形状与 §7.5 令牌口径同一族：不是没人知道真源，是**改真源那一发只改了自己身边**，复述点却散在十几处。
+//     五根柱子（接线形状逐条抄第 44 项，那一支是这套形状的真源）：a 逐格对照真跑 + **打印格数 == 真源里
+//     `record('` 调用点**（等式优先，右值读不出才退回地板；口径同队列 #163 那笔债）+ 格名逐枚点名在场；
+//     b 真仓当场对账（不许只信退出码 —— 要拿到复述点读数，防"扫不到所以绿"，§2 #21）；c 判据真接在执行段；
+//     d 登记面（README 把规矩指到尺、tools/README 把文件名与「第 50 项」写在同一页）；e 本项不许退回
+//     「自测红 ⇒ 早退」那一形（队列 #165：一红就 return，b～e 四族整轮静音，而它自己正红着等于两头发不出声）。
+//     三张面分开记账：**台账面**（CHANGELOG／HANDOVER／docs/AGENTS-why，append-only 不许回改）只登记不判、
+//     **构建产物**（page.js）只计数（判的是 `src/page/` 片段，改片段必然带着改这句）、其余跟踪文件才是**活面**。
+//     判据全在真源那一侧，本项只薄委托读数、不重抄一条（§5「同一件事有两把尺时，红的是其中一把」同族）。
+// ---------------------------------------------------------------------------
+function checkRingRestated() {
+  var TOOL = 'audit-ring-restated.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var RING_RESTATE_SELF_MIN_CELLS = 13;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail50 = toolSrc.slice(fnAt);
+    var tailEnd50 = tail50.search(/\r?\n\}\r?\n/);
+    if (tailEnd50 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail50.slice(0, tailEnd50).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('环容量复述的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「三张面分账真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < RING_RESTATE_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RING_RESTATE_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「台账面只登记不判」那一格，这把尺就会去判 CHANGELOG 违纪（那些历史句子
+  //    append-only 根本改不回）；摘掉「一处都没扫到」那一格，它退成一把永远绿的空尺。所以要逐枚点名。
+  var RING_CELLS = ['干净夹具', '真源从盘上读回', '真源读不出要单独一格', '真源两枚互不相同',
+    '现在时写 200 条要红', '同行带史实掩码', '掩码落在同一段的上一行', '台账面只登记不判',
+    '构建产物只计数', '环内观测条数不许当成容量断言', '别的常数', '一处都没扫到', '扫描面为空', '扫描面读不出'];
+  if (!selfErr) {
+    RING_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"台账被误判／掩码失效／正则空转／' +
+          '观测读数被当成容量承诺"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + RING_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场对账（不许只信工具退出码：这一格要拿到复述点读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try {
+      var sc = mod.readRealScope();
+      res = mod.auditFiles({ files: sc.files, truth: sc.truth, scopeReadable: sc.scopeReadable });
+    } catch (e) {
+      bad.push('环容量真仓对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('环容量复述对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var RING_STATES = ['ok', 'violation', 'no-claim', 'truth-unreadable', 'scope-unreadable', 'scope-empty'];
+  if (res) {
+    if (!res.ok) {
+      bad.push('容量复述面有 ' + res.problems.length + ' 条不成（state=' + res.state + '）：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改的是活面那几句复述（换成真源／删掉那个数改成出口句／确实是当时的数就补史实掩码），' +
+        '不是 `RING_RX`、`MASK` 那两张表，更不是把 `var RING_MAX` 改回旧数');
+    }
+    if (RING_STATES.indexOf(res.state) < 0) {
+      bad.push('判定读出一个不在册的态「' + res.state + '」—— 六态之外没有含义，下游按哪一支都不对（§2 #12）');
+    }
+    res.warnings.forEach(function (w) { warn('环容量复述（只告警不红）：' + w); });
+    // 活面一枚复述点都没识别到，而卫生那一格没红 = 句子被整体改写成别的说法，这把尺从此扫不到东西（§2 #21）
+    if (res.claims.length === 0 && !res.problems.some(function (p) { return /一处容量复述都没扫到|一枚文件都没拿到/.test(p); })) {
+      bad.push('真仓识别到 0 枚复述点，可卫生那一格却没红 —— 说明活面句子被整体改写了，这把尺现在扫不到东西（§5 空尺）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 44 项 c 格
+    var execAt50 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt50 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
+      if (!/^function checkRingRestated\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkRingRestated` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 50 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt50).indexOf('\ncheckRingRestated();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkRingRestated();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：README 把规矩指到尺，tools/README 把文件名与「第 50 项」写在同一页 ----
+  var readmeText = '';
+  try { readmeText = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8'); } catch (e) { readmeText = ''; }
+  if (!readmeText) bad.push('README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var ringLines = readmeText.split(/\r?\n/).filter(function (l) { return l.indexOf('RING_MAX') >= 0 || l.indexOf('环容量') >= 0; });
+    if (!ringLines.length) bad.push('README.md 没有一处提到环容量真源 `var RING_MAX` —— 只立尺不讲规矩，下一轮照样各页各写一份数');
+    else if (!ringLines.some(function (l) { return l.indexOf('audit-ring-restated.js') >= 0 || l.indexOf('第 50 项') >= 0; })) {
+      bad.push('README.md 那句环容量没指到出口（`audit-ring-restated.js` 或「第 50 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-ring-restated.js') < 0) bad.push('tools/README.md 没登记 `audit-ring-restated.js` 这把尺');
+  else if (toolsReadme.indexOf('第 50 项') < 0) bad.push('tools/README.md 没把「第 50 项」与环容量复述对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkRingRestated', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '环容量自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkRingRestated', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '环容量顶部真源', true);
+
+  if (bad.length) {
+    fail('运行日志环容量复述对账不成立（症状：真源早已扩容，某一页还在用现在时教人"最近 200 条"）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一页的数（或把数删掉改成出口句），不是那两张判据表');
+    return;
+  }
+
+  pass('环容量复述对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.faces + ' 份活面带复述点、等值或带掩码 ' + res.claims.length +
+      ' 枚（台账面另计 ' + res.hist + ' 枚、构建产物另计 ' + res.build + ' 枚只计数）' : '读不出') +
+    '；判据接在 check.js 执行段；README 与 tools/README 两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
 //     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
@@ -10768,6 +10949,7 @@ checkCommentStripper();
 checkPushBranchGuard();
 checkAgentsCellClaims();
 checkToolIndexCoverage();
+checkRingRestated();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
