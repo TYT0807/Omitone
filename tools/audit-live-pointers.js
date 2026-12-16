@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-/* audit-live-pointers.js —— 核「讲工序的那三页」里的代码行号指针有没有被写死（批次 313，队列 #116）。
+/* audit-live-pointers.js —— 核「讲工序的那三页」里的代码行号指针有没有被写死（批次 313，队列 #116），
+ *   以及那些指针写出来的**出口句**（`grep -n …`）今天还认不认得回东西（批次 405，队列 #208）。
  *
  * 为什么要这一条：
  *   队列 #116 让给「活指针面」立尺。三轮取证（批次 307 / 308 / 311）已经反复量到同一件事：
@@ -43,11 +44,24 @@
  *   （出口句：教人把号问回来），以及 `当时` / `按史实` / `旧那句` / `旧口径` / `已作废` / `作废` / `叫停`
  *   / `改口` / `顶成了` / `历史` / `举例` / `反例` / `早漂`（历史句：明说自己引的是旧数）。
  *
+ * 出口句那一维（批次 405，队列 #208 —— 同一次跑，另一族判据）：
+ *   上面 ①～⑤ 管的是「行号写死有没有指路」；这一维管的是**指路那一句本身还指不指得到东西**。
+ *   `grep -n "串" 目标` 是台账里最常见的出口句，可它只要写错一个字符就永远返回空，
+ *   而返回空不报错 —— 于是「照句子跑一遍」必须有尺。⚠️ 关键坑（本轮差分实测，`.workbuddy/t405-diff-1fd1c8df.txt`）：
+ *   **grep 的正则不是 JS 的正则**。BRE 里裸的 `( ) | + ? { }` 是字面量，只有加了反斜杠才特殊；
+ *   JS 恰好相反。直接把 `if (rbad.length)` 交给 `new RegExp` 会读成「没有这句话」——
+ *   上一发探针据此报的「25 枚假死句」全数是**翻译层的错**，不是台账的错（`grep` 现场量到 4 行）。
+ *   所以 `grepToJs()` 是一张 BRE/ERE/`-F` 三向方言表，`--selftest` ㉞ ㉟ 两格拿真 grep 复量方向。
+ *   另一枚实测：这台 GNU grep 3.0 **忽略行尾 `\r`**（夹具 `ax\r\n` + `x$` 命中 1 行），
+ *   所以 JS 带 `m` 的 `$` 是同一口径 —— 原来打算立的 `dollar-crlf` 那格是幻影，已换成 `dollar-trailing`。
+ *   面与指针族**共用同一个 `collectSpans`**（同套围栏、同一套绝对号），判据则各判各的格子。
+ *
  * 用法：
  *   node tools/audit-live-pointers.js            # 核盘上那三页，有问题退出 1
  *   node tools/audit-live-pointers.js --ledger   # 核台账那两页「最新那一批的段」（历史段一枚都不判）
  *   node tools/audit-live-pointers.js --json     # 同上，机器可读
  *   node tools/audit-live-pointers.js --report   # 把识别到的每一枚指针原样列出来（只读，不改判据；与 `--ledger` 可同给）
+ *   node tools/audit-live-pointers.js --exits    # 只跑出口句那一维（整页档 + 台账最新段），有问题退出 1
  *   node tools/audit-live-pointers.js --selftest # 逐格自证（纯内存，一个字节都不落盘），不过退出 2
  */
 'use strict';
@@ -116,6 +130,193 @@ function trackedFromGit(targets) {
   return { known: true, tracked: set };
 }
 
+/* ------------------------------------------------------------------ 走针（只有一份） */
+
+/** 反引号片段走针：**围栏规则与「盘上绝对号」换算只有这一份**，指针族与出口句族共用（队列 #195 的接缝口径）。
+ *  返回 {spans:[{page,line,L,span,idx}], missing:[页]}；`missing` 的三种成因仍由调用方分格说。 */
+function collectSpans(docs, pageList, lineBase) {
+  var out = [], missing = [];
+  pageList.forEach(function (page) {
+    var text = docs[page];
+    if (text == null) { missing.push(page); return; }
+    var lines = String(text).split(/\r?\n/);
+    var base = Number(lineBase && lineBase[page]);
+    if (!isFinite(base) || base < 1) base = 1;
+    var inFence = false;
+    for (var i = 0; i < lines.length; i++) {
+      var L = lines[i];
+      if (/^\s*```/.test(L)) { inFence = !inFence; continue; }
+      if (inFence) continue;                    // ② 围栏内是命令实录，不是承诺
+      RE_SPAN.lastIndex = 0;
+      var m;
+      while ((m = RE_SPAN.exec(L)) !== null) {
+        out.push({ page: page, line: base + i, L: L, span: m[1], idx: m.index });
+      }
+    }
+  });
+  return { spans: out, missing: missing };
+}
+
+/* ------------------------------------------------------------------ 出口句（grep 命令）那一维 */
+
+// 台账／门面里那些 `grep -n "串" 目标` 反引号片段，是第 43 项**唯一承认的豁免凭据**：
+// 一行指针只要同行写了这种出口句就不判「写死」。可从来没有任何尺量过**这句话跑不跑得动**——
+// 串被改名、目标被搬走、竖线在 markdown 里被吃掉，出口句都会安静地变成 0 命中，
+// 而人照着它跑一次拿不到东西，就等于这一格没有出口（批次 405，队列 #208）。
+var RE_GREP_CMD = /(?:^|[\s(])(?:[A-Za-z0-9_./-]*\/)?(?:e?g?|pg)rep\b/;
+// 历史句（明说自己抄的是旧命令）—— 比 MASK 少掉 `现读／号不写死／grep -n` 那几枚，
+// 否则「这句本身就是出口句」会被自己的形状豁免掉，那一格永远绿。
+var EXIT_HISTORY = /当时|按史实|旧那句|旧口径|已作废|作废|叫停|改口|顶成了|历史|举例|反例|早漂/;
+// 占位洞：作者写的是「把这里换成真名」，不是承诺某一句存在于某个文件里。
+// ⚠️ 只认**指名的洞**（尖括号／省略号／「X 名」这类元名词），不认「串里有中文」——
+//   `grep -n "默认关着" docs/manual.html` 是真能跑的中文出口句（差分实测 5 行），一刀切就把这一族全豁免了。
+//   自测 ㉕ 专门钉这一点：加了元名词，真缺失的标识符照样红。
+// ⚠️ 最后那一手 `(?:^|\s)N{1,3}(?:\s|$)` 只管**独立成词的 N／NN／NNN**（「`### 批次 N`」这类元名），
+//    故意不写宽：`批次 405`、`316d341`、`N=0` 都不算洞 —— 一旦让它可以贴到标识符上，
+//    这张表就变成 K4 那把刀（空分支吞一切）的温和版本：谁都红不了。
+var RE_PLACEHOLDER = /<[^`\n]{1,30}>|…|\.\.\.|真名|字段名|关键字|占位|函数名|方法名|变量名|文件名|某个|(?:^|\s)N{1,3}(?:\s|$)/;
+
+/** shell 的粗切法：引号内不切，同时记住这一枚**带没带引号**（裸串与空串 `""` 是两种不同的东西）。 */
+function shellTokens(s) {
+  var out = [], cur = '', q = null, quoted = false;
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charAt(i);
+    if (q) { if (c === q) q = null; else cur += c; continue; }
+    if (c === '"' || c === "'") { q = c; quoted = true; continue; }
+    if (/\s/.test(c)) { if (cur || quoted) { out.push({ t: cur, quoted: quoted }); cur = ''; quoted = false; } continue; }
+    cur += c;
+  }
+  if (cur || quoted) out.push({ t: cur, quoted: quoted });
+  return out;
+}
+
+/** 只看第一条命令：`grep -n x f | wc -l` 承重的就是 grep 那一手。
+ *  ⚠️ 分隔符**必须在裸片段里**才算数：`grep -n "aa|cc" f` 的 `|` 在引号内是正则的或然，
+ *     拿字符串先 split 会把这条合法出口句拆成「没有目标」（批次 405 自测 ㉙ 抓到的一枚）。 */
+function firstCommand(toks) {
+  var acc = [];
+  for (var i = 0; i < toks.length; i++) {
+    var tk = toks[i];
+    if (!tk.quoted && (/[|;&]/.test(tk.t) || tk.t.indexOf('$(') >= 0 || tk.t.indexOf('>') === 0)) break;
+    acc.push(tk);
+  }
+  return acc;
+}
+
+/** 从一段反引号里拆出 grep 调用。拆不出唯一形状的**一律交格名**，绝不猜（§2 #18「拿不到就交空串」）。 */
+function parseGrep(span) {
+  if (!RE_GREP_CMD.test(span)) return { cell: 'not-a-command' };
+  var toks = firstCommand(shellTokens(String(span))), gi = -1;
+  for (var i = 0; i < toks.length; i++) { if (/^(?:[A-Za-z0-9_./-]*\/)?(?:e?g?|pg)rep$/.test(toks[i].t)) { gi = i; break; } }
+  if (gi < 0) return { cell: 'not-a-command' };
+  var flags = '', longOpts = [], needle = null, needleQuoted = false, targets = [];
+  var expect = null;   // 'file' → 下一枚是 -f 的码型文件；'pattern' → 下一枚是 -e 的串
+  for (var j = gi + 1; j < toks.length; j++) {
+    var tk = toks[j];
+    if (expect) {
+      if (expect === 'file') { longOpts.push('-f'); expect = null; continue; }
+      if (needle == null) { needle = tk.t; needleQuoted = true; } else return { cell: 'multi-pattern' };
+      expect = null; continue;
+    }
+    if (!tk.quoted && /^--/.test(tk.t)) { longOpts.push(tk.t); continue; }
+    if (!tk.quoted && /^-[A-Za-z]/.test(tk.t)) {
+      flags += tk.t.slice(1);
+      if (flags.indexOf('f') >= 0) expect = 'file';
+      else if (flags.indexOf('e') >= 0) expect = 'pattern';
+      continue;
+    }
+    if (needle == null) { needle = tk.t; needleQuoted = tk.quoted; continue; }
+    targets.push(tk.t);
+  }
+  if (longOpts.indexOf('-f') >= 0) return { cell: 'pattern-file' };
+  if (needle == null) return { cell: 'no-needle' };
+  if (needle === '') return { cell: 'empty-needle' };
+  if (!targets.length) return { cell: 'no-target', needle: needle };
+  return { cell: null, flags: flags, needle: needle, needleQuoted: needleQuoted, targets: targets };
+}
+
+var RE_JS_MET = /[.*+?^${}()|[\]\\]/g;
+function escLit(s) { return String(s).replace(RE_JS_MET, '\\$&'); }
+// BRE 里这些**反斜杠形式**才是特殊语义，裸写的是字面量（GNU grep 手册 BRE 那一节）
+var BRE_ESC = { '(': '(', ')': ')', '{': '{', '}': '}', '+': '+', '?': '?', '|': '|' };
+// ⚠️ 锚的两个坑，都是差分回路量出来的（`.workbuddy/t405-crlf-1fd1c8df.js`）：
+//   ① 行尾锚**必须带 `m`**。这台机器的 GNU grep 3.0 在 CRLF 件上把 `\r` 算进行终止符 —— 受控夹具
+//     「`ax\r\nby\r\n` 上 `grep -c "x$"` → 1」，JS 带 `m` 的 `$` 同形。早先我按「grep 把 `\r` 当正文」
+//     立了 `dollar-crlf` 那一格，是**凭印象立的判据**：去掉 `m` 之后 `"^  if (selfErr) {$"` 读成 0 枚，
+//     真 grep 却 9 行 —— 假红方向。⇒ `dollar-crlf` 那一格已删，只留「行尾锚因正文对不上而不命中」的 `dollar-trailing`。
+//   ② BRE 的 `^`/`$` 只在**码型两端**才是锚，写在中间是字面字符（`a^b` 找的是那三个字符）；
+//     JS 的 `^` 在中间仍是断言，直接照抄会把能跑的出口句读成死句。
+
+/** grep 码型 → JS 正则源码。**这是本维度承重的翻译层**：
+ *  ⚠️ 不能直接把台账里那串丢给 `new RegExp`。grep 的 BRE 把 `(` `)` `|` `+` `?` `{` `}` 当**字面量**，
+ *  JS 把 `(` 当**分组**——`new RegExp('if (rbad.length)')` 要求的是文本 `if rbadXlength`，
+ *  于是「` 号现读 `grep -n "if (rbad.length)\|…" tools/check.js`」这种**真能跑**的出口句被读成 0 命中
+ *  （批次 405 取证实测：真 grep 命中 4 行，naive 正则 0 枚 —— 一次性探针 `.workbuddy/t405-oneline3-1fd1c8df.js`）。
+ *  反过来在 ERE／`-P` 下 `(` 才特殊、`\(` 才是字面括号，方向正好相反，所以两套表不能共用。
+ *  @returns {{ok:true,src:string,flags:string,dialect:string}|{ok:false,why:string}} */
+function grepToJs(pattern, flags) {
+  flags = String(flags || '');
+  // -w／-x 先拦：整词边界与整行匹配 JS 没有等价写法。**不许让 -F 抢在前面** ——
+  // `grep -Fw "a"` 只当定长串翻就变成「满屏的 a 都算命中」，那是假绿（批次 405 自测 ㉚ 抓到的一枚）。
+  if (flags.indexOf('w') >= 0 || flags.indexOf('x') >= 0) return { ok: false, why: '-w/-x 的整词边界 JS 没有等价写法' };
+  if (flags.indexOf('F') >= 0) return { ok: true, src: escLit(pattern), flags: 'gm' + (flags.indexOf('i') >= 0 ? 'i' : ''), dialect: 'fixed' };
+  var ere = flags.indexOf('E') >= 0 || flags.indexOf('P') >= 0;   // 小写 -e 是「码型跟随参数」，不是 ERE
+  var out = '';
+  for (var i = 0; i < pattern.length; i++) {
+    var c = pattern.charAt(i);
+    if (c === '\\') {
+      var d = pattern.charAt(i + 1);
+      if (d === undefined) return { ok: false, why: '结尾一枚孤斜杠' };
+      if ('<B`'.indexOf(d) >= 0) return { ok: false, why: '\\' + d + ' 词边界 JS 不认' };
+      if ('wWsSdDnrtfv0'.indexOf(d) >= 0) { out += '\\' + d; i++; continue; }
+      if (!ere && BRE_ESC[d] !== undefined) { out += BRE_ESC[d]; i++; continue; }
+      if (ere && '.*+?^$()[]{}|\\'.indexOf(d) >= 0) { out += escLit(d); i++; continue; }
+      if (d === '.') { out += '\\.'; i++; continue; }
+      if ('*[]'.indexOf(d) >= 0) { out += '\\' + d; i++; continue; }
+      out += escLit(d); i++; continue;
+    }
+    if (c === '[') {                            // 字符类整段照抄（POSIX 的 [[:alpha:]] 单独交格）
+      var k = i + 1;
+      if (pattern.charAt(k) === '^') k++;
+      if (pattern.charAt(k) === ']') k++;
+      while (k < pattern.length && pattern.charAt(k) !== ']') { if (pattern.charAt(k) === '\\') k++; k++; }
+      if (k >= pattern.length) return { ok: false, why: '字符类没闭合' };
+      var cls = pattern.slice(i, k + 1);
+      if (cls.indexOf('[:') >= 0) return { ok: false, why: 'POSIX 字符类 [:…:] JS 不认' };
+      out += cls; i = k; continue;
+    }
+    if ('|(){}+?'.indexOf(c) >= 0) { out += ere ? c : '\\' + c; continue; }
+    if (c === '^') {                            // 只在码型两端算锚（BRE 口径；ERE 里分支头也算）
+      var pv = i ? pattern.charAt(i - 1) : '';
+      out += (i === 0 || (ere && (pv === '|' || pv === '('))) ? '^' : '\\^';
+      continue;
+    }
+    if (c === '$') {
+      var nx = pattern.charAt(i + 1);
+      out += (i === pattern.length - 1 || (ere && (nx === '|' || nx === ')'))) ? '$' : '\\$';
+      continue;
+    }
+    if (c === '.' || c === '*') { out += c; continue; }
+    out += escLit(c);
+  }
+  return { ok: true, src: out, flags: 'gm' + (flags.indexOf('i') >= 0 ? 'i' : ''), dialect: ere ? 'ere' : 'bre' };
+}
+
+/**
+ * 拿一条码型去数命中次数。返回 {n, err}：**抛异常与 0 命中是两个格子**，不许塌进同一格（§2 #12）。
+ *
+ * ⚠️ 数之前先把**行尾**那个 CR 摘掉，为的是对上这台机器的 grep，而不是想当然。实测三格（GNU grep 3.0 / Node 24）：
+ *   `printf 'aa\\r\\n' | grep -c 'aa$'` = **1**、`grep -c 'aa\\r$'` = **0** —— 说明 grep 是把行尾 CR 丢了再去匹配的；
+ *   裸 JS 里 `\\r` 本身就是行终止符，所以 `串$` 两边**本来就一致**（`'cc\\r\\n'.match(/cc$/gm)` = 1），
+ *   真正会分岔的是 `串\\r` 这种写法：裸 JS 数出 1 枚而 grep 数出 0 枚 —— 摘掉行尾 CR 才对得上（㊶ 那格两向都有证人）。
+ *   **边界要说清**：行**中**的孤立 CR 本函数照原样留着，而 JS 仍把它当换行、grep 当数据 —— 那一支不在口径内，
+ *   真撞上 `x\\ry` 这种串时判据偏严（可能把「有」读成「没有」），不会偏松地放过死句。
+ */
+function rxCount(text, src, flags) {
+  var s = String(text == null ? '' : text).replace(/\r(?=\n)/g, '').replace(/\r$/, '');
+  try { return { n: (s.match(new RegExp(src, flags)) || []).length }; }
+  catch (e) { return { n: 0, err: e.message }; }
+}
 /**
  * 纯函数核账入口（自测走这一支，不落盘也不联网）。
  * @param {{pages:Object<string,string>, pageList?:Array<string>, lineCountOf?:Function, trackedOf?:Function}} opts
@@ -145,42 +346,26 @@ function auditFiles(opts) {
   var warnings = [];
   var ptrs = [];
   var unattributed = 0;
-  var missingPages = [];
 
-  pageList.forEach(function (page) {
-    var text = pages[page];
-    if (text == null) { missingPages.push(page); return; }
-    var lines = String(text).split(/\r?\n/);
-    // 台账档只喂一片文本时，报出来的行号要换算回盘上的绝对号（没给或给坏了就退回 1）
-    var base = Number(lineBaseRaw[page]);
-    if (!isFinite(base) || base < 1) base = 1;
-    var inFence = false;
-    for (var i = 0; i < lines.length; i++) {
-      var L = lines[i];
-      if (/^\s*```/.test(L)) { inFence = !inFence; continue; }
-      if (inFence) continue;                    // ② 围栏内是命令实录，不是承诺
-      var m;
-      RE_SPAN.lastIndex = 0;
-      while ((m = RE_SPAN.exec(L)) !== null) {
-        var p = parseSpan(m[1]);
-        if (!p) continue;
-        var file = p.file;
-        var offset = 0;
-        if (!file) {                            // ④ 裸号按同行左侧最近的文件名归因
-          var before = L.slice(0, m.index);
-          var last = null, mm;
-          RE_FILE_TOKEN.lastIndex = 0;
-          while ((mm = RE_FILE_TOKEN.exec(before)) !== null) last = mm[0];
-          file = last;
-          offset = 1;
-        }
-        if (!file) { unattributed++; continue; }
-        ptrs.push({
-          page: page, line: base + i, file: file, num: p.line, bare: p.bare,
-          code: isCode(file), masked: MASK.test(L), raw: '`' + m[1] + '`'
-        });
-      }
+  // ①② 走针（围栏、盘上绝对号）共用 `collectSpans`，指针族与出口句族不再各抄一份
+  var walk = collectSpans(pages, pageList, lineBaseRaw);
+  var missingPages = walk.missing;
+  walk.spans.forEach(function (rec) {
+    var p = parseSpan(rec.span);
+    if (!p) return;
+    var file = p.file;
+    if (!file) {                              // ④ 裸号按同行左侧最近的文件名归因
+      var before = rec.L.slice(0, rec.idx);
+      var last = null, mm;
+      RE_FILE_TOKEN.lastIndex = 0;
+      while ((mm = RE_FILE_TOKEN.exec(before)) !== null) last = mm[0];
+      file = last;
     }
+    if (!file) { unattributed++; return; }
+    ptrs.push({
+      page: rec.page, line: rec.line, file: file, num: p.line, bare: p.bare,
+      code: isCode(file), masked: MASK.test(rec.L), raw: '`' + rec.span + '`'
+    });
   });
 
   // ① 页读不出单独一格 —— 三页里少一页，剩下两页扫得再干净也不叫通过
@@ -244,6 +429,258 @@ function auditFiles(opts) {
   return {
     ok: problems.length === 0, problems: problems, warnings: warnings,
     stats: stats, ptrs: ptrs, unattributed: unattributed, codeCount: codePtrs.length
+  };
+}
+
+/* ------------------------------------------------------------------ 出口句对账 */
+
+/**
+ * 出口句对账：把面里每一段「`grep … "串" 目标`」真的跑一遍口径，看它**认不认得回东西**。
+ *
+ * 与指针族共用 `collectSpans`（同一套围栏与绝对号规则），但判据是另一族，格子互不合并：
+ *   承重（会红）：`wrong-file`（点名的文件里没有，别的跟踪文件里有 → 那条路指向错的门）／
+ *                `absent`（全仓读不回 → 出口句本身是死的）／
+ *                `target-absent`（点名的路径压根不在跟踪池里）／
+ *                `anchor-shift`（`^` 打头，去掉锚同一句就在目标里 → 写法人跑不出东西）／
+ *                `dollar-trailing`（`$` 收尾，去锚就在 —— 那一行尾部还有别的东西，锚把出口句钉死）／
+ *                `pool-unknown`（git 读不出跟踪名单 → 这一格读不出，不许读成「都正常」）。
+ *   出声但不判：`placeholder`（`<真名>`／「关键字」/「…」是**留给人换的洞**）、
+ *              `history-mask`（同行明说「当时／已作废」，按史实留着）、
+ *              `unsupported`／`bad-regex`（`-w`、`[[:alpha:]]`、JS 没有等价物的码型）、
+ *              `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command`（拆不出唯一形状）。
+ *  ⚠️ 命中数按**匹配次数**数（`grep` 打印的是行数，一条里两处命中这里算两枚）；本维度只判「有没有」，不判「几行」。
+ *
+ * @param {{pages:Object,pageList?:Array,lineBase?:Object,srcOf?:Function,poolOf?:Function,trackedOf?:Function,zeroExitGuard?:boolean}} opts
+ */
+function auditExits(opts) {
+  var pages = opts.pages || {};
+  var pageListRaw = opts.pageList;
+  var pageList = Array.isArray(pageListRaw) && pageListRaw.length ? pageListRaw : PAGES;
+  var srcOf = opts.srcOf || function () { return null; };
+  var poolOf = opts.poolOf || function () { return { known: false, files: [] }; };
+  var tracked = opts.trackedOf || function () { return { known: true, tracked: new Set() }; };
+  var zeroGuard = opts.zeroExitGuard !== false;
+
+  var problems = [], warnings = [], rows = [], cells = {}, exits = [];
+  function bump(k, row) { cells[k] = (cells[k] || 0) + 1; if (row) { exits.push(row); rows.push(k + ' ' + row.at); } }
+
+  var walk = collectSpans(pages, pageList, opts.lineBase || {});
+  var missingPages = walk.missing;
+  if (missingPages.length) {
+    problems.push('出口句面读不出：' + missingPages.join(' / ') + ' —— 页没读回来时「0 条死句」只是没扫（§2 #12）');
+  }
+
+  var pool = poolOf();
+  var cache = {};
+  function textOf(f) {
+    if (!(f in cache)) cache[f] = srcOf(f);
+    return cache[f];
+  }
+  function readFail(file) {                       // 目标读不到的三格，口径同指针族 ⑤
+    var tr = tracked([file]);
+    if (!tr.known) return { k: 'pool-unknown', msg: '目标 `' + file + '` 读不到，git 也答不出跟没跟踪 —— 这一格读不出' };
+    if (tr.tracked.has(file)) return { k: 'target-absent', msg: '目标 `' + file + '` 在跟踪名单里却读不到（真断链）' };
+    return { k: 'target-untracked', msg: '目标 `' + file + '` 不在跟踪名单里（`.gitignore` 区），换台机器读不到' };
+  }
+  function expand(tok) {                          // 目标可以是文件、目录、glob
+    if (!pool.known) return null;
+    if (tok.indexOf('*') < 0 && tok.slice(-1) !== '/') {
+      return pool.files.indexOf(tok) >= 0 ? [tok] : [];
+    }
+    if (tok.indexOf('*') < 0) {
+      var base = tok.slice(-1) === '/' ? tok : tok + '/';
+      return pool.files.filter(function (f) { return f.indexOf(base) === 0; });
+    }
+    var rx = new RegExp('^' + tok.split('*').map(function (x) { return x.replace(/[.+^${}()|[\]\\]/g, '\\$&'); }).join('.*') + '$');
+    return pool.files.filter(function (f) { return rx.test(f); });
+  }
+
+  walk.spans.forEach(function (rec) {
+    var at = rec.page + ':' + rec.line;
+    var g = parseGrep(rec.span);
+    if (g.cell) { bump(g.cell, { at: at, span: rec.span, cell: g.cell }); return; }
+    if (EXIT_HISTORY.test(rec.L)) { bump('history-mask', { at: at, span: rec.span, cell: 'history-mask' }); return; }
+    // 洞可以开在**串**上，也可以开在**目标**上：`grep -n "<真名>" <文件>` 是模板，不是承诺 ——
+    // 只查串的话，模板那一枚会掉进 `target-untracked` 告警，把「这一句压根没填」说成「换台机器读不到」。
+    if (RE_PLACEHOLDER.test(g.needle) || g.targets.some(function (t) { return RE_PLACEHOLDER.test(t); })) {
+      bump('placeholder', { at: at, span: rec.span, cell: 'placeholder', needle: g.needle, target: g.targets.join(' ') });
+      return;
+    }
+    var t = grepToJs(g.needle, g.flags);
+    if (!t.ok) { bump('unsupported', { at: at, span: rec.span, cell: 'unsupported', why: t.why }); return; }
+
+    var files = [], dead = [], poolBlind = false;
+    g.targets.forEach(function (tok) {
+      var got = expand(tok);
+      if (got === null) { poolBlind = true; return; }
+      if (got.length) files = files.concat(got); else dead.push(tok);
+    });
+    if (poolBlind) {
+      bump('pool-unknown', { at: at, span: rec.span, cell: 'pool-unknown', why: 'git 读不出跟踪名单，目录/glob 目标无从展开' });
+      problems.push('出口句 ' + at + ' 的目标要按跟踪名单展开，而 git 答不出名单 —— 这一格读不出，不许读成「都正常」（§2 #12 三态）');
+      return;
+    }
+    if (!files.length && dead.length) {
+      var why = readFail(dead[0]);
+      var bad = { at: at, span: rec.span, cell: why.k, needle: g.needle, target: dead.join(' ') };
+      if (why.k === 'target-untracked') {
+        warnings.push('出口句 ' + at + ' ' + why.msg + ' —— 只告警不红，口径同第 34 项对 `board.md` 那一格');
+        bump(why.k, bad); return;
+      }
+      problems.push('出口句 ' + at + ' ' + why.msg + '：`' + rec.span + '` 照着跑只会得到「没有这个文件」');
+      bump(why.k, bad); return;
+    }
+
+    var total = 0, unread = [], readable = 0;
+    files.forEach(function (f) {
+      var s = textOf(f);
+      if (s == null) { unread.push(f); return; }
+      readable++;
+      var r = rxCount(s, t.src, t.flags);
+      if (r.err) { bump('bad-regex', { at: at, span: rec.span, cell: 'bad-regex', why: r.err }); return; }
+      total += r.n;
+    });
+    // 点名的目标里有读不到的：那一格单独说（真断链会红、未跟踪只告警），**但剩下的照样判** ——
+    // grep 自己就是这个行为：缺的那一个报 error，其余照搜。不许因为一枚读不到就整体交 absent。
+    if (unread.length) {
+      var seen = {};
+      unread.forEach(function (f) {
+        var w = readFail(f);
+        if (seen[w.k]) return;
+        seen[w.k] = 1;
+        bump(w.k, { at: at, span: rec.span, cell: w.k, needle: g.needle, target: f });
+        if (w.k === 'target-untracked') warnings.push('出口句 ' + at + ' ' + w.msg + ' —— 只告警不红，口径同第 34 项对 `board.md` 那一格');
+        else problems.push('出口句 ' + at + ' ' + w.msg + '：`' + rec.span + '` 照着跑只会得到「没有这个文件」');
+      });
+      if (!readable) return;                     // 一个都读不到 → 上面那格已说尽，不再判命中
+    }
+    if (total > 0) { bump('hit', { at: at, span: rec.span, cell: 'hit', n: total, dialect: t.dialect, target: files.join(' ') }); return; }
+
+    // 0 命中 —— 成因方向不同先拆开（上一发探针把「锚错」与「没这句」并成「死句」是错的）
+    function relax(modNeedle) {                 // 去锚重跑：只在**同一份翻译层**上做，不另起口径
+      var tt = grepToJs(modNeedle, g.flags);
+      if (!tt.ok) return -1;
+      var acc = 0;
+      files.forEach(function (f) {
+        var s = textOf(f);
+        if (s == null) return;
+        var r = rxCount(s, tt.src, tt.flags);
+        if (!r.err) acc += r.n;
+      });
+      return acc;
+    }
+    if (g.needle.charAt(g.needle.length - 1) === '$') {
+      var rd = relax(g.needle.slice(0, -1));
+      if (rd > 0) {
+        problems.push('出口句 ' + at + ' 的串以 `$` 收尾，而真身那一行尾部还有别的东西'
+          + '（去掉行尾锚命中 ' + rd + ' 枚）—— 这句 `grep -n` 照着跑是 0 行，是**写法错**不是「没这句话」');
+        bump('dollar-trailing', { at: at, span: rec.span, cell: 'dollar-trailing', n: rd });
+        return;
+      }
+    }
+    if (g.needle.charAt(0) === '^') {
+      var rc = relax(g.needle.slice(1));
+      if (rc > 0) {
+        problems.push('出口句 ' + at + ' 的串以 `^` 打头，而真身在缩进后面（去锚命中 ' + rc + ' 枚）—— '
+          + '这句 `grep -n` 照着跑是 0 行，是**写法错**不是「没这句话」');
+        bump('anchor-shift', { at: at, span: rec.span, cell: 'anchor-shift', n: rc });
+        return;
+      }
+    }
+    var where = [];
+    if (pool.known) {
+      pool.files.forEach(function (f) {
+        if (files.indexOf(f) >= 0 || f === rec.page) return;   // **本页自己不算「别的门」** —— 否则死句被自己的引文救活
+        var s = textOf(f);
+        if (s == null) return;
+        var r = rxCount(s, t.src, t.flags);
+        if (r.n > 0) where.push(f + '(' + r.n + ')');
+      });
+    }
+    if (where.length) {
+      problems.push('出口句 ' + at + ' 点名的 `' + g.targets.join(' ') + '` 里没有这枚串，它实在 ' + where.slice(0, 3).join(' ')
+        + ' —— 这条出口句把人带去错的门');
+      bump('wrong-file', { at: at, span: rec.span, cell: 'wrong-file', needle: g.needle, where: where.slice(0, 3) });
+      return;
+    }
+    problems.push('出口句 ' + at + ' 全仓读不回（串 `' + g.needle.slice(0, 40) + '`，目标 ' + g.targets.join(' ')
+      + '，方言 ' + t.dialect + '）—— 同行既没有历史句掩码也不是占位洞，这枚指针等于没有出口');
+    bump('absent', { at: at, span: rec.span, cell: 'absent', needle: g.needle });
+  });
+
+  var judged = Object.keys(cells).reduce(function (a, k) { return a + cells[k]; }, 0);
+  // 「认出来」要把 `not-a-command` 剔掉：整页 README 里几千枚反引号片段本来就不是命令，
+  // 留着它们当证人，这一格就永远不会红（§2 #21 最坏的绿 —— 尺空心却报绿）。
+  var recognized = judged - (cells['not-a-command'] || 0);
+  if (!recognized && !missingPages.length && zeroGuard) {
+    problems.push('出口句面（这一轮 ' + pageList.length + ' 页）里一枚 `grep -n …` 都没认出来 —— '
+      + '要么形状被整体改写、要么解析已经失效，这把尺从此扫不到东西（§2 #21）');
+  }
+  var stats = [
+    '扫 ' + (pageList.length - missingPages.length) + '/' + pageList.length + ' 页',
+    '识别出口句 ' + judged + ' 枚：' + (Object.keys(cells).sort().map(function (k) { return k + '=' + cells[k]; }).join(' ／ ') || '一枚都没认出来'),
+    '会红格 wrong-file=' + (cells['wrong-file'] || 0) + '／absent=' + (cells['absent'] || 0)
+      + '／target-absent=' + (cells['target-absent'] || 0) + '／anchor-shift=' + (cells['anchor-shift'] || 0)
+      + '／dollar-trailing=' + (cells['dollar-trailing'] || 0)
+      + '／pool-unknown=' + (cells['pool-unknown'] || 0)
+  ];
+  if (!recognized && !missingPages.length && !zeroGuard) {
+    stats.push('这一档里一枚出口句都没有 —— **只说明这一段没写出口句，不说明判据在跑**（台账档合法地可以没有）');
+  }
+  return {
+    ok: problems.length === 0, problems: problems, warnings: warnings, stats: stats,
+    cells: cells, exits: exits, rows: rows
+  };
+}
+
+/** 盘上真身：出口句的目标名单只取 git 跟踪件（`.gitignore` 区不在里，口径同头注 ① 对 `board.md` 的说法）。 */
+function trackedPool() {
+  var r = cp.spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', timeout: 15000 });
+  if (r.error || r.status !== 0) return { known: false, files: [] };
+  return { known: true, files: String(r.stdout || '').split('\0').filter(Boolean) };
+}
+function srcFromDisk(rel) {
+  try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+}
+
+/** 出口句那一维在**盘上真面**上的读数：整页档 + 台账最新段，两档各跑一次（面与指针族完全同形）。
+ *  台账档关掉「一枚都没认出来」那格卫生尺 —— 那一段合法地可以没有出口句（口径同指针族 ⑱）。 */
+function auditExitFaces() {
+  var whole = auditExits({
+    pages: readRealPages(), pageList: PAGES, srcOf: srcFromDisk,
+    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
+  });
+  var lr = auditLedger({});
+  var pages = {}, lineBase = {}, list = [];
+  lr.sections.forEach(function (s) {
+    var all = srcFromDisk(s.page);
+    if (all == null) return;                                  // 交 missing → 出口句那一族自己红一句
+    pages[s.page] = String(all).split(/\r?\n/).slice(s.from - 1, s.to).join('\n');
+    lineBase[s.page] = s.from; list.push(s.page);
+  });
+  if (!list.length) {
+    // 段锚一页都没认到 → 这一档**没跑**。不许把它读成「台账里没有死句」，
+    // 也不许让 pageList 空数组退回默认三面（那是把台账档偷偷换成整页档，口径就没了）。
+    var notRun = {
+      ok: false, problems: ['出口句台账档这一轮**没跑**：' + LEDGER_SECTIONS.map(function (s) { return s.page; }).join(' / ')
+        + ' 一段都没认到 —— 不许读成「台账里没有死句」（§2 #21 最坏的绿）'],
+      warnings: [], stats: ['台账档 0/' + LEDGER_SECTIONS.length + ' 页认到了段'], cells: {}, exits: [], rows: []
+    };
+    return {
+      whole: whole, led: notRun, sections: lr.sections,
+      problems: whole.problems.concat(notRun.problems),
+      warnings: whole.warnings, ok: false
+    };
+  }
+  var led = auditExits({
+    pages: pages, pageList: list, lineBase: lineBase, srcOf: srcFromDisk,
+    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: false
+  });
+  return {
+    whole: whole, led: led, sections: lr.sections,
+    problems: whole.problems.concat(led.problems),
+    warnings: whole.warnings.concat(led.warnings),
+    ok: whole.ok && led.ok
   };
 }
 
@@ -577,6 +1014,287 @@ function runSelfTest() {
       && ledEmpty.stats.some(function (s) { return /不说明判据在跑/.test(s); }),
     ledEmpty.stats.join(' | '));
 
+  // ---- 出口句那一维（批次 405，队列 #208）----
+  // 夹具故意把「BRE 的字面括号」放进第一格：这一枚同时是翻译层的回归证人 ——
+  // 若有人把 BRE 表退回「直接 new RegExp」，① 会从 hit 掉成 absent，本格立刻红。
+  function exitDocs() {
+    return {
+      'AGENTS.md': [
+        '# 工序',
+        '',
+        '- 号现读 `grep -n "if (x) {" tools/check.js`（BRE 的括号是字面量）。',
+        '- 或然两支 `grep -n "aa\\|bb" tools/check.js`。',
+        '- 顶格锚 `grep -n "^var TOP = " tools/check.js`。',
+        '- ERE 一支 `grep -nE "aa|cc" tools/check.js`。',
+        '- 定长串 `grep -Fn "a.b" tools/check.js` 点号不当通配。',
+        '- 忽略大小写 `grep -ni "AA" tools/check.js`。',
+        '- 真身在别的门里 `grep -n "only_in_other" tools/check.js`。',
+        '- 全仓没有 `grep -n "nothing_here_zz" tools/check.js`。',
+        '- 锚打头却真身在缩进后 `grep -n "^if (y) {" tools/check.js`。',
+        '- 行尾锚对不上正文 `grep -n "if (x) {end$" tools/check.js`。',
+        '- 目标在名单里却读不到 `grep -n "whatever" tools/vanished.js`。',
+        '- 换台机器不在名单 `grep -n "whatever" notes/tmp.md`。',
+        '- 这是洞：`grep -n "<真名>" tools/check.js`、`grep -n this._字段名 tools/check.js`。',
+        '- 旧那句 `grep -n "nothing_here_zz" tools/check.js` 是按史实留的。',
+        '- 拆不出形状：`grep -n`、`grep -n "x"`、`grep -ne "a" -e "b" tools/check.js`、`grep -Fw "a" tools/check.js`、`grep -n "a[[:alpha:]]b" tools/check.js`。',
+        '',
+        '```',
+        '围栏里的命令实录不判：`grep -n "nothing_here_zz" tools/check.js`',
+        '```',
+        '',
+        '- 批次号那一枚是元名不是死句：`grep -n "^### 批次 N" tools/check.js`。',
+        '- 洞开在目标上也算洞：`grep -n "nothing_here_qq" <文件>`。',
+        '- 行尾锚落在 CRLF 行上是**算数的**（grep 丢行尾 \\r）：`grep -n "aa\\|cc$" tools/check.js`。'
+      ].join('\n'),
+      'tools/README.md': '| 工具 | 号现读 `grep -n TOP tools/check.js` |\n',
+      'src/page/README.md': '本段方法 `grep -n aa tools/check.js` 现读。\n'
+    };
+  }
+  var exitSrcMap = {
+    'tools/check.js': [
+      'var TOP = 1;',
+      '  if (y) {',
+      'if (x) {',
+      '  aa and bb and cc',
+      'a.b plus axb',
+      'if (x) {end? no'
+    ].join('\r\n'),                                     // CRLF：这台 grep 丢行尾 CR 再锚（第 25 行那枚证人就是冲这一手摆的）
+    'tools/other.js': 'only_in_other\n',
+    'notes/tmp.md': 'whatever\n'
+  };
+  // 跟踪池里有 `tools/vanished.js`（名单在、盘上没有）却不含 `notes/tmp.md`（没跟踪）—— 两格分开的证人
+  var exitPool = {
+    known: true,
+    files: ['tools/check.js', 'tools/other.js', 'tools/vanished.js', 'AGENTS.md', 'tools/README.md', 'src/page/README.md']
+  };
+  function runExits(docs, pool, trackedSet, zero) {
+    return auditExits({
+      pages: docs || exitDocs(),
+      pageList: Object.keys(docs || exitDocs()),
+      srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+      poolOf: function () { return pool || exitPool; },
+      trackedOf: fakeTracked(trackedSet || ['tools/check.js', 'tools/other.js', 'tools/vanished.js']),
+      zeroExitGuard: zero
+    });
+  }
+  var ex = runExits();
+  function cellOf(at, res) {
+    var hit = (res || ex).exits.filter(function (e) { return e.at === at; });
+    return hit.length ? hit[hit.length - 1].cell : 'none';
+  }
+  function patched(fn) { var d = exitDocs(); fn(d); return runExits(d); }
+  function cellsAt(r, at) { return r.exits.filter(function (e) { return e.at === at; }).map(function (e) { return e.cell; }).join(','); }
+  record('㉙出口句逐格落位：字面括号／或然／顶格锚／ERE／-F／-i 全算 hit，点错门与全仓没有各占自己那格（翻译层一旦退回 naive 正则，第一格就掉成 absent）',
+    ['AGENTS.md:3', 'AGENTS.md:4', 'AGENTS.md:5', 'AGENTS.md:6', 'AGENTS.md:7', 'AGENTS.md:8'].every(function (a) { return cellOf(a) === 'hit'; })
+      && cellOf('AGENTS.md:9') === 'wrong-file' && cellOf('AGENTS.md:10') === 'absent'
+      && cellOf('AGENTS.md:11') === 'anchor-shift' && cellOf('AGENTS.md:12') === 'dollar-trailing'
+      && cellOf('AGENTS.md:13') === 'target-absent' && cellOf('AGENTS.md:14') === 'target-untracked',
+    ['AGENTS.md:3', 'AGENTS.md:4', 'AGENTS.md:5', 'AGENTS.md:6', 'AGENTS.md:7', 'AGENTS.md:8', 'AGENTS.md:9',
+      'AGENTS.md:10', 'AGENTS.md:11', 'AGENTS.md:12', 'AGENTS.md:13', 'AGENTS.md:14'].map(function (a) { return a + '=' + cellOf(a); }).join(' '));
+
+  record('㉚会红的只有那五格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent），未跟踪目标只告警，洞与历史句与拆不出形状的全都不红',
+    !ex.ok && ex.problems.length === 5
+      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13) /.test(p); })
+      && ex.warnings.length === 1 && /notes\/tmp\.md/.test(ex.warnings[0])
+      && cellOf('AGENTS.md:15') === 'placeholder' && cellOf('AGENTS.md:16') === 'history-mask'
+      && cellOf('AGENTS.md:17') === 'unsupported'
+      && ['no-needle', 'no-target', 'multi-pattern'].every(function (k) { return ex.cells[k] === 1; })
+      && ex.cells.unsupported === 2,
+    '红 ' + ex.problems.length + '：' + ex.problems.map(function (p) { return /^出口句 AGENTS\.md:\d+/.exec(p)[0]; }).join(' ')
+      + ' / 告警=' + ex.warnings.length + ' / 格子=' + Object.keys(ex.cells).sort().map(function (k) { return k + ':' + ex.cells[k]; }).join(' '));
+
+  record('㉛围栏代码块里的命令实录不进判据（与指针族共用同一套走针）—— 同一枚死句在栏外会红，落进栏里就一个字都不判',
+    (function () {
+      var inFence = cellOf('AGENTS.md:20');
+      var outside = cellOf('AGENTS.md:10');
+      var n = ex.exits.filter(function (e) { return e.at === 'AGENTS.md:20'; }).length;
+      return inFence === 'none' && n === 0 && outside === 'absent'
+        && ex.exits.filter(function (e) { return /nothing_here_zz/.test(String(e.needle)); }).length === 1;
+    })(),
+    '栏内 20=' + cellOf('AGENTS.md:20') + '（枚数 ' + ex.exits.filter(function (e) { return e.at === 'AGENTS.md:20'; }).length + '）／栏外 10=' + cellOf('AGENTS.md:10'));
+
+  record('㉜占位豁免是承重的一手而不是万能挡箭牌：把两个洞改成**真缺失的标识符**，同一枚立刻掉进 absent 并多红两条；反过来中文实句（`默认关着`）与**带真号**的 `批次 405` 都不许被元名词表豁免，只有独立成词的 `批次 N` 算洞；洞也可以开在**目标**上（`grep -n "串" <文件>`），那一格不算断链也不告警',
+    (function () {
+      var r = patched(function (d) {
+        d['AGENTS.md'] = d['AGENTS.md'].split('"<真名>"').join('"ghost_ident_zz"').split('this._字段名').join('ghost_field_zz');
+      });
+      var p24 = ex.exits.filter(function (e) { return e.at === 'AGENTS.md:24'; });
+      return cellOf('AGENTS.md:15') === 'placeholder'
+        && cellsAt(r, 'AGENTS.md:15') === 'absent,absent'
+        && r.problems.length === ex.problems.length + 2
+        && !RE_PLACEHOLDER.test('默认关着') && !RE_PLACEHOLDER.test('this._cacheKey')
+        && RE_PLACEHOLDER.test('this._字段名')
+        && cellOf('AGENTS.md:23') === 'placeholder' && cellOf('AGENTS.md:24') === 'placeholder'
+        && p24.length === 1 && p24[0].cell === 'placeholder' && /文件/.test(String(p24[0].target))
+        && !RE_PLACEHOLDER.test('### 批次 405') && !RE_PLACEHOLDER.test('316d341') && !RE_PLACEHOLDER.test('NN=1')
+        && RE_PLACEHOLDER.test('### 批次 N') && RE_PLACEHOLDER.test('第 N 项');
+    })(),
+    (function () {
+      var r = patched(function (d) {
+        d['AGENTS.md'] = d['AGENTS.md'].split('"<真名>"').join('"ghost_ident_zz"').split('this._字段名').join('ghost_field_zz');
+      });
+      return '基线 15=' + cellOf('AGENTS.md:15') + '（红 ' + ex.problems.length + '）／改后 15=' + cellsAt(r, 'AGENTS.md:15') + '（红 ' + r.problems.length + '）／24=' + cellOf('AGENTS.md:24');
+    })());
+
+  record('㉝历史句掩码也承重：把「旧那句／按史实留的」摘掉，同一枚死句立刻从 history-mask 掉进 absent 并多红一条',
+    (function () {
+      var r = patched(function (d) { d['AGENTS.md'] = d['AGENTS.md'].split('- 旧那句 ').join('- ').split(' 是按史实留的').join(''); });
+      return cellOf('AGENTS.md:16') === 'history-mask' && cellsAt(r, 'AGENTS.md:16') === 'absent'
+        && r.problems.length === ex.problems.length + 1;
+    })(),
+    (function () {
+      var r = patched(function (d) { d['AGENTS.md'] = d['AGENTS.md'].split('- 旧那句 ').join('- ').split(' 是按史实留的').join(''); });
+      return '基线 16=' + cellOf('AGENTS.md:16') + '（红 ' + ex.problems.length + '）／摘掩码后 16=' + cellsAt(r, 'AGENTS.md:16') + '（红 ' + r.problems.length + '）';
+    })());
+
+  record('㉞`-E` 与 BRE 对同一串 `a|b` 读法相反 —— 两向都有证人：夹具里 `aa|cc` 只作为「或然」存在，去掉 `-E` 后 `|` 变字面量，那一枚从 hit 掉进 absent 并多红一条',
+    (function () {
+      var r = patched(function (d) {
+        d['AGENTS.md'] = d['AGENTS.md'].replace('- ERE 一支 `grep -nE "aa|cc" tools/check.js`。', '- ERE 一支 `grep -n "aa|cc" tools/check.js`。');
+      });
+      return cellOf('AGENTS.md:6') === 'hit' && grepToJs('aa|cc', 'E').dialect === 'ere'
+        && grepToJs('aa|cc', 'n').dialect === 'bre'
+        && rxCount(exitSrcMap['tools/check.js'], grepToJs('aa|cc', 'E').src, 'gm').n === 2
+        && rxCount(exitSrcMap['tools/check.js'], grepToJs('aa|cc', 'n').src, 'gm').n === 0
+        && cellsAt(r, 'AGENTS.md:6') === 'absent' && r.problems.length === ex.problems.length + 1;
+    })(),
+    (function () {
+      var r = patched(function (d) {
+        d['AGENTS.md'] = d['AGENTS.md'].replace('- ERE 一支 `grep -nE "aa|cc" tools/check.js`。', '- ERE 一支 `grep -n "aa|cc" tools/check.js`。');
+      });
+      return '带 -E=' + cellOf('AGENTS.md:6') + ' / 去掉 -E=' + cellsAt(r, 'AGENTS.md:6') + '（红 ' + ex.problems.length + '→' + r.problems.length + '）';
+    })());
+
+  record('㉟`-F` 的 `.` 是字面点：夹具那一枚 `a.b` 只命中 `a.b`（同一行另有 `axb` 当诱饵）；naive 正则读成通配会多出一枚 —— 口径同 §7.12「两枚分开量」',
+    cellOf('AGENTS.md:7') === 'hit' && (function () {
+      var t = grepToJs('a.b', 'Fn'), naive = grepToJs('a.b', 'n');
+      return rxCount(exitSrcMap['tools/check.js'], t.src, t.flags).n === 1
+        && rxCount(exitSrcMap['tools/check.js'], naive.src, naive.flags).n === 2
+        && t.dialect === 'fixed';
+    })(),
+    'fixed=' + JSON.stringify(grepToJs('a.b', 'Fn').src) + ' 命中 ' + rxCount(exitSrcMap['tools/check.js'], grepToJs('a.b', 'Fn').src, 'gm').n
+      + ' / naive=' + JSON.stringify(grepToJs('a.b', 'n').src) + ' 命中 ' + rxCount(exitSrcMap['tools/check.js'], grepToJs('a.b', 'n').src, 'gm').n);
+
+  function blindExits() {
+    return auditExits({
+      pages: exitDocs(), pageList: ['AGENTS.md', 'tools/README.md', 'src/page/README.md'],
+      srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+      poolOf: function () { return { known: false, files: [] }; },
+      trackedOf: function () { return { known: false, tracked: new Set() }; }, zeroExitGuard: true
+    });
+  }
+  record('㊱git 读不出跟踪名单 → 单独一格 pool-unknown 且**会红**，不许塌进 absent（「都读不到」）也不许塌进 hit（「都正常」）（§2 #12 三态）',
+    (function () {
+      var r = blindExits();
+      return (r.cells['pool-unknown'] || 0) >= 10 && r.problems.length >= (r.cells['pool-unknown'] || 0)
+        && !r.cells.absent && !r.cells['wrong-file'] && !r.cells.hit && r.ok === false;
+    })(),
+    (function () {
+      var r = blindExits();
+      return '格子=' + Object.keys(r.cells).sort().join(' ') + ' 红=' + r.problems.length;
+    })());
+
+  record('㊲一枚出口句都没认出来 → 红「这把尺从此扫不到东西」；台账档关掉卫生格后不红，但统计里单独说一句「不说明判据在跑」',
+    (function () {
+      var bare = function () { return { 'AGENTS.md': '# 这一页把命令全改成了说法\n- 见 `tools/check.js`\n', 'tools/README.md': 'x\n', 'src/page/README.md': 'y\n' }; };
+      var on = runExits(bare(), exitPool, ['tools/check.js'], true);
+      var off = runExits(bare(), exitPool, ['tools/check.js'], false);
+      return !on.ok && on.problems.length === 1 && /扫不到东西/.test(on.problems[0])
+        && off.ok && off.problems.length === 0 && off.stats.some(function (s) { return /不说明判据在跑/.test(s); });
+    })(),
+    (function () {
+      var bare = { 'AGENTS.md': '# 这一页把命令全改成了说法\n- 见 `tools/check.js`\n', 'tools/README.md': 'x\n', 'src/page/README.md': 'y\n' };
+      return '开：' + runExits(bare, exitPool, ['tools/check.js'], true).problems.join(' | ')
+        + ' / 关：' + runExits(bare, exitPool, ['tools/check.js'], false).ok;
+    })());
+
+  record('㊳台账档只喂「最新那一段」时，报出来的号必须还是**盘上绝对号**（段首 120 → 第 2 行报 121，不是 2）',
+    (function () {
+      var r = auditExits({
+        pages: { 'CHANGELOG.md': exitDocs()['AGENTS.md'].split(/\r?\n/).slice(0, 6).join('\n') },
+        pageList: ['CHANGELOG.md'], lineBase: { 'CHANGELOG.md': 120 },
+        srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+        poolOf: function () { return exitPool; }, trackedOf: fakeTracked(['tools/check.js', 'tools/other.js', 'tools/vanished.js']), zeroExitGuard: false
+      });
+      return r.exits.length === 4 && r.exits.every(function (e) { return /^CHANGELOG\.md:12[2-5]$/.test(e.at); })
+        && cellsAt(r, 'CHANGELOG.md:122') === 'hit' && cellsAt(r, 'CHANGELOG.md:125') === 'hit';
+    })(),
+    (function () {
+      var r = auditExits({
+        pages: { 'CHANGELOG.md': exitDocs()['AGENTS.md'].split(/\r?\n/).slice(0, 6).join('\n') },
+        pageList: ['CHANGELOG.md'], lineBase: { 'CHANGELOG.md': 120 },
+        srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+        poolOf: function () { return exitPool; }, trackedOf: fakeTracked(['tools/check.js', 'tools/other.js', 'tools/vanished.js']), zeroExitGuard: false
+      });
+      return r.exits.map(function (e) { return e.at + '=' + e.cell; }).join(' ');
+    })());
+
+  record('㊴页整个读不回来时单独红一句「没扫不等于没有死句」，且那一轮不许同时报「一枚都没认出来」（§2 #12）',
+    (function () {
+      var d = exitDocs();
+      delete d['src/page/README.md'];
+      var r = auditExits({
+        pages: d, pageList: ['AGENTS.md', 'tools/README.md', 'src/page/README.md'],
+        srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+        poolOf: function () { return exitPool; }, trackedOf: fakeTracked(['tools/check.js', 'tools/other.js', 'tools/vanished.js']), zeroExitGuard: true
+      });
+      return r.problems.length === ex.problems.length + 1
+        && r.problems.some(function (p) { return /^出口句面读不出：src\/page\/README\.md/.test(p); })
+        && !r.problems.some(function (p) { return /扫不到东西/.test(p); });
+    })(),
+    (function () {
+      var d = exitDocs();
+      delete d['src/page/README.md'];
+      var r = auditExits({
+        pages: d, pageList: ['AGENTS.md', 'tools/README.md', 'src/page/README.md'],
+        srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+        poolOf: function () { return exitPool; }, trackedOf: fakeTracked(['tools/check.js']), zeroExitGuard: true
+      });
+      return r.stats[0] + ' / 红 ' + r.problems.length + ' 条，首条=' + r.problems[0].slice(0, 40);
+    })());
+
+  record('㊵盘上真面（整页档三页 + 台账最新段）跑通：走针真能扫到书面的出口句，命中率与格子都在合理区间 —— 这一格只证「尺在扫」，存量红不红由第 43 项的硬闸那一族判',
+    (function () {
+      var whole = auditExits({
+        pages: readRealPages(), srcOf: srcFromDisk, poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
+      });
+      var lr = auditLedger({});
+      var pages = {}, lineBase = {}, list = [];
+      lr.sections.forEach(function (s) {
+        var all = srcFromDisk(s.page);
+        if (all == null) return;
+        pages[s.page] = all.split(/\r?\n/).slice(s.from - 1, s.to).join('\n');
+        lineBase[s.page] = s.from; list.push(s.page);
+      });
+      var led = auditExits({
+        pages: pages, pageList: list, lineBase: lineBase, srcOf: srcFromDisk,
+        poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: false
+      });
+      return whole.stats[0] === '扫 3/3 页' && whole.exits.length > 2000 && (whole.cells['not-a-command'] || 0) > whole.exits.length * 0.9
+        && (whole.cells.hit || 0) >= 5 && led.exits.length > 0 && (led.cells.hit || 0) >= 1
+        && whole.exits.every(function (e) { return !!e.cell; });
+    })(),
+    (function () {
+      var whole = auditExits({ pages: readRealPages(), srcOf: srcFromDisk, poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true });
+      var lr = auditLedger({});
+      var pages = {}, lineBase = {}, list = [];
+      lr.sections.forEach(function (s) { var all = srcFromDisk(s.page); if (all != null) { pages[s.page] = all.split(/\r?\n/).slice(s.from - 1, s.to).join('\n'); lineBase[s.page] = s.from; list.push(s.page); } });
+      var led = auditExits({ pages: pages, pageList: list, lineBase: lineBase, srcOf: srcFromDisk, poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: false });
+      return '整页档 ' + whole.stats[1] + '（当前会红 ' + whole.problems.length + '）／台账档 ' + led.stats[1] + '（当前会红 ' + led.problems.length + '）';
+    })());
+
+  // ㊶ CRLF 那一维的反向验证刀（K6c）留下的硬伤：`串$` 在 CRLF 文件里，真 grep 命中而 JS 的 m-`$` 不命中。
+  //     不摘行尾 CR 就把好句诬成死句；摘过头（连行中的 CR 也吃）就把 `x\ry` 这种写法读歪 —— 两向都要有证人。
+  record('㊶CRLF 那一格两边同口径（`串$` 在 CRLF 行上 grep 与 JS 都算命中 —— K6c 报红是我自己把串打错了，不是空尺）；真会分岔的是 `串\\r` 这种写法：本机 grep 丢行尾 CR 读成 0，裸 JS 凭 `\\r` 是行终止符会多算一枚，摘掉才对上。行中孤 CR 是**已知边界**（grep 当数据、JS 当换行），不在口径内',
+    cellOf('AGENTS.md:25') === 'hit' && cellOf('AGENTS.md:12') === 'dollar-trailing'
+      && rxCount('cc\r\n', 'cc$', 'gm').n === 1
+      && rxCount('aa\r\n', 'a\\r$', 'gm').n === 0
+      && String('aa\r\n').match(/a\r$/gm) !== null
+      && String('a\rb\n').match(/^b/gm) !== null,
+    'AGENTS.md:25=' + cellOf('AGENTS.md:25') + '／AGENTS.md:12=' + cellOf('AGENTS.md:12') +
+      ' ／`cc$` 对 CRLF：本机 grep=1、闸=' + rxCount('cc\r\n', 'cc$', 'gm').n +
+      ' ／`a\\r$`：本机 grep=0、裸 JS=1、闸=' + rxCount('aa\r\n', 'a\\r$', 'gm').n + '（摘行尾 CR 才对齐）');
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -591,11 +1309,49 @@ function runSelfTest() {
 
 /* ------------------------------------------------------------------ CLI */
 
+/** 整页档的出口句读数（与 `auditFiles` 同一张面，两族各判各的格子）。 */
+function exitsOnPages() {
+  return auditExits({
+    pages: readRealPages(), pageList: PAGES, srcOf: srcFromDisk,
+    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
+  });
+}
+function reportExits(res, tag) {
+  res.stats.forEach(function (s) { console.log('  · ' + s); });
+  if (process.argv.indexOf('--report') >= 0) {
+    res.exits.forEach(function (e) {
+      if (e.cell === 'not-a-command') return;                 // 那两千多枚反引号片段不必逐条列
+      console.log('    ' + e.at + '  ' + e.cell
+        + (e.n ? '  命中=' + e.n : '') + (e.needle ? '  串=' + JSON.stringify(String(e.needle).slice(0, 34)) : '')
+        + (e.where ? '  实在=' + e.where.join(' ') : '') + (e.why ? '  因=' + e.why : ''));
+    });
+  }
+  res.warnings.forEach(function (w) { console.log('  [warn] ' + w); });
+  if (!res.ok) {
+    res.problems.forEach(function (p) { console.log('  [FAIL] ' + p); });
+    console.log(tag + '出口句对账未通过：' + res.problems.length + ' 条');
+    return false;
+  }
+  console.log(tag + '出口句对账：' + (res.cells.hit || 0) + ' 枚真能认回东西，会红格 0 条（' + res.stats[1] + '）');
+  return true;
+}
+
 function main() {
   var argv = process.argv.slice(2);
   if (argv.indexOf('--selftest') >= 0) {
     var r = runSelfTest();
     process.exit(r.ok ? 0 : 2);
+  }
+  if (argv.indexOf('--exits') >= 0) {
+    var both = auditExitFaces();
+    console.log('== 出口句对账（整页档）==');
+    var a = reportExits(both.whole, '整页档');
+    console.log('== 出口句对账（台账最新段）==');
+    var b = reportExits(both.led, '台账档');
+    both.sections.forEach(function (s) {
+      console.log('  · ' + s.page + ' 认到「' + s.title + '」行 ' + s.from + '…' + s.to + '（只判这一段）');
+    });
+    process.exit(a && b ? 0 : 1);
   }
   if (argv.indexOf('--ledger') >= 0) {
     var lr = auditLedger({});
@@ -655,6 +1411,9 @@ if (require.main === module) main();
 module.exports = {
   NAME: NAME, PAGES: PAGES, CODE_EXT: CODE_EXT, MASK: MASK, LEDGER_SECTIONS: LEDGER_SECTIONS,
   parseSpan: parseSpan, auditFiles: auditFiles, readRealPages: readRealPages,
+  collectSpans: collectSpans, parseGrep: parseGrep, grepToJs: grepToJs, rxCount: rxCount,
+  auditExits: auditExits, auditExitFaces: auditExitFaces, exitsOnPages: exitsOnPages,
+  trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
   cleanFixture: cleanFixture, runSelfTest: runSelfTest

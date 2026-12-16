@@ -9412,7 +9412,7 @@ function checkLivePointers() {
   }
   // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
-  var LIVE_POINTER_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格
+  var LIVE_POINTER_SELF_MIN_CELLS = 31;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格
   if (selfErr) {
     bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
@@ -9425,7 +9425,13 @@ function checkLivePointers() {
   var LIVE_POINTER_MASKS = ['只剩「实测」', '只留「号不写死」', '历史句摘成', '围栏代码块里那枚',
     '一处指针都扫不到', 'git 读不出', '某一页整个读不到',
     // ⑬～⑱（批次 390／队列 #195）：台账档那六格各钉一手，缺任何一手「只判最新段」就退化成整页扫或整档不扫
-    '台账段锚按页认', '历史段那两枚不在里面', '盘上绝对号', '半页认不出', '两页都认不出', '不说明判据在跑'];
+    '台账段锚按页认', '历史段那两枚不在里面', '盘上绝对号', '半页认不出', '两页都认不出', '不说明判据在跑',
+    // ㉙～㊶（批次 405／队列 #208）：出口句那一维。点名的是**翻译层与豁免表在承重**那几手 ——
+    // 缺「逐格落位」则 BRE 的字面括号被读回 JS 分组时没人报；缺「占位豁免是承重」「历史句掩码也承重」
+    // 则有人把豁免表加宽成挡箭牌（空分支吞一切）时这把尺空心；缺「字面点」则 `-F` 的 `.` 又被当通配；
+    // 缺「CRLF 那一格两边同口径」则有人拿「JS 与 grep 同形」当结论、把 `串\r` 那一支的口径改掉时没人拦。
+    '出口句逐格落位', '会红的只有那五格', '占位豁免是承重', '历史句掩码也承重',
+    '读法相反', '字面点', 'pool-unknown', '页整个读不回来', '盘上真面', 'CRLF 那一格两边同口径'];
   if (!selfErr) {
     LIVE_POINTER_MASKS.forEach(function (needle) {
       if (selfOut.indexOf(needle) < 0) {
@@ -9465,6 +9471,39 @@ function checkLivePointers() {
     }
   }
 
+  // ---- b2. 出口句那一维（批次 405／队列 #208）：同一张面上，`grep -n …` 那句本身还认不认得回东西 ----
+  // ⚠️ 这一族与 a～d **各自独立**：指针没写死 ≠ 指路的那句命令还跑得通。判据只有一份 ——
+  //    红因、格子、面全在 `tools/audit-live-pointers.js` 的 `auditExits` 里，本处只点名「必须在场」。
+  var exRes = null;
+  if (mod && typeof mod.auditExitFaces === 'function') {
+    try {
+      exRes = mod.auditExitFaces();
+    } catch (e) {
+      bad.push('出口句对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('出口句那一维读不出真源 —— 第 43 项只剩「行号没写死」这一半，另一件事此刻没有证人（单独占一格，不许塌进通过）');
+  }
+  if (exRes) {
+    ['whole', 'led'].forEach(function (k) {
+      var f = exRes[k];
+      if (!f) { bad.push('出口句 ' + k + ' 档没有读数 —— 读不出不等于干净'); return; }
+      if (!f.ok) {
+        bad.push('出口句' + (k === 'whole' ? '（整页档）' : '（台账最新段）') + '有 ' + f.problems.length +
+          ' 条不成：\n      ' + f.problems.join('\n      ') +
+          '\n      改法是**把那句命令改到能跑通，或明写成历史句**，不是放宽翻译层与占位词表');
+      }
+      f.warnings.forEach(function (w) { warn('出口句（只告警不红）：' + w); });
+    });
+    // 空尺闸：整页档一枚 grep 都没认出来（卫生格会红，但红因被吞时这一发还在）＝形状被整体改写（§2 #21）
+    if (!exRes.whole || exRes.whole.exits.length === 0) {
+      bad.push('出口句整页档识别到 0 枚 —— 面还在，尺却扫不到东西，这一格不能算绿');
+    } else if (!(exRes.whole.cells.hit > 0)) {
+      bad.push('出口句整页档识别 ' + exRes.whole.exits.length + ' 枚却没有一枚 hit —— 翻译层此刻只会说「没有」，' +
+        '那是假绿方向最坏的一支（BRE 的字面括号若被读成 JS 分组，全部死句都会被这样吞掉）');
+    }
+  }
+
   // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
   var selfSrc = '';
   try {
@@ -9499,6 +9538,17 @@ function checkLivePointers() {
       if (selfSrc.slice(execAt43).indexOf('\ncheckLivePointers();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkLivePointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有（整行删掉那一族由「自检 N 项」那把尺拦）');
+      }
+      // 出口句那一维的调用点单独割一格（批次 405／队列 #208）：它挂在第 43 项身上，删掉之后
+      // 「30 格自测照样全绿、真页对账照样绿」—— 那一整维就地失效而没人出声。
+      // ⚠️ 锚写成**转义正则**而不是字面串：字面串躺在这两行里，删掉调用点后 indexOf 仍会命中自己那条消息（§5 自指空尺）。
+      var exCall43 = /exRes\s*=\s*mod\.auditExitFaces\(\);/;
+      if (!exCall43.test(selfSrc)) {
+        bad.push('check.js 里找不到出口句那一维的调用点（`auditExitFaces` 被改名／挪走／整块删了）—— ' +
+          '第 43 项此刻只剩「行号没写死」那一半，而自测 30 格照样全绿：判据在库里跑，闸却没接');
+      }
+      if (!/if \(mod && typeof mod\.auditExitFaces === 'function'\)/.test(selfSrc)) {
+        bad.push('出口句那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
       }
     }
   }
@@ -9598,8 +9648,15 @@ function checkLivePointers() {
     return;
   }
 
+  // 门面把两件事都写清楚：这一项现在量「号没写死」**和**「指路那句今天还跑得通」—— 只印前一件事，
+  // 后者烂在盘上时绿线看起来和没这一维时一模一样（§5「走到了 vs 根本没走到那一层」同族）。
+  var exNote = '出口句面读不出';
+  if (exRes) {
+    exNote = '出口句 整页档认回 ' + ((exRes.whole && exRes.whole.cells.hit) || 0) + ' 枚／台账最新段认回 ' +
+      ((exRes.led && exRes.led.cells.hit) || 0) + ' 枚，两档合计会红 ' + exRes.problems.length + ' 条';
+  }
   pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
-    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；' + ledNote + '；判据接在 check.js 执行段；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；' + ledNote + '；' + exNote + '；判据接在 check.js 执行段；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 
