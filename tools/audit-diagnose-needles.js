@@ -119,18 +119,36 @@ function sourceFiles() {
 
 function read(f) { return fs.readFileSync(f, 'utf8'); }
 
+/** 取源那一层按后缀分派剥法（批次 407 / 队列 #210，判断栏裁 C）：只有 `.html`/`.htm` 走 html 口径。 */
+function kindOf(rel) { return /\.html?$/i.test(String(rel || '')) ? 'html' : 'js'; }
+
 /**
  * 注释区间（返回逐字符的布尔掩码）。
  * 走一遍状态机：行注释 / 块注释 / 三种引号的字面量。字面量里的 `//` 不当注释起点。
  * ⚠️ 正则字面量里的引号**会让它错位** —— 错位的后果是把真代码标成注释，
  * 于是那一条 needle 报成"没发过"（**响在明处**，不是把闸放开），所以宁可保留这一手。
  * `--selftest` 里 C 格专门测"只在注释里"必须红。
+ *
+ * @param {string} src 原文
+ * @param {'js'|'html'} [kind] **按文件分派**（批次 407 / 队列 #210，判断栏裁 C）：
+ *        `html` 才额外认 `<!-- … -->`（没闭合就一路遮到文件尾 —— 宁可多遮，少遮等于把注释读成在场）；
+ *        省略或 `js` 时口径**逐字符不变**，历轮钉在 JS 面上的读数不会被这一维顺带翻掉。
+ *        ⛔ 只有两枚消费面真吃得到 html：语料里 `.html` 恰一份（`popup/popup.html`，盘上 `<!--` 12 枚），
+ *        分派后比 JS 口径多剥 1134 字（`.workbuddy/t407-probe-1fd1c8df.txt`）。
  */
-function commentMask(src) {
+function commentMask(src, kind) {
+  var html = kind === 'html';
   var mask = new Array(src.length);
   var i = 0;
   while (i < src.length) {
     var c = src[i];
+    if (html && c === '<' && src[i + 1] === '!' && src[i + 2] === '-' && src[i + 3] === '-') {
+      var close = src.indexOf('-->', i + 4);
+      var end = close < 0 ? src.length : close + 3;
+      for (var h = i; h < end; h++) mask[h] = true;
+      i = end;
+      continue;
+    }
     if (c === '/' && src[i + 1] === '/') {
       while (i < src.length && src[i] !== '\n') { mask[i] = true; i++; }
       continue;
@@ -159,7 +177,7 @@ function commentMask(src) {
 function emitNameTexts(srcs) {
   var texts = [], sites = 0, dropped = 0;
   srcs.forEach(function (x) {
-    var mask = commentMask(x.src);
+    var mask = commentMask(x.src, kindOf(x.f));
     var re = /(?:emit|append)RuntimeLog\s*\(\s*/g;
     var m;
     while ((m = re.exec(x.src))) {
@@ -339,7 +357,7 @@ function giveupSrcFrom(srcs, rows) {
     var rel = path.relative(ROOT, String(x.f || '')).split(path.sep).join('/');
     if (!want[rel]) return;
     var src = String(x.src || '');
-    var mask = commentMask(src);
+    var mask = commentMask(src, kindOf(rel));
     var keep = '';
     for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
     out[rel] = keep;
@@ -361,7 +379,7 @@ function landingSrcFrom(srcs, rows) {
     var rel = path.relative(ROOT, String(x.f || '')).split(path.sep).join('/');
     if (!want[rel]) return;
     var src = String(x.src || '');
-    var mask = commentMask(src);
+    var mask = commentMask(src, kindOf(rel));
     var keep = '';
     for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
     out[rel] = keep;
@@ -638,7 +656,7 @@ function hintSrcFrom(srcs, rows, raw) {
     if (!want[rel]) return;
     var src = String(x.src || '');
     if (raw) { out[rel] = src; return; }
-    var mask = commentMask(src);
+    var mask = commentMask(src, kindOf(rel));
     var keep = '';
     for (var i = 0; i < src.length; i++) if (!mask[i]) keep += src[i];
     out[rel] = keep;
@@ -2810,6 +2828,101 @@ var CELLS = [
       return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
     },
     want: { fatal: false, count: 1, has: '出路却在读它，另有' }
+  },
+  // ---- 批次 407 / 队列 #210（判断栏裁 C：按文件分派）：HTML 注释那一形占三格 ----
+  {
+    pin: 'BZ html 那一面认 `<!-- -->`：被注释包住的 needle 在剥注释取证面上读不回，raw 那一面照旧留着它（#210 的假在场形状）',
+    run: function () {
+      var rows = [{ key: 'demo-html', where: 'p.html', needle: '不用开「已完成任务重学」',
+        names: '已完成任务重学', configKey: 'restudy', path: [{ file: 'p.html', marker: '' }], says: '夹具' }];
+      var src = '<div><!-- <b>不用开「已完成任务重学」</b> --></div>\n<p>真的那句在场</p>\n';
+      var face = hintSrcFrom([{ f: 'p.html', src: src }], rows, false);
+      var rawFace = hintSrcFrom([{ f: 'p.html', src: src }], rows, true);
+      var problems = [];
+      if (String(face['p.html'] || '').indexOf('不用开「已完成任务重学」') >= 0) {
+        problems.push('注释里那句在剥后文本上还看得见 ⇒ HTML 注释没进掩码，假在场照旧过关');
+      }
+      if (String(face['p.html'] || '').indexOf('真的那句在场') < 0) {
+        problems.push('注释之外的活文本被顺带吞了（过度遮蔽会把真 needle 读成不存在）');
+      }
+      if (String(rawFace['p.html'] || '').indexOf('不用开「已完成任务重学」') < 0) {
+        problems.push('raw 那一面也被剥了 ⇒ 表里 `raw:true` 那一行（注释本身就是被核对象）的取证面被这一维改掉');
+      }
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CA 分派不是全局：同一串写成 `.js` 时 `<!--` 照旧是普通字符，而引号（属性值）里的那一枚两边都不开注释（批次 407 / #210）',
+    run: function () {
+      var src = '<b>裸注释<!-- 藏起来的一句 --></b>\n<span attr="<!-- 引号里的一枚 -->">活的</span>\n';
+      var mJs = commentMask(src, kindOf('x.js')), mHtml = commentMask(src, kindOf('x.htm'));
+      var keptJs = '', keptHtml = '';
+      for (var i = 0; i < src.length; i++) {
+        if (!mJs[i]) keptJs += src[i];
+        if (!mHtml[i]) keptHtml += src[i];
+      }
+      var problems = [];
+      if (keptJs.indexOf('藏起来的一句') < 0) {
+        problems.push('.js 那一路把 `<!--` 当注释剥掉了 ⇒ 分派失效，历轮钉在 JS 面上的读数会被这一维顺带翻掉');
+      }
+      if (keptHtml.indexOf('藏起来的一句') >= 0) {
+        problems.push('.htm 那一路没剥 HTML 注释 ⇒ 这一形仍然读成"在场"');
+      }
+      if (keptHtml.indexOf('引号里的一枚') < 0 || keptJs.indexOf('引号里的一枚') < 0) {
+        problems.push('引号内的 `<!--` 被当成注释起点（HTML 那一支必须排在字面量之后，属性值不许误吞）');
+      }
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CB 没闭合的 `<!--` 一路遮到文件尾（宁可多遮，少遮等于把注释读成在场）；同一路仍认 `/* */`（`<style>` 那一块）（批次 407 / #210）',
+    run: function () {
+      var src1 = '<div><!-- 没关的一句\n<p>后面的活文本</p>\n';
+      var m1 = commentMask(src1, 'html'), kept1 = '';
+      for (var i = 0; i < src1.length; i++) if (!m1[i]) kept1 += src1[i];
+      var src2 = '<style>/* 块注释里的一句 */</style>\n<i>活的</i>\n';
+      var m2 = commentMask(src2, 'html'), kept2 = '';
+      for (var j = 0; j < src2.length; j++) if (!m2[j]) kept2 += src2[j];
+      var problems = [];
+      if (kept1.indexOf('后面的活文本') >= 0) problems.push('未闭合的 `<!--` 只遮到行尾 ⇒ 真形状（注释跨过好几行）漏掉');
+      if (kept1.indexOf('<div>') < 0) problems.push('注释之前的文本也被吞了（起点写歪）');
+      if (kept2.indexOf('块注释里的一句') >= 0) problems.push('html 那一路丢了 JS 块注释支 ⇒ `<style>` 里的旧说法重新变成在场证据（倒退到 #210 之前）');
+      if (kept2.indexOf('活的') < 0) problems.push('块注释之外的活文本被吞');
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CC 另两路取证面（giveup／landing）也吃同一枚分派：写在 `.html` 注释里的旧说法不许再被读成在场，而 `.js` 那一路一字不动（批次 407 / #210）',
+    run: function () {
+      var src = '<p><!-- 注释里的那一句 --></p><p>活的</p>\n';
+      var g = giveupSrcFrom([{ f: 'q.html', src: src }], [{ key: 'demo-g', where: 'q.html' }]);
+      var l = landingSrcFrom([{ f: 'q.html', src: src }], [{ key: 'demo-l', probes: [{ where: 'q.html' }] }]);
+      var gj = giveupSrcFrom([{ f: 'q.js', src: src }], [{ key: 'demo-g', where: 'q.js' }]);
+      var problems = [];
+      if (String(g['q.html'] || '').indexOf('注释里的那一句') >= 0) problems.push('giveup 那一路没分派（口径只补在了 hint 上，下一枚 html 探针照旧踩）');
+      if (String(l['q.html'] || '').indexOf('注释里的那一句') >= 0) problems.push('landing 那一路没分派（同上）');
+      if (String(g['q.html'] || '').indexOf('活的') < 0 || String(l['q.html'] || '').indexOf('活的') < 0) problems.push('注释外的活文本被吞（过度遮蔽）');
+      if (String(gj['q.js'] || '').indexOf('注释里的那一句') < 0) problems.push('.js 那一路被 HTML 注释支波及（分派写成了全局）');
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CD 发日志名那一面同样吃分派：`.html` 里被 `<!-- -->` 包住的 `emitRuntimeLog` 不算发过，`.js` 里同一串仍按 JS 口径算发过（批次 407 / #210）',
+    run: function () {
+      var oneLine = "emitRuntimeLog('warn', 'cd fired once')";
+      var h = emitNameTexts([{ f: 'p.html', src: '<!-- ' + oneLine + ' -->\n' }]);
+      var j = emitNameTexts([{ f: 'p.js', src: '<!-- ' + oneLine + ' -->\n' }]);
+      var problems = [];
+      if (h.texts.indexOf('cd fired once') >= 0) problems.push('.html 那一路没分派：注释里的调用点被读成"发过"（假在场）');
+      if (j.texts.indexOf('cd fired once') < 0) problems.push('.js 那一路被 HTML 注释支波及（分派写成了全局，JS 面读数被顺带翻）');
+      if (h.sites !== 0 || j.sites !== 1) problems.push('调用点计数跟着掩码跑偏：html sites=' + h.sites + '（要 0）／js sites=' + j.sites + '（要 1）');
+      return { fatal: false, problems: problems, stats: {} };
+    },
+    want: { fatal: false, count: 0 }
   }
 ];
 
@@ -2865,6 +2978,7 @@ if (require.main === module) {
 module.exports = {
   sourceFiles: sourceFiles,
   commentMask: commentMask,
+  kindOf: kindOf,
   emitNameTexts: emitNameTexts,
   uiActionsFrom: uiActionsFrom,
   labelsFrom: labelsFrom,
