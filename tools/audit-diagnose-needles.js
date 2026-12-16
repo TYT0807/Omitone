@@ -277,6 +277,30 @@ function uiHaystack(parts) {
 }
 
 /**
+ * 判据 17 的手册对照面（批次 413 / 队列 #216）：这一维吃的是**剥注释那一份**，不是原文。
+ * 手册 `docs/manual.html` 盘上有 30 枚 `<!-- -->`（968 字）与 `<style>` 里 4 枚块注释（208 字），
+ * 写在注释里的句子打印出来看不见 —— 拿原文当"手册教过"，医生就会照着一句用户读不到的出路说自己写全了
+ * （与判据 12 的「按钮被注释掉字样维照旧绿」同一张脸，换了一维）。
+ * ⚠️ **不另写一份剥法**：直接复用 `commentMask(src, kindOf(...))`（`.html` 那一路不认 `//`，
+ * 批次 409 判据 A），所以 `<code>edge://extensions</code>` 与 `href="https://…"` 这类**可见正文**
+ * 一个字都不被吃（盘上量回：手册 223 段 `<code>` 共 6967 字，被掩码命中 **0 字**；
+ * `.workbuddy/t413-probe-1fd1c8df.txt`）。
+ * `raw` 与 `stripped` 一起交回是给判定当**成因证人**用的：字样在原文扫得到而剥面扫不到 = 只活在注释里，
+ * 处置是把那句搬进正文；两面都扫不到 = 被搬走或改写，处置是同步表与手册 —— 两件事方向相反，不许共格（§2 #12）。
+ *
+ * @param {string} src 手册原文（读不到传空串）
+ * @returns {{visible:string, raw:string, stripped:number}}
+ */
+function manualFace(src) {
+  var raw = (typeof src === 'string') ? src : '';
+  if (!raw.length) return { visible: '', raw: '', stripped: 0 };
+  var mask = commentMask(raw, kindOf(MANUAL));
+  var kept = '';
+  for (var i = 0; i < raw.length; i++) if (!mask[i]) kept += raw.charAt(i);
+  return { visible: kept, raw: raw, stripped: raw.length - kept.length };
+}
+
+/**
  * 卡片 note 的射程（批次 378 / 队列 #185）：`petDiagAction()` 返回的 `note` 是**按完按钮之后印在卡片上的那一句**，
  * 它也用「」引界面字样 —— 批次 377 只钉了 `advice`，于是同一枚假按钮名（「检测连接」）在 note 那一面又活了整轮。
  * 只取函数体里的字符串字面量，注释里提过的不算（同 §2 开头那条「注释里的不算」）。
@@ -747,7 +771,7 @@ function evaluate(inp) {
   var statsBubbleLand = '';                    // 判据 16：各段函数体里扫到的落点（按钮／点击绑定／可点 CSS）
   var bubbleSpeak = 0;                         // 判据 16 的旁证：门槛以上、页面开得了口的型数
   var bubbleQuiet = 0;                         // 判据 16 的旁证：门槛以下、永远只在卡片的型数
-  var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / doc-rewritten / no-anchor / no-rule / no-doc / unreadable 各占一格）
+  var statsCover = '';                         // 判据 17：出路覆盖维（covered / missing / doc-moved / doc-rewritten / doc-commented / doc-invisible / no-raw-face / no-anchor / no-rule / no-doc / unreadable 各占一格）
   var statsHint = '';                          // 判据 18：hint 出路维（false-way / rot / no-body / no-source / unreadable / covered / none 各占一格）
   var hintScopedN = 0;                         // 判据 18：点名的行退出射程之后剩下的行数（不许把 0 打印成通过）
   var hintOkN = 0;                             // 判据 18：里面真读那枚开关的函数体行数（正控用，别只报"没红"）
@@ -1233,6 +1257,7 @@ function evaluate(inp) {
   });
   coverTypesN = Object.keys(coverScope).length;
   var manText = (typeof inp.manualText === 'string') ? inp.manualText : '';
+  var manRaw = (typeof inp.manualTextRaw === 'string') ? inp.manualTextRaw : null;
   if (coverOff) {
     statsCover = 'not-covered';
   } else if (!coverRows.length) {
@@ -1240,15 +1265,28 @@ function evaluate(inp) {
       '不许打印「出路都对得上」（要撤掉这一维就连判据 17 与对照格一起撤，别留一把没有行的尺）');
     statsCover = 'unreadable';
   } else if (!manText.length) {
-    problems.push('判据 17 读不到 `docs/manual.html`（文件被改名或删除？）—— 出路没有对照面，' +
-      '不许把"手册读不到"打印成「手册没教，所以 advice 不用写」');
-    statsCover = 'no-doc';
+    if (manRaw && manRaw.length) {
+      problems.push('判据 17 的手册对照面**剥完注释剩 0 字**，而原文有 ' + manRaw.length + ' 字 —— ' +
+        '整页出路都写在 `<!-- -->`／`<style>` 块注释里，纸面上一个字都看不见。这一格的处置是**把正文交回来**，' +
+        '与 `no-doc`（文件被改名或删除）方向相反，不许共格');
+      statsCover = 'doc-invisible';
+    } else {
+      problems.push('判据 17 读不到 `docs/manual.html`（文件被改名或删除？）—— 出路没有对照面，' +
+        '不许把"手册读不到"打印成「手册没教，所以 advice 不用写」');
+      statsCover = 'no-doc';
+    }
+  } else if (manRaw === null) {
+    problems.push('判据 17 只交回剥注释那一份、**原文面没交**（`manualTextRaw` 不是字符串）—— ' +
+        '"这句是写在正文里还是写在注释里"从此无从分辨，这一维退化回只核逐字在场，正是 #216 登记的那张脸。' +
+        '补法只有把 `realInput()` 那一行接回两份面（号现读 `grep -n "function manualFace" tools/audit-diagnose-needles.js`）');
+    statsCover = 'no-raw-face';
   } else {
     var coverNoRule = [];
     var coverDoc = [];
     var coverMiss = [];
     var coverNoAnchor = [];
     var coverRewritten = [];
+    var coverCommented = [];
     coverRows.forEach(function (row) {
       var code = String((row && row.code) || '');
       var phrase = String((row && row.remedy) || '');
@@ -1259,9 +1297,16 @@ function evaluate(inp) {
       // 锚栏被抹掉 = 这一行从此只对 advice 与 remedy 说话，「手册那一句还在不在」再也没人核。
       // 单独占一格而不是并进 doc-moved：那格的处置是"把手册那句搬回来"，这格的处置是"把表里那栏补回来"。
       if (!line) { coverNoAnchor.push(code + '「' + phrase + '」（这一行没写 `manualLine`）'); return; }
-      if (manText.indexOf(phrase) < 0) coverDoc.push(code + '「' + phrase + '」');
-      else if (manText.indexOf(line) < 0) {
-        coverRewritten.push(code + '「' + phrase + '」的原句「' + line.slice(0, 24) + '…」');
+      if (manText.indexOf(phrase) < 0) {
+        // 原文面扫得到、剥面扫不到 ⇒ 这句活在注释里：用户看不见，而 advice 却照着它写（#216 那一形）
+        if (manRaw.indexOf(phrase) >= 0) coverCommented.push(code + '「' + phrase + '」');
+        else coverDoc.push(code + '「' + phrase + '」');
+      } else if (manText.indexOf(line) < 0) {
+        if (manRaw.indexOf(line) >= 0) {
+          coverCommented.push(code + '「' + phrase + '」所在的整句「' + line.slice(0, 24) + '…」');
+        } else {
+          coverRewritten.push(code + '「' + phrase + '」的原句「' + line.slice(0, 24) + '…」');
+        }
       }
       if (!hit.some(function (r) { return String(r.advice || '').indexOf(phrase) >= 0; })) {
         coverMiss.push(code + '「' + phrase + '」（该型 advice 现 ' + String(hit[0].advice || '').length + ' 字）');
@@ -1277,6 +1322,13 @@ function evaluate(inp) {
         '）—— 手册那一整句没人核了，"覆盖"这一维塌回只剩短语。补法只有把盘上那句原话逐字填回去' +
         '（号现读 `grep -n "到上限了日志会直说" docs/manual.html`）；⛔ 不许顺手把整维关掉来让它绿');
       statsCover = 'no-anchor';
+    } else if (coverCommented.length) {
+      problems.push('出路覆盖维有 ' + coverCommented.length + ' 枚字样**只活在 `docs/manual.html` 的注释里**（' +
+        coverCommented.join(' ／ ') + '）—— 原文面逐字扫得到，剥掉 `<!-- -->` 与 `<style>` 块注释那一面扫不到，' +
+        '也就是**打印出来用户看不见这一句**，而该型 advice 却照着它写"手册教过"。' +
+        '处置只有把那句从注释搬进正文（或按盘上真正可见的那句改表里这一行）；' +
+        '⛔ 不许删掉注释来让它绿（那些注释是下一轮改手册的人读的依据），也不许把字样改成注释外现成的另一句');
+      statsCover = 'doc-commented';
     } else if (coverDoc.length) {
       problems.push('出路覆盖维有 ' + coverDoc.length + ' 枚出路在 `docs/manual.html` 里逐字扫不到（' + coverDoc.join(' ／ ') +
         '）—— 手册那一句被改写或搬走了。这一维钉的是「手册教的那条字样 == advice 里那条」，' +
@@ -1463,6 +1515,9 @@ function realInput() {
   try { htmlSrc = read(POPUP_HTML); } catch (err6) { htmlSrc = ''; }
   var manSrc = '';
   try { manSrc = read(MANUAL); } catch (err7) { manSrc = ''; }
+  // 判据 17 交**剥注释那一份**当对照面，原文面只当成因证人（批次 413 / 队列 #216）；
+  // 判据 12 的 uiHaystack 自己在里面逐份剥，这里仍交原文，两条接线互不影响。
+  var manFace = manualFace(manSrc);
   var ui = uiHaystack([
     { f: 'popup/popup.html', src: htmlSrc },
     { f: 'popup/pet.js', src: petSrc },
@@ -1490,7 +1545,9 @@ function realInput() {
     labels: labelsFrom(petSrc),
     actionProse: diagSrc ? diagSrc : null,
     studyRe: { diag: reLiteral(diagSrc, 'REMEDY_STUDY_RE'), back: reLiteral(bgSrc, 'STUDY_URL_RE') },
-    manualText: manSrc,
+    manualText: manFace.visible,
+    manualTextRaw: manFace.raw,
+    manualStripped: manFace.stripped,
     coverProof: REMEDY_COVER.map(function (r) { return { code: r.code, remedy: r.remedy, manualLine: r.manualLine }; }),
     limits: D.LIMITS,
     selfCheck: D.selfCheck()
@@ -1529,7 +1586,10 @@ function audit() {
       ? '出路覆盖维未核（夹具那一格不带这一维的对象，真跑才带）；'
       : '出路覆盖维 ' + r.stats.cover + '（表 ' + r.stats.coverRows + ' 枚出路，只覆盖规则 ' + r.stats.rulesTotal +
         ' 型里的 ' + r.stats.coverTypes + ' 型 —— 其余 ' + (r.stats.rulesTotal - r.stats.coverTypes) +
-        ' 型这一维一个字都不核；核法是同一枚字样与它所在那整句要同时出现在手册与那一型的 advice 里）；') +
+        ' 型这一维一个字都不核；核法是同一枚字样与它所在那整句要同时出现在手册与那一型的 advice 里' +
+        '；对照面按注释剥掉 ' + (typeof inp.manualStripped === 'number' ? inp.manualStripped : '?') +
+        ' 字（证人：不为 0 才说明 17 真吃了剥面而不是原文——原文面交回 ' +
+        (typeof inp.manualTextRaw === 'string' ? inp.manualTextRaw.length : '无') + ' 字））；') +
     'hint 出路维 ' + r.stats.hint + '（表 ' + r.stats.hintRows + ' 行、点名开关又当作出路的 ' + r.stats.hintScoped +
     ' 行进射程、其中 ' + r.stats.hintOk + ' 行的出路真读那枚开关、' + r.stats.hintDeny +
     ' 行同句否认它管用（其中 ' + r.stats.hintDenyOk + ' 行核过那条路确实一个字都不读、' + r.stats.hintDenyBad +
@@ -1754,6 +1814,10 @@ var BASE_HINT_RAW_ROW = {
 function baseInput(over) {
   over = over || {};
   var e = emitNameTexts(over.srcs || BASE_SRC);
+  // 判据 17 的对照面（批次 413 / 队列 #216）：夹具默认**原文面与剥面同值**（那份手册没有注释），
+  // 谁要测「只活在注释里」那一形就自己把 `manualText`（剥面）与 `manualTextRaw`（原文）分两枚塞进来。
+  // ⛔ 默认不许写成 `undefined` —— 那会让 `no-raw-face` 那一格在下面五十来格里同时红一遍。
+  var manText = over.manualText === undefined ? BASE_MANUAL_TEXT : (over.manualText === null ? '' : over.manualText);
   return {
     rules: JSON.parse(JSON.stringify(over.rules || BASE_RULES)),
     progress: over.progress || [],
@@ -1779,7 +1843,9 @@ function baseInput(over) {
     // 判据 17 在夹具里默认**不带对象**（下面五十来格只改自己那一维，谁都不该被这一维顺带红一次）；
     // 真跑走 realInput 交给它的那张表 —— 要测这一维的格子自己把 coverProof/manualText 塞进来。
     coverProof: over.coverProof === undefined ? COVER_NOT_APPLICABLE : over.coverProof,
-    manualText: over.manualText === undefined ? BASE_MANUAL_TEXT : (over.manualText === null ? '' : over.manualText),
+    manualText: manText,
+    manualTextRaw: over.manualTextRaw === undefined ? manText : over.manualTextRaw,
+    manualStripped: over.manualStripped === undefined ? 0 : over.manualStripped,
     // 判据 18 默认给一份**自洽**的表与两份面：表里既有点名开关的行（正控），也有不点名的行（射程缩看得见），
     // 五十多格只改自己那一维时不会被这一维顺带红一次（AGENTS §5「一条注入只破一层」同一族）。
     hintProof: over.hintProof === undefined ? JSON.parse(JSON.stringify(BASE_HINT_PROOF)) : over.hintProof,
@@ -2999,6 +3065,93 @@ var CELLS = [
       return { fatal: false, problems: problems, stats: {} };
     },
     want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CH 判据 17 的对照面吃剥注释：出路那句被 `<!-- -->` 包住必须红 `doc-commented`，同一份里注释外的活句不许被吞（批次 413 / #216 的假在场那一形）',
+    run: function () {
+      var hidden = manualFace('<p>夹具手册别的正文</p>\n<!-- ' + COVER_MANUAL + ' -->\n');
+      var live = manualFace('<p>' + COVER_MANUAL + '</p>\n<!-- 别的注释 -->\n');
+      var extra = [];
+      if (hidden.visible.indexOf(COVER_LINE) >= 0) extra.push('注释里的出路句仍留在对照面上 ⇒ 那句一被注释掉这一维就哑（正是 #216 那张脸）');
+      if (live.visible.indexOf(COVER_LINE) < 0) extra.push('注释之外的活句被吞了（过度遮蔽 ⇒ 真在场读成缺席、凭空假红）');
+      if (live.visible.indexOf('别的注释') >= 0) extra.push('同一份里另一枚注释没被剥 ⇒ 对照面压根没吃掩码');
+      if (!(hidden.stripped > 0 && live.stripped > 0)) extra.push('stripped 证人报 ' + hidden.stripped + ' / ' + live.stripped + ' ⇒ 掩码在空转');
+      var rules = JSON.parse(JSON.stringify(BASE_RULES));
+      rules.forEach(function (r) { if (r.code === 'demo2') r.advice = COVER_ADVICE; });
+      var r = evaluate(baseInput({
+        rules: rules, coverProof: COVER_FIX.slice(),
+        manualText: hidden.visible, manualTextRaw: hidden.raw, manualStripped: hidden.stripped
+      }));
+      if (r.stats.cover !== 'doc-commented') extra.push('注释里的出路却打印 ' + r.stats.cover +
+        '（不许塌进 `doc-moved`：那格的处置是"手册那句被搬走了"，方向相反）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '只活在 `docs/manual.html` 的注释里' }
+  },
+  {
+    pin: 'CI 剥面为空而原文非空 → 红 `doc-invisible`（整页出路都在注释里，不许塌进 `no-doc`：那格的处置是去找文件）（批次 413 / #216）',
+    run: function () {
+      var hidden = manualFace('<!--\n' + COVER_MANUAL + '\n<p>整页都在注释里</p>\n-->');
+      var extra = [];
+      if (hidden.visible.indexOf('整页都在注释里') >= 0) extra.push('夹具没能把整页藏进注释 ⇒ 这一格测不到东西');
+      var r = evaluate(baseInput({
+        coverProof: COVER_FIX.slice(),
+        manualText: '', manualTextRaw: hidden.raw, manualStripped: hidden.stripped
+      }));
+      if (r.stats.cover !== 'doc-invisible') extra.push('正文全被注释盖住却打印 ' + r.stats.cover);
+      // 射程分母与判定无关（同 BL-4）：读不出对照面也不许把「表点名 1 型」一起塌成 0。
+      if (r.stats.coverTypes !== 1) extra.push('读不出对照面却把射程印成 ' + r.stats.coverTypes + ' 型（表明明点名 1 型）');
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    want: { fatal: false, count: 1, has: '剥完注释剩 0 字' }
+  },
+  {
+    pin: 'CJ 只交剥面不交原文 → 红 `no-raw-face`（接线断在注释维这一手，不许照旧读成 covered；带原文那一发必须照旧 covered）（批次 413 / #216）',
+    run: function () {
+      var rules = JSON.parse(JSON.stringify(BASE_RULES));
+      rules.forEach(function (r) { if (r.code === 'demo2') r.advice = COVER_ADVICE; });
+      var r = evaluate(baseInput({
+        rules: rules, coverProof: COVER_FIX.slice(),
+        manualText: COVER_MANUAL, manualTextRaw: null
+      }));
+      var extra = [];
+      if (r.stats.cover !== 'no-raw-face') extra.push('原文面没交回却打印 ' + r.stats.cover + '（假在场那一形没人守了）');
+      var okR = evaluate(baseInput({ rules: rules, coverProof: COVER_FIX.slice(), manualText: COVER_MANUAL }));
+      if (okR.stats.cover !== 'covered') extra.push('同一发只把原文面接回来就该 covered，实得 ' + okR.stats.cover);
+      if (okR.problems.length) extra.push('正控那一发多报 ' + okR.problems.length + ' 条：' + String(okR.problems[0]).slice(0, 90));
+      return { fatal: r.fatal, problems: r.problems.concat(extra), stats: r.stats };
+    },
+    // 点名串只认判据分支自己那句红话，不认「原文面没交」：下面 extra 那句 fallback 共用这四个字，
+    // 拿它当串 ⇒ 摘掉判据分支后 extra 照样把这一格喂绿 —— 新格子自己踩了判据自指那一族（刀③ 量到的形状）。
+    want: { fatal: false, count: 1, has: '`manualTextRaw` 不是字符串' }
+  },
+  {
+    pin: 'CK 真仓判据 17 那一面：对照面真剥掉 900 字以上、表里每枚出路在剥面仍逐字扫得到，且原文面由盘上独立复量（证人住在尺外）（批次 413 / #216）',
+    run: function () {
+      var inp = realInput();
+      var r = evaluate(inp);
+      var extra = [];
+      var disk = '';
+      try { disk = fs.readFileSync(MANUAL, 'utf8'); } catch (err) { disk = ''; }
+      if (!disk.length) return { fatal: true, problems: ['盘上手册整份读不到 —— 这一格的证人没了，不许读成通过'], stats: r.stats };
+      if (inp.manualTextRaw !== disk) extra.push('尺交的原文面与盘上独立读回的那一份不等（尺 ' +
+        String(inp.manualTextRaw).length + ' 字 / 盘 ' + disk.length + ' 字）⇒ 接线换了源');
+      if (!(inp.manualStripped > 900)) extra.push('对照面只剥掉 ' + inp.manualStripped + ' 字（要 > 900）⇒ 掩码像在空转，接了等于没接');
+      if (inp.manualText.length >= disk.length) extra.push('剥面 ' + inp.manualText.length + ' 字不比原文 ' +
+        disk.length + ' 字短 ⇒ 17 还在吃原文');
+      var miss = [];
+      (inp.coverProof || []).forEach(function (row) {
+        if (!row) return;
+        if (row.remedy && inp.manualText.indexOf(row.remedy) < 0) miss.push(row.code + '「' + row.remedy + '」');
+        if (row.manualLine && inp.manualText.indexOf(row.manualLine) < 0) miss.push(row.code + '（整句）');
+      });
+      if (miss.length) extra.push('盘上真跑：表里的出路在剥面扫不到 ' + miss.join(' ／ '));
+      if (r.stats.cover !== 'covered') extra.push('真仓出路覆盖维打印 ' + r.stats.cover + '（今天应 covered）');
+      var q = (r.problems || []).filter(function (p) { return /出路覆盖维/.test(String(p)); });
+      if (q.length) extra.push('真仓出路覆盖维今天红 ' + q.length + ' 条：' + String(q[0]).slice(0, 120));
+      return { fatal: false, problems: extra, stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
   }
 ];
 
@@ -3057,6 +3210,7 @@ module.exports = {
   kindOf: kindOf,
   emitNameTexts: emitNameTexts,
   uiActionsFrom: uiActionsFrom,
+  manualFace: manualFace,
   labelsFrom: labelsFrom,
   reLiteral: reLiteral,
   minSpeakFrom: minSpeakFrom,
