@@ -28,15 +28,19 @@
  *   反引号那一支还要额外满足「含中文」或「含 ≥10 字代码形 token」——纯命令句不当证人（`grep -n ...` 那种）。
  *
  * 不核什么：
- *   - 历轮段那 514 枚（射程外，见上）；三页指令页与整页档面由 `tools/audit-live-pointers.js` 判，两把不重叠。
+ *   - 历轮段那 514 枚（射程外，见上）；三页指令页里**指向代码或别的档**的号仍由 `tools/audit-live-pointers.js` 判 ——
+ *     批次 411 只把指令页**指向台账那两页**的硬号接进来（台账每轮在头部生长，那才是会漂的一族），两把尺射程不重叠。
  *   - 出口句的字面（命令跑不跑得住、目标档跟没跟踪）—— 同一把尺的射程，不在这里重抄。
  *   - 裸号串指哪本 —— 机器认不出，只能靠「钉号带档名」这条工序（本轮裁「登记进台账，不动门面」）。
+ *   - 散文形「跑出 0」的句子本身 —— 批次 411 量过：闸外 not-a-command ∩ 贴 0 有 2984 枚，但其中 2750 枚（92%）
+ *     只是**挨着一枚孤立的 0**、句子压根没声称量过；真写成量数断言的只有 234 枚／75 行，且**台账最新段那一维 0 枚**。
+ *     所以既不解析散文形状（解析面撑不起判据），也不在最新段立空尺（§5 判据自指＝永远绿的空尺）。
  *
  * 用法：
- *   node tools/recheck-ledger-pointers.js              # 核两面最新段，有红退出 1，面读不出退出 2
+ *   node tools/recheck-ledger-pointers.js              # 核台账两面最新段＋门面三页指向台账的号，有红退出 1，面读不出退出 2
  *   node tools/recheck-ledger-pointers.js --json       # 同上，机器可读
  *   node tools/recheck-ledger-pointers.js --selftest   # 纯内存逐格对照，不过退出 3
- *   node tools/recheck-ledger-pointers.js --faces      # 只打印两面读到的节区间与行数（只读，用于取证人）
+ *   node tools/recheck-ledger-pointers.js --faces      # 只打印各面读到的段区间与行数（只读，用于取证人）
  *   node tools/recheck-ledger-pointers.js --history    # 历轮段假红面普查（只读诊断，恒退出 0；台账里的「会红 N 条」从这里取）
  */
 'use strict';
@@ -44,13 +48,25 @@
 var fs = require('fs');
 var path = require('path');
 
+// 掩码只许有一份（口径同 `audit-switch-budget.js` 那族五把尺）：整页档那一面要靠它把围栏示例摘干净
+var maskInvisible = require('./audit-switch-budget.js').maskInvisible;
+
 var ROOT = path.resolve(__dirname, '..');
 
-// 两面：台账最新在上，所以「最新段」＝第一个节头到第二个节头之前
-var FACES = [
+// 两面台账：最新在上，所以「最新段」＝第一个节头到第二个节头之前
+var LEDGER_FACES = [
   { file: 'CHANGELOG.md', head: /^### 批次 /, label: 'CHANGELOG 批次节' },
   { file: 'HANDOVER.md', head: /^### 1\.\d+ /, label: 'HANDOVER §1.NN 节' }
 ];
+/** 第三族（2026-12-16，批次 411 / 队列 #214 接进来）：**三页指令页里指向台账那两页的硬号**。
+ *  现场读数：那三页一共只有 6 枚 `文件:行号`，其中 4 枚钉在台账上；`audit-live-pointers.js` 对**文档**族
+ *  只判越界（它自测 ⑤ 把「文档指针不判写死」钉成了当年的量测结论，不许翻），而台账每轮在头部生长
+ *  ⇒ 这些号必然漂，漂了没人复量。本轮当场量到 `tools/README.md:1901` 那枚 `CHANGELOG.md:267`
+ *  已指在一枚**空行**上（证人现读在 `CHANGELOG.md:46,297`）—— 它在范围内，所以旧那把尺一个字都不说。
+ *  口径：只吃**目标是台账两页**的号；指代码／指别的档仍归第 43 项，两把尺射程不重叠（§2 #26 由现场读数选格子）。 */
+var FACES = LEDGER_FACES.concat(require('./audit-live-pointers.js').PAGES.map(function (pg) {
+  return { file: pg, whole: true, onlyTargets: LEDGER_FACES.map(function (f) { return f.file; }), label: pg + '（门面→台账）' };
+}));
 
 // 指针形状：`档名.后缀:行号`，后缀名册与 audit-live-pointers 的扫描面同族（只认文本档）
 var PTR = /([A-Za-z0-9_./-]+\.(?:md|js|html|json|css|txt|mjs|cjs|svg)):(\d{1,5})(?:-(\d{1,5}))?/g;
@@ -138,15 +154,23 @@ function pickWitness(line, endIdx, startIdx) {
 function auditFace(face, lines, secStart, secEnd, read) {
   var rows = [], counts = {};
   BUCKETS.forEach(function (b) { counts[b] = 0; });
-  var ctx = face.file.split('/').pop();  for (var ln = secStart + 1; ln <= secEnd && ln <= lines.length; ln++) {
+  // 整页那种面（门面三页）：围栏代码块与 HTML 注释里的号是**示例**不是承诺。掩码只许有一份 —— 薄委托第 30 项那份真源，
+  // 它 `blankOut` 只吃非换行字符，所以行号与列位都保得住（报出来的绝对号仍对得上原文）。
+  if (face.whole) lines = maskInvisible(lines.join('\n'), false).split(/\r?\n/);
+  var only = face.onlyTargets || null;
+  // 门面那两页的 basename 都叫 `README.md`，红因里只印短名会指不到门 —— 整页那一族保留相对路径
+  var ctx = face.whole ? face.file : face.file.split('/').pop();
+  for (var ln = secStart + 1; ln <= secEnd && ln <= lines.length; ln++) {
     var line = lines[ln - 1];
     // 裸号串那一维：同行没有档名却有「NNN／NNN」形状的号串 ⇒ 登记（机器认不出指哪本）
-    var bare = (line.match(/(?:^|[／,、\s（(])\d{2,5}(?:[／,、]\d{2,5}){1,}/g) || []).length;
+    //   门面那一面不数这一维：整页满是「13 处／16 处」那种散文数字，并进来会把台账那一维的读数淹掉（§2 #22 两口径不并桶）
+    var bare = only ? 0 : (line.match(/(?:^|[／,、\s（(])\d{2,5}(?:[／,、]\d{2,5}){1,}/g) || []).length;
     PTR.lastIndex = 0;
     var m, ptrInLine = 0;
     while ((m = PTR.exec(line))) {
-      ptrInLine++;
       var rel = m[1], num = parseInt(m[2], 10), isRange = !!m[3];
+      if (only && only.indexOf(rel) < 0) continue;    // 目标不在这把尺的射程里：一枚都不登记，留给第 43 项
+      ptrInLine++;
       var rt = resolveTarget(rel, read);
       var wit = pickWitness(line, m.index + m[0].length, m.index);
       var then = THEN_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
@@ -204,7 +228,7 @@ function auditFace(face, lines, secStart, secEnd, read) {
     if (bare && !ptrInLine) counts['bare-number'] += bare;
     PTR.lastIndex = 0;
   }
-  return { face: ctx, label: face.label, rows: rows, counts: counts, sec: [secStart + 1, secEnd] };
+  return { face: ctx, label: face.label, whole: !!face.whole, rows: rows, counts: counts, sec: [secStart + 1, secEnd] };
 }
 
 function sectionRange(lines, head) {
@@ -228,6 +252,8 @@ function auditReal() {
   for (var i = 0; i < FACES.length; i++) {
     var f = FACES[i], lines = read(f.file);
     if (lines === null) { unreadable.push(f.file); continue; }
+    // 整页那种面没有「最新段」可找：段界就是整页，节头读不读得到都不算失效
+    if (f.whole) { faces.push(auditFace(f, lines, 0, lines.length, read)); continue; }
     var rng = sectionRange(lines, f.head);
     if (!rng) { unreadable.push(f.file + '（找不到节头）'); continue; }
     faces.push(auditFace(f, lines, rng[0], rng[1], read));
@@ -369,11 +395,43 @@ function selftest() {
     BUCKETS.filter(function (b) { return redSet.indexOf(b) >= 0; }).length === 4,
     BUCKETS.join('/'));
 
-  // ⑭ 真仓两面今天读得出节区间，且**当场 0 红**。这一格不许钉死某一轮台账里的具体号 —— 那等于把台账内容抄进
+  // ⑭ 门面那一族（批次 411 接进来的第三族）四格承重 —— 射程、漂号、围栏示例、当时掩码各占一名。
+  //      夹具门面只吃指向台账的号：同一行里代码号与台账号并存，只登记后者（指代码的仍归第 43 项，两把尺不许并成一把）。
+  function runDoor(lines, tgt) {
+    var face = { file: 'tools/README.md', whole: true, onlyTargets: ['CHANGELOG.md'], label: '夹具门面' };
+    var read = function (p) { return p === face.file ? lines : (tgt && p === tgt.rel ? tgt.lines : null); };
+    return auditFace(face, lines, 0, lines.length, read);
+  }
+  var door = runDoor(['- 代码号 `' + 'x.js' + ':3` 与台账号 `CHANGELOG.md:3` 同一行 —— 那一行写的是「效率模式在效率设置里」。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '第二行', '这一行写着「效率模式在效率设置里」'] });
+  record('门面那一面只吃指向台账的号（同行那枚代码号一枚都不登记）', door.rows.length === 1 &&
+    door.rows[0].target === 'CHANGELOG.md' && door.counts.hit === 1 && door.counts['bare-number'] === 0,
+    'rows=' + door.rows.length + ' target=' + (door.rows[0] && door.rows[0].target) +
+    ' hit=' + door.counts.hit + ' bare=' + door.counts['bare-number']);
+
+  var doorDrift = runDoor(['- 台账那句 `CHANGELOG.md:1` 里写的是「效率模式在效率设置里」。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '这一行写着「效率模式在效率设置里」', '尾'] });
+  record('门面里指向台账的漂号要红并把新号写进红因（本轮接这一族就为这一格）',
+    doorDrift.counts.drift === 1 && /CHANGELOG\.md:2/.test(doorDrift.rows[0].why),
+    doorDrift.counts.drift + ' / ' + doorDrift.rows[0].why);
+
+  var doorFence = runDoor(['```js', '- 例子：`CHANGELOG.md:9` 那一行写的是「压根不在盘上的那句」。', '```'],
+    { rel: 'CHANGELOG.md', lines: ['头', '第二行'] });
+  record('门面那一面的围栏示例一枚都不判（漏这一手整页文档全是假红）', doorFence.rows.length === 0,
+    'rows=' + doorFence.rows.length);
+
+  var doorThen = runDoor(['- 当时记的是 `CHANGELOG.md:9`，那一行写的是「压根不在盘上的那句」。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '第二行'] });
+  record('门面里带「当时」形状的那枚落 history-mask，不被漂号判掉', doorThen.counts['history-mask'] === 1 &&
+    doorThen.counts.drift === 0 && doorThen.counts['witness-absent'] === 0,
+    'mask=' + doorThen.counts['history-mask'] + ' drift=' + doorThen.counts.drift);
+
+  // ⑭′ 真仓各面今天读得出段区间，且**当场 0 红**。这一格不许钉死某一轮台账里的具体号 —— 那等于把台账内容抄进
   //      尺里，下一轮插一段它就红（§2 #23「同一基准只留一处」）。改钉**空转必须出声**：扫到指针时 no-object 得为 0，
   var real = auditReal();
   var objs = real.faces.reduce(function (n, f) { return n + f.rows.length; }, 0);
-  record('真仓两面读得出、当场 0 红且空转要出声', real.faces.length === 2 &&
+  record('真仓各面读得出、当场 0 红且空转要出声', real.faces.length === FACES.length &&
+    real.faces.filter(function (f) { return f.whole; }).length === FACES.length - LEDGER_FACES.length &&
     real.faces.every(function (f) { return f.sec[0] > 0 && f.sec[1] >= f.sec[0]; }) &&
     real.reds.length === 0 && (objs > 0 ? real.counts['no-object'] === 0 : real.counts['no-object'] === 1) &&
     real.faces.every(function (f) { return f.rows.every(function (r) { return BUCKETS.indexOf(r.bucket) >= 0; }); }),
@@ -402,7 +460,7 @@ function auditHistory() {
   BUCKETS.forEach(function (b) { counts[b] = 0; });
   for (var i = 0; i < FACES.length; i++) {
     var f = FACES[i], lines = read(f.file);
-    if (!lines) continue;
+    if (!lines || f.whole) continue;                    // 门面那种整页档没有「历轮段」这一说
     var st = [];
     for (var j = 0; j < lines.length; j++) if (f.head.test(lines[j])) st.push(j);
     if (!st.length) continue;
@@ -449,7 +507,7 @@ function main() {
           return r.bucket === 'out-of-range' || r.bucket === 'target-absent' || r.bucket === 'drift' || r.bucket === 'witness-absent';
         }).length + ' 条');
     });
-    console.log('两面读不出 ' + real.unreadable.length + ' 份' + (real.unreadable.length ? '：' + real.unreadable.join('、') : ''));
+    console.log('各面读不出 ' + real.unreadable.length + ' 份' + (real.unreadable.length ? '：' + real.unreadable.join('、') : ''));
     process.exitCode = real.unreadable.length ? 2 : 0;
     return;
   }
@@ -460,7 +518,7 @@ function main() {
     return;
   }
   if (real.unreadable.length) {
-    console.log('recheck-ledger-pointers 读不出：两面里 ' + real.unreadable.join('、') +
+    console.log('recheck-ledger-pointers 读不出：各面里 ' + real.unreadable.join('、') +
       ' 定位不到最新段 —— 这是**尺失效**，不是「没有漂号」（§2 #12）');
     process.exitCode = 2;
     return;
@@ -473,11 +531,11 @@ function main() {
     c['no-witness'] + c['no-assertion'] + c['history-mask'];
   if (!total && !c['no-object']) c['no-object'] = 1;
   console.log((real.reds.length ? 'recheck-ledger-pointers 红 ' + real.reds.length + ' 条' : 'recheck-ledger-pointers ok') +
-    ' —— 两面最新段指针 ' + total + ' 枚（证人命中 ' + c.hit + '／读不出证人 ' + c['no-witness'] +
+    ' —— 台账最新段与门面→台账两面指针共 ' + total + ' 枚（证人命中 ' + c.hit + '／读不出证人 ' + c['no-witness'] +
     '／非断言 ' + c['no-assertion'] + '／当时掩码 ' + c['history-mask'] + '），会红 ' + real.reds.length + ' 条' +
     '；红因分格：越界 ' + c['out-of-range'] + '／档不在 ' + c['target-absent'] + '／漂 ' + c.drift +
     '／无出处 ' + c['witness-absent'] + '；裸号串 ' + c['bare-number'] + ' 处、自指 ' + c['self-ref'] + ' 枚、区间写法 ' + c['range-shape'] +
-    ' 枚（这几格是**射程边界**，不判红）' + (c['no-object'] ? '；**今天两面都没钉号 ⇒ 这一把尺空转，不是通过**' : ''));
+    ' 枚（这几格是**射程边界**，不判红）' + (c['no-object'] ? '；**今天各面都没钉号 ⇒ 这一把尺空转，不是通过**' : ''));
   process.exitCode = real.reds.length ? 1 : 0;
 }
 

@@ -11182,7 +11182,7 @@ function checkRuleShape() {
     '；判据接在 check.js 执行段；规则表头顶与 tools/README 两处登记都在）');
 }
 // ---------------------------------------------------------------------------
-// 52. 台账最新段指针复量（真源 tools/recheck-ledger-pointers.js，队列 #213 / 批次 410）
+// 52. 台账指针复量（真源 tools/recheck-ledger-pointers.js，队列 #213 / 批次 410；门面→台账那一面见 #214 / 批次 411）
 //     现场来历：批次 409 往两本台账各插一段（CHANGELOG +14 行、HANDOVER +11 行），把 408 钉在**别的文件**
 //     上的 4 枚 `文件:行号`（共 **7 处**引用）全部顶偏，而 `--exits`、`check.js`、`npm test` 三道全绿、
 //     一声不出 —— 旧那把尺 `audit-live-pointers.js` 只判「最新段写死的号在该段自己的范围内对不对」，
@@ -11190,9 +11190,15 @@ function checkRuleShape() {
 //     59 条（drift 11／witness-absent 47／out-of-range 1），另有 77 枚带「当时」那一类掩码。作者 2026-12-16 裁**「A 只管落笔之后」**：
 //     清算那 59 枚属改史、另排**条目 218**，这把尺只保证「本轮写下的号，落笔之后还指得住」——
 //     口径同批次 390「扩面等于逼历史段改史的那条路不走」。
+//     批次 411（队列 #214）加第三面：门面三页整页扫，但只吃目标落在两本台账的号 —— 台账在页首长一节，
+//     门面里那枚硬号就漂一行，而第 43 项对文档指针只做越界检查、当场复量 6 枚指针里 0 枚判写死。
+//     两条原方案都被读数否掉：「只在最新段那一维判」今天 0 枚对象＝永远绿的空尺（§5）；「加一种可解析
+//     的散文形状」有 92% 的贴 0 反引号片段压根没声称量过、真断言里 70% 连目标都取不到（§2 #22 两枚数
+//     不同口径），接进硬闸只会喂出一堆假红。射程边界：指向源码的号仍归第 43 项，这一面一枚都不登记。
 //     五根柱子（接线形状抄第 50/51 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚
-//     点名在场；b 真仓当场复量（要拿到两面段区间与 13 桶读数，段长上限防「节头正则被改坏 ⇒ 一路扫到文件尾」
-//     那一形 —— 本轮探针 v1 正好踩过，§2 #21）；c 判据真接在执行段；d 登记面（tools/README 把文件名与
+//     点名在场；b 真仓当场复量（要拿到各面段区间与 13 桶读数，台账两面靠段长上限防「节头正则被改坏 ⇒
+//     一路扫到文件尾」那一形 —— 本轮探针 v1 正好踩过，§2 #21；门面三页吃整页，改拿盘上全文行数对账，
+//     防止有人把整页面偷偷改成切片）；c 判据真接在执行段；d 登记面（tools/README 把文件名与
 //     「第 52 项」写在同一页；本轮裁「钉号必须带档名」这条只登记进台账、不动门面，所以那条工序的证据
 //     只能在 CHANGELOG／HANDOVER 里找）；e 本项不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
 // ---------------------------------------------------------------------------
@@ -11230,7 +11236,7 @@ function checkLedgerPointers() {
       break;
     }
   }
-  var LEDGER_SELF_MIN_CELLS = 16;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var LEDGER_SELF_MIN_CELLS = 20;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -11268,7 +11274,14 @@ function checkLedgerPointers() {
     '反引号证人：纯命令拒、带中文或代码形收', '裸号串不能被当成指针吃进来',
     '目标档读不到要落 target-absent 并红', '区间写法只吃首号且登记 range-shape',
     '找不到节头要读不出（不是通过）', '判定态名册 13 格在场且红名单恰 4 格',
-    '真仓两面读得出、当场 0 红且空转要出声'];
+    // ㊻～㊾（批次 411／队列 #214）：门面→台账那一面。缺「只吃指向台账的号」则门面里那枚指向源码的
+    // 硬号被第 52 项抢过来判，与第 43 项两头各咬一口；缺「漂号要红」这一面就是白扫，缺「围栏示例
+    // 一枚都不判」则 tools/README 整页代码块全是假红，缺「『当时』落掩码」则历轮钉过的号无法留档。
+    '门面那一面只吃指向台账的号（同行那枚代码号一枚都不登记）',
+    '门面里指向台账的漂号要红并把新号写进红因（本轮接这一族就为这一格）',
+    '门面那一面的围栏示例一枚都不判（漏这一手整页文档全是假红）',
+    '门面里带「当时」形状的那枚落 history-mask，不被漂号判掉',
+    '真仓各面读得出、当场 0 红且空转要出声'];
   if (!selfErr) {
     POINTER_CELLS.forEach(function (needle) {
       if (selfOut.indexOf(needle) < 0) {
@@ -11284,7 +11297,7 @@ function checkLedgerPointers() {
     bad.push('自测输出读不出 —— 那 ' + POINTER_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
   }
 
-  // ---- b. 真仓当场复量（不许只信工具退出码：要拿到两面段区间与逐桶读数，防"扫不到所以绿"）----
+  // ---- b. 真仓当场复量（不许只信工具退出码：要拿到各面段区间与逐桶读数，防"扫不到所以绿"）----
   var res = null;
   if (mod) {
     try { res = mod.auditReal(); } catch (e) {
@@ -11296,7 +11309,7 @@ function checkLedgerPointers() {
   var MAX_SEC_LINES = 200;   // 台账一节是几十行；读到几百行说明节头被改坏、段界一路扫到了文件尾
   if (res) {
     if (res.unreadable.length) {
-      bad.push('两面里有 ' + res.unreadable.length + ' 份定位不到最新段（' + res.unreadable.join('、') +
+      bad.push('各面里有 ' + res.unreadable.length + ' 份读不出（' + res.unreadable.join('、') +
         '）—— 这是**尺失效**，不是「本轮没钉号所以通过」（§2 #12）');
     }
     if (res.faces.length !== mod.FACES.length) {
@@ -11305,11 +11318,52 @@ function checkLedgerPointers() {
     }
     res.faces.forEach(function (f) {
       var len = f.sec[1] - f.sec[0];
+      if (f.whole) {
+        // 门面那一面天生吃整页，段区间必须等于盘上全文行数：不等于就是有人把整页面改成了切片，
+        // 漏掉那半页的号从此没人复量，而绿灯照吞（§2 #12：这一格读不出也单独红，不许塌进通过）
+        var total = -1;
+        try {
+          total = fs.readFileSync(path.join(__dirname, '..', f.face), 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).length;
+        } catch (e) { total = -1; }
+        if (total < 0) {
+          bad.push(f.label + ' 的整页行数读不回 —— 段区间对不对量不到，单独说话（不许塌进通过）');
+        } else if (f.sec[0] !== 1 || f.sec[1] !== total) {
+          bad.push(f.label + '（' + f.face + '）报的段区间是 ' + f.sec[0] + '..' + f.sec[1] +
+            '，盘上全文有 ' + total + ' 行 —— 整页面被改成切片，漏掉的那半页没人复量');
+        }
+        return;
+      }
       if (!(f.sec[0] >= 1) || len <= 0 || len > MAX_SEC_LINES) {
         bad.push(f.label + '（' + f.face + '）读到的段区间是 ' + f.sec[0] + '..' + f.sec[1] + '（' + len +
           ' 行）—— 不是「最新那一段」的形状；节头正则被改坏时段界会一路吞到文件尾（本轮探针 v1 踩过那一发）');
       }
     });
+    // ⚠️ 名册不许自证（§5「判据自指＝永远绿的空尺」）：上面 `res.faces.length !== mod.FACES.length` 两边同源，
+    //    把第三面整段摘掉它照样对得上 —— 本轮反向验证刀 ④′ 实测就是这样（真源只剩两面，自测 21 格全绿、
+    //    连「各面读得出」那一格都没出声）。所以门面有几页**只许从另一把尺的真源读回来**：第 43 项的 `PAGES`。
+    var livePages = null;
+    try {
+      livePages = require(path.join(__dirname, 'audit-live-pointers.js')).PAGES || null;
+    } catch (e) { livePages = null; }
+    if (!livePages || !livePages.length) {
+      bad.push('第 43 项的指令页名册 `audit-live-pointers.PAGES` 读不回 —— 门面那一面该有几页量不到，' +
+        '单独说话，不许塌进「各面都在」');
+    } else {
+      var wholeFaces = res.faces.filter(function (f) { return f.whole; });
+      var missDoors = livePages.filter(function (pg) {
+        return !wholeFaces.some(function (f) { return f.face === pg; });
+      });
+      if (missDoors.length) {
+        bad.push('门面名册里 ' + missDoors.length + ' 页没进第 52 项的射程（' + missDoors.join('、') +
+          '）—— 第三面被摘掉或改名时，台账每轮在页首生长、门面那枚硬号照样漂，而两把尺一声不出');
+      }
+      var extraDoors = wholeFaces.filter(function (f) { return livePages.indexOf(f.face) < 0; });
+      if (extraDoors.length) {
+        bad.push('第 52 项多扫了 ' + extraDoors.length + ' 页不在名册里的整页面（' + extraDoors.map(function (f) {
+          return f.face;
+        }).join('、') + '）—— 射程自己长出去，与第 43 项那条名册就分叉了');
+      }
+    }
     var missing = mod.BUCKETS.filter(function (b) { return typeof res.counts[b] !== 'number'; });
     if (missing.length) bad.push('判定态读数缺 ' + missing.join('／') + ' 桶 —— 少一桶就是那条判据没入账，不是它等于 0');
     var ptrs = res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0);
@@ -11321,14 +11375,14 @@ function checkLedgerPointers() {
       }).join('／') + '）—— 红名单是那 4 格，多出来意味着桶名与判据分叉了');
     }
     if (res.reds.length) {
-      bad.push('两面最新段里落下的号有 ' + res.reds.length + ' 枚今天指不住：\n      ' +
+      bad.push('台账最新段与门面里落下的号有 ' + res.reds.length + ' 枚今天指不住：\n      ' +
         res.reds.map(function (r) {
           return r.face + ':' + r.line + ' 指 `' + r.target + ':' + r.num + '` → ' + r.bucket + '：' + r.why;
         }).join('\n      ') +
         '\n      改的是**本轮那一句**（把号改成现读的新号，或干脆删掉号只留档名）；历轮段那 451 枚不在这把尺的' +
         '射程里（作者裁「A 只管落笔之后」，一次性清算另排条目 218）');
     }
-    // 空尺对账：两面都读到了段、却一枚指针都没识别到，而卫生那一格没红 ⇒ 句子被整体改写，尺从此扫不到东西（§2 #21）
+    // 空尺对账：各面都读到了段、却一枚指针都没识别到，而卫生那一格没红 ⇒ 写法被整体改走了别的形状，尺从此扫不到东西（§2 #21）
     if (res.faces.length === mod.FACES.length && ptrs === 0 && !res.counts['no-object'] && !res.reds.length) {
       bad.push('真仓识别到 0 枚指针，可「空转」那一格却没红 —— 说明最新段的写法被整体改走了别的形状，这把尺现在扫不到东西');
     }
