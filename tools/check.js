@@ -11182,6 +11182,218 @@ function checkRuleShape() {
     '；判据接在 check.js 执行段；规则表头顶与 tools/README 两处登记都在）');
 }
 // ---------------------------------------------------------------------------
+// 52. 台账最新段指针复量（真源 tools/recheck-ledger-pointers.js，队列 #213 / 批次 410）
+//     现场来历：批次 409 往两本台账各插一段（CHANGELOG +14 行、HANDOVER +11 行），把 408 钉在**别的文件**
+//     上的 4 枚 `文件:行号`（共 **7 处**引用）全部顶偏，而 `--exits`、`check.js`、`npm test` 三道全绿、
+//     一声不出 —— 旧那把尺 `audit-live-pointers.js` 只判「最新段写死的号在该段自己的范围内对不对」，
+//     被指的历史行不在它的射程里。真尺上岗当天 `--history` 复量到的存量：历轮 340 节 451 枚指针里按现行判据会红
+//     59 条（drift 11／witness-absent 47／out-of-range 1），另有 77 枚带「当时」那一类掩码。作者 2026-12-16 裁**「A 只管落笔之后」**：
+//     清算那 59 枚属改史、另排**条目 218**，这把尺只保证「本轮写下的号，落笔之后还指得住」——
+//     口径同批次 390「扩面等于逼历史段改史的那条路不走」。
+//     五根柱子（接线形状抄第 50/51 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚
+//     点名在场；b 真仓当场复量（要拿到两面段区间与 13 桶读数，段长上限防「节头正则被改坏 ⇒ 一路扫到文件尾」
+//     那一形 —— 本轮探针 v1 正好踩过，§2 #21）；c 判据真接在执行段；d 登记面（tools/README 把文件名与
+//     「第 52 项」写在同一页；本轮裁「钉号必须带档名」这条只登记进台账、不动门面，所以那条工序的证据
+//     只能在 CHANGELOG／HANDOVER 里找）；e 本项不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
+// ---------------------------------------------------------------------------
+function checkLedgerPointers() {
+  var TOOL = 'recheck-ledger-pointers.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var LEDGER_SELF_MIN_CELLS = 16;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail52 = toolSrc.slice(fnAt);
+    var tailEnd52 = tail52.search(/\r?\n\}\r?\n/);
+    if (tailEnd52 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail52.slice(0, tailEnd52).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('台账指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「漂号真抓得住」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < LEDGER_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + LEDGER_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「越界要红」那一格，把号写成 0 或负数就没人管；摘掉「裸号串」那一格，
+  //    尺就吃进一串认不出指哪本的数字冒充工作量；摘掉「证人只落本行」那一格，同本台账互指会咬出假红。所以要逐枚点名。
+  var POINTER_CELLS = ['干净夹具 0 红且落 hit', '号越界要红并打印现读行数',
+    '证人不在那一行、整份有 ⇒ 红并给唯一新号 3', '证人全文找不到要红（那句「逐字取自」没出处）',
+    '号指向指针自己那一行要落 self-ref（自指无判据）',
+    '同本台账互指：证人只落在指针自己那一行要落 no-witness（不是 witness-absent）',
+    '同行没证人要落 no-witness 且 0 红', '同行带「当时／被顶偏」要落 history-mask 且 0 红',
+    '非断言句只登记 no-assertion（越界也不硬咬）', '证人形状筛：四种不合格、第五种合格',
+    '反引号证人：纯命令拒、带中文或代码形收', '裸号串不能被当成指针吃进来',
+    '目标档读不到要落 target-absent 并红', '区间写法只吃首号且登记 range-shape',
+    '找不到节头要读不出（不是通过）', '判定态名册 13 格在场且红名单恰 4 格',
+    '真仓两面读得出、当场 0 红且空转要出声'];
+  if (!selfErr) {
+    POINTER_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"号写成 0／裸号串冒充指针／' +
+          '同本互指咬成假红／非断言句硬判"都不会再有人证');
+      }
+    });
+    if (POINTER_CELLS.length !== cells) {
+      bad.push('点名名单 ' + POINTER_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + POINTER_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场复量（不许只信工具退出码：要拿到两面段区间与逐桶读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try { res = mod.auditReal(); } catch (e) {
+      bad.push('台账指针真仓复量自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('台账指针复量读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var MAX_SEC_LINES = 200;   // 台账一节是几十行；读到几百行说明节头被改坏、段界一路扫到了文件尾
+  if (res) {
+    if (res.unreadable.length) {
+      bad.push('两面里有 ' + res.unreadable.length + ' 份定位不到最新段（' + res.unreadable.join('、') +
+        '）—— 这是**尺失效**，不是「本轮没钉号所以通过」（§2 #12）');
+    }
+    if (res.faces.length !== mod.FACES.length) {
+      bad.push('真源在册 ' + mod.FACES.length + ' 面，当场只复量到 ' + res.faces.length + ' 面 —— 少掉那几面的号' +
+        '这一轮没人复量，绿灯却照吞');
+    }
+    res.faces.forEach(function (f) {
+      var len = f.sec[1] - f.sec[0];
+      if (!(f.sec[0] >= 1) || len <= 0 || len > MAX_SEC_LINES) {
+        bad.push(f.label + '（' + f.face + '）读到的段区间是 ' + f.sec[0] + '..' + f.sec[1] + '（' + len +
+          ' 行）—— 不是「最新那一段」的形状；节头正则被改坏时段界会一路吞到文件尾（本轮探针 v1 踩过那一发）');
+      }
+    });
+    var missing = mod.BUCKETS.filter(function (b) { return typeof res.counts[b] !== 'number'; });
+    if (missing.length) bad.push('判定态读数缺 ' + missing.join('／') + ' 桶 —— 少一桶就是那条判据没入账，不是它等于 0');
+    var ptrs = res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0);
+    var REDK = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
+    var redKeys = res.reds.filter(function (r) { return REDK.indexOf(r.bucket) < 0; });
+    if (redKeys.length) {
+      bad.push('复量吐出 ' + redKeys.length + ' 条红名单之外的桶（' + redKeys.map(function (r) {
+        return r.bucket;
+      }).join('／') + '）—— 红名单是那 4 格，多出来意味着桶名与判据分叉了');
+    }
+    if (res.reds.length) {
+      bad.push('两面最新段里落下的号有 ' + res.reds.length + ' 枚今天指不住：\n      ' +
+        res.reds.map(function (r) {
+          return r.face + ':' + r.line + ' 指 `' + r.target + ':' + r.num + '` → ' + r.bucket + '：' + r.why;
+        }).join('\n      ') +
+        '\n      改的是**本轮那一句**（把号改成现读的新号，或干脆删掉号只留档名）；历轮段那 451 枚不在这把尺的' +
+        '射程里（作者裁「A 只管落笔之后」，一次性清算另排条目 218）');
+    }
+    // 空尺对账：两面都读到了段、却一枚指针都没识别到，而卫生那一格没红 ⇒ 句子被整体改写，尺从此扫不到东西（§2 #21）
+    if (res.faces.length === mod.FACES.length && ptrs === 0 && !res.counts['no-object'] && !res.reds.length) {
+      bad.push('真仓识别到 0 枚指针，可「空转」那一格却没红 —— 说明最新段的写法被整体改走了别的形状，这把尺现在扫不到东西');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt52 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt52 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      if (!/^function checkLedgerPointers\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkLedgerPointers` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 52 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt52).indexOf('\ncheckLedgerPointers();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkLedgerPointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 52 项」写在同一页；「钉号必须带档名」那条工序落在台账里 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('recheck-ledger-pointers.js') < 0) bad.push('tools/README.md 没登记 `recheck-ledger-pointers.js` 这把尺');
+  else if (toolsReadme.indexOf('第 52 项') < 0) bad.push('tools/README.md 没把「第 52 项」与台账指针复量写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+  var ledgerText = '';
+  ['CHANGELOG.md', 'HANDOVER.md'].forEach(function (f) {
+    try { ledgerText += fs.readFileSync(path.join(__dirname, '..', f), 'utf8'); } catch (e) { ledgerText += ''; }
+  });
+  if (!ledgerText) bad.push('两本台账都读不出来 —— 「钉号必须带档名」那条工序的落点没有证人（本轮裁不动门面，所以它只记在台账）');
+  else if (ledgerText.indexOf('钉号必须带档名') < 0) {
+    bad.push('台账里没有「钉号必须带档名」那六个字 —— 本轮裁的是「登记进台账，不动门面」，那这条规矩此刻只活在台账里；' +
+      '把它删了就等于把裸号串那一维的处置口径删了（`281／388／788` 这种号机器认不出指哪本）');
+  }
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44/50/51 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkLedgerPointers', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '台账指针自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkLedgerPointers', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '台账指针顶部真源', true);
+
+  if (bad.length) {
+    fail('台账最新段指针复量不成立（症状：往台账插一段，把它上面钉的号顶偏了，三道闸一声不出）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是本轮那一句的号（同行替换，别插新行 —— 插行会把别的号再顶偏一次）');
+    return;
+  }
+
+  pass('台账最新段指针复量（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.faces.map(function (f) {
+      return f.face + ':' + f.sec[0] + '..' + f.sec[1];
+    }).join(' / ') + ' 共 ' + res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0) +
+      ' 枚指针，命中 ' + res.counts.hit + '／当时掩码 ' + res.counts['history-mask'] +
+      '／非断言 ' + res.counts['no-assertion'] + '／自指 ' + res.counts['self-ref'] +
+      '／读不出证人 ' + res.counts['no-witness'] + '，会红 0 条' : '读不出') +
+    '；判据接在 check.js 执行段；tools/README 与台账两处登记都在）');
+}
+// ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
 //     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
@@ -11342,6 +11554,7 @@ checkAgentsCellClaims();
 checkToolIndexCoverage();
 checkRingRestated();
 checkRuleShape();
+checkLedgerPointers();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
