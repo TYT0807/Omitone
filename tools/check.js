@@ -10791,6 +10791,200 @@ function checkRingRestated() {
 }
 
 // ---------------------------------------------------------------------------
+// 51. 诊断规则表形状对账（真源 tools/audit-rule-shape.js，队列 #206 / 批次 403）
+//     现场来历：`tools/browser-e2e.js` 的规则表四拍（批次 397 / 队列 #198）把快照写成
+//     `Array.isArray(src[k]) ? src[k].slice() : src[k]` —— 原始值按值、数组按拷贝、**对象按引用**；
+//     `diff()` 又逐键比 `JSON.stringify`，于是「往规则对象肚子里加一枚对象值字段」那一型：比对恒等、
+//     还原是空操作、毒液顺着 require 缓存漏给后面每一场（批次 384 撞过同族）。今天盘上对象值键 **0** 枚，
+//     所以这一把尺判的不是今天的错，是「下一发加字段那一轮会不会静默无人知」（作者 2026-12-16 裁
+//     「A 立形状尺 ＋ 射程同时管两处」；#198 登记时那句「选 B 必须连形状尺一起立」同源）。
+//     五根柱子（接线形状抄第 50 项，那一支是这套形状最新的真源）：a 逐格对照真跑 + 打印格数 == 真源里
+//     `record('` 调用点（等式优先，右值读不出才退回地板）+ 格名逐枚点名在场；b 真仓当场对账（不许只信
+//     退出码 —— 要拿到枚数／键集／四处落点的读数，防"扫不到所以绿"，§2 #21）；c 判据真接在执行段；
+//     d 登记面（`libs/diagnose.js` 规则表头上那一句把"加字段"指到尺、tools/README 把文件名与「第 51 项」
+//     写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
+//     判据全在真源那一侧，本项只薄委托读数、不重抄一条（§5「同一件事有两把尺时，红的是其中一把」同族）。
+// ---------------------------------------------------------------------------
+function checkRuleShape() {
+  var TOOL = 'audit-rule-shape.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var RULE_SHAPE_SELF_MIN_CELLS = 15;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail51 = toolSrc.slice(fnAt);
+    var tailEnd51 = tail51.search(/\r?\n\}\r?\n/);
+    if (tailEnd51 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail51.slice(0, tailEnd51).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('规则表形状的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「快照那四处落点真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < RULE_SHAPE_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RULE_SHAPE_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「对象值键那一型」那格，这把尺就退回看不见 #206 本尊；
+  //    摘掉「锚点命中 0 行」那格，落点被改名时它会静默放行。所以要逐枚点名。
+  var RULE_CELLS = ['干净夹具 0 红', 'CANON 与盘上现行键集对得上', '加一枚原始值字段要红并点名',
+    '值类漂移要红', '对象值键要单独判 unsafe', '数组里装对象要红', '正则／方法／null 各占一名',
+    '缺 CANON 里的键要红并点名', '规则表 0 枚要单独一格', 'RULES 读不出要单独一格',
+    '快照动态枚键要放行', '快照写死键名要红并列出缺的', '还原那一发写死要红',
+    '锚点命中 0 行要落 site-unreadable', '真仓四处快照落点全部动态枚键', '判定态六格名册在场'];
+  if (!selfErr) {
+    RULE_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"对象值漏毒／还原写死／' +
+          '落点被改名／CANON 自己漂了"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + RULE_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场对账（不许只信工具退出码：这一格要拿到枚数与落点读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try { res = mod.auditReal(); } catch (e) {
+      bad.push('规则表形状真仓对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('规则表形状对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var SHAPE_STATES = mod && Array.isArray(mod.STATES) ? mod.STATES : [];
+  var WANT_KEYS = mod && Array.isArray(mod.CANON_KEYS) ? mod.CANON_KEYS.length : -1;
+  var WANT_SITES = mod && Array.isArray(mod.SITES) ? mod.SITES.length : -1;
+  if (res) {
+    if (SHAPE_STATES.indexOf(res.state) < 0) {
+      bad.push('判定读出一个不在册的态「' + res.state + '」—— 六态之外没有含义，下游按哪一支都不对（§2 #12）');
+    }
+    if (res.state !== 'ok') {
+      bad.push('规则表形状面有 ' + (res.bad.length + res.unsafe.length + res.siteBad.length) + ' 条不成（state=' + res.state + '）：\n      ' +
+        res.why.concat(res.bad, res.unsafe, res.siteBad).join('\n      ') +
+        '\n      改的是那一枚字段本身（收进原始值／改快照那一发让它动态枚键），不是 `CANON` 那张表，' +
+        '更不是把落点锚词改成尺扫不到的写法');
+    }
+    // 读数自己也得站得住：枚数、键集、落点数任一为 0 都说明扫描面空了（§5 空尺）
+    if (!(res.rules > 0)) bad.push('真仓规则枚数读回 ' + res.rules + ' —— 没有可比的对象就不许打印成立（§2 #12）');
+    if (WANT_KEYS >= 0 && res.keys.length !== WANT_KEYS) {
+      bad.push('盘上现行键集 ' + res.keys.length + ' 枚与 CANON ' + WANT_KEYS + ' 枚对不上（' +
+        res.keys.join('/') + '）—— 这一格红的时候说明形状已经变了，而 state 却没跟着红，判据漏了一型');
+    }
+    if (WANT_SITES >= 0 && res.sites.length !== WANT_SITES) {
+      bad.push('登记在册的快照落点 ' + WANT_SITES + ' 处，实扫 ' + res.sites.length + ' 处 —— 少扫一处等于那一处没人管');
+    }
+    if (!(res.claims > 0)) bad.push('真仓识别到 0 枚键位读数，可 state 却没红 —— 说明扫描被整体改空了，这把尺现在扫不到东西（§5 空尺）');
+    (res.why || []).forEach(function (w) {
+      if (/命中 0 行/.test(w)) warn('规则表形状（落点锚词待核，已按 site-unreadable 挡线）：' + w);
+    });
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt51 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt51 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
+      if (!/^function checkRuleShape\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkRuleShape` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 51 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt51).indexOf('\ncheckRuleShape();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkRuleShape();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：规则表头上那句把"加字段"指到尺，tools/README 把文件名与「第 51 项」写在同一页 ----
+  var diagSrc = '';
+  try { diagSrc = fs.readFileSync(path.join(__dirname, '..', 'libs', 'diagnose.js'), 'utf8'); } catch (e) { diagSrc = ''; }
+  if (!diagSrc) bad.push('libs/diagnose.js 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    // 落点必须就在 `var RULES = [` 头顶那几行注释里：加字段的人先看见表头，才不会翻到别处去找规矩
+    var headAt = diagSrc.indexOf('var RULES = [');
+    if (headAt < 0) bad.push('libs/diagnose.js 里读不出 `var RULES = [` 那一站 —— 登记面没有落点，单独说话');
+    else {
+      var head = diagSrc.slice(Math.max(0, headAt - 1200), headAt);
+      if (head.indexOf('audit-rule-shape.js') < 0 && head.indexOf('第 51 项') < 0) {
+        bad.push('规则表头顶那几行注释没把"加字段"指到出口（`audit-rule-shape.js` 或「第 51 项」）—— ' +
+          '只立尺不讲规矩，下一发加字段的人根本不知道有这把尺在等他');
+      }
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-rule-shape.js') < 0) bad.push('tools/README.md 没登记 `audit-rule-shape.js` 这把尺');
+  else if (toolsReadme.indexOf('第 51 项') < 0) bad.push('tools/README.md 没把「第 51 项」与规则表形状对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44/50 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkRuleShape', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '规则表形状自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkRuleShape', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '规则表形状顶部真源', true);
+
+  if (bad.length) {
+    fail('诊断规则表形状对账不成立（症状：往规则对象肚子里加一枚字段之后，四拍的比对恒等、还原是空操作）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一枚字段的值类或那两处快照，不是 `CANON` 那张表');
+    return;
+  }
+
+  pass('规则表形状对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.rules + ' 枚 × 现行 ' + res.keys.length + ' 键、键位读数 ' + res.claims +
+      ' 枚逐枚入账、' + res.sites.length + ' 处快照落点全覆盖（动态枚 ' +
+      res.sites.filter(function (s) { return s.state === 'dynamic'; }).length + ' 处）' : '读不出') +
+    '；判据接在 check.js 执行段；规则表头顶与 tools/README 两处登记都在）');
+}
+// ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
 //     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
@@ -10950,6 +11144,7 @@ checkPushBranchGuard();
 checkAgentsCellClaims();
 checkToolIndexCoverage();
 checkRingRestated();
+checkRuleShape();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });

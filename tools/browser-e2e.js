@@ -7493,10 +7493,10 @@ SCENARIOS.push({
 // 上面那句 `out.rules = (D.RULES || []).slice()` 是**浅**切片：元素就是 `libs/diagnose.js` 里那些**活对象**，
 // 而 require 缓存让同一份模块在整个 e2e 进程里只加载一次 —— 任何一格往规则对象里写一笔，毒液顺着缓存传给
 // 后面每一场（批次 384 实测：一把「证明尺能红」的刀下在 `C.rules[i].needles` 上，把本该 0 红的绿控读成
-// 「400/400 全是 null」）。集成层早有正解（`tools/integration-test.js` ㊽ 那一族：改之前存 `{code, needles}`、
+// 「400/400 全是 null」）。集成层早有正解（`tools/integration-test.js` ㊽ 那一族：改之前按现行键集枚、
 // 用完逐条写回、再复量「还原完全」），本轮把它抄到 e2e，并钉成两格会红的尺：场景内的四拍自证 + 全程绿控。
 // ⚠️ 快照按**当时盘上的键名**枚举，不写死 `code/needles` 那六枚 —— 以后往规则里加字段，还原照样覆盖到它；
-//   但「在对象内部原地改一枚正则／方法」这一族四拍管不到，那是形状尺的射程（#198 的 B 档条件，未裁）。
+//   但「在对象内部原地改一枚正则／方法」这一族四拍管不到，那一族已由 `tools/audit-rule-shape.js`（check 第 51 项）挡在加字段那一刻（批次 403 / 队列 #206 裁 A 档立的形状尺）。
 var RULE_CANON = (function () {
   var api = { state: 'unreadable', why: '', pristine: null };
   var D = null;

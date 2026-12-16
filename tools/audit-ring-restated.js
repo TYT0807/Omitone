@@ -56,12 +56,12 @@ var SCAN_EXT = /\.(js|cjs|mjs|md|html|css|json|expr|txt)$/i;
 
 // 环族名词：数字必须与它**邻近同现**才算"在说这一件事"（裸「日志」不算 —— 那是任何一本日志）
 var RING_RX = /环形缓冲|环形日志|日志缓冲|日志环|运行日志|runtimeLogs|证据窗|证据环|缓冲区|缓冲|环/g;
-// 数字右侧紧贴这些词 ⇒ 那句在拿容量说话（「200 条环形日志的 81%」「200 条的环」）
+// 数字右侧紧贴这些词 ⇒ 那句在拿容量说话（例句里 N 就是那个数：「N 条环形日志」「N 条的环」）
 var AFTER_RX = /^\s*(?:的|整份|同一份)?\s*(环形缓冲|环形日志|日志环|证据窗|证据环|缓冲区|缓冲|环)/;
 // 容量 cues：只有／共／上限／最近… 紧贴数字左侧。
 // ⚠️ **裸「只」不在这里**：`判据要同时钉「环里只 1 条」` 说的是"环里只剩一条"（现场读数），
-//    而 `runtimeLogs 只有 200 格` 说的是容量。差一个字，方向相反 —— 收裸「只」会把测试判据读成假红。
-//    「环只 200 条」那一型由 C 型接住（环 + ≤2 字 + 数字），不必放宽这一侧。
+//    而 `runtimeLogs 只有 N 格` 说的是容量。差一个字，方向相反 —— 收裸「只」会把测试判据读成假红。
+//    「环只 N 条」那一型由 C 型接住（环 + ≤2 字 + 数字），不必放宽这一侧。
 var CUE_RX = /(?:只有|一共|共|上限|容量|预算|保留|最近|最后)\s*[^\d]{0,3}$/;
 var NUM_MEAS_RX = /(\d+)\s*(条|格|枚)/g;
 var SHAPE_IDS = ['A-cue+环名', 'B-数后紧贴环名', 'C-环名紧贴数前'];
@@ -127,8 +127,8 @@ function ringHits(line) {
  * ②③ 对一份文件抽容量复述点。
  * 三型判据（任一成立才算容量断言，见头注②）：
  *   A 数字左侧紧贴容量 cue（只／共／上限／最近…），且这一行有环族名词；
- *   B 量词右侧紧贴环族名词（「200 条环形日志」「200 条的环」）；
- *   C 环族名词右侧 ≤2 字就是数字（「环 200 条」「缓冲只有 200 格」）——
+ *   B 量词右侧紧贴环族名词（「N 条环形日志」「N 条的环」）；
+ *   C 环族名词右侧 ≤2 字就是数字（「环 N 条」「缓冲只有 N 格」）——
  *     中间夹「内／里」以外的一律不算，而 **夹「内」必须同时有 A 型 cue** 才认：
  *     「环内 4 条」是现场读数、不是容量承诺，把它判成承诺就是一把误报尺。
  * @returns {{claims:Array, masked:number, bad:Array}}
@@ -392,7 +392,7 @@ function selftest() {
     'ok=' + maskAbove.ok + ' masked=' + maskAbove.masked + ' bad=' + maskAbove.bad.length);
 
   var hist = auditFiles({
-    files: withWitness({ 'CHANGELOG.md': '⚠️ **环形缓冲只有 200 条**：这一轮跑得飞快（没有任何掩码）。\n' }),
+    files: withWitness({ 'CHANGELOG.md': '⚠️ **环形缓冲只有 200 条**：这一轮跑得飞快（没有任何掩码）。\n' }),   // 夹具：真源现读 `grep -n "var RING_MAX" runtime-log-store.js`，这里要的就是那枚错数
     truth: LIMIT, scopeReadable: true
   });
   record('台账面只登记不判（append-only 不许回改）',
@@ -401,7 +401,7 @@ function selftest() {
     'ok=' + hist.ok + ' hist=' + hist.hist + ' faces=' + hist.faces + ' bad=' + hist.bad.length + ' / ' + hist.problems.join(' | '));
 
   var build = auditFiles({
-    files: withWitness({ 'page.js': '  // 环形缓冲只有 200 格\n' }),
+    files: withWitness({ 'page.js': '  // 环形缓冲只有 200 格\n' }),   // 夹具同上：这一格证的是「产物还写旧数、片段没改」，不是容量承诺（真源见上一行）
     truth: LIMIT, scopeReadable: true
   });
   record('构建产物只计数、判的是片段',

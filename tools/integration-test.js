@@ -8869,13 +8869,19 @@ async function testLocalDoctor() {
   // 「摘掉某条规则会红」不许只在交接词里宣称：这一格自己摘、自己验、自己装回去。
   var revBad = [];
   var famCopy = (D.GIVEUP_FAMILY || []).slice();
-  var saved = D.RULES.map(function (r) { return { code: r.code, needles: (r.needles || []).slice() }; });
+  // 快照按**现行键集动态枚**（批次 403 / 队列 #206）：旧那一版只存 `code/needles` 两枚键，
+  // 规则表加字段那一轮它在集成层连还原都不还原 —— 射程由 `tools/audit-rule-shape.js`（check 第 51 项）钉着。
+  var saved = D.RULES.map(function (r) {
+    var o = Object.create(null), src = r || {};
+    Object.keys(src).forEach(function (k) { o[k] = Array.isArray(src[k]) ? src[k].slice() : src[k]; });
+    return o;
+  });
   try {
     for (var ri = 0; ri < famCopy.length; ri++) {
       var nameR = famCopy[ri];
-      var ruleR = null;
+      var ruleR = null, ruleIx = -1;
       for (var rr = 0; rr < D.RULES.length; rr++) {
-        if ((D.RULES[rr].needles || []).some(function (k) { return nameR.indexOf(k) !== -1; })) { ruleR = D.RULES[rr]; break; }
+        if ((D.RULES[rr].needles || []).some(function (k) { return nameR.indexOf(k) !== -1; })) { ruleR = D.RULES[rr]; ruleIx = rr; break; }
       }
       if (!ruleR) { revBad.push(nameR + '：本来就没人针（㊼ 会先响，这里再记一笔）'); continue; }
       ruleR.needles = ['__摘掉之后这条规则一辈子不命中__'];
@@ -8885,7 +8891,7 @@ async function testLocalDoctor() {
       await flush();
       var goneQuiet = rh.says.length === 0;
       var whyQuiet = rh.api.skip();
-      ruleR.needles = saved.filter(function (s) { return s.code === ruleR.code; })[0].needles.slice();
+      ruleR.needles = saved[ruleIx].needles.slice();   // 按**下标**回捞：同一条 code 出现两枚时 filter 会拿错那一份
       var bh = mkDoctor({ storeVal: 1 });
       bh.clock.t = T0;
       bh.api.note('warn', nameR);
@@ -8896,16 +8902,22 @@ async function testLocalDoctor() {
     }
   } finally {
     // 无论哪一发红，规则表都要按**盘上那份**装回去（改了正典没还原，下一格测的就是假的）
-    saved.forEach(function (s) {
-      for (var k = 0; k < D.RULES.length; k++) if (D.RULES[k].code === s.code) D.RULES[k].needles = s.needles.slice();
+    saved.forEach(function (s, i) {
+      var r = D.RULES[i];
+      if (!r || typeof r !== "object") return;                       // 那一枚整个没了 —— 交给 restored 那一句报，不在这里凭空造对象
+      Object.keys(r).forEach(function (k) { if (!(k in s)) delete r[k]; });
+      Object.keys(s).forEach(function (k) { r[k] = Array.isArray(s[k]) ? s[k].slice() : s[k]; });
     });
   }
-  var restored = D.RULES.every(function (r, ix) {
-    return r.code === saved[ix].code && (r.needles || []).join('|') === saved[ix].needles.join('|');
+  // 还原复量也按**现行键集**逐枚比 —— 只比 code 与 needles 那一版，加字段那一轮恒等看不见。
+  var restored = D.RULES.length === saved.length && D.RULES.every(function (r, ix) {
+    var s = saved[ix], ks = Object.keys(s);
+    if (!r || Object.keys(r).length !== ks.length) return false;
+    return ks.every(function (k) { return JSON.stringify(r[k]) === JSON.stringify(s[k]); });
   });
 
   check('㊽ 反向验证（承重）：把放弃／媒体隔离一族的针逐条摘掉 → 她**当场一个字都不说**，' +
-    '装回去 → 又开口；摘了还说得测的是别处，装了还哑的这格本身坏了。' +
+    '装回去 → 又开口；摘了还说得测的是别处，装了还哑的这格本身坏了。还原复量按现行键集逐枚比，不是只比 code 与 needles。' +
     '这就是「要确保这玩意有用」的机器凭据，不是交接词里的一句宣称',
     revBad.length === 0 && restored,
     JSON.stringify({ seed: SEED, family: famCopy.length, bad: revBad.slice(0, 4), restored: restored }));
