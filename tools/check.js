@@ -11447,6 +11447,175 @@ function checkLedgerPointers() {
       '／读不出证人 ' + res.counts['no-witness'] + '，会红 0 条' : '读不出') +
     '；判据接在 check.js 执行段；tools/README 与台账两处登记都在）');
 }
+// 53. 文本文件里的 C0 控制字符（真源 tools/audit-ctrl-chars.js，队列 #215 / 批次 412）
+//     现场来历（两枚真件都在自己身上）：批次 408 用 Python **非 raw 字符串**写反斜杠 b，转义被吃成 0x08 ——
+//     `tools/README.md` 两枚 + `HANDOVER.md` 一枚；批次 407 同族是一枚裸回车。落盘之后编辑器看不见、
+//     `grep` 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` **三道全绿** —— 这一族的特征
+//     就是「现成的尺都读不到它」。本轮重量的射程依据（`.workbuddy/t412-census-1fd1c8df.txt`，现读非抄旧数）：
+//     跟踪名单 **259** 份，含控制符（已排除 TAB/LF、CR 只算裸 CR）的 **107** 份**全部**落在 .png(105)／
+//     .bin(1)／.pdf(1) 里，且这 107 份每一枚都含 NUL；文本面 **152** 份逐类 **0 枚** ⇒ 队列原本问「接成硬闸
+//     还是并进 md 卫生尺只出声」，读数把这问答掉了：今天接硬闸的代价是 0 条红。md 卫生尺那一支也装不下 ——
+//     它的射程按 markdown 限定，而 152 份里 97 份是 .js（§2 #26 装在哪一格由现场读数选）。
+//     ⛔ NUL 嗅探只在**白名单外**兜底：NUL 本身就是要抓的一类，拿「含 NUL ⇒ 这是二进制」当唯一判据，
+//     等于让缺陷自己给自己开豁免（往 .md 写进一枚 NUL 正好躲过这把尺）；自测第 3 格专门钉这一形。
+//     五根柱子：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚点名在场；
+//     b 真仓当场复量 —— **名单份数的证人住在尺外**（本项自己 spawn `git ls-files -z` 读回来比：批次 411
+//     刀 ④′ 量到的那发自证循环就长在这种「两边从同一个对象读回来」的格子里）；
+//     c 判据真接在执行段（当场注入一枚 0x08 与一发 CRLF，前者必须点名、后者必须一声不出）；
+//     d 登记面（tools/README 把文件名与「第 53 项」写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形。
+// ---------------------------------------------------------------------------
+function checkCtrlChars() {
+  var TOOL = 'audit-ctrl-chars.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12）；这一格不早退，b～d 三族照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  selfErr = rr.error || null;
+  selfOut = String(rr.stdout || '');
+  if (!selfErr && rr.status !== 0) {
+    selfErr = new Error('退出码 ' + rr.status + '，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+  if (!selfErr && !mc) {
+    selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  if (mc) cells = Number(mc[1]);
+  var CTRL_SELF_MIN_CELLS = 14;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」没有右值');
+  else {
+    var tail = toolSrc.slice(fnAt);
+    var tailEnd = tail.indexOf('var bad = cells.filter');
+    if (tailEnd < 0) bad.push('`selftest()` 的收尾读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = tail.slice(0, tailEnd).split("record('").length - 1;
+  }
+  if (selfErr) {
+    bad.push('控制字符尺的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败；这一格不早退，b～d 照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < CTRL_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + CTRL_SELF_MIN_CELLS + '）');
+  }
+  var CTRL_CELLS = ['干净夹具（含 CRLF 与 TAB）0 红且射程数得出份数',
+    '0x08 退格要红并给出行与列（批次 408 就栽在这一枚）',
+    'NUL 落进 .md 照样红（嗅探不许把这一族自己豁免掉）',
+    '裸 0x0D 要红，而后面跟 LF 的 CR（本仓的正常行尾）一个字都不判',
+    '0x1A 单独占一格 sub，不许并进「其余」',
+    'FF/ESC 落 other-c0，而 TAB 与 LF 恒不判（判了就全仓红）',
+    '已知二进制扩展名（.png）不进射程，控制符再多也不判',
+    '射程读到 0 份要单独红一句「空尺」',
+    '名单里有、字节读不回 → unreadable 且会红（不许读成「没有」）',
+    '白名单外且不含 NUL 的陌生扩展名照判（0x08 那一枚躲不掉）',
+    '白名单外但含 NUL → 按二进制跳过（兜底那一支在场）',
+    '多份同时坏 → 逐份点名档名与行号，一条都不并',
+    '两张名册互不相交（重叠一枚就有份文件两属，红不红看运气）',
+    '五类控制符各有自己的格子且都在红名单里（并集恰 8 格）',
+    '真仓当场扫过：名单与射程都读得出、逐格都有归属'];
+  if (!selfErr) {
+    CTRL_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，「行尾符全仓点红／NUL 自我豁免／' +
+          '二进制吃进射程」这三形里就有一形没人证');
+      }
+    });
+    if (CTRL_CELLS.length !== cells) {
+      bad.push('点名名单 ' + CTRL_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  }
+
+  // ---- b. 真仓当场复量：名单份数的证人住在**尺外** ----
+  var res = null;
+  var jr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--json'], { encoding: 'utf8', timeout: 120000 });
+  if (jr.error || jr.status === null) {
+    bad.push('真仓那一发起不来（' + String((jr.error && jr.error.message) || jr.status) + '）—— 没扫不等于没有控制字符');
+  } else {
+    try { res = JSON.parse(jr.stdout); } catch (e) { res = null; }
+    if (!res) bad.push('真仓那一发的 JSON 读不回 —— 读数缺失单独说，不许读成「0 枚」');
+  }
+  var CTRL_SCOPED_MIN = 120;
+  if (res) {
+    var roster = -1;
+    var g = spawnSync('git', ['ls-files', '-z'], { encoding: 'utf8', timeout: 60000, cwd: path.join(__dirname, '..') });
+    if (!g.error && g.status === 0) roster = String(g.stdout || '').split('\0').filter(Boolean).length;
+    if (roster < 0) {
+      bad.push('尺外的名册证人读不出（`git ls-files -z` 这一发跑不成）—— 无法独立证明真仓那把尺扫的是**全部**跟踪文件，' +
+        '按最保守那一格说话（§2 #12）');
+    } else if (roster !== res.files) {
+      bad.push('真仓报的名单 ' + res.files + ' 份，本项自己 `git ls-files -z` 读回 ' + roster +
+        ' 份 —— 两枚数对不上说明有一边偷偷换了射程（证人住在尺外，就是为了这一刻）');
+    }
+    if (res.scoped < CTRL_SCOPED_MIN) {
+      bad.push('文本面射程只剩 ' + res.scoped + ' 份（地板 ' + CTRL_SCOPED_MIN +
+        '）—— 名单明明有 ' + res.files + ' 份，射程被收窄就等于这族缺陷没人看（§5 空尺）');
+    }
+    if (res.reds.length) {
+      res.reds.slice(0, 8).forEach(function (m) { bad.push('真仓当场：' + m); });
+      if (res.reds.length > 8) bad.push('……另有 ' + (res.reds.length - 8) + ' 条同类');
+    }
+  }
+
+  // ---- c. 判据真接在执行段：当场注入一发，红要点名；反手一发 CRLF 必须一声不出 ----
+  if (mod) {
+    var inj = mod.scan({ files: ['inject-me.md'], readBuf: function () { return Buffer.from([0x41, 0x08, 0x0a]); } });
+    if (inj.reds.length !== 1 || inj.reds[0].indexOf('backspace') < 0) {
+      bad.push('当场注入一枚 0x08 却没点名 backspace（红 ' + inj.reds.length + ' 条）—— 接线断了或被哪一格吞了');
+    }
+    var crlf = mod.scan({ files: ['inject-me.md'], readBuf: function () { return Buffer.from([0x41, 0x0d, 0x0a, 0x09]); } });
+    if (crlf.reds.length) {
+      bad.push('CRLF + TAB 那一发本该一声不出，却红了 ' + crlf.reds.length + ' 条 —— 判据把正常行尾当成缺陷，' +
+        '这把尺会一夜之间点红全仓（本仓一万八千行台账全是 CRLF）');
+    }
+    if (!mod.RED_STATES || mod.RED_STATES.length !== 8) {
+      bad.push('红名册读不回或不是 8 格（现读 ' + ((mod.RED_STATES || []).length) +
+        '）—— 摘掉一格就有一类控制符悄悄不判，而「全绿」照旧');
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 53 项」写在同一页 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+  else if (toolsReadme.indexOf('第 53 项') < 0) bad.push('tools/README.md 没把「第 53 项」与控制字符尺写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形 ----
+  var selfSrc53 = '';
+  try { selfSrc53 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc53 = ''; }
+  assertEarlyExitShape(bad, selfSrc53, 'checkCtrlChars', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '控制字符尺自测红那一块', true);
+
+  if (bad.length) {
+    fail('文本面控制字符对账不成立（症状：0x08 与裸回车落进 .md/.js 后编辑器看不见、grep 照旧命中、三道现成的尺全绿）：\n      ' +
+      bad.join('\n      ') +
+      '\n      先分清是**射程**读不出（名单/JSON/git 那一发）还是**盘上真落了控制符** —— 前者修尺，后者按红因给的档名与行列去掉那一枚');
+    return;
+  }
+
+  pass('文本面控制字符对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓名单 ' + (res ? res.files : '读不出') + ' 份 / 文本面 ' + (res ? res.scoped : '?') +
+    ' 份 / 按二进制跳过 ' + (res ? ((res.cells['skipped-binary'] || 0)) : '?') +
+    ' 份，控制字符 0 枚；名单份数由本项自己 `git ls-files` 读回比对（证人在尺外）；' +
+    '注入那一发点名、CRLF 那一发静音；tools/README 登记在场）');
+}
 // ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
@@ -11609,6 +11778,7 @@ checkToolIndexCoverage();
 checkRingRestated();
 checkRuleShape();
 checkLedgerPointers();
+checkCtrlChars();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
