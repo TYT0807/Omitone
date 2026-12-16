@@ -167,6 +167,24 @@ var RE_GREP_CMD = /(?:^|[\s(])(?:[A-Za-z0-9_./-]*\/)?(?:e?g?|pg)rep\b/;
 // 历史句（明说自己抄的是旧命令）—— 比 MASK 少掉 `现读／号不写死／grep -n` 那几枚，
 // 否则「这句本身就是出口句」会被自己的形状豁免掉，那一格永远绿。
 var EXIT_HISTORY = /当时|按史实|旧那句|旧口径|已作废|作废|叫停|改口|顶成了|历史|举例|反例|早漂/;
+// 负命中证人：「`grep -c 串 目标` **0 处**」这一族出口句的真值条件是**跑出 0**，不是「读到东西」。
+// 面若照旧要求 ≥1 命中，就把「我量到过 0」判成「你把人带去错的门」—— 批次 408（队列 #211）实测
+// 闸外 17 条会红里 16 条是这个形状（`CHANGELOG.md:356`「四枚体对 configs.restudy 逐字命中 **0** 次（grep …）」）。
+// ⚠️ 只认**独立成词**的 0：`405`／`1.0`／`10 处` 里那枚都不算 —— 否则「命中 10 处」会读成零证人，
+//   这一格就成了第二张挡箭牌（同 §K4「空分支吞一切」）。窗口收在 14 字：够包住 `` ` **0 处** `` 与
+//   「在盘上是 **0 处**」，又不至于把隔壁小句的零抓来顶这一枚的账（自测 ㊸ 钉这一手）。
+var EXIT_ZERO_GAP = 14;
+function zeroWitnessGap(line, at, len) {
+  function solo(s, k) {
+    if (k < 0 || s.charAt(k) !== '0') return false;
+    var a = s.charAt(k - 1), b = s.charAt(k + 1);
+    return !/[0-9.]/.test(a) && !/[0-9.]/.test(b);
+  }
+  for (var d = 0; d <= EXIT_ZERO_GAP; d++) {
+    if (solo(line, at + len + d) || solo(line, at - 1 - d)) return d;
+  }
+  return -1;
+}
 // 占位洞：作者写的是「把这里换成真名」，不是承诺某一句存在于某个文件里。
 // ⚠️ 只认**指名的洞**（尖括号／省略号／「X 名」这类元名词），不认「串里有中文」——
 //   `grep -n "默认关着" docs/manual.html` 是真能跑的中文出口句（差分实测 5 行），一刀切就把这一族全豁免了。
@@ -443,14 +461,17 @@ function auditFiles(opts) {
  *                `target-absent`（点名的路径压根不在跟踪池里）／
  *                `anchor-shift`（`^` 打头，去掉锚同一句就在目标里 → 写法人跑不出东西）／
  *                `dollar-trailing`（`$` 收尾，去锚就在 —— 那一行尾部还有别的东西，锚把出口句钉死）／
+ *                `zero-lie`（**只在开了 `assertZeroLive` 的闸内两面**：句子明说跑出 0，点名的目标今天却有 N 枚）／
  *                `pool-unknown`（git 读不出跟踪名单 → 这一格读不出，不许读成「都正常」）。
  *   出声但不判：`placeholder`（`<真名>`／「关键字」/「…」是**留给人换的洞**）、
  *              `history-mask`（同行明说「当时／已作废」，按史实留着）、
+ *              `zero-witness`（紧贴 span 的独立 0 ⇒ 这句的真值条件是「跑出 0」，面不再要求 ≥1 命中；
+ *                目标读不到仍走 `target-absent`，不被这一格吞掉。批次 408／队列 #211）／
  *              `unsupported`／`bad-regex`（`-w`、`[[:alpha:]]`、JS 没有等价物的码型）、
  *              `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command`（拆不出唯一形状）。
  *  ⚠️ 命中数按**匹配次数**数（`grep` 打印的是行数，一条里两处命中这里算两枚）；本维度只判「有没有」，不判「几行」。
  *
- * @param {{pages:Object,pageList?:Array,lineBase?:Object,srcOf?:Function,poolOf?:Function,trackedOf?:Function,zeroExitGuard?:boolean}} opts
+ * @param {{pages:Object,pageList?:Array,lineBase?:Object,srcOf?:Function,poolOf?:Function,trackedOf?:Function,zeroExitGuard?:boolean,assertZeroLive?:boolean}} opts
  */
 function auditExits(opts) {
   var pages = opts.pages || {};
@@ -460,6 +481,9 @@ function auditExits(opts) {
   var poolOf = opts.poolOf || function () { return { known: false, files: [] }; };
   var tracked = opts.trackedOf || function () { return { known: true, tracked: new Set() }; };
   var zeroGuard = opts.zeroExitGuard !== false;
+  // 闸内两面（整页档 + 台账最新段）开这一手：那里的负命中证人**今天就得是 0**，不是就算假话。
+  // 历史面（全台账普查）关掉 —— 史实句「当时量到 0」后来被人修好了会变红，而台账不许回改（append-only）。
+  var assertZeroLive = opts.assertZeroLive === true;
 
   var problems = [], warnings = [], rows = [], cells = {}, exits = [];
   function bump(k, row) { cells[k] = (cells[k] || 0) + 1; if (row) { exits.push(row); rows.push(k + ' ' + row.at); } }
@@ -497,6 +521,8 @@ function auditExits(opts) {
 
   walk.spans.forEach(function (rec) {
     var at = rec.page + ':' + rec.line;
+    var spos = rec.L.indexOf(rec.span);                 // 取不到位置就当没有零证人，不拿 -1 去算窗口
+    function zeroGap() { return spos >= 0 ? zeroWitnessGap(rec.L, spos, rec.span.length) : -1; }
     var g = parseGrep(rec.span);
     if (g.cell) { bump(g.cell, { at: at, span: rec.span, cell: g.cell }); return; }
     if (EXIT_HISTORY.test(rec.L)) { bump('history-mask', { at: at, span: rec.span, cell: 'history-mask' }); return; }
@@ -554,7 +580,30 @@ function auditExits(opts) {
       });
       if (!readable) return;                     // 一个都读不到 → 上面那格已说尽，不再判命中
     }
-    if (total > 0) { bump('hit', { at: at, span: rec.span, cell: 'hit', n: total, dialect: t.dialect, target: files.join(' ') }); return; }
+    if (total > 0) {
+      // 先问一句「这一枚是不是负命中证人」再判 hit：句子明说跑出 0，而盘上今天有 N 枚 ——
+      // 判成 hit 等于替它说话（那句假话恰好被「至少命中 1」这条口径盖住，方向最坏）。
+      var zg = zeroGap();
+      if (zg >= 0) {
+        var zrow = { at: at, span: rec.span, cell: 'zero-lie', n: total, gap: zg, needle: g.needle, target: g.targets.join(' ') };
+        if (assertZeroLive) {
+          problems.push('出口句 ' + at + ' 明说「跑出 0」，而点名的 `' + g.targets.join(' ') + '` 今天有 ' + total
+            + ' 枚 —— 这一句在这一面上已经说不通（历史面走告警，口径同 `history-mask`）');
+          bump('zero-lie', zrow); return;
+        }
+        warnings.push('出口句 ' + at + ' 说 0 而目标今天 ' + total + ' 枚 —— 史实句不回改，只出声（闸内那一面会红）');
+        bump('zero-witness', { at: at, span: rec.span, cell: 'zero-witness', n: total, gap: zg, needle: g.needle });
+        return;
+      }
+      bump('hit', { at: at, span: rec.span, cell: 'hit', n: total, dialect: t.dialect, target: files.join(' ') }); return;
+    }
+
+    // 0 命中 —— 先分清「这句本来就说 0」（负命中证人，尺的活是确认目标读得到，不是要求命中）
+    // 与「这句把人带去一扇没有那玩意的门」（真死句）。判据缺前者时会把「我量到过 0」说成假阳性。
+    if (zeroGap() >= 0) {
+      bump('zero-witness', { at: at, span: rec.span, cell: 'zero-witness', n: 0, needle: g.needle, target: g.targets.join(' ') });
+      return;
+    }
 
     // 0 命中 —— 成因方向不同先拆开（上一发探针把「锚错」与「没这句」并成「死句」是错的）
     function relax(modNeedle) {                 // 去锚重跑：只在**同一份翻译层**上做，不另起口径
@@ -616,13 +665,23 @@ function auditExits(opts) {
     problems.push('出口句面（这一轮 ' + pageList.length + ' 页）里一枚 `grep -n …` 都没认出来 —— '
       + '要么形状被整体改写、要么解析已经失效，这把尺从此扫不到东西（§2 #21）');
   }
+  // 两桶从**行**里数，不能拿 `cells` 那两张计数器当分桶：闸外那批「说 0 而目标今天有命中」落的是
+  // `zero-witness`（带 n>0），只有闸内才改叫 `zero-lie` —— 按计数器分桶会把假话数成零证人（批次 408 自捉）。
+  var zw = exits.filter(function (x) { return x.cell === 'zero-witness'; });
+  var zl = exits.filter(function (x) { return x.cell === 'zero-lie'; });
+  var zStill = zw.filter(function (x) { return !x.n; }).length;
+  var zLie = zw.filter(function (x) { return x.n; }).length + zl.length;
   var stats = [
     '扫 ' + (pageList.length - missingPages.length) + '/' + pageList.length + ' 页',
     '识别出口句 ' + judged + ' 枚：' + (Object.keys(cells).sort().map(function (k) { return k + '=' + cells[k]; }).join(' ／ ') || '一枚都没认出来'),
     '会红格 wrong-file=' + (cells['wrong-file'] || 0) + '／absent=' + (cells['absent'] || 0)
       + '／target-absent=' + (cells['target-absent'] || 0) + '／anchor-shift=' + (cells['anchor-shift'] || 0)
-      + '／dollar-trailing=' + (cells['dollar-trailing'] || 0)
-      + '／pool-unknown=' + (cells['pool-unknown'] || 0)
+      + '／dollar-trailing=' + (cells['dollar-trailing'] || 0) + '／zero-lie=' + (cells['zero-lie'] || 0)
+      + '／pool-unknown=' + (cells['pool-unknown'] || 0),
+    // 零证人那一格单独说一句：它把「这句本来就说 0」从「这句把人带去错的门」里摘出去，
+    // 没有这句就分不清「豁免了多少」与「压根没扫到」（§2 #21 最坏的绿）
+    '负命中证人 ' + (zw.length + zl.length) + ' 枚（说 0 且目标今天仍为 0 的 ' + zStill
+      + ' 枚／说 0 而目标今天有命中的 ' + zLie + ' 枚 —— 后者在闸内判成 zero-lie 会红，史外面只出声）'
   ];
   if (!recognized && !missingPages.length && !zeroGuard) {
     stats.push('这一档里一枚出口句都没有 —— **只说明这一段没写出口句，不说明判据在跑**（台账档合法地可以没有）');
@@ -644,11 +703,13 @@ function srcFromDisk(rel) {
 }
 
 /** 出口句那一维在**盘上真面**上的读数：整页档 + 台账最新段，两档各跑一次（面与指针族完全同形）。
- *  台账档关掉「一枚都没认出来」那格卫生尺 —— 那一段合法地可以没有出口句（口径同指针族 ⑱）。 */
+ *  台账档关掉「一枚都没认出来」那格卫生尺 —— 那一段合法地可以没有出口句（口径同指针族 ⑱）。
+ *  两档都开 `assertZeroLive`：这一维只在这两面是**现行**的，「`grep …` **0 处**」在这里说 0 就得今天是 0
+ *  （批次 408／队列 #211）；全台账历史面走 `auditExits` 直调，那一面关掉它、只出声成告警。 */
 function auditExitFaces() {
   var whole = auditExits({
     pages: readRealPages(), pageList: PAGES, srcOf: srcFromDisk,
-    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
+    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true, assertZeroLive: true
   });
   var lr = auditLedger({});
   var pages = {}, lineBase = {}, list = [];
@@ -674,7 +735,7 @@ function auditExitFaces() {
   }
   var led = auditExits({
     pages: pages, pageList: list, lineBase: lineBase, srcOf: srcFromDisk,
-    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: false
+    poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: false, assertZeroLive: true
   });
   return {
     whole: whole, led: led, sections: lr.sections,
@@ -1044,7 +1105,12 @@ function runSelfTest() {
         '',
         '- 批次号那一枚是元名不是死句：`grep -n "^### 批次 N" tools/check.js`。',
         '- 洞开在目标上也算洞：`grep -n "nothing_here_qq" <文件>`。',
-        '- 行尾锚落在 CRLF 行上是**算数的**（grep 丢行尾 \\r）：`grep -n "aa\\|cc$" tools/check.js`。'
+        '- 行尾锚落在 CRLF 行上是**算数的**（grep 丢行尾 \\r）：`grep -n "aa\\|cc$" tools/check.js`。',
+        '- 这一句的真值条件就是跑出零：`grep -n "nothing_here_zz" tools/check.js` **0 处**，尺不该再要求命中。',
+        '- 说 0 而盘上有：`grep -n "TOP" tools/check.js` 逐字命中 **0** 次。',
+        '- 「命中 10 处」不是零证人：`grep -n "nothing_here_zz" tools/check.js` 全仓只 10 处。',
+        '- 405 里那枚是号不是零证人：`grep -n "only_in_other" tools/check.js` 仍该红。',
+        '- 说 0 也不许吞掉断链：`grep -n "whatever" tools/vanished.js` **0 处**。'
       ].join('\n'),
       'tools/README.md': '| 工具 | 号现读 `grep -n TOP tools/check.js` |\n',
       'src/page/README.md': '本段方法 `grep -n aa tools/check.js` 现读。\n'
@@ -1067,17 +1133,26 @@ function runSelfTest() {
     known: true,
     files: ['tools/check.js', 'tools/other.js', 'tools/vanished.js', 'AGENTS.md', 'tools/README.md', 'src/page/README.md']
   };
-  function runExits(docs, pool, trackedSet, zero) {
+  function runExits(docs, pool, trackedSet, zero, zeroLive) {
     return auditExits({
       pages: docs || exitDocs(),
       pageList: Object.keys(docs || exitDocs()),
       srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
       poolOf: function () { return pool || exitPool; },
       trackedOf: fakeTracked(trackedSet || ['tools/check.js', 'tools/other.js', 'tools/vanished.js']),
-      zeroExitGuard: zero
+      zeroExitGuard: zero,
+      assertZeroLive: zeroLive === true
     });
   }
   var ex = runExits();
+  // 同一份夹具在**闸内口径**（说 0 就得今天是 0）下再跑一遍，两档各占一格（批次 408／队列 #211）
+  var exLive = runExits(null, null, null, undefined, true);
+  // 把「**0 处**」那句改成「有 12 处」——零证人格若真在承重，这一枚立刻掉回 absent
+  var exNoZero = (function () {
+    var d = exitDocs();
+    d['AGENTS.md'] = d['AGENTS.md'].replace('**0 处**，尺不该再要求命中', '有 12 处，尺不该再要求命中');
+    return runExits(d);
+  })();
   function cellOf(at, res) {
     var hit = (res || ex).exits.filter(function (e) { return e.at === at; });
     return hit.length ? hit[hit.length - 1].cell : 'none';
@@ -1092,26 +1167,32 @@ function runSelfTest() {
     ['AGENTS.md:3', 'AGENTS.md:4', 'AGENTS.md:5', 'AGENTS.md:6', 'AGENTS.md:7', 'AGENTS.md:8', 'AGENTS.md:9',
       'AGENTS.md:10', 'AGENTS.md:11', 'AGENTS.md:12', 'AGENTS.md:13', 'AGENTS.md:14'].map(function (a) { return a + '=' + cellOf(a); }).join(' '));
 
-  record('㉚会红的只有那五格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent），未跟踪目标只告警，洞与历史句与拆不出形状的全都不红',
-    !ex.ok && ex.problems.length === 5
-      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13) /.test(p); })
-      && ex.warnings.length === 1 && /notes\/tmp\.md/.test(ex.warnings[0])
+  record('㉚会红的只有那六格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent／zero-lie），未跟踪目标只告警，洞与历史句与零证人与拆不出形状的全都不红',
+    !ex.ok && ex.problems.length === 8
+      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13|28|29|30) /.test(p); })
+      && ex.warnings.length === 2 && /notes\/tmp\.md/.test(ex.warnings[0]) && /AGENTS\.md:27/.test(ex.warnings[1])
       && cellOf('AGENTS.md:15') === 'placeholder' && cellOf('AGENTS.md:16') === 'history-mask'
       && cellOf('AGENTS.md:17') === 'unsupported'
+      && exLive.problems.length === ex.problems.length + 1        // 闸内多红那一枚就是 zero-lie
       && ['no-needle', 'no-target', 'multi-pattern'].every(function (k) { return ex.cells[k] === 1; })
       && ex.cells.unsupported === 2,
     '红 ' + ex.problems.length + '：' + ex.problems.map(function (p) { return /^出口句 AGENTS\.md:\d+/.exec(p)[0]; }).join(' ')
-      + ' / 告警=' + ex.warnings.length + ' / 格子=' + Object.keys(ex.cells).sort().map(function (k) { return k + ':' + ex.cells[k]; }).join(' '));
+      + ' / 告警=' + ex.warnings.length + ' / 闸内红=' + exLive.problems.length
+      + ' / 格子=' + Object.keys(ex.cells).sort().map(function (k) { return k + ':' + ex.cells[k]; }).join(' '));
 
   record('㉛围栏代码块里的命令实录不进判据（与指针族共用同一套走针）—— 同一枚死句在栏外会红，落进栏里就一个字都不判',
     (function () {
       var inFence = cellOf('AGENTS.md:20');
       var outside = cellOf('AGENTS.md:10');
       var n = ex.exits.filter(function (e) { return e.at === 'AGENTS.md:20'; }).length;
+      var zz = ex.exits.filter(function (e) { return /nothing_here_zz/.test(String(e.needle)); })
+        .map(function (e) { return e.at; });
       return inFence === 'none' && n === 0 && outside === 'absent'
-        && ex.exits.filter(function (e) { return /nothing_here_zz/.test(String(e.needle)); }).length === 1;
+        && zz.length === 3 && zz.indexOf('AGENTS.md:20') < 0;
     })(),
-    '栏内 20=' + cellOf('AGENTS.md:20') + '（枚数 ' + ex.exits.filter(function (e) { return e.at === 'AGENTS.md:20'; }).length + '）／栏外 10=' + cellOf('AGENTS.md:10'));
+    '栏内 20=' + cellOf('AGENTS.md:20') + '（枚数 ' + ex.exits.filter(function (e) { return e.at === 'AGENTS.md:20'; }).length + '）／栏外 10=' + cellOf('AGENTS.md:10')
+      + ' ／同一枚 needle 的行外落点=' + ex.exits.filter(function (e) { return /nothing_here_zz/.test(String(e.needle)); })
+        .map(function (e) { return e.at; }).join(','));
 
   record('㉜占位豁免是承重的一手而不是万能挡箭牌：把两个洞改成**真缺失的标识符**，同一枚立刻掉进 absent 并多红两条；反过来中文实句（`默认关着`）与**带真号**的 `批次 405` 都不许被元名词表豁免，只有独立成词的 `批次 N` 算洞；洞也可以开在**目标**上（`grep -n "串" <文件>`），那一格不算断链也不告警',
     (function () {
@@ -1294,6 +1375,44 @@ function runSelfTest() {
     'AGENTS.md:25=' + cellOf('AGENTS.md:25') + '／AGENTS.md:12=' + cellOf('AGENTS.md:12') +
       ' ／`cc$` 对 CRLF：本机 grep=1、闸=' + rxCount('cc\r\n', 'cc$', 'gm').n +
       ' ／`a\\r$`：本机 grep=0、裸 JS=1、闸=' + rxCount('aa\r\n', 'a\\r$', 'gm').n + '（摘行尾 CR 才对齐）');
+
+  // ---- ㊷～㊹（批次 408，队列 #211）：负命中证人那一格 ----
+  record('㊷零证人那一格在承重而不是挡箭牌：说 0 且目标今天真是 0 ⇒ 不红、单独占一格；把同一句的「**0 处**」改成「有 12 处」，它立刻掉回 absent。同样说 0 的**断链**那一枚仍走 target-absent —— 新格不许把硬伤一起吞掉',
+    cellOf('AGENTS.md:26') === 'zero-witness' && ex.cells['zero-witness'] === 2
+      && !ex.problems.some(function (p) { return /^出口句 AGENTS\.md:26 /.test(p); })
+      && cellsAt(exNoZero, 'AGENTS.md:26') === 'absent'
+      && exNoZero.problems.length === ex.problems.length + 1
+      && cellOf('AGENTS.md:30') === 'target-absent'
+      && ex.problems.some(function (p) { return /AGENTS\.md:30 /.test(p) && /没有这个文件/.test(p); }),
+    '基线 26=' + cellOf('AGENTS.md:26') + '／30=' + cellOf('AGENTS.md:30') + '／zero-witness=' + (ex.cells['zero-witness'] || 0)
+      + ' ／改成「有 12 处」后 26=' + cellsAt(exNoZero, 'AGENTS.md:26') + '（红 ' + ex.problems.length + '→' + exNoZero.problems.length + '）');
+
+  record('㊸只有**独立成词的 0** 才算零证人：`10 处`、`405` 里那枚都不豁免 —— 那两句今天照样红（absent／wrong-file）。写宽一格就把「命中 10 处」读成「这句本来就说没有」，等于 K4 那把空分支刀的温和版',
+    cellOf('AGENTS.md:28') === 'absent' && cellOf('AGENTS.md:29') === 'wrong-file'
+      && zeroWitnessGap('q **0 处**', 0, 1) === 3 && zeroWitnessGap('说 0：q', 4, 1) === 1
+      && zeroWitnessGap('q 10 处', 0, 1) === -1 && zeroWitnessGap('q 405 枚', 0, 1) === -1
+      && zeroWitnessGap('q 1.0 版', 0, 1) === -1 && zeroWitnessGap('q　0 处', 0, 1) === 1
+      && zeroWitnessGap('q **0 处**', 0, 1) < EXIT_ZERO_GAP,
+    '28=' + cellOf('AGENTS.md:28') + '／29=' + cellOf('AGENTS.md:29')
+      + ' ／窗口内独立零=' + zeroWitnessGap('q **0 处**', 0, 1) + '、前向=' + zeroWitnessGap('说 0：q', 4, 1)
+      + ' ／粘连零=' + zeroWitnessGap('q 10 处', 0, 1) + '、' + zeroWitnessGap('q 405 枚', 0, 1) + '、' + zeroWitnessGap('q 1.0 版', 0, 1));
+
+  record('㊹同一枚「说 0 而盘上有」在两面各自算账：闸内（`auditExitFaces` 传 `assertZeroLive`）红 zero-lie 并把枚数写进红因，历史面只出声成告警、仍落 zero-witness —— 史实句不回改（append-only），现行那一段必须对得上盘',
+    cellOf('AGENTS.md:27', exLive) === 'zero-lie' && exLive.cells['zero-lie'] === 1
+      && exLive.problems.some(function (p) { return /^出口句 AGENTS\.md:27 /.test(p) && /今天有 1 枚/.test(p); })
+      && cellOf('AGENTS.md:27') === 'zero-witness' && !ex.cells['zero-lie']
+      && ex.warnings.some(function (w) { return /^出口句 AGENTS\.md:27 说 0 而目标今天 1 枚/.test(w); })
+      && (String(auditExitFaces).match(/assertZeroLive: true/g) || []).length === 2,   // 两面都得带着开关，不许只挂一面
+    '闸内 27=' + cellOf('AGENTS.md:27', exLive) + '（红 ' + exLive.problems.length + ' 条）／历史面 27=' + cellOf('AGENTS.md:27')
+      + '（红 ' + ex.problems.length + '、告警 ' + ex.warnings.length + '）');
+
+  // ㊺（批次 408 自捉）：分桶曾拿 `cells` 计数器当账，把闸外那枚「说 0 而目标今天有命中」数成「今天仍为 0」
+  record('㊺「负命中证人」那句分桶要从行里数：闸外一枚「说 0 而目标今天 1 枚」必须落进「有命中」那一桶，不许被 `zero-witness` 计数器吞成「今天仍为 0」—— 台账靠这句判断新格挡了多少，桶错了账就假干净',
+    /负命中证人 2 枚（说 0 且目标今天仍为 0 的 1 枚／说 0 而目标今天有命中的 1 枚/.test(ex.stats.join('\n'))
+      && /zero-lie=1/.test(exLive.stats.join('\n'))
+      && /负命中证人 2 枚（说 0 且目标今天仍为 0 的 1 枚／说 0 而目标今天有命中的 1 枚/.test(exLive.stats.join('\n'))
+      && ex.exits.filter(function (x) { return x.cell === 'zero-witness' && x.n; }).length === 1,
+    '历史面 ' + (ex.stats[3] || '(没这句)') + ' ／闸内 ' + (exLive.stats[3] || '(没这句)'));
 
   var n = cases.length;
   cases.forEach(function (c) {
