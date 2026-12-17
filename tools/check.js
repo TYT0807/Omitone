@@ -9548,7 +9548,7 @@ function checkLivePointers() {
   }
   // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
-  var LIVE_POINTER_SELF_MIN_CELLS = 38;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽
+  var LIVE_POINTER_SELF_MIN_CELLS = 40;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿
   if (selfErr) {
     bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
@@ -9577,7 +9577,11 @@ function checkLivePointers() {
     // 紧跟 `* ? [ { } ( )`）被人合成一格、或整格删掉时没人拦；缺「不吞掉原有判据」则有人把这一格做成
     // `return`（把 hit 那一账吃掉，两本账变一本）；缺「换成字符组／宽点之后」则这一格退化成 presence 尺
     // （摘掉判据也永远绿）；缺「整档扫不出一枚可判把手」则分母归零时那句「没扫到不等于都同义」被静默删掉。
-    '把手两通路那一格逐格落位', '不吞掉原有判据', '换成字符组／宽点之后', '整档扫不出一枚可判把手'];
+    '把手两通路那一格逐格落位', '不吞掉原有判据', '换成字符组／宽点之后', '整档扫不出一枚可判把手',
+    // ㊾／㊿（批次 424／队列 #227）：整页档那一面的**宽度**。缺「面宽那一格逐态落位」则并面逻辑被改成
+    // 「一律用地板三页」或「把台账两页也整页判」都没人拦（后者会把历轮旧把手全钉红，逼出一轮改史）；
+    // 缺「真盘上那一面确实并到了东西」则名单算空也照样绿 —— 门面那句「会红 0 条」又会被读成全仓干净。
+    '面宽那一格逐态落位', '真盘上那一面确实并到了东西'];
   if (!selfErr) {
     LIVE_POINTER_MASKS.forEach(function (needle) {
       if (selfOut.indexOf(needle) < 0) {
@@ -9590,14 +9594,23 @@ function checkLivePointers() {
   }
 
   // ---- b. 真页当场对账（不许只信工具的退出码：这一格要拿到识别数，防止"扫不到所以绿"）----
+  // ⚠️ 面宽走真源那份 `docFace()`，⛔ 不许在这接线处另抄一页名册：抄了就有两份名单，谁漏了没人知道（批次 424）。
   var res = null;
+  var ptrFace = null;
   if (mod) {
     try {
-      res = mod.auditFiles({
-        pages: mod.readRealPages(),
-        lineCountOf: mod.lineCountFromDisk,
-        trackedOf: mod.trackedFromGit
-      });
+      if (typeof mod.docFace !== 'function') {
+        bad.push('`docFace` 读不回来 —— 整页档那一面的名单算不出，第 43 项只能退回地板三页，'
+          + '「两面会红 0 条」又会被读成全仓文档都判过（批次 424 那一族）');
+      } else {
+        ptrFace = mod.docFace();
+        res = mod.auditFiles({
+          pages: mod.readRealPages(ptrFace.list),
+          pageList: ptrFace.list,
+          lineCountOf: mod.lineCountFromDisk,
+          trackedOf: mod.trackedFromGit
+        });
+      }
     } catch (e) {
       bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
     }
@@ -9606,11 +9619,32 @@ function checkLivePointers() {
   }
   if (res) {
     if (!res.ok) {
-      bad.push('三页活指针面有 ' + res.problems.length + ' 条不成：\n      ' +
+      bad.push('活指针面（地板 ' + mod.PAGES.length + ' 页 ∪ 文档页，共 ' + (ptrFace ? ptrFace.list.length : mod.PAGES.length) + ' 页）有 ' + res.problems.length + ' 条不成：\n      ' +
         res.problems.join('\n      ') +
         '\n      改法是**把指针写成出口句或历史句**（`grep -n <真名> <文件>` 现读），不是放宽掩码词表');
     }
     res.warnings.forEach(function (w) { warn('活指针（只告警不红）：' + w); });
+  // 面宽必须落在**工具真扫的那一面**上：接线处只改 pages 不传 pageList 时，真源会静默 `|| PAGES` 退回地板三页
+  // —— 面被换掉而读数照样绿，正是 §5「断言"绿"有两种」那一族（批次 424／队列 #227）。
+  if (res && ptrFace) {
+    var facePrint = (res.stats.join(' ').match(/扫 (\d+)\/(\d+) 页/) || [])[2];
+    if (facePrint === undefined) {
+      bad.push('活指针面没印「扫 N/M 页」那一行 —— 面宽此刻没有证人，不许读成「面就是 docFace 给的那些页」');
+    } else if (Number(facePrint) !== ptrFace.list.length) {
+      bad.push('工具实际扫了 ' + facePrint + ' 页，而 `docFace` 给的是 ' + ptrFace.list.length
+        + ' 页 —— 接线处漏传 `pageList` 会静默退回地板，覆盖面又变回那三页');
+    }
+    if (!(ptrFace.list.length > mod.PAGES.length)) {
+      bad.push('面宽只有地板 ' + mod.PAGES.length + ' 页 —— 文档页根本没并进来（`docFace` 被摘掉或接线换成假名册），'
+        + '「两面会红 0 条」又会被读成全仓文档都判过（批次 424／队列 #227）');
+    }
+    if (ptrFace.list.indexOf('CHANGELOG.md') >= 0 || ptrFace.list.indexOf('HANDOVER.md') >= 0) {
+      bad.push('两本台账被并进了整页面 —— 历轮「当时的账」会被当场钉红（批次 424 实测整页判会红 24 条），'
+        + '那条路只能靠改史变绿，台账那两页只许走「最新那一批的段」那一档');
+    }
+  } else if (res && !ptrFace) {
+    bad.push('面宽算不出而有读数 —— 这一轮的覆盖面没有证人，单独占一格');
+  }
     // 识别数掉到 0 而工具没报卫生红 = 两把尺互相替对方兜着（§5「断言"绿"有两种」同族）
     if (res.ptrs.length === 0 && !res.problems.some(function (p) { return /一枚.*都没认出来|扫不到/.test(p); })) {
       bad.push('真页识别到 0 枚指针，而卫生那一格却没红 —— 说明形状被整体改写，这把尺从此扫不到东西（§2 #21）');
@@ -9802,7 +9836,7 @@ function checkLivePointers() {
       ((exRes.led && exRes.led.cells.hit) || 0) + ' 枚，两档合计会红 ' + exRes.problems.length + ' 条';
   }
   pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
-    '真页 ' + (res ? res.stats.join('，') : '读不出') + '；' + ledNote + '；' + exNote + '；判据接在 check.js 执行段；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + (ptrFace ? '／面宽 ' + ptrFace.list.length + ' 页（' + ptrFace.state + '）' : '／面宽读不出') + '；' + ledNote + '；' + exNote + '；判据接在 check.js 执行段；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 

@@ -74,7 +74,12 @@ var ROOT = path.resolve(__dirname, '..');
 var NAME = 'audit-live-pointers.js';
 
 // ① 活指针面 —— 整页档（台账那两页走下面的台账档，只判最新那一批的段）
+//    ⚠️ 这三页只是**地板**：批次 424 起，整页档实际扫的是 `docFace()` 算出来的「地板 ∪ 全部 tracked 的
+//    文档页」—— 门面里那句「两面会红 0 条」以前只覆盖这三页，尺面外的文档（`docs/AGENTS-why.md` 一份就
+//    有 3910 枚反引号把手）一句都不判，那是**覆盖面**而不是结论（队列 #227）。
 var PAGES = ['AGENTS.md', 'tools/README.md', 'src/page/README.md'];
+// 并进来的文档页只看扩展名，与 ANY_EXT 是两回事（那一族管「这是不是指针」，这一族管「这页进不进扫描面」）
+var DOC_PAGE_EXT = /\.(md|html)$/i;
 // ① 台账档 —— **按页给段锚**，不许一律取第一个／最后一个 `### `（见 latestBatchSection 的注释）
 var LEDGER_SECTIONS = [
   { page: 'CHANGELOG.md', anchor: /^### 批次 / },
@@ -750,15 +755,44 @@ function srcFromDisk(rel) {
   try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
 }
 
+/** 整页档实际扫哪些页 —— 地板三页 ∪ 全部 tracked 的文档页（扣掉走台账档的那两页）。
+ *
+ *  ⚠️ **名单从盘上算，不写死**：写死一份清单，下一轮新加的文档就悄悄在尺面外（这一族正是队列 #227 逮到的
+ *  「门面那句 0 条只覆盖三页」）。名单读不出来时**退回地板**并单独报一格，⛔ 不许读成「仓库里没有文档」。
+ *  ⚠️ 台账那两页**必须扣掉**：它们整页判会把历轮段里的旧把手全钉红（批次 424 实测整页判会红 14 枚
+ *  path-divergent，全在历轮那一族），而扩面等于逼历史段改史 —— 那条路批次 390 走过一次，不再走。
+ *  `poolRaw` 只给自测注入用；真跑一律现读 `trackedPool()`。 */
+function docFace(poolRaw) {
+  var pool = poolRaw || trackedPool();
+  var ledgers = {};
+  LEDGER_SECTIONS.forEach(function (s) { ledgers[s.page] = 1; });
+  if (!pool || !pool.known) {
+    return { list: PAGES.slice(), widened: false, state: 'pool-unknown', why: 'tracked 名单读不出' };
+  }
+  var extra = (pool.files || []).filter(function (p) {
+    return DOC_PAGE_EXT.test(p) && !ledgers[p] && PAGES.indexOf(p) < 0;
+  }).sort();
+  if (!extra.length) {
+    return { list: PAGES.slice(), widened: false, state: 'no-extra-doc', why: 'tracked 里没有台账之外的文档页' };
+  }
+  return { list: PAGES.concat(extra), widened: true, state: 'widened', why: '', extra: extra.length };
+}
+
 /** 出口句那一维在**盘上真面**上的读数：整页档 + 台账最新段，两档各跑一次（面与指针族完全同形）。
  *  台账档关掉「一枚都没认出来」那格卫生尺 —— 那一段合法地可以没有出口句（口径同指针族 ⑱）。
  *  两档都开 `assertZeroLive`：这一维只在这两面是**现行**的，「`grep …` **0 处**」在这里说 0 就得今天是 0
  *  （批次 408／队列 #211）；全台账历史面走 `auditExits` 直调，那一面关掉它、只出声成告警。 */
 function auditExitFaces() {
+  var face = docFace();
   var whole = auditExits({
-    pages: readRealPages(), pageList: PAGES, srcOf: srcFromDisk,
+    pages: readRealPages(face.list), pageList: face.list, srcOf: srcFromDisk,
     poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true, assertZeroLive: true
   });
+  // 覆盖面必须自己出声：不印这一行，「会红 0 条」就会被读成「全仓文档都判过」（队列 #227 那一族）
+  whole.stats.push('整页档那一面的宽度：地板 ' + PAGES.length + ' 页 ＋ 并进来的文档页 '
+    + (face.extra || 0) + ' 页 ⇒ 共 ' + face.list.length + ' 页（' + face.state
+    + (face.why ? '：' + face.why : '') + '）；台账那两页仍只判最新那一批的段');
+  whole.face = face;
   var lr = auditLedger({});
   var pages = {}, lineBase = {}, list = [];
   lr.sections.forEach(function (s) {
@@ -793,9 +827,9 @@ function auditExitFaces() {
   };
 }
 
-function readRealPages() {
+function readRealPages(list) {
   var out = {};
-  PAGES.forEach(function (p) {
+  (Array.isArray(list) && list.length ? list : PAGES).forEach(function (p) {
     try { out[p] = fs.readFileSync(path.join(ROOT, p), 'utf8'); } catch (e) { /* 交 missing → 单独一格 */ }
   });
   return out;
@@ -1513,6 +1547,34 @@ function runSelfTest() {
     })(),
     exNoGrip.stats.filter(function (s) { return /两通路|一枚都没扫到/.test(s); }).join(' | ') || '(两句都没有)');
 
+  // ㊾／㊿：整页档那一面的**宽度**（批次 424／队列 #227）。判据是「名单怎么算」，不是「扫到了几枚」——
+  // 并面之前，门面那句「两面会红 0 条」只覆盖地板三页，尺面外的文档一句不判还被读成全仓干净。
+  var faceMix = docFace({ known: true, files: PAGES.concat([
+    'CHANGELOG.md', 'HANDOVER.md', 'docs/AGENTS-why.md', 'README.md', 'src/page/30-log.js', 'docs/manual.html'
+  ]) });
+  var faceOff = docFace({ known: false, files: [] });
+  var faceBare = docFace({ known: true, files: ['AGENTS.md', 'CHANGELOG.md', 'package.json'] });
+  record('㊾面宽那一格逐态落位：注入的名单里混着地板／台账／文档／代码四族 ⇒ 只并 md·html 且扣掉台账那两页、地板一枚不重；名单读不出退回地板并单独报 pool-unknown，⛔ 不许塌成「仓库里没有文档」；名单里确实没有台账之外的文档页也单独报 no-extra-doc（§2 #12 各占一格）',
+    (function () {
+      var want = ['docs/AGENTS-why.md', 'docs/manual.html', 'README.md'];
+        return want.every(function (p) { return faceMix.list.indexOf(p) >= 0; })
+          && ['CHANGELOG.md', 'HANDOVER.md', 'src/page/30-log.js'].every(function (p) { return faceMix.list.indexOf(p) < 0; })
+          && faceMix.list.filter(function (p) { return PAGES.indexOf(p) >= 0; }).length === PAGES.length
+          && faceMix.widened === true && faceMix.extra === 3 && faceMix.state === 'widened';
+      })()
+      && faceOff.list.length === PAGES.length && faceOff.widened === false && faceOff.state === 'pool-unknown'
+      && faceBare.list.length === PAGES.length && faceBare.state === 'no-extra-doc',
+    '混合名单 ' + faceMix.list.join(' ') + ' ／读不出 ' + faceOff.state + '（' + faceOff.list.length + ' 页）'
+      + ' ／没文档 ' + faceBare.state + '（' + faceBare.list.length + ' 页）');
+  var faceReal = docFace();
+  var faceRealRead = readRealPages(faceReal.list);
+  record('㊿真盘上那一面确实并到了东西（证人：并进来的页数 ≥1、每一页都从盘上读回来了，缺页 0；空页只报不判）—— 挂个空名单不算并面；这一格在盘面没文档时会红，不会假装绿',
+    faceReal.widened === true && faceReal.extra >= 1
+      && faceReal.list.length === Object.keys(faceRealRead).length
+      && faceReal.list.every(function (p) { return typeof faceRealRead[p] === 'string'; }),
+    '地板 ' + PAGES.length + ' 页／并进来 ' + (faceReal.extra || 0) + ' 页／读到 ' + Object.keys(faceRealRead).length
+      + ' 页／空页 ' + faceReal.list.filter(function (p) { return !faceRealRead[p]; }).length + ' 页（只报不判）');
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -1529,8 +1591,9 @@ function runSelfTest() {
 
 /** 整页档的出口句读数（与 `auditFiles` 同一张面，两族各判各的格子）。 */
 function exitsOnPages() {
+  var face = docFace();
   return auditExits({
-    pages: readRealPages(), pageList: PAGES, srcOf: srcFromDisk,
+    pages: readRealPages(face.list), pageList: face.list, srcOf: srcFromDisk,
     poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
   });
 }
@@ -1597,11 +1660,16 @@ function main() {
       + ' 枚全部指到出口或写成历史（**历史段一枚都不判**，§4 末 append-only）');
     process.exit(0);
   }
+  var face = docFace();
   var res = auditFiles({
-    pages: readRealPages(),
+    pages: readRealPages(face.list), pageList: face.list,
     lineCountOf: lineCountFromDisk,
     trackedOf: trackedFromGit
   });
+  res.stats.push('整页档那一面的宽度：地板 ' + PAGES.length + ' 页 ＋ 并进来的文档页 '
+    + (face.extra || 0) + ' 页 ⇒ 共 ' + face.list.length + ' 页（' + face.state
+    + (face.why ? '：' + face.why : '') + '）');
+  res.face = face;
   if (argv.indexOf('--json') >= 0) {
     console.log(JSON.stringify({ tool: NAME, ok: res.ok, problems: res.problems, warnings: res.warnings, stats: res.stats, ptrs: res.ptrs }));
     process.exit(res.ok ? 0 : 1);
@@ -1619,7 +1687,7 @@ function main() {
     console.log('活指针对账未通过：' + res.problems.length + ' 条');
     process.exit(1);
   }
-  console.log('活指针对账：三页 ' + res.ptrs.length + ' 枚指针，代码那一族 ' + res.codeCount
+  console.log('活指针对账：' + face.list.length + ' 页 ' + res.ptrs.length + ' 枚指针，代码那一族 ' + res.codeCount
     + ' 枚全部指到出口或写成历史（' + res.stats.join('；') + '）');
   process.exit(0);
 }
@@ -1628,6 +1696,7 @@ if (require.main === module) main();
 
 module.exports = {
   NAME: NAME, PAGES: PAGES, CODE_EXT: CODE_EXT, MASK: MASK, LEDGER_SECTIONS: LEDGER_SECTIONS,
+  docFace: docFace, DOC_PAGE_EXT: DOC_PAGE_EXT,
   parseSpan: parseSpan, auditFiles: auditFiles, readRealPages: readRealPages,
   collectSpans: collectSpans, parseGrep: parseGrep, grepToJs: grepToJs, rxCount: rxCount,
   auditExits: auditExits, auditExitFaces: auditExitFaces, exitsOnPages: exitsOnPages,
