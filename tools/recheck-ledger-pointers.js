@@ -72,7 +72,8 @@ var LEDGER_FACES = [
  *  ⇒ 这些号必然漂，漂了没人复量。本轮当场量到 `tools/README.md:1901` 那枚 `CHANGELOG.md:267`
  *  已指在一枚**空行**上（证人现读在 `CHANGELOG.md:46,297`）—— 它在范围内，所以旧那把尺一个字都不说。
  *  口径：只吃**目标是台账两页**的号；指代码／指别的档仍归第 43 项，两把尺射程不重叠（§2 #26 由现场读数选格子）。 */
-var FACES = LEDGER_FACES.concat(require('./audit-live-pointers.js').PAGES.map(function (pg) {
+var LIVE_RULER = require('./audit-live-pointers.js');
+var FACES = LEDGER_FACES.concat(LIVE_RULER.PAGES.map(function (pg) {
   return { file: pg, whole: true, onlyTargets: LEDGER_FACES.map(function (f) { return f.file; }), label: pg + '（门面→台账）' };
 }));
 
@@ -93,9 +94,10 @@ var ROOTS = ['tools/', 'src/page/', 'src/', 'docs/', 'notes/', 'popup/', 'libs/'
 // 只有「281／388／788」这种号串——机器认不出它指哪本，故不进指针计数，单独登记（射程边界要诚实）。
 var BUCKETS = ['hit', 'out-of-range', 'target-absent', 'drift', 'witness-absent',
   'no-witness', 'no-assertion', 'self-ref', 'self-cross', 'history-mask', 'range-shape', 'bare-number', 'no-object',
-  'faces-unreadable'];
+  'dead-landing', 'faces-unreadable'];
 var SHARED_RED = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
-var LIVE_RED = SHARED_RED.concat(['self-cross']);
+// `dead-landing` 只挂 live 面（历轮台账那块面天生在动，判它就是逼每轮回头改史，口径同 ⑥ 的 self-cross）
+var LIVE_RED = SHARED_RED.concat(['self-cross', 'dead-landing']);
 function isLiveRed(b) { return LIVE_RED.indexOf(b) >= 0; }
 function isHistoryRed(b) { return SHARED_RED.indexOf(b) >= 0; }
 
@@ -131,6 +133,10 @@ function witnessOk(s, tick, loose) {
   var n = norm(s);
   if (n.replace(/\s/g, '').length < 6) return false;
   if (/[A-Za-z0-9_.-]+\.(?:md|js|html|json|css|txt|mjs|cjs|svg):\d/.test(n)) return false;  // 本身是另一枚指针
+  // 命令形不当证人（批次 422／队列 #225）：头注一直写着「纯命令句不当证人」，但下面只看「含中文」——
+  //   带中文 needle 的 `grep -n "串" 档.md` 恰好含中文就钻了进来。补把手那一手会被自己的把手判成没出处（红 2 条）。
+  if (/^(?:[A-Za-z0-9_./-]+\/)?(?:e?g?|pg)rep(?:\s|$)/.test(n) ||
+      /^(?:node|npm|npx|python|py|sed|awk|cat|git|curl|bash|powershell)(?:\s|$)/.test(n)) return false;
   if (n.indexOf('/') >= 0) return false;                                                   // 路径
   if (!/[一-鿿]/.test(n) && !/\d/.test(n) && n.length < 10) return false;
   if (tick && cjkCount(n) === 0) {
@@ -202,6 +208,23 @@ function maskWhy(line, ptrAt, linePtrs) {
     (linePtrs > 1 ? ' —— 一行多枚号被同一枚掩码词全包（体例：往掩码行追加时新那句另起一行，别蹭同一行的豁免）' : '');
 }
 
+/** 号落下去那一行今天是什么：空行与节标题行都算「结构上指不到正文证人」（批次 422／队列 #225） */
+function deadKind(line) {
+  var s = String(line == null ? '' : line);
+  if (!s.trim()) return '空行';
+  if (/^\s*#{1,6}\s/.test(s)) return '节标题行';
+  return '';
+}
+/** 同行有没有一枚出口句把手（`grep … "串" 档名`）：只认**形状**，命令跑不跑得动由第 43 项盯 —— 两把尺射程不重叠 */
+function hasExitHandle(line) {
+  var spans = String(line).match(/`([^`]{6,220})`/g) || [];
+  for (var i = 0; i < spans.length; i++) {
+    var r = LIVE_RULER.parseGrep(spans[i].slice(1, -1));
+    if (r && r.cell === null && r.needle && (r.targets || []).length) return true;
+  }
+  return false;
+}
+
 /** 这一面真正要扫的行：整页那种面先把围栏与注释抹平（几何只许有一份，探针与判定共用） */
 function faceLines(face, lines) {
   if (!lines || !face.whole) return lines;
@@ -240,7 +263,16 @@ function auditFace(face, lines, secStart, secEnd, read) {
       var then = THEN_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
       var asserts = ASSERT_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
       var rec = { face: ctx, line: ln, target: rel, num: num, bucket: '', why: '', resolved: rt.rel };
-      if (then) {
+      // 批次 422／队列 #225：号落在空行或节标题行 ⇒ 掩码与断言形状都不豁免（掩码只说「句子不主张今天的盘」，
+      //   门还是那扇门）；同行有一枚出口句把手就放行，把那枚把手本身交第 43 项。
+      var dk = (rt.lines && num >= 1 && num <= rt.lines.length) ? deadKind(rt.lines[num - 1]) : '';
+      var handled = !!dk && hasExitHandle(line);
+      if (dk && !handled) {
+        rec.bucket = 'dead-landing';
+        rec.why = '号今天落在目标第 ' + num + ' 行的' + dk + '，同行又没有出口句把手 ⇒ 这一枚门是死的'
+          + (then ? '（同行虽有掩码词「' + THEN_WORDS.filter(function (w) { return line.indexOf(w) >= 0; })[0] +
+            '」，掩码只豁免判红、豁免不了门已塌）' : '');
+      } else if (then) {
         rec.bucket = 'history-mask';
         rec.why = maskWhy(line, m.index, linePtrs);
       } else if (!asserts) {
@@ -301,6 +333,8 @@ function auditFace(face, lines, secStart, secEnd, read) {
           }
         }
       }
+      if (dk && rec.bucket !== 'dead-landing') rec.why += '；号今天落在目标第 ' + num + ' 行的' + dk +
+        '，靠同行那枚出口句把手指路（把手本身交第 43 项盯）';
       if (isRange && rec.bucket !== 'hit') rec.why += '｜区间写法 ' + num + '-' + m[3] + '，两号都核过';
       if (isRange) counts['range-shape']++;
       counts[rec.bucket]++;
@@ -352,7 +386,8 @@ function auditReal() {
   });
   if (unreadable.length) counts['faces-unreadable'] = unreadable.length;
   if (!counts['hit'] && !reds.length && !counts['no-witness'] && !counts['history-mask'] && !counts['self-cross'] &&
-      !counts['out-of-range'] && !counts['target-absent'] && !counts['drift'] && !counts['witness-absent']) {
+      !counts['out-of-range'] && !counts['target-absent'] && !counts['drift'] && !counts['witness-absent'] &&
+      !counts['dead-landing'] && !counts['no-assertion']) {
     counts['no-object'] = 1;
   }
   return { faces: faces, counts: counts, reds: reds, unreadable: unreadable };
@@ -435,8 +470,10 @@ function selftest() {
   record('红名册两面分账：同一枚 self-cross 在最新面算红、在历轮面不算（面天生会漂）',
     scRed === 1 && scHist === 0 && scReg === 1 && isLiveRed('self-cross') && !isHistoryRed('self-cross') &&
     SHARED_RED.every(function (b) { return isLiveRed(b) && isHistoryRed(b); }) &&
-    LIVE_RED.length === SHARED_RED.length + 1,
-    'live=' + scRed + ' history=' + scHist + ' 登记=' + scReg + '｜名册 ' + SHARED_RED.join('/') + ' ＋最新面 ' + 'self-cross');
+    LIVE_RED.length === SHARED_RED.length + 2 &&
+    LIVE_RED.indexOf('self-cross') >= 0 && LIVE_RED.indexOf('dead-landing') >= 0 && !isHistoryRed('dead-landing'),
+    'live=' + scRed + ' history=' + scHist + ' 登记=' + scReg + '｜名册 ' + SHARED_RED.join('/') +
+    ' ＋只挂最新面 ' + LIVE_RED.filter(function (b) { return SHARED_RED.indexOf(b) < 0; }).join('/'));
 
   // ⑤ 抽不出合格证人 ⇒ 只登记，不红（尺不许硬造判据）
   var nw = run(mk(['- 指 `' + 'x.js' + ':2` 那一行的内容今天已改。']), 'x.md', { rel: 'x.js', lines: tgtLines });
@@ -558,11 +595,12 @@ function selftest() {
 
   // ⑬ 名册在场：判定态每一格都在 BUCKETS 里，且两面红名册分别恰 4 格与 5 格（少一格就是判据与桶名分叉）
   var redSet = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
-  record('判定态名册 ' + BUCKETS.length + ' 格在场且两面红名册分别恰 ' + redSet.length + '／' + (redSet.length + 1) + ' 格',
-    BUCKETS.length === 14 && redSet.every(function (r) { return BUCKETS.indexOf(r) >= 0; }) &&
+  record('判定态名册 ' + BUCKETS.length + ' 格在场且两面红名册分别恰 ' + redSet.length + '／' + LIVE_RED.length + ' 格',
+    BUCKETS.length === 15 && redSet.every(function (r) { return BUCKETS.indexOf(r) >= 0; }) &&
     BUCKETS.filter(function (b) { return redSet.indexOf(b) >= 0; }).length === 4 &&
-    SHARED_RED.length === 4 && LIVE_RED.length === 5 && LIVE_RED[4] === 'self-cross' &&
-    BUCKETS.indexOf('self-cross') >= 0,
+    SHARED_RED.length === 4 && LIVE_RED.length === 6 && LIVE_RED[4] === 'self-cross' &&
+    BUCKETS.indexOf('self-cross') >= 0 && BUCKETS.indexOf('dead-landing') >= 0 &&
+    LIVE_RED.indexOf('dead-landing') >= 0 && SHARED_RED.indexOf('dead-landing') < 0,
     BUCKETS.join('/'));
 
   // ⑭ 门面那一族（批次 411 接进来的第三族）四格承重 —— 射程、漂号、围栏示例、当时掩码各占一名。
@@ -595,6 +633,48 @@ function selftest() {
   record('门面里带「当时」形状的那枚落 history-mask，不被漂号判掉', doorThen.counts['history-mask'] === 1 &&
     doorThen.counts.drift === 0 && doorThen.counts['witness-absent'] === 0,
     'mask=' + doorThen.counts['history-mask'] + ' drift=' + doorThen.counts.drift);
+
+  var cmdWit = runDoor(['- 台账那句 `CHANGELOG.md:1` 才是真漂的读数，走掩码，见下；证人现读 `grep -n "效率模式在效率设置里" CHANGELOG.md` 找。'],
+    { rel: 'CHANGELOG.md', lines: ['这一行写着「效率模式在效率设置里」', '尾'] });
+  record('同行那枚出口句把手不当证人：补把手这一手不许自己造出「没出处」那枚假红',
+    cmdWit.counts['witness-absent'] === 0 && cmdWit.rows.length === 1 &&
+    cmdWit.rows[0].bucket === 'no-witness' && cmdWit.counts.drift === 0 && cmdWit.counts.hit === 0,
+    'bucket=' + cmdWit.rows[0].bucket + ' wa=' + cmdWit.counts['witness-absent']);
+
+  var codeWit = runDoor(['- 台账那句 `CHANGELOG.md:2` 那一行写的是 `overflow-wrap: break-word` 的形状。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '正文里带 overflow-wrap: break-word 这一串'] });
+  record('但普通反引号代码仍当证人（豁免不许扩成瞎：非命令形照旧收）',
+    codeWit.rows.length === 1 && codeWit.counts.hit === 1 && codeWit.rows[0].bucket === 'hit',
+    'bucket=' + codeWit.rows[0].bucket + ' hit=' + codeWit.counts.hit);
+
+  // ⑭″ `dead-landing` 四格（批次 422／队列 #225）：尺不是靠夹具才红的 —— 它上岗当天就在真盘上咬下 3 枚
+  //      （`.workbuddy/t422-ruler-run3-1fd1c8df.txt`），夹具只管把这四格各自钉住，防以后谁把分支挪了。
+  var deadBlank = runDoor(['- 台账那一句钉在 `CHANGELOG.md:2`，那一行写的是「效率模式在效率设置里」。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '', '尾'] });
+  record('号落在目标的空行且同行没把手 ⇒ dead-landing 并判红（旧那形它在范围内就一声不出）',
+    deadBlank.rows.length === 1 && deadBlank.rows[0].bucket === 'dead-landing' &&
+    deadBlank.counts['dead-landing'] === 1 && isLiveRed('dead-landing'),
+    'bucket=' + deadBlank.rows[0].bucket + ' counts=' + deadBlank.counts['dead-landing']);
+
+  var deadHead = runDoor(['- 历轮那一枚 `CHANGELOG.md:2` 记的是当时的事。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '### 批次 777 · 完全不相干的一节', '尾'] });
+  record('号落在别的节标题行也算门已塌（指错节比指空行更坏：读者会以为那节就是证人）',
+    deadHead.rows.length === 1 && deadHead.rows[0].bucket === 'dead-landing' &&
+    /节标题行/.test(deadHead.rows[0].why),
+    'bucket=' + deadHead.rows[0].bucket + ' why=' + deadHead.rows[0].why.slice(0, 26));
+
+  var deadHandled = runDoor(['- 当时记的是 `CHANGELOG.md:2`，证人现读 `grep -n "效率模式在效率设置里" CHANGELOG.md` 那一枚。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '', '尾'] });
+  record('同样落空但同行带一枚出口句把手 ⇒ 不判 red，落回原格并把「靠把手指路」写进红因（把手交第 43 项）',
+    deadHandled.counts['dead-landing'] === 0 && deadHandled.rows.length === 1 &&
+    /靠同行那枚出口句把手指路/.test(deadHandled.rows[0].why),
+    'bucket=' + deadHandled.rows[0].bucket + ' dead=' + deadHandled.counts['dead-landing']);
+
+  var deadEdge = runDoor(['- 台账那一句钉在 `CHANGELOG.md:2`，那一行写的是「效率模式在效率设置里」。'],
+    { rel: 'CHANGELOG.md', lines: ['头', '这一行写着「效率模式在效率设置里」', '尾'] });
+  record('号落在正常正文行时这一格不许抢道（证人落上仍是 hit，漂了仍是 drift）',
+    deadEdge.counts['dead-landing'] === 0 && deadEdge.counts.hit === 1,
+    'hit=' + deadEdge.counts.hit + ' dead=' + deadEdge.counts['dead-landing']);
 
   // ⑭′ 真仓各面今天读得出段区间，且**当场 0 红**。这一格不许钉死某一轮台账里的具体号 —— 那等于把台账内容抄进
   //      尺里，下一轮插一段它就红（§2 #23「同一基准只留一处」）。改钉**空转必须出声**：扫到指针时 no-object 得为 0，
@@ -715,11 +795,11 @@ function main() {
   });
   var c = real.counts;
   var total = c.hit + c['out-of-range'] + c['target-absent'] + c.drift + c['witness-absent'] +
-    c['no-witness'] + c['no-assertion'] + c['history-mask'] + c['self-cross'];
+    c['no-witness'] + c['no-assertion'] + c['history-mask'] + c['self-cross'] + c['dead-landing'];
   if (!total && !c['no-object']) c['no-object'] = 1;
   console.log((real.reds.length ? 'recheck-ledger-pointers 红 ' + real.reds.length + ' 条' : 'recheck-ledger-pointers ok') +
     ' —— 台账最新段与门面→台账两面指针共 ' + total + ' 枚（证人命中 ' + c.hit + '／读不出证人 ' + c['no-witness'] +
-    '／非断言 ' + c['no-assertion'] + '／当时掩码 ' + c['history-mask'] + '），会红 ' + real.reds.length + ' 条' +
+    '／非断言 ' + c['no-assertion'] + '／当时掩码 ' + c['history-mask'] + '／门已塌 ' + c['dead-landing'] + '），会红 ' + real.reds.length + ' 条' +
     '；红因分格：越界 ' + c['out-of-range'] + '／档不在 ' + c['target-absent'] + '／漂 ' + c.drift +
     '／无出处 ' + c['witness-absent'] + '；自指跨行 ' + c['self-cross'] + ' 枚（**最新段判红，历轮面只登记** —— 台账在页首生长，写指回自己的号就是把账挂在移动的面上）；' +
     '裸号串 ' + c['bare-number'] + ' 处、自指 ' + c['self-ref'] + ' 枚、区间写法 ' + c['range-shape'] +
