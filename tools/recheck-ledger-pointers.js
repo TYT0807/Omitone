@@ -177,6 +177,20 @@ function pickWitnesses(line) {
   return out;
 }
 
+/** 掩码那一格的说明：哪一枚掩码词、落在这一枚指针之前还是之后、这一行够格的指针共几枚（批次 418／队列 #221）。
+ *  量到的形状：历轮 140 枚掩码落在 25 行「一行多枚号」上 —— 行粒度掩码把它们一次全包，说明不印出来，
+ *  「往掩码行追加一枚新号」这件事在盘上就读不出来（#221 的症状正是当天一声不出）。 */
+function maskWhy(line, ptrAt, linePtrs) {
+  var word = null, at = -1;
+  for (var i = 0; i < THEN_WORDS.length; i++) {
+    var p = line.indexOf(THEN_WORDS[i]);
+    if (p >= 0 && (at < 0 || p < at)) { word = THEN_WORDS[i]; at = p; }
+  }
+  return '同行带掩码词「' + word + '」（落在这一枚指针' + (at < ptrAt ? '之前' : '之后') + '），句子不主张今天的盘；' +
+    '这一行够格的指针共 ' + linePtrs + ' 枚' +
+    (linePtrs > 1 ? ' —— 一行多枚号被同一枚掩码词全包（体例：往掩码行追加时新那句另起一行，别蹭同一行的豁免）' : '');
+}
+
 /** 这一面真正要扫的行：整页那种面先把围栏与注释抹平（几何只许有一份，探针与判定共用） */
 function faceLines(face, lines) {
   if (!lines || !face.whole) return lines;
@@ -198,6 +212,11 @@ function auditFace(face, lines, secStart, secEnd, read) {
     // 裸号串那一维：同行没有档名却有「NNN／NNN」形状的号串 ⇒ 登记（机器认不出指哪本）
     //   门面那一面不数这一维：整页满是「13 处／16 处」那种散文数字，并进来会把台账那一维的读数淹掉（§2 #22 两口径不并桶）
     var bare = only ? 0 : (line.match(/(?:^|[／,、\s（(])\d{2,5}(?:[／,、]\d{2,5}){1,}/g) || []).length;
+    // 这一行够格的指针共几枚 —— 在正则循环**之前**数完，免得掩码那一格的说明里再进一次 PTR 把外层 lastIndex 打乱
+    var linePtrs = 0;
+    PTR.lastIndex = 0;
+    var pm;
+    while ((pm = PTR.exec(line))) if (!only || only.indexOf(pm[1]) >= 0) linePtrs++;
     PTR.lastIndex = 0;
     var m, ptrInLine = 0;
     while ((m = PTR.exec(line))) {
@@ -212,7 +231,7 @@ function auditFace(face, lines, secStart, secEnd, read) {
       var rec = { face: ctx, line: ln, target: rel, num: num, bucket: '', why: '', resolved: rt.rel };
       if (then) {
         rec.bucket = 'history-mask';
-        rec.why = '同行带「当时／当场／被顶偏」形状，句子不主张今天的盘';
+        rec.why = maskWhy(line, m.index, linePtrs);
       } else if (!asserts) {
         rec.bucket = 'no-assertion';
         rec.why = '同行读不出「这句在对今天的盘负责」的形状，只登记不判';
@@ -418,6 +437,22 @@ function selftest() {
     { rel: 'x.js', lines: tgtLines });
   record('同行带「当时／被顶偏」要落 history-mask 且 0 红', hm.counts['history-mask'] === 1,
     hm.counts['history-mask'] + ' / ' + hm.rows[0].why);
+
+  // ⑥″ 掩码那一格要**自带说明**（批次 418／队列 #221）：哪一枚掩码词、落在这一枚指针之前还是之后、
+  //      这一行够格的指针共几枚。量到的形状是「历轮 140 枚掩码落在 25 行一行多枚号上」——
+  //      行粒度掩码把它们一次全包，说明不印出来，「往掩码行追加一枚新号」在盘上就读不出来。
+  var mx = run(mk(['- `x.js:2` 在前，当时那枚 `x.js:3` 在后 —— 一并豁免。']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  var mx1 = run(mk(['- 当时钉的是 `x.js:2`，那一行写的是「这句话盘上压根没有哦」。']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  record('掩码那一格自带掩码词、前后位置与同行同被豁免的枚数',
+    mx.counts['history-mask'] === 2 && mx1.counts['history-mask'] === 1 &&
+    /掩码词「当时」/.test(mx.rows[0].why) && /落在这一枚指针之后/.test(mx.rows[0].why) &&
+    /落在这一枚指针之前/.test(mx.rows[1].why) && /共 2 枚/.test(mx.rows[0].why) &&
+    /一行多枚号被同一枚掩码词全包/.test(mx.rows[1].why) &&
+    /共 1 枚/.test(mx1.rows[0].why) && !/一行多枚号/.test(mx1.rows[0].why),
+    '掩码=' + mx.counts['history-mask'] + '／' + mx1.counts['history-mask'] +
+    '｜第一枚 ' + mx.rows[0].why + '｜第二枚 ' + mx.rows[1].why + '｜单枚 ' + mx1.rows[0].why);
 
   // ⑥′ 非断言句（顺带提到一枚号）⇒ no-assertion 登记不红 —— 批次 410 上岗当天真仓抓到的第一发就是这一形：
   //      历轮段那句在说「当时 node 报 SyntaxError at 某文件 166 行」，报的行号是坏掉那一刻的现场，不是今天的盘。
