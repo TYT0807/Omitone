@@ -127,7 +127,7 @@ function norm(s) {
 function cjkCount(s) { return (String(s).match(/[一-鿿　-〿＀-￯]/g) || []).length; }
 
 /** 这一枚串够不够格当「目标行写了什么」的证人 */
-function witnessOk(s, tick) {
+function witnessOk(s, tick, loose) {
   var n = norm(s);
   if (n.replace(/\s/g, '').length < 6) return false;
   if (/[A-Za-z0-9_.-]+\.(?:md|js|html|json|css|txt|mjs|cjs|svg):\d/.test(n)) return false;  // 本身是另一枚指针
@@ -136,9 +136,20 @@ function witnessOk(s, tick) {
   if (tick && cjkCount(n) === 0) {
     // 反引号那一支：纯命令／纯标识符不当证人，要嘛带中文，要嘛是 ≥10 字的代码形
     var code = (n.match(/[A-Za-z_$][A-Za-z0-9_$.(){}\[\]<>=]{9,}/g) || []).length;
+    if (!code && loose) code = cssPropCount(n);
     if (!code) return false;
   }
   return true;
+}
+
+/** 「CSS 属性形」那一格（批次 419／队列 #222）：连字符把标识符切成两段都短于 10 字的碎片，
+ *  从前一律不够格当证人 —— 台账钉「全仓真源只有某一行」时反而报无出处（`overflow-wrap` 正是这一形）。
+ *  ⛔ 只喂 hit 那一维（`pickWitnesses`）：漂与没出处仍走严的那一套。放宽一旦进红那一维，
+ *  历轮台账里 `no-witness`／`witness-absent` 这些自家桶名就会被当成引文去撞目标行、当场造假红
+ *  （批次 417 量到过三枚；体例现读 `tools/README.md` 那句「放宽只许落在判真话那一维」）。 */
+function cssPropCount(s) {
+  return (s.match(/[a-z][a-z0-9]*(?:-[a-z0-9]+)+/g) || [])
+    .filter(function (t) { return t.length >= 10; }).length;
 }
 
 /** 指针所在那一行里，按「之后优先、其次之前」取第一枚合格证人 */
@@ -170,7 +181,7 @@ function pickWitnesses(line) {
   while ((m = re.exec(line))) {
     var isTick = m[0].charCodeAt(0) === 96;
     var cap = isTick ? m[2] : m[1];
-    if (!witnessOk(cap, isTick)) continue;
+    if (!witnessOk(cap, isTick, true)) continue;
     var t = norm(cap);
     if (t && out.indexOf(t) < 0) out.push(t);
   }
@@ -471,6 +482,30 @@ function selftest() {
     return witnessOk(s, true);
   });
   record('反引号证人：纯命令拒、带中文或代码形收', ticks.join(',') === 'false,true,true', ticks.join(','));
+
+  // ⑧′ 「CSS 属性形」那一格的正控（批次 419／队列 #222）：台账钉「全仓真源只有某一行」时，引文正是
+  //    `overflow-wrap` 这种被连字符切成碎片的标识符 —— 从前两维都不收 ⇒ 整枚号报无出处（历轮会红 3 条里的一枚）。
+  //    同一格里钉住**两维不同**：严口径（喂漂与没出处）仍拒、松口径（只喂 hit）才收 —— 放宽一旦进红那一维就会造假红。
+  var cssTgt = ['head', '第一行', '.row label{ min-width:0; overflow-wrap:anywhere; }', '尾行'];
+  var cssHit = run(mk(['- `overflow-wrap` 全仓真源只有 `' + 'x.css' + ':3`（那一行写着 `overflow-wrap:anywhere`）。']),
+    'x.md', { rel: 'x.css', lines: cssTgt });
+  record('CSS 属性形那一格：正控落 hit、严口径仍拒（放宽只进判真话那一维）',
+    cssHit.counts.hit === 1 && cssHit.counts['witness-absent'] === 0 && cssHit.counts['no-witness'] === 0 &&
+    witnessOk('overflow-wrap', true) === false && witnessOk('overflow-wrap', true, true) === true,
+    'hit=' + cssHit.counts.hit + ' 无出处=' + cssHit.counts['witness-absent'] +
+    ' 没证人=' + cssHit.counts['no-witness'] + '｜严=' + witnessOk('overflow-wrap', true) +
+    ' 松=' + witnessOk('overflow-wrap', true, true) + '｜' + (cssHit.rows[0] ? cssHit.rows[0].why : '无行'));
+
+  // ⑧″ 阴性对照：放宽不许长成「带连字符就收」。量到的六枚 —— 正控 `overflow-wrap`（严拒松收）之外，
+  //    短于 10 字的碎片（`min-width`、`name-only`）、命令行那一族（`--history`、`git log -1 --date=iso-local`；
+  //    只给字符集补 `-` 的那一版会收后一条命令）、纯档名（`check.js`）两维都不许收。
+  //    缺这一格则「证人」这一维可以靠把字符集放宽到永真来绿（§5 空尺那一族）。
+  var negBoth = ['overflow-wrap', 'name-only', '--history', 'check.js', 'git log -1 --date=iso-local', 'min-width'];
+  var negRes = negBoth.map(function (s) { return witnessOk(s, true) + '/' + witnessOk(s, true, true); });
+  record('阴性对照：连字符那一格只收整枚 ≥10 字的属性形，命令行碎片与短号仍不合格',
+    negRes.length === 6 && negRes[0] === 'false/true' &&
+    negRes.slice(1).every(function (x) { return x === 'false/false'; }),
+    negRes.join('｜'));
 
   // ⑨ 裸号串不当指针（本轮自己踩到的射程缺陷：281／388／788 认不出指哪本）
   var bareLines = run(mk(['- 已按盘上现读全部同行改回（281／388／788／2929，两份行数一个没动）。']), 'x.md',
