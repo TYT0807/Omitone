@@ -78,6 +78,8 @@ var NAME = 'audit-live-pointers.js';
 //    文档页」—— 门面里那句「两面会红 0 条」以前只覆盖这三页，尺面外的文档（`docs/AGENTS-why.md` 一份就
 //    有 3910 枚反引号把手）一句都不判，那是**覆盖面**而不是结论（队列 #227）。
 var PAGES = ['AGENTS.md', 'tools/README.md', 'src/page/README.md'];
+// 名册那一把比闸面多读两本台账：回写脚本恰恰最爱往台账插节，锚就撞在那两页（批次 424 实测）。
+var LEDGER_PAGES = ['CHANGELOG.md', 'HANDOVER.md'];
 // 并进来的文档页只看扩展名，与 ANY_EXT 是两回事（那一族管「这是不是指针」，这一族管「这页进不进扫描面」）
 var DOC_PAGE_EXT = /\.(md|html)$/i;
 // ① 台账档 —— **按页给段锚**，不许一律取第一个／最后一个 `### `（见 latestBatchSection 的注释）
@@ -1666,6 +1668,50 @@ function runSelfTest() {
         + ' ／空态=' + z3.rows.length + ' 枚 → ' + String(z3.lines[0] || '').slice(0, 34);
     })());
 
+  // 53（批次 426／队列 #229）：回写锚撞车那一把。五态各占一格，且「只出数」要有**反向证人**：
+  // 同一页多两组重名标题，闸面的会红格数必须一字不变 —— 否则这把就成了没登记的第四十九项闸。
+  record('53回写锚撞车名册那一格逐态落位：同名节标题与表格行尾样板串各出一组（批次 424 撞前一形、批次 425 撞后一形）；整页读不回单独占一格且那句「不许读成「名册 0 组」」在场；一处都没扫到时那句「不说明名册在跑」在场；⛔ 它不进退出码 —— 证人是在同一份夹具后面追加两组重名标题，闸面 `auditExits` 的会红格数必须与追加前逐字相等',
+    (function () {
+      var rig = exitRig();
+      var TAIL = '**独立报红**：加载真源失败不早退，真页读不出单独说，接线与登记检查照跑；见 HANDOVER 的批次 369。 |';
+      var dup = '### 回写锚撞车夹具\n\n先一版\n\n### 回写锚撞车夹具\n\n再来一版\n'
+        + '| `a.js` | 甲那把尺的描述文字占掉几枚字好让整行过八十枚 | ' + TAIL + '\n'
+        + '| `b.js` | 乙那把尺的描述文字也占掉几枚字好让整行过 | ' + TAIL + '\n';
+      var c1 = anchorClashRoster({ pages: { 'tools/README.md': dup }, pageList: ['tools/README.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var h1 = c1.rows.filter(function (r) { return r.kind === 'heading'; });
+      var t1 = c1.rows.filter(function (r) { return r.kind === 'rowtail'; });
+      var clean = '### 甲节\n\n正文\n\n### 乙节\n\n正文\n';
+      var c2 = anchorClashRoster({ pages: { 'tools/README.md': clean }, pageList: ['tools/README.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var c3 = anchorClashRoster({ pageList: ['tools/README.md'], srcOf: function () { return null; }, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      // 反向证人：重名只多出尾巴塞 —— 闸面会红格数不许变（追加在尾部，不动既有行号）
+      var base = exitDocs()['AGENTS.md'];
+      var eA = runExits({ 'AGENTS.md': base }, null, null, true, true);
+      var eB = runExits({ 'AGENTS.md': base + '\n### 回写锚撞车夹具\n\n先一版\n\n### 回写锚撞车夹具\n\n再来一版\n' }, null, null, true, true);
+      return h1.length === 1 && h1[0].n === 2 && h1[0].title.indexOf('回写锚撞车夹具') === 0
+        && t1.length === 1 && t1[0].n === 2
+        && c1.rows.length === 2 && !c1.unreadable.length
+        && c2.rows.length === 0 && !c2.unreadable.length && /不说明名册在跑/.test(c2.lines.join(''))
+        && c3.unreadable.length === 1 && c3.rows.length === 0 && /不许读成「名册 0 组」/.test(c3.lines.join(''))
+        && /不进退出码/.test(c1.lines.join(''))
+        && eA.problems.length === eB.problems.length;
+    })(),
+    (function () {
+      var rig = exitRig();
+      var TAIL = '**独立报红**：加载真源失败不早退，真页读不出单独说，接线与登记检查照跑；见 HANDOVER 的批次 369。 |';
+      var dup = '### 回写锚撞车夹具\n\n先一版\n\n### 回写锚撞车夹具\n\n再来一版\n'
+        + '| `a.js` | 甲那把尺的描述文字占掉几枚字好让整行过八十枚 | ' + TAIL + '\n'
+        + '| `b.js` | 乙那把尺的描述文字也占掉几枚字好让整行过 | ' + TAIL + '\n';
+      var c1 = anchorClashRoster({ pages: { 'tools/README.md': dup }, pageList: ['tools/README.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var c3 = anchorClashRoster({ pageList: ['tools/README.md'], srcOf: function () { return null; }, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var base = exitDocs()['AGENTS.md'];
+      var eA = runExits({ 'AGENTS.md': base }, null, null, true, true);
+      var eB = runExits({ 'AGENTS.md': base + '\n### 回写锚撞车夹具\n\n先一版\n\n### 回写锚撞车夹具\n\n再来一版\n' }, null, null, true, true);
+      return '节标题=' + c1.rows.filter(function (r) { return r.kind === 'heading'; }).length
+        + '／行尾样板=' + c1.rows.filter(function (r) { return r.kind === 'rowtail'; }).length
+        + '／读不回格=' + c3.unreadable.length
+        + '／闸面会红（追加前）=' + eA.problems.length + '（追加后）=' + eB.problems.length;
+    })());
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -1766,6 +1812,77 @@ function zeroLieRoster(opts) {
   return { rows: rows, unreadable: unreadable, lines: lines, stats: res.stats };
 }
 
+/**
+ * 队列 #229（批次 426）· 回写锚撞车名册 —— **只出数，⛔ 永不判红**。量两形：
+ *   ① 同名节标题：插新节时锚定那一行标题，重名 ⇒ `append-anchor=2`、一次性脚本当场拒写（批次 424 撞的就是这一形）；
+ *   ② 表格行尾样板串：同一句话被抄进多行 ⇒ 拿行尾当锚也撞（批次 425 撞的是这一形，`tools/README.md` 里
+ *      「**独立报红**：加载真源失败不早退…」那一句在 3 行尾巴上都在）。
+ * 为什么不进取活格子当红闸：`docs/AGENTS-why.md` 的同名节是 AGENTS §0「同 §N 标题下逐字落档」**设计出来的**，
+ * `CHANGELOG.md` 那几组躺在历轮段落里 —— 把它们改成唯一只能靠改史或给活指针换锚，而 §4 末是 append-only。
+ * @param {{pages?:Object, pageList?:string[], srcOf?:Function, poolOf?:Function, trackedOf?:Function}} opts
+ * @returns {{rows:Array, unreadable:string[], lines:string[]}}
+ */
+function anchorClashRoster(opts) {
+  var o = opts || {};
+  var pool = (o.poolOf || trackedPool)();
+  var face = docFace(pool);
+  var seen = {};
+  var list = (o.pageList && o.pageList.length ? o.pageList : face.list.concat(LEDGER_PAGES)).filter(function (p) {
+    if (seen[p]) return false;
+    seen[p] = 1;
+    return true;
+  });
+  var readOf = o.srcOf || srcFromDisk;
+  var pages = {};
+  var unreadable = [];
+  list.forEach(function (p) {
+    var t = o.pages ? o.pages[p] : readOf(p);
+    if (typeof t !== 'string' || !t) unreadable.push(p + '（' + (o.pages ? '名单里有这一页，内容空／没喂进来' : '整页读不出来') + '）');
+    else pages[p] = t;
+  });
+  var rows = [];
+  Object.keys(pages).forEach(function (p) {
+    var ls = String(pages[p]).split(/\r?\n/);
+    var byHead = {};
+    var byTail = {};
+    for (var i = 0; i < ls.length; i++) {
+      var s = String(ls[i]).trim();
+      var m = /^(#{1,4})\s+(.+)$/.exec(s);
+      if (m) {
+        var t = m[2].trim();
+        if (t) (byHead[t] || (byHead[t] = [])).push(i + 1);
+        continue;
+      }
+      // 表格行只认**尾巴**：整行相同是合法样板（同一句纪律抄进几行），而回写脚本恰恰拿行尾当锚
+      if (s.length >= 80 && /^\|.*\|$/.test(s)) {
+        var k = s.slice(-60);
+        (byTail[k] || (byTail[k] = [])).push(i + 1);
+      }
+    }
+    Object.keys(byHead).forEach(function (t) {
+      if (byHead[t].length > 1) rows.push({ page: p, kind: 'heading', title: t.slice(0, 56), n: byHead[t].length, at: byHead[t] });
+    });
+    Object.keys(byTail).forEach(function (t) {
+      if (byTail[t].length > 1) rows.push({ page: p, kind: 'rowtail', title: t.slice(-46), n: byTail[t].length, at: byTail[t] });
+    });
+  });
+  var lines = [];
+  if (unreadable.length) {
+    lines.push('读不回：' + unreadable.join(' / ')
+      + ' —— 单独占一格，⛔ 不许读成「名册 0 组」（§2 #12：不知道 ≠ 没有）');
+  } else if (!rows.length) {
+    lines.push('名册 0 组 —— 只说明这一档今天没量到撞车的回写锚，'
+      + '⛔ 不说明名册在跑，更不许读成「门面都干净」（§5 判据自指＝永远绿的空尺）');
+  } else {
+    var h = rows.filter(function (r) { return r.kind === 'heading'; }).length;
+    var tt = rows.filter(function (r) { return r.kind === 'rowtail'; }).length;
+    var spots = rows.reduce(function (a, r) { return a + r.n; }, 0);
+    lines.push('名册 ' + rows.length + ' 组（同名节标题 ' + h + ' 组／行尾样板 ' + tt + ' 组，共 ' + spots + ' 枚落点）'
+      + ' —— 回写前照着它换锚；⛔ 不改标题、不进退出码（§4 末 append-only：要唯一就得改史或打烂活指针）');
+  }
+  return { rows: rows, unreadable: unreadable, lines: lines, scanned: Object.keys(pages).length };
+}
+
 function reportExits(res, tag) {
   res.stats.forEach(function (s) { console.log('  · ' + s); });
   if (process.argv.indexOf('--report') >= 0) {
@@ -1818,6 +1935,28 @@ function main() {
     zr.lines.forEach(function (l) { console.log('  · ' + l); });
     process.exit(0);
   }
+  if (argv.indexOf('--dupanchor') >= 0) {
+    var dr = anchorClashRoster({});
+    console.log('== 回写锚撞车 · 只读名册（⛔ 不判红）：同名节标题 ＋ 表格行尾样板串 ==');
+    console.log('  · 扫 ' + dr.scanned + ' 页（整页面 ∪ 两本台账）');
+    if (dr.unreadable.length) {
+      dr.lines.forEach(function (l) { console.log('  · ' + l); });
+      process.exit(1);                                  // 量不到 ≠ 没有（§2 #12）
+    }
+    var byPage = {};
+    dr.rows.forEach(function (r) { (byPage[r.page] || (byPage[r.page] = [])).push(r); });
+    Object.keys(byPage).sort().forEach(function (p) {
+      var rs = byPage[p];
+      console.log('  · ' + p + '：' + rs.length + ' 组／' + rs.reduce(function (a, r) { return a + r.n; }, 0) + ' 枚落点');
+      rs.sort(function (a, b) { return b.n - a.n || (a.kind < b.kind ? -1 : 1); }).forEach(function (r) {
+        console.log('      - [' + (r.kind === 'heading' ? '节标题' : '行尾样板') + '] 命中 ' + r.n
+          + ' 枚  行=' + r.at.slice(0, 8).join(',') + (r.at.length > 8 ? '…' : '') + '  「' + r.title + '」');
+      });
+    });
+    dr.lines.forEach(function (l) { console.log('  · ' + l); });
+    process.exit(0);                                    // ⛔ 组数永不进退出码
+  }
+
   if (argv.indexOf('--ledger') >= 0) {
     var lr = auditLedger({});
     lr.stats.forEach(function (s) { console.log('  · ' + s); });
@@ -1885,6 +2024,7 @@ module.exports = {
   collectSpans: collectSpans, parseGrep: parseGrep, grepToJs: grepToJs, rxCount: rxCount,
   auditExits: auditExits, auditExitFaces: auditExitFaces, exitsOnPages: exitsOnPages,
   zeroLieRoster: zeroLieRoster,
+  anchorClashRoster: anchorClashRoster,
   trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
