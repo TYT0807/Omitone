@@ -65,6 +65,7 @@
 | `audit-rule-shape.js` | `node tools/audit-rule-shape.js`（`--json` 出机器可读；`--selftest` 逐格对照；被 `check.js` 第 51 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**诊断规则表的形状，以及两处消费方快照有没有按现行键集还原它**：`tools/browser-e2e.js` 那套四拍（批次 397 / 队列 #198）把快照写成 `Array.isArray(src[k]) ? src[k].slice() : src[k]` —— 原始值按值、数组按拷贝、**对象按引用**，于是「往规则对象肚子里加一枚对象值字段」那一型：比对恒等、还原是空操作、毒液顺着 require 缓存漏给后面每一场（批次 384 同族）。判据三件：① `CANON` 六枚键与各自值类逐枚对现读的 `libs/diagnose.js`（缺键／加字段／值类漂移各点各名）；② 值类只许原始值与**全由原始值组成**的数组，对象／正则／方法／`null` 各认一名（`slice()` 是浅切，数组里装对象同样按引用漏）；③ 四处落点（e2e 的 `snap()`／`api.restore()`、集成层 ㊽ 的 `saved`／`finally`）必须**动态枚键**，写死键名就读出来与现行键集比、缺哪枚点哪枚。⚠️ 落点锚词找不到落 `site-unreadable` 单独一格，**不许读成「没写死所以放行」**；规则表 0 枚落 `no-rule`、`RULES` require 回来不是数组落 `truth-unreadable`，六态谁都不许塌进「通过」或「0 条」。CANON 自己漂了由「盘上现行键集对得上」那一格当场红（尺判人之前先被盘判一次）。**刻意不核**：针脚文案是不是源码真发出去那句（`audit-diagnose-needles.js`）、规则判得准不准（那是行为）、`GIVEUP_FAMILY`／`MAX_FINDINGS` 那些别的常数（各由自己的尺管，跨族误报会把人训练成忽略这把尺） |
 | `recheck-ledger-pointers.js` | `node tools/recheck-ledger-pointers.js`（`--selftest` 逐格对照 / `--faces` 只印段界 / `--history` 历轮只报不判）；被 `check.js` 第 52 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**两本台账最新段、以及门面三页里指向这两本台账的 `文件:行号` 落笔之后还指不指得住**（批次 410 / 队列 #213；门面那一面 批次 411 / 队列 #214）：批次 409 往台账各插一段，把 408 钉在别的文件上的号全部顶偏，而 `--exits`／`check.js`／`npm test` 三道全绿 —— 第 43 项只判「最新段写死的号在该段自己范围内对不对」，被指的历史行不在它射程里。判据是**同行证人**：指针那一句里必须有可逐字回比的引文（`「…」` 或反引号片段），到目标那一行找不到就全文找，唯一命中报新号、处处没有才算漂。历轮段只由 `--history` 报不判（作者裁「A 只管落笔之后」）；门面三页吃整页但**只吃目标落在两本台账的号** —— 台账在页首长一节就把门面那枚硬号顶偏，而第 43 项对文档指针只做越界检查；指向源码的号仍归第 43 项，这一面一枚都不登记；整页面的围栏与 HTML 注释走 `audit-switch-budget.maskInvisible` 抹平（薄委托真源，不写第二把掩码尺），否则 `tools/README.md` 那些示例号全是假红；同行没有档名的裸号串、自指、区间写法、非断言句各占一格只登记，红名单恰 4 格 |
 | `audit-ctrl-chars.js` | `node tools/audit-ctrl-chars.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 53 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**跟踪文件的文本面里有没有落进 C0 控制字符**（0x08 退格／裸 0x0D／NUL／0x1A／其余 0x00–0x1F）：批次 408 用 Python **非 raw 字符串**写反斜杠 b，转义被吃成 0x08 落进本页与 `HANDOVER.md`；批次 407 同族是一枚裸回车。这一族的特征是**所有现成的尺都读不到它** —— 编辑器看不见、grep 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` 三道全绿。射程按文本面限定（⛔ 不限定则上岗当天点红一百多份 .png，批次 390 那一课）：白名单优先命中即照判，**NUL 嗅探只在白名单外兜底** —— 拿「含 NUL ⇒ 这是二进制」当唯一判据等于让缺陷自己给自己开豁免，往 `.md` 写进一枚 NUL 正好躲过这把尺。恒不判 TAB 与 LF，CR **只在后面不跟 LF 时**判：本仓一万八千行台账全是 CRLF，判「CR」而不是「裸 CR」会一夜之间点红全仓。红名单恰 8 格 `nul`／`backspace`／`bare-cr`／`sub`／`other-c0`／`unreadable`／`empty-face`／`git-unknown`：逐字节命中的那些给到行与列与字节偏移，读不出与空尺各占一格，谁都不许塌进「通过」或「没有这种东西」 |
+| `audit-build-claims.js` | `node tools/audit-build-claims.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 54 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**`tools/build.js` 收尾那两句「已排除 …」与「文件数 …」是不是从名单与实物拼回来的**：批次 413 那份构建日志印「以及**全部 .md**」而包里躺着 4 枚 `README.md` 共 8828 字节，改前 `grep -c "\.md" tools/build.js` 恒为 **1**、那一枚命中就是打印本身（承诺比过滤器宽）；同一趟还印「解压目录共 **136** 个」而实测 135 —— 那是剔除**之前**的累加器。判据拆**三面**，因为一面红说不出哪一头分家：**面单**读源码（那句必须引用 `EXCLUDE_EXT`、枚数必须来自从盘上走回来的那枚，`handwritten-promise`／`promise-not-from-list`／`no-print`／`no-count-print`／`count-not-from-disk`／`unreadable` 各占一格，手写承诺的扫描吃整份源码与那一块的字符串字面量两处，因为改前那形跨三条 `console.log` 链出去）；**面行**当场 `require('./build.js')` 调导出的 `isExcluded` 跑 13 例夹具（大写 `.MD`、带点的目录名、无扩展名各钉一格）—— ⛔ 尺里不许再抄一份名单，抄的那份迟早与真源分家（§2 #18）；**面物**拿现读的 zip 条目与 `dist/omitone-<version>/` 走回来的清单对名单量（`no-zip`／`no-stage-dir`／`empty-artifact`／`no-spec`／`promise-not-kept`／`two-faces-differ` 各占一格）。剥注释薄委托 `strip-comments.js` 真源，zip 解析薄委托 `audit-readme-size.js` 的 `readZipEntries`（第三份解析器就是第三个真相）。⚠️ 缺 `dist/` 时**红而不跳**：没有包就没有"用户下载到的字节"这份真源，口径同体积账本。**刻意不核**白名单该不该多一枚（打包口径由人裁）、zip 体积数字（体积账本的活）、`dist/` 新鲜度（`github-release.js` 的 `distFreshness` 在发版链上量） |
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
@@ -2179,6 +2180,53 @@ md 卫生尺那一支也装不下 —— 它的射程按 markdown 限定，而�
 **刻意不核什么**：非跟踪文件（`.workbuddy/`、`dist/`、`node_modules/` 全不在 `git ls-files` 名单里）；
 行尾符**该不该是** CRLF（那是 §7.12 与 `restore-hygiene.js` 的活，这里只问「这一行里有没有一枚不该有的控制符」）；
 0x7F DEL 与 U+0080–U+009F（Latin-1 控制字符以 UTF-8 是两字节序列，不是字节级 C0，另族）。
+
+## audit-build-claims.js（第 54 项）
+
+**先量再裁**（2026-12-16，批次 414 / 队列 #217）：队列登记时那句开放问题是「问题只在打印，还是过滤器
+也缺」。盘上证件 `.workbuddy/t414-mdsim-1fd1c8df.txt` 与 `t413-build-1fd1c8df.txt` 把读数答掉了：
+1.3.3 的包里躺着 4 枚 `README.md` 共 8828 字节（`libs`／`popup`／`resources`／`icons` 各一枚），
+运行时**没有任何一处读它们**（整包 grep 只找到注释里的 `notes/*.md`，而 `notes/` 不在白名单），
+而 `resources/README.md` 第一行表格点名的 `table.json` 恰好就是同一份脚本 `EXCLUDE` 剔掉的那一枚 ——
+用户解压出来的一份说明指着包里没有的文件。`build.js` 自己那句 `INCLUDE` 注释写的口径是
+「新增开发文件时不会被误打包」，所以**开发文档不随包**一直是这份脚本的立场，`.md` 只是随整目录
+拷贝漏进来的。结论：**补过滤器**（动产物，必须重出包并重算 sha），同时把那句打印改成实测同源。
+
+**两枚假账都量过才动手**：改前 `grep -c "\.md" tools/build.js` 恒为 **1**，那一枚命中就是那句打印本身
+（承诺比过滤器宽）；同一趟日志还印「文件数 135（解压目录共 **136** 个）」—— 136 是剔掉 `table.json`
+**之前**的累加器，而目录实测 135。两处都属于同一族：**收尾那句是手写的散文，不是从数据拼的**。
+
+**三面分开记账**（一面红不足以说明是哪一头分家）：
+- **面单** —— 那句「已排除」必须引用 `EXCLUDE_EXT`、且「文件数」那句的解压目录枚数必须来自
+  `stagedCount`（从盘上走回来的那一枚）。`handwritten-promise`／`promise-not-from-list`／
+  `no-print`／`no-count-print`／`count-not-from-disk`／`unreadable` 各占一格；手写承诺的扫描吃整份
+  源码与那一块的字符串字面量两处（改前那形是跨三条 `console.log` 链出去的，只盯第一句会漏）。
+- **面行** —— 直接 `require('./build.js')` 拿导出的 `isExcluded` 跑 13 例夹具（`libs/README.md`、
+  大写 `.MD`、带点的目录名 `a.md/x.js`、无扩展名的 `LICENSE` 各钉一格）。⛔ **不许在尺里再抄一份名单**：
+  抄的那一份迟早与真源分家（§2 #18），所以尺外必须有一个能调的判据。
+- **面物** —— 现读的 zip 条目与 `dist/omitone-<version>/` 走回来的清单对着名单量：`no-zip`／
+  `no-stage-dir`／`empty-artifact`／`no-spec`／`promise-not-kept`／`two-faces-differ` 各占一格，
+  「两处一致」不是一句口号，是把两枚数从盘上分别走回来再比。
+
+**剥注释只有一把尺**：面单的 `mask()` 薄委托 `strip-comments.js` 真源，不写第二把掩码尺（§5）。
+zip 解析同样薄委托 `audit-readme-size.js` 的 `readZipEntries()` —— 第三份 zip 解析器就是第三个真相。
+
+**第 54 项的五根柱子**（真源在 `tools/check.js`，本项不许退回「自测红 ⇒ 早退」那一形）：
+- a 逐格对照真跑：格数从尺自己打印那一行读回来，再与真源 `selftest()` 里的 `record('` 调用点数出来的
+  右值比对等式；点名名单逐枚在场 + 名单长度与格数**双向**比。
+- b 真跑三面，且**解压目录枚数由第 54 项自己走一遍**：证人在尺外。本项自己递归 `dist/omitone-<version>/`
+  数总枚数与 `.md` 枚数，与尺报的 `stageFiles`／`extHits` 比 —— 两枚数对不上说明有一边偷偷换了射程；
+  「目录里躺着 .md 而尺报 0 命中」正是 §5 那把空尺的形状。
+- c 判据真接：当场把改前那句手写承诺喂给 `scanPrint` 必须落 `handwritten-promise`，把"接在名单上"
+  那一形喂进去必须一声不出；把一枚 `.md` 塞进假产物必须落 `promise-not-kept`；当场问 `build.js` 的
+  `isExcluded('libs/README.md')` 必须为真，且 `a.md/x.js` 与 `LICENSE` 不许被误剔。
+- d 登记面：就是本页 —— 文件名与「第 54 项」写在同一页（口径同第 41 项 e 格）。
+- e 形状自证：`assertEarlyExitShape` 盯着本项自己，读不出的那一格不早退、b～d 照跑。
+
+**刻意不核什么**：`INCLUDE` 白名单该不该多一枚（那是打包口径，由人裁定，尺只保证「说的=做的」）；
+zip 的压缩率与体积数字（`audit-readme-size.js` 的活）；`dist/` 是不是最新一次构建（`github-release.js`
+的 `distFreshness` 在发版链上量）。⚠️ 缺 `dist/` 时本项**红而不是跳**：没有包就没有"用户下载到的字节"
+这份真源，与体积账本同一口径。
 
 ## fix-bom.js
 

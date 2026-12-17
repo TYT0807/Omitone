@@ -11623,6 +11623,218 @@ function checkCtrlChars() {
     '注入那一发点名、CRLF 那一发静音；tools/README 登记在场）');
 }
 // ---------------------------------------------------------------------------
+// 54. 打包脚本的自述必须接在名单与实物上（真源 tools/audit-build-claims.js，队列 #217 / 批次 414）
+//     现场来历：批次 413 那份构建日志（盘上证件 `.workbuddy/t413-build-1fd1c8df.txt` 第 14 与 21 行）印着
+//     「文件数 135（解压目录共 **136** 个）」与「已排除: …… 以及**全部 .md**……」—— 两枚都是假的：
+//     解压目录实测 135（136 是剔掉 `table.json` **之前**的累加），而包里躺着 4 枚 `README.md` 共 8828 字节。
+//     改前 `grep -c "\.md" tools/build.js` 恒为 **1**，那一枚命中就是那句打印本身 —— 承诺比过滤器宽。
+//     为什么必须新开一项：体积账本（第 8 格那把 `audit-readme-size.js`）量的是 README 抄的数字、
+//     不吃 build.js 的 stdout；计数账那批管文档；集成与 e2e 压根不跑 build.js（取证见 HANDOVER §1.43）。
+//     ⚠️ 面单只钉「承诺有没有接在名单上」，**包里的实物由面物独立复量** —— 单看源码会漏「名单改了、
+//     那句还手写」与「那句接了、过滤器被摘」这两形；两面合起来才封住（AGENTS §2 #26 装在哪一格由读数选）。
+//     五根柱子（接线形状抄第 50/51/53 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚点名；
+//     b 真跑三面且**解压目录枚数由本项自己走一遍**（证人在尺外，口径同第 53 项 b 柱）；
+//     c 判据真接：改前那一形当场注入假夹具必须红、干净夹具必须一声不出；
+//     d 登记面（tools/README 把文件名与「第 54 项」写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形。
+// ---------------------------------------------------------------------------
+function checkBuildClaims() {
+  var TOOL = 'audit-build-claims.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12）；这一格不早退，b～d 照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  selfErr = rr.error || null;
+  selfOut = String(rr.stdout || '');
+  if (!selfErr && rr.status !== 0) {
+    selfErr = new Error('退出码 ' + rr.status + '，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+  if (!selfErr && !mc) {
+    selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  if (mc) cells = Number(mc[1]);
+  var BUILD_SELF_MIN_CELLS = 19;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」没有右值');
+  else {
+    var tail = toolSrc.slice(fnAt);
+    var tailEnd = tail.indexOf('var bad = cells.filter');
+    if (tailEnd < 0) bad.push('`selftest()` 的收尾读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = tail.slice(0, tailEnd).split("record('").length - 1;
+  }
+  if (selfErr) {
+    bad.push('打包自述尺的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败；这一格不早退，b～d 照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < BUILD_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + BUILD_SELF_MIN_CELLS + '）');
+  }
+  var BUILD_CELLS = [
+    '干净夹具三面全绿且射程数得出',
+    '改前那一形（手写「以及全部 .md」）面单必红',
+    '那句不引用 EXCLUDE_EXT',
+    '没有「已排除」那句 → no-print（不当通过）',
+    '源码非字符串 → unreadable',
+    '解压目录枚数改回累加 → count-not-from-disk',
+    '没有「文件数」那句 → no-count-print（不当通过）',
+    '行为面 13 例全对（大写／带点的目录名／无扩展名）',
+    '判据退化成全保留 → behavior-mismatch 并点名',
+    '扩展名名单为空时只按精确名单判（空名单≠全剔）',
+    '导不出 isExcluded → no-predicate',
+    'zip 里躺着 .md → promise-not-kept',
+    '只有解压目录躺着 .md → 照样红',
+    'EXCLUDE 点名的件仍在包里 → 红',
+    'zip 枚数 ≠ 解压目录枚数 → two-faces-differ',
+    '缺 zip／缺目录／两处为空 各占一格',
+    '名单为空数组 → no-spec（不当通过）',
+    '扩展名承诺换族：新族违约要红、旧族不再报',
+    '面单没跑成时总判不许绿'
+  ];
+  if (!selfErr) {
+    BUILD_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，「手写承诺／两脸不一致／产物读不出」' +
+          '这三形里就有一形没人证');
+      }
+    });
+    if (BUILD_CELLS.length !== cells) {
+      bad.push('点名名单 ' + BUILD_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  }
+
+  // ---- b. 真跑三面，且解压目录那枚数由本项**自己走一遍**（证人住在尺外） ----
+  var jr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--json'], { encoding: 'utf8', timeout: 120000 });
+  var res = null;
+  if (jr.error || jr.status === null) {
+    bad.push('三面真跑那一发起不来（' + String((jr.error && jr.error.message) || jr.status) + '）—— 没跑不等于没问题');
+  } else {
+    try { res = JSON.parse(jr.stdout); } catch (e) { res = null; }
+    if (!res) bad.push('三面真跑的 JSON 读不回（退出码 ' + jr.status + '，末行=' +
+      JSON.stringify(String(jr.stdout || '').trim().split(/\r?\n/).pop()) + '）—— 读数缺失单独说，不许读成「都干净」');
+  }
+  var stageWalk = -1, stageMd = -1;
+  try {
+    var ver = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8').replace(/^﻿/, '')).version;
+    var stageRoot = path.join(__dirname, '..', 'dist', 'omitone-' + ver);
+    if (fs.existsSync(stageRoot)) {
+      stageWalk = 0; stageMd = 0;
+      (function walk(d) {
+        fs.readdirSync(d, { withFileTypes: true }).forEach(function (en) {
+          if (en.isDirectory()) walk(path.join(d, en.name));
+          else { stageWalk++; if (/\.md$/i.test(en.name)) stageMd++; }
+        });
+      })(stageRoot);
+    }
+  } catch (eWalk) {
+    stageWalk = -1;
+  }
+  if (res) {
+    if (stageWalk < 0) {
+      bad.push('本项自己走解压目录那一发读不出 —— 少了这枚外部证人，"两处一致"只是尺自己说的（§2 #12）');
+    } else if (res.stats.stageFiles !== stageWalk) {
+      bad.push('尺报解压目录 ' + res.stats.stageFiles + ' 枚，本项自己走回 ' + stageWalk +
+        ' 枚 —— 两枚数对不上说明有一边偷偷换了射程（证人在尺外，就是为了这一刻）');
+    } else if (res.stats.extHits === 0 && stageMd > 0) {
+      bad.push('解压目录里躺着 ' + stageMd + ' 枚 .md，尺却报承诺命中 0 —— 这一族的判据已经不再吃这份实物（§5 空尺）');
+    }
+    if (res.reds.length) res.reds.slice(0, 6).forEach(function (m) { bad.push('真跑：' + m); });
+    if (res.unreadable && res.unreadable.length) {
+      res.unreadable.slice(0, 4).forEach(function (u) {
+        bad.push('真跑读不出：' + u + '（读不出单独占一格，不许塌进通过 —— 缺产物就先 `npm run build`）');
+      });
+    }
+    if (!res.stats.zipFiles || !res.stats.fixtures) {
+      bad.push('真跑的射程读不出（zip ' + res.stats.zipFiles + ' 枚 / 夹具 ' + res.stats.fixtures +
+        ' 例）—— 一面空掉就等于那一面没跑');
+    }
+  }
+
+  // ---- c. 判据真接：改前那一形当场复现必须红，干净夹具必须一声不出 ----
+  if (mod) {
+    var OLD_FORM = [
+      "  console.log('已排除: tools/ legacy/ 以及全部 .md 与工程配置文件');",
+      "  console.log('  文件数     ' + entries.length + '（解压目录共 ' + copied + ' 个）');"
+    ].join('\n');
+    var po = mod.scanPrint(OLD_FORM);
+    if (po.verdict !== 'handwritten-promise') {
+      bad.push('把改前那句手写承诺原样喂给面单，实得 ' + po.verdict + ' 而不是 handwritten-promise —— ' +
+        '这一形正是本轮要拦的，拦不住等于没有尺');
+    }
+    var GOOD_FORM = [
+      "  console.log('已排除: tools/ 与工程配置文件');",
+      "  console.log('        按扩展名 ' + EXCLUDE_EXT.join('/') + ' 剔下 ' + byExt.length + ' 枚');",
+      "  console.log('  文件数     ' + entries.length + '（实测 ' + stagedCount + ' 个）');"
+    ].join('\n');
+    var go = mod.scanPrint(GOOD_FORM);
+    if (go.verdict !== 'ok') {
+      bad.push('把"承诺接在名单上"那一形喂给面单却红了（' + go.verdict + '）—— 会误报的守卫和没有守卫一样害人（§5）');
+    }
+    var SPEC = { exclude: ['resources/table.json'], excludeExt: ['.md'] };
+    var withMd = mod.scanArtifact([{ name: 'libs/README.md', size: 3765 }], ['libs/README.md'], SPEC);
+    if (withMd.verdict !== 'promise-not-kept') {
+      bad.push('当场把一枚 .md 塞进假产物，面物却报 ' + withMd.verdict + ' —— 实物那一面已经不再看包（§5 空尺）');
+    }
+    var cleanArt = mod.scanArtifact([{ name: 'page.js', size: 9 }], ['page.js'], SPEC);
+    if (cleanArt.verdict !== 'ok') bad.push('干净假产物被误判为 ' + cleanArt.verdict);
+    var bmod = null;
+    try { bmod = require(path.join(__dirname, 'build.js')); } catch (eB) { bmod = null; }
+    if (!bmod || typeof bmod.isExcluded !== 'function') {
+      bad.push('tools/build.js 没把剔除判据导出来（' + String((bmod && 'isExcluded 不是函数') || 'require 失败') +
+        '）—— 面行只能靠正则抄名单，抄的那一份迟早与真源分家（§2 #18）');
+    } else if (!bmod.isExcluded('libs/README.md')) {
+      bad.push('当场问 build.js 的 isExcluded("libs/README.md") 得到"保留" —— 承诺已摘，而那句打印照旧说剔掉了 .md');
+    } else if (bmod.isExcluded('a.md/x.js') || bmod.isExcluded('LICENSE')) {
+      bad.push('判据把带点的目录名或无扩展名的件也剔了 —— 过滤器过宽会连运行时要的件一起削掉');
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 54 项」写在同一页 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+  else if (toolsReadme.indexOf('第 54 项') < 0) bad.push('tools/README.md 没把「第 54 项」与打包自述尺写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形 ----
+  var selfSrc54 = '';
+  try { selfSrc54 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc54 = ''; }
+  assertEarlyExitShape(bad, selfSrc54, 'checkBuildClaims', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '打包自述尺自测红那一块', true);
+
+  if (bad.length) {
+    fail('打包脚本自述对账不成立（症状：`npm run build` 打印的排除面与枚数比真正的过滤器宽，包里躺着承诺剔除的件）：\n      ' +
+      bad.join('\n      ') +
+      '\n      先分清是**承诺与名单分家**（面单）还是**名单与实物分家**（面物）—— 前者把打印改回从数据拼，' +
+      '后者重跑 `npm run build`；不许把那句改回手写、也不许放宽格数下限');
+    return;
+  }
+
+  pass('打包脚本自述对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真跑 zip ' + (res ? res.stats.zipFiles : '读不出') + ' 枚 / 解压目录本项自己走回 ' + stageWalk +
+    ' 枚、其中 .md ' + stageMd + ' 枚 / 承诺扩展名 ' + (res ? res.stats.specExt : '?') +
+    ' / 夹具 ' + (res ? res.stats.fixtures : '?') + ' 例；改前那一形当场注入照红、干净那一形一声不出；' +
+    'tools/README 登记在场）');
+}
+// ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
 //     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
@@ -11785,6 +11997,7 @@ checkRingRestated();
 checkRuleShape();
 checkLedgerPointers();
 checkCtrlChars();
+checkBuildClaims();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
