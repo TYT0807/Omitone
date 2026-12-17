@@ -85,6 +85,10 @@ var LEDGER_SECTIONS = [
   { page: 'CHANGELOG.md', anchor: /^### 批次 / },
   { page: 'HANDOVER.md', anchor: /^### 1\./ }
 ];
+// 名册那一把的**行内时刻**回退锚：`HANDOVER.md` 顶上那一段历轮摘要不是 `### 1.NN` 小节，
+// 但每一行自己写着「批次 NNN（YYYY-MM-DD」—— 段锚一枚都没落在它前面时才吃它（批次 425 实测
+// 名册 9 枚里有 1 枚就卡在这，段锚读不到时刻，而时刻明明写在行上）。
+var ROSTER_ALT = /^> \*\*批次 \d+/;
 // ③ 只有代码文件受「不许写死」这条纪律管
 var CODE_EXT = ['js', 'cjs', 'mjs', 'ts'];
 // 认得的扩展名（判不判是另一回事，先要认得出这是不是指针）
@@ -183,6 +187,10 @@ function zeroWitnessGap(line, at, len) {
   function solo(s, k) {
     if (k < 0 || s.charAt(k) !== '0') return false;
     var a = s.charAt(k - 1), b = s.charAt(k + 1);
+    // ⚠️ 被**一整对括号**包住的 0 是下标或参数（`sws[0]`、`f(0)`），不是「这一句跑出 0」的断言。
+    //   批次 425（队列 #228）实测：台账里一枚把手左邻 8 字就是 `sws[0]`，旧读法把下标顶成零断言，
+    //   既凭空造出 zero-lie，也能把**真死句**从 absent 兜进 zero-witness 咽掉。自测 51 钉这一手（两向都有证人）。
+    if ((a === '[' && b === ']') || (a === '(' && b === ')')) return false;
     return !/[0-9.]/.test(a) && !/[0-9.]/.test(b);
   }
   for (var d = 0; d <= EXIT_ZERO_GAP; d++) {
@@ -1199,7 +1207,9 @@ function runSelfTest() {
         '- 花括号那一形两通路不同义：`grep -n "zz{b}" tools/check.js`。',
         '- 单引号那一形同理：`grep -n "tag: \'" tools/check.js`。',
         '- 反斜杠紧跟方括号那一形也被吃：`grep -n "want\\[rel\\]" tools/check.js`。',
-        '- 字符组那一形两通路同义（阴性对照）：`grep -n "want[[]rel[]]" tools/check.js`。'
+        '- 字符组那一形两通路同义（阴性对照）：`grep -n "want[[]rel[]]" tools/check.js`。',
+        // 51（批次 425／队列 #228）：下标那一形。`sws[0]` 摆在真死句左邻 8 字 —— 旧读法把它顶成零证人（红被咽）。
+        '- 下标那一形不算零断言：先看 `sws[0]`，再点 `grep -n "nothing_here_bk" tools/check.js`。'
       ].join('\n'),
       'tools/README.md': '| 工具 | 号现读 `grep -n TOP tools/check.js` |\n',
       'src/page/README.md': '本段方法 `grep -n aa tools/check.js` 现读。\n'
@@ -1223,13 +1233,21 @@ function runSelfTest() {
     known: true,
     files: ['tools/check.js', 'tools/other.js', 'tools/vanished.js', 'AGENTS.md', 'tools/README.md', 'src/page/README.md']
   };
+  // 夹具那一套「目标源码／跟踪池／跟踪名单」只有这一份 —— 自测里凡要再调一次 `auditExits` 的格都走它，
+  // ⛔ 不许另抄一份 rig（抄了就有两份判据，谁改了其中一份没人知道）。
+  function exitRig(pool, trackedSet) {
+    return {
+      srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
+      poolOf: function () { return pool || exitPool; },
+      trackedOf: fakeTracked(trackedSet || ['tools/check.js', 'tools/other.js', 'tools/vanished.js'])
+    };
+  }
   function runExits(docs, pool, trackedSet, zero, zeroLive) {
+    var rig = exitRig(pool, trackedSet);
     return auditExits({
       pages: docs || exitDocs(),
       pageList: Object.keys(docs || exitDocs()),
-      srcOf: function (f) { return Object.prototype.hasOwnProperty.call(exitSrcMap, f) ? exitSrcMap[f] : null; },
-      poolOf: function () { return pool || exitPool; },
-      trackedOf: fakeTracked(trackedSet || ['tools/check.js', 'tools/other.js', 'tools/vanished.js']),
+      srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf,
       zeroExitGuard: zero,
       assertZeroLive: zeroLive === true
     });
@@ -1258,8 +1276,8 @@ function runSelfTest() {
       'AGENTS.md:10', 'AGENTS.md:11', 'AGENTS.md:12', 'AGENTS.md:13', 'AGENTS.md:14'].map(function (a) { return a + '=' + cellOf(a); }).join(' '));
 
   record('㉚会红的只有那七格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent／zero-lie／path-divergent），未跟踪目标只告警，洞与历史句与零证人与拆不出形状的全都不红',
-    !ex.ok && ex.problems.length === 11
-      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13|28|29|30|31|32|33) /.test(p); })
+    !ex.ok && ex.problems.length === 12
+      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13|28|29|30|31|32|33|35) /.test(p); })
       && ex.warnings.length === 2 && /notes\/tmp\.md/.test(ex.warnings[0]) && /AGENTS\.md:27/.test(ex.warnings[1])
       && cellOf('AGENTS.md:15') === 'placeholder' && cellOf('AGENTS.md:16') === 'history-mask'
       && cellOf('AGENTS.md:17') === 'unsupported'
@@ -1575,6 +1593,79 @@ function runSelfTest() {
     '地板 ' + PAGES.length + ' 页／并进来 ' + (faceReal.extra || 0) + ' 页／读到 ' + Object.keys(faceRealRead).length
       + ' 页／空页 ' + faceReal.list.filter(function (p) { return !faceRealRead[p]; }).length + ' 页（只报不判）');
 
+  // 51（批次 425／队列 #228）：圈号到 ㊿（50）已用尽，往后一律用阿拉伯数字（tools/README.md 那一行记这一手）。
+  // 夹具第 35 行把 `sws[0]` 摆在真死句左邻 8 字：旧读法读成「这句跑出 0」⇒ 掉进 zero-witness（该红的没红），
+  // 现行读法它必须落 absent。另一向同时钉住：裸着写的独立 0 仍是断言 —— 只钉一向就是拿放宽换数好看（§5）。
+  record('51被一整对括号包住的 0 是下标／参数，不算「这句跑出 0」：夹具那一枚 `sws[0]` 挨着真死句，旧读法把它顶成零证人（红被咽），现行必须落 absent；**单侧沾括号**（`[0`／`0]`）与裸写的独立 0 照旧算断言 —— 三向都有证人，⛔ 不是只让数变小的放宽',
+    (function () {
+      var d = exitDocs();
+      var ln = (d['AGENTS.md'] || '').split('\n')[34];
+      if (!ln) return false;                                    // 夹具行整个读不出 —— 这一格红，不许空绿
+      if (ln.indexOf('nothing_here_bk') < 0) return false;      // 落点漂到别的行也算红
+      return cellOf('AGENTS.md:35') === 'absent'
+        && ex.problems.some(function (p) { return /^出口句 AGENTS\.md:35 /.test(p); })
+        && (ex.cells['zero-witness'] || 0) === 2                // 下标不再进那一桶
+        && zeroWitnessGap('q 后取 sws[0]', 0, 1) === -1
+        && zeroWitnessGap('sws[0] 再 q', 9, 1) === -1
+        && zeroWitnessGap('f(0) 再 q', 6, 1) === -1
+        && zeroWitnessGap('q 得 [0] 了', 0, 1) === -1
+        && zeroWitnessGap('q 得 [0 了', 0, 1) === 4
+        && zeroWitnessGap('q 得 0] 了', 0, 1) === 3
+        && zeroWitnessGap('q 得 0 了', 0, 1) === 3
+        && zeroWitnessGap('q **0 处**', 0, 1) === 3;
+    })(),
+    '35=' + cellOf('AGENTS.md:35') + '／zero-witness=' + (ex.cells['zero-witness'] || 0)
+      + ' ／下标形=' + zeroWitnessGap('q 后取 sws[0]', 0, 1) + '、' + zeroWitnessGap('sws[0] 再 q', 9, 1)
+      + '、' + zeroWitnessGap('f(0) 再 q', 6, 1) + '、' + zeroWitnessGap('q 得 [0] 了', 0, 1)
+      + ' ／单侧沾括号=' + zeroWitnessGap('q 得 [0 了', 0, 1) + '、' + zeroWitnessGap('q 得 0] 了', 0, 1)
+      + ' ／裸零=' + zeroWitnessGap('q 得 0 了', 0, 1) + '（仍算断言）');
+
+  // 52（批次 425／队列 #228）：只读名册那一把。三态各占一格，且「不判红」这一手要有证人 ——
+  // 同一份页面在闸面（带 `assertZeroLive`）必须翻成 zero-lie，名册这一面只出数。只钉一向就是拿放宽换数好看。
+  record('52只读名册那一格逐态落位：枚数与今天命中一起印、每枚带所属批次段题当时刻，而**同一枚在闸面会被判成 zero-lie**（证明确实只出数不判红）；段锚一枚都落在它前面时退吃**行内时刻**（`> **批次 NNN（日期**`）；整页读不回单独占一格且那句「不许读成名册 0 枚」在场；名册为空时那句「不说明名册在跑」在场 —— 四态各占一格，⛔ 它不进退出码',
+    (function () {
+      var rig = exitRig();
+      var full = '### 批次 425 · 2026-12-17 · 只读名册\n\n' + exitDocs()['AGENTS.md'];
+      var z1 = zeroLieRoster({ pages: { 'CHANGELOG.md': full }, pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var inGauge = auditExits({
+        pages: { 'CHANGELOG.md': full }, pageList: ['CHANGELOG.md'], srcOf: rig.srcOf,
+        poolOf: rig.poolOf, trackedOf: rig.trackedOf, zeroExitGuard: true, assertZeroLive: true
+      });
+      var row = z1.rows[0];
+      var flip = inGauge.exits.filter(function (e) { return e.cell === 'zero-lie' && e.at === (row ? row.at : ''); }).length;
+      var z2 = zeroLieRoster({ pageList: ['CHANGELOG.md'], srcOf: function () { return null; }, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var z3 = zeroLieRoster({
+        pages: { 'CHANGELOG.md': full.replace(/- 说 0 而盘上有[^\n]*/, '') },
+        pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf
+      });
+      var z4 = zeroLieRoster({
+        pages: { 'CHANGELOG.md': '> **批次 424（2026-12-17，队列 #227 收口 · 只读名册的行内时刻）**：摘要\n\n' + exitDocs()['AGENTS.md'] },
+        pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf
+      });
+      var r4 = z4.rows[0];
+      return !!row && row.n === 1 && row.sectioned && row.section.indexOf('批次 425') === 0 && flip === 1
+        && !!r4 && r4.sectioned && r4.section.indexOf('批次 424（2026-12-17') === 0
+        && /不 进退出码|不进退出码/.test(z1.lines.join(''))
+        && z2.unreadable.length === 1 && z2.rows.length === 0 && /不许读成「名册 0 枚」/.test(z2.lines.join(''))
+        && z3.rows.length === 0 && !z3.unreadable.length && /不说明名册在跑/.test(z3.lines.join(''));
+    })(),
+    (function () {
+      var rig = exitRig();
+      var full = '### 批次 425 · 2026-12-17 · 只读名册\n\n' + exitDocs()['AGENTS.md'];
+      var z1 = zeroLieRoster({ pages: { 'CHANGELOG.md': full }, pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var z2 = zeroLieRoster({ pageList: ['CHANGELOG.md'], srcOf: function () { return null; }, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var z3 = zeroLieRoster({ pages: { 'CHANGELOG.md': full.replace(/- 说 0 而盘上有[^\n]*/, '') }, pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf });
+      var r = z1.rows[0];
+      var z4 = zeroLieRoster({
+        pages: { 'CHANGELOG.md': '> **批次 424（2026-12-17，队列 #227 收口 · 只读名册的行内时刻）**：摘要\n\n' + exitDocs()['AGENTS.md'] },
+        pageList: ['CHANGELOG.md'], srcOf: rig.srcOf, poolOf: rig.poolOf, trackedOf: rig.trackedOf
+      });
+      var r4 = z4.rows[0];
+      return '有枚态=' + z1.rows.length + ' 枚（' + (r ? r.at + ' 今天=' + r.n + ' 时刻=「' + r.section.slice(0, 22) + '」' : '读不出') + '）'
+        + ' ／读不回态=' + z2.rows.length + ' 枚＋' + z2.unreadable.length + ' 格'
+        + ' ／空态=' + z3.rows.length + ' 枚 → ' + String(z3.lines[0] || '').slice(0, 34);
+    })());
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -1597,6 +1688,84 @@ function exitsOnPages() {
     poolOf: trackedPool, trackedOf: trackedFromGit, zeroExitGuard: true
   });
 }
+/** 历轮台账那一档「说 0 而目标今天有命中」的**只读名册** —— 只出数，⛔ 不判红。
+ *
+ *  批次 425（队列 #228）立这一把的来由：批次 424 把两本台账整页并进扫描面实测红 24 条，其中 10 枚是
+ *  zero-lie；逐枚量完（证件 `.workbuddy/t425-zerolie2-1fd1c8df.txt`）剩 9 枚，且 9 枚说的都是**当天那一次
+ *  读数**（锚在「进表之前／补记前／改前／本轮现读」那一族，或只靠 `### 批次 N` 那个带日期的段题）。
+ *  出路既不是给历轮段落开「历史句」第三档（现行两面一枚靶子都没有，就是一把 §5 的空尺），也不是把台账
+ *  并回闸面（那会逼历史段改史 —— 批次 390 走过一次，不再走）；而是**带时刻的只读口径**：每枚印出所属
+ *  批次段题，段题就是「这句说的是哪一天」，判不判交给人，枚数永远不进退出码。
+ *  ⚠️ 三态各占一格（§2 #12）：名册有枚／一枚都没有／整页读不回。后两态措辞不同 ——
+ *     ⛔ 读不回不许塌进「名册 0 枚」，那正是 §5 那种永远绿的空尺。
+ *  @param {{pages?:Object, pageList?:string[], srcOf?:Function, poolOf?:Function, trackedOf?:Function}} opts
+ *     全部可注入（自测不落盘）；真跑一律现读盘。
+ *  @returns {{rows:Array, unreadable:string[], lines:string[], stats:string[]}} `lines` 就是要印的那几句话
+ */
+function zeroLieRoster(opts) {
+  var o = opts || {};
+  var list = o.pageList && o.pageList.length ? o.pageList : LEDGER_SECTIONS.map(function (s) { return s.page; });
+  var anchorOf = {};
+  LEDGER_SECTIONS.forEach(function (s) { anchorOf[s.page] = s.anchor; });
+  var readOf = o.srcOf || srcFromDisk;
+  var pages = {};
+  var unreadable = [];
+  list.forEach(function (p) {
+    var t = o.pages ? o.pages[p] : readOf(p);
+    if (typeof t !== 'string' || !t) unreadable.push(p + '（' + (o.pages ? '名单里有这一页，内容空／没喂进来' : '整页读不出来') + '）');
+    else pages[p] = t;
+  });
+  // ⛔ 这里**不带** `assertZeroLive`：闸面才要求「说 0 就得今天是 0」，这一档只把「今天有命中」量出来给人看。
+  var res = auditExits({
+    pages: pages, pageList: list, srcOf: readOf, poolOf: o.poolOf || trackedPool,
+    trackedOf: o.trackedOf || trackedFromGit, zeroExitGuard: true
+  });
+  var marksCache = {};
+  function sectionFor(page, lineNo) {
+    if (!marksCache[page]) {
+      var ls = String(pages[page] || '').split(/\r?\n/);
+      var re = anchorOf[page] || /^### /;
+      var marks = [];
+      var alt = [];
+      for (var i = 0; i < ls.length; i++) {
+        var t = String(ls[i]).replace(/^#+\s*/, '').replace(/^> \*\*/, '').slice(0, 60);
+        if (re.test(ls[i])) marks.push({ at: i + 1, title: t });
+        else if (ROSTER_ALT.test(ls[i])) alt.push({ at: i + 1, title: t });
+      }
+      marksCache[page] = { marks: marks, alt: alt };
+    }
+    function pick(ms) {
+      var got = null;
+      for (var k = 0; k < ms.length; k++) { if (ms[k].at <= lineNo) got = ms[k]; else break; }
+      return got;
+    }
+    // 主锚拿得到就用主锚；一枚都在它前面（`HANDOVER.md` 顶部那段历轮摘要）才退到**行内时刻**
+    return pick(marksCache[page].marks) || pick(marksCache[page].alt);
+  }
+  var rows = res.exits.filter(function (e) { return e.cell === 'zero-witness' && e.n > 0; }).map(function (e) {
+    var parts = String(e.at).split(':');
+    var sec = sectionFor(parts[0], Number(parts[1]));
+    return {
+      at: e.at, page: parts[0], line: Number(parts[1]), n: e.n, needle: e.needle,
+      section: sec ? sec.title : '（这一页一个段锚都没命中 —— 时刻读不出，那一格单独占）',
+      sectioned: !!sec
+    };
+  });
+  var lines = [];
+  if (unreadable.length) {
+    lines.push('读不回：' + unreadable.join(' / ')
+      + ' —— 单独占一格，⛔ 不许读成「名册 0 枚」（§2 #12：不知道 ≠ 没有）');
+  } else if (!rows.length) {
+    lines.push('名册 0 枚 —— 只说明这一档今天没有「说 0 而目标有命中」的句子，'
+      + '⛔ 不说明名册在跑，更不许读成「台账都干净」（§5 判据自指＝永远绿的空尺）');
+  } else {
+    var noTime = rows.filter(function (r) { return !r.sectioned; }).length;
+    lines.push('名册 ' + rows.length + ' 枚（时刻读不出的 ' + noTime + ' 枚）—— 逐枚要人工判「当天那一次读数」还是'
+      + '「今天仍该 0」；这一档⛔ 不进退出码（§4 末 append-only，史实句不回改）');
+  }
+  return { rows: rows, unreadable: unreadable, lines: lines, stats: res.stats };
+}
+
 function reportExits(res, tag) {
   res.stats.forEach(function (s) { console.log('  · ' + s); });
   if (process.argv.indexOf('--report') >= 0) {
@@ -1633,6 +1802,21 @@ function main() {
       console.log('  · ' + s.page + ' 认到「' + s.title + '」行 ' + s.from + '…' + s.to + '（只判这一段）');
     });
     process.exit(a && b ? 0 : 1);
+  }
+  if (argv.indexOf('--zerolie') >= 0) {
+    // ⚠️ 这一发**只出数**：枚数多少都不进退出码。要判红的是第 43 项那两面（`--exits`），不是这里。
+    var zr = zeroLieRoster({});
+    console.log('== 历轮台账整页 ·「说 0 而目标今天有命中」只读名册（⛔ 不判红）==');
+    if (zr.unreadable.length) {
+      zr.lines.forEach(function (l) { console.log('  · ' + l); });
+      process.exit(1);                                   // 页面读不回是**量不到**，不是「没有」
+    }
+    zr.rows.forEach(function (r) {
+      console.log('  · ' + r.at + '  今天命中 ' + r.n + ' 枚  时刻=「' + r.section + '」'
+        + '  串=' + JSON.stringify(String(r.needle || '').slice(0, 46)));
+    });
+    zr.lines.forEach(function (l) { console.log('  · ' + l); });
+    process.exit(0);
   }
   if (argv.indexOf('--ledger') >= 0) {
     var lr = auditLedger({});
@@ -1700,6 +1884,7 @@ module.exports = {
   parseSpan: parseSpan, auditFiles: auditFiles, readRealPages: readRealPages,
   collectSpans: collectSpans, parseGrep: parseGrep, grepToJs: grepToJs, rxCount: rxCount,
   auditExits: auditExits, auditExitFaces: auditExitFaces, exitsOnPages: exitsOnPages,
+  zeroLieRoster: zeroLieRoster,
   trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
