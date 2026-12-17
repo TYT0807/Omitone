@@ -1856,7 +1856,8 @@ node tools/github-release.js swap-selftest      # 逐格对照，不联网、不
 | `zero-witness` | 目标读得回、盘上就是 0 命中，而出口句前后 ≤14 字内紧贴一枚**独立成词的 0** —— 这句的真值条件本来就是「跑出 0」 | 否（要求改成「目标可读」；目标真读不到仍走 `target-absent` 红） |
 | `unsupported`／`bad-regex` | 整词 `-w`／`-x`、`[[:alpha:]]` 这类 JS 没有等价物的码型 | 否，但**单独占一格** |
 | `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command` | 拆不出唯一形状 | 否（宁缺毋滥） |
-| `target-untracked` | 目标在 `.gitignore` 区（`notes/`、`expr/`、git 的路径排除语法那一类） | **只告警**，口径同上「三态」 |
+| `target-untracked` | 目标真在 `.gitignore` 区（`notes/`、`expr/` 那一类），换台机器读不到 | **只告警**，口径同上「三态」。⚠️ 批次 427 起**不再把 git 的路径排除语法算进来** —— 那一形交下面那格 |
+| `pathspec-filter` | 目标**清一色**是 git pathspec 排除写法（`:!X`／`:(exclude)X`）：命令没有可判的目标，照跟踪名单判它就会报出一句关于**跟踪件**的假话 | 否（出声不判，⛔ 也不静默丢；正控在自测第 54 格） |
 
 ⛔ **别拿 JS 正则读 grep** —— 这一维的承重全在那张三向方言表（BRE／ERE／定长）：
 BRE 里裸的 `( ) | + ? { }` 是**字面量**，加了反斜杠才特殊，JS 恰好相反。本轮起手那份一次性探针
@@ -2305,6 +2306,8 @@ JS 读成空字符组加一枚字面右括号 ⇒ **永远不命中**；新写�
 ⚠️ 别拿这句当判据在跑的证明，分母那句才是）。反向验证一发（`.workbuddy/t423-revprobe-1fd1c8df.log`）：
 把批次 421 那枚原始形状临时注入本页尾行 ⇒ 整页档立刻红 1 条并点名「反斜杠紧跟[」，且那一枚**同时落 hit**
 （证明新格不吞原有账），复量分母 22 → 23；跑完按字节还原并比 sha 回起点（`90588ccf23daf941`，CR／LF 两枚同复量）。
+
+**批次 427／队列 #230 补的这一格叫 `pathspec-filter`（把排除写法当文件目标，量回来一句假告警）** —— 立项前先拿盘上的东西把「那句话是假的」钉住，不靠夹具才红：`docs/AGENTS-why.md` 有四处教人**把排除写进命令**（现读 `grep -n "REV97" docs/AGENTS-why.md`），写的是 `git grep -l REV97 -- ':!CHANGELOG.md'`；`parseGrep` 收下 `:!CHANGELOG.md` 当目标、`expand()` 摊成空集、落进 `dead`，于是 `check.js` 六项告警里四项在说「目标 `:!CHANGELOG.md` 不在跟踪名单里（`.gitignore` 区）」—— 而 `git ls-files -- CHANGELOG.md` 回 `CHANGELOG.md`、`.gitignore` 里 `CHANGELOG` 命中 0 行（两枚读数与全族清单都在 `.workbuddy/t427-pathspec-probe-1fd1c8df.txt`、`.workbuddy/t427-magic-scan-1fd1c8df.txt`）。同族共 **11 处／2 形**，今天会告警的只有整页档那一面 4 枚，另 7 枚躺在 `CHANGELOG.md` 历轮段落里（append-only，不回改）⇒ 今天不响不等于不存在。判据由此定死：只认**落在 grep 命令目标位、且首字符是冒号**那一枚（Windows 文件名里冒号非法，所以这一判据不是猜）；⛔ 散文与正则里的冒号不算 —— `README.md` 与 `docs/DEVELOPER.md`各有一枚 `(?:^|\.)` 形状的 `:^`，那是正则的非捕获组，核过不同族。**不吞原有账**（同一枚混着真目标照常落 hit）、**不静默丢**（格数进 `--exits` 自己那一行）、⛔ **也不把这一族整个豁免**：真未跟踪目标照旧告警那一手是第 54 格的正控。五把反向验证（`.workbuddy/t427-knives-1fd1c8df.py`）各只让 1/44 格红：摘识别／让那一格静默／放宽成无条件豁免／把魔块从目标名单里摘掉／让那一格回头去告警，跑完按字节还原，sha 回起点 `dfde3ec101e09c96`（CR／LF 两枚同复量）。⚠️ 第四把顺手量了一发跨尺 A/B：把魔块从 `targets` 摘掉后 `node tools/recheck-ledger-pointers.js` 的输出**逐字没翻面** —— 它只在 `档:号` 落在空行／节标题行时才问「同行有没有出口句把手」，而 `docs/AGENTS-why.md` 压根不在它的射程里。所以「摘掉会翻那四行」这句**今天量不出来**，只能算射程内写得出来的一种形状 —— 板子初稿把它写成今天的读数，本轮按量回来的改口（`targets` 仍然照旧留着，理由不变）。
 
 ## audit-ctrl-chars.js（第 53 项）
 

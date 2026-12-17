@@ -242,7 +242,7 @@ function parseGrep(span) {
   var toks = firstCommand(shellTokens(String(span))), gi = -1;
   for (var i = 0; i < toks.length; i++) { if (/^(?:[A-Za-z0-9_./-]*\/)?(?:e?g?|pg)rep$/.test(toks[i].t)) { gi = i; break; } }
   if (gi < 0) return { cell: 'not-a-command' };
-  var flags = '', longOpts = [], needle = null, needleQuoted = false, targets = [];
+  var flags = '', longOpts = [], needle = null, needleQuoted = false, targets = [], filters = [];
   var expect = null;   // 'file' → 下一枚是 -f 的码型文件；'pattern' → 下一枚是 -e 的串
   for (var j = gi + 1; j < toks.length; j++) {
     var tk = toks[j];
@@ -260,12 +260,22 @@ function parseGrep(span) {
     }
     if (needle == null) { needle = tk.t; needleQuoted = tk.quoted; continue; }
     targets.push(tk.t);
+    // 目标位上首字符是「:」⇒ git pathspec 魔块（`:!X` 排除、`:(exclude)X`、`:/X`），不是文件路径。
+    // 判据不靠猜：Windows 文件名里「:」非法（盘符形如 `C:\` 带反斜杠），所以这一枚落不进任何真实目标。
+    // ⚠️ 只认**目标位**：散文与正则里的冒号不算（`README.md` 与 `docs/DEVELOPER.md` 各有一枚
+    // `(?:^\|\.)(?:ppt|…)$` 形状的 `:^`，那不在目标位，⛔ 不是同族）。
+    if (String(tk.t).charAt(0) === ':') filters.push(tk.t);
   }
   if (longOpts.indexOf('-f') >= 0) return { cell: 'pattern-file' };
   if (needle == null) return { cell: 'no-needle' };
   if (needle === '') return { cell: 'empty-needle' };
   if (!targets.length) return { cell: 'no-target', needle: needle };
-  return { cell: null, flags: flags, needle: needle, needleQuoted: needleQuoted, targets: targets };
+  // ⚠️ `targets` 里**照旧留着**魔块：`tools/recheck-ledger-pointers.js` 的 `hasExitHandle()` 拿
+  // 「格名为空且有目标」当判据，把魔块从目标名单里摘掉，就会让「一行只靠一枚排除写法当把手」那种台账行
+  // 从「有把手」翻成「没把手」。⚠️ **今天量不出翻面**（批次 427 的 K4 刀 A/B：recheck 的输出逐字相同 ——
+  // 它只在 `档:号` 落在空行／节标题行时才问这一手，而 `docs/AGENTS-why.md` 压根不在它的射程里），
+  // 但那一形是台账里写得出来的东西 ⇒ **只改目标判定，不改形状判定**。
+  return { cell: null, flags: flags, needle: needle, needleQuoted: needleQuoted, targets: targets, filters: filters };
 }
 
 var RE_JS_MET = /[.*+?^${}()|[\]\\]/g;
@@ -513,6 +523,9 @@ function auditFiles(opts) {
  *              `zero-witness`（紧贴 span 的独立 0 ⇒ 这句的真值条件是「跑出 0」，面不再要求 ≥1 命中；
  *                目标读不到仍走 `target-absent`，不被这一格吞掉。批次 408／队列 #211）／
  *              `unsupported`／`bad-regex`（`-w`、`[[:alpha:]]`、JS 没有等价物的码型）、
+ *              `pathspec-filter`（目标**清一色**是 git pathspec 排除写法 `:!X`／`:(exclude)X`：这条命令没有可判的目标，
+ *                于是既不按跟踪名单告警、也不判红，但枚数与落点留在这一格里 —— 批次 427／队列 #230。
+ *                ⛔ 不是把这一族整个豁免：真未跟踪目标照旧告警，正控在自测第 54 格）、
  *              `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command`（拆不出唯一形状）。
  *  ⚠️ 命中数按**匹配次数**数（`grep` 打印的是行数，一条里两处命中这里算两枚）；本维度只判「有没有」，不判「几行」。
  *
@@ -591,6 +604,7 @@ function auditExits(opts) {
 
     var files = [], dead = [], poolBlind = false;
     g.targets.forEach(function (tok) {
+      if ((g.filters || []).indexOf(tok) >= 0) return;   // pathspec 排除写法不是文件目标，别拿跟踪名单判它
       var got = expand(tok);
       if (got === null) { poolBlind = true; return; }
       if (got.length) files = files.concat(got); else dead.push(tok);
@@ -598,6 +612,12 @@ function auditExits(opts) {
     if (poolBlind) {
       bump('pool-unknown', { at: at, span: rec.span, cell: 'pool-unknown', why: 'git 读不出跟踪名单，目录/glob 目标无从展开' });
       problems.push('出口句 ' + at + ' 的目标要按跟踪名单展开，而 git 答不出名单 —— 这一格读不出，不许读成「都正常」（§2 #12 三态）');
+      return;
+    }
+    // 目标**清一色**是排除写法：这条命令没有可判的目标，但信息不许静默丢掉（批次 427／队列 #230）。
+    // ⛔ 不是把这一族整个豁免 —— 真未跟踪目标照旧告警，正控就在自测第 54 格里。
+    if (!files.length && !dead.length && (g.filters || []).length) {
+      bump('pathspec-filter', { at: at, span: rec.span, cell: 'pathspec-filter', needle: g.needle, filters: g.filters.join(' ') });
       return;
     }
     if (!files.length && dead.length) {
@@ -1711,6 +1731,48 @@ function runSelfTest() {
         + '／读不回格=' + c3.unreadable.length
         + '／闸面会红（追加前）=' + eA.problems.length + '（追加后）=' + eB.problems.length;
     })());
+
+  // 54（批次 427／队列 #230）：目标**清一色**是 git pathspec 排除写法的出口句 —— 那条命令没有可判的目标，
+  // 于是既不按跟踪名单告警（那会报出一句关于**跟踪件**的假话：`CHANGELOG.md` 明明在名单里）、也不判红，
+  // 只落进 `pathspec-filter` 出声。⛔ 这一格不许把整族豁免掉：正控就在同一格里 —— 真未跟踪目标照旧告警、
+  // 真目标加排除写法照旧判 hit、会红与告警的全文与「不加这几行」逐字相等。
+  // ⚠️ 追加在夹具尾部（⛔ 不动既有行号），所以 ㉙／㉚ 钉的那些枚数一枚都不会变。
+  var pfRig = (function () {
+    var d = exitDocs();
+    var tail = d['AGENTS.md'].split('\n').length;
+    d['AGENTS.md'] += '\n'
+      + '- 排除写进命令那一支（短形）：`git grep -l REV97 -- \':!CHANGELOG.md\'`。'
+      + '\n- 长形那一支：`git grep -l REV178 -- \':(exclude)CHANGELOG.md\'`。'
+      + '\n- 真目标加排除写法照常判：`grep -n "if (x)" tools/check.js \':!CHANGELOG.md\'`。'
+      + '\n- 冒号在**串**里不是排除写法：`grep -n "tag:" tools/check.js`。'
+      + '\n- 散文里的冒号caret也不是：`(?:^|\\.)(?:ppt|mp4)$` 这一枚压根不是命令。';
+    return {
+      at: {
+        short: 'AGENTS.md:' + (tail + 1), long: 'AGENTS.md:' + (tail + 2),
+        mixed: 'AGENTS.md:' + (tail + 3), needle: 'AGENTS.md:' + (tail + 4), prose: 'AGENTS.md:' + (tail + 5)
+      },
+      r: runExits(d),
+      r0: patched(function () {})
+    };
+  })();
+  record('54pathspec 排除写法那一格逐态落位：短形 `:!X` 与长形 `:(exclude)X` 各出一枚进 `pathspec-filter`（不告警、不会红）；正控三条 —— 真未跟踪目标照旧告警、真目标加排除写法照旧判 hit、串里与散文里的冒号都不进这一格；⛔ 会红与告警的全文必须与「不加这几行」逐字相等（批次 427／队列 #230）',
+    cellOf(pfRig.at.short, pfRig.r) === 'pathspec-filter'
+      && cellOf(pfRig.at.long, pfRig.r) === 'pathspec-filter'
+      && pfRig.r.cells['pathspec-filter'] === 2
+      && cellOf(pfRig.at.mixed, pfRig.r) === 'hit'
+      && cellOf(pfRig.at.needle, pfRig.r) === 'hit'
+      && cellOf(pfRig.at.prose, pfRig.r) !== 'pathspec-filter'
+      && pfRig.r.warnings.some(function (w) { return /notes\/tmp\.md/.test(w); })
+      && !pfRig.r.warnings.some(function (w) { return /REV97|REV178|CHANGELOG\.md/.test(w); })
+      && !pfRig.r.problems.some(function (p) { return /REV97|REV178|CHANGELOG\.md/.test(p); })
+      && pfRig.r.problems.join('\n') === pfRig.r0.problems.join('\n')
+      && pfRig.r.warnings.join('\n') === pfRig.r0.warnings.join('\n'),
+    '短形=' + cellOf(pfRig.at.short, pfRig.r) + '／长形=' + cellOf(pfRig.at.long, pfRig.r)
+      + '／格数=' + (pfRig.r.cells['pathspec-filter'] || 0)
+      + '／混编=' + cellOf(pfRig.at.mixed, pfRig.r) + '／串里冒号=' + cellOf(pfRig.at.needle, pfRig.r)
+      + '／散文冒号=' + cellOf(pfRig.at.prose, pfRig.r)
+      + '／告警=' + pfRig.r.warnings.length + '（基线 ' + pfRig.r0.warnings.length + '）'
+      + '／会红=' + pfRig.r.problems.length + '（基线 ' + pfRig.r0.problems.length + '）');
 
   var n = cases.length;
   cases.forEach(function (c) {

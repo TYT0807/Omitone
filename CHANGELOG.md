@@ -7,6 +7,18 @@
 
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
+### 批次 427 · 2026-12-17 · 队列 #230 收口（出口句的目标提取把 git 的 pathspec 排除写法当成文件路径 —— 六项告警里四项在说一句关于**跟踪件**的假话；新开一格 `pathspec-filter` 把它接住，⛔ 不整族豁免）
+- **门面**：不用补（理由：本轮 tracked 改动是 `tools/audit-live-pointers.js`、`tools/check.js`、`tools/README.md` —— 用户看得见的下载入口、安装步骤、版本说明一个字没变，`main` 门面页保持 1.3.2 冻结态，预览通道照旧只发 `omitone-preview.zip`。）
+- **症状（板上 #230 原文，本轮逐条现读复量）**：`docs/AGENTS-why.md` 有四处教人**把排除写进命令**，写的是 `git grep -l REV97 -- ':!CHANGELOG.md'`（现读 `grep -n "REV97" docs/AGENTS-why.md`）；`parseGrep` 把 `:!CHANGELOG.md` 收进目标名单、`expand()` 摊成空集、落进 `dead`，于是 `readFail()` 报出「目标 `:!CHANGELOG.md` 不在跟踪名单里（`.gitignore` 区），换台机器读不到」。
+- **那句话是假的（两枚盘证，⛔ 不是推理）**：`git ls-files -- CHANGELOG.md` 回 `CHANGELOG.md`（跟踪件），`.gitignore` 里 `CHANGELOG` 命中 **0** 行。两枚读数与逐枚落点都在 `.workbuddy/t427-pathspec-probe-1fd1c8df.txt` ③ 段与 `.workbuddy/t427-magic-scan-1fd1c8df.txt`。
+- **代价是量出来的**：`node tools/check.js` 修前 6 项告警里有 **4** 项是这一枚（逐条现读 `.workbuddy/t427-check-1fd1c8df.log`）—— 告警是仓库「我不知道」的信号，四枚假的分走六枚里的四枚，真有一枚未跟踪目标就会被淹掉。同族全仓共 **11 处／2 形**（`:!` 10 枚／`:(exclude)` 1 枚），今天会响的只有整页档那面 4 枚，另 7 枚躺在 `CHANGELOG.md` 历轮段落里（append-only，不回改）⇒ 今天不响不等于不存在。
+- **落的判据（只改目标判定，不改形状判定）**：`parseGrep` 认「目标位首字符是冒号」那一枚并**另存进 `filters`**（Windows 文件名里冒号非法，所以这一判据不是猜；⛔ 不认散文与正则里的冒号 —— `README.md` 与 `docs/DEVELOPER.md` 各一枚 `:^` 实为 `(?:^|\.)` 非捕获组，核过不同族）；`auditExits` 展开目标时跳过 `filters`，目标清一色是魔块时落 `pathspec-filter` **出声但不判**；`targets` 里照旧留着魔块 —— 摘掉会让 `tools/recheck-ledger-pointers.js` 的 `hasExitHandle()` 那一维改口。
+- **⚠️ 板子初稿有一条推论今天量不出，本轮按盘上的改口**：原话是「摘掉 `targets` 会让那四行从有把手翻成没把手，而今天读成有是对的」。K4 那一把刀实测 A/B：摘掉后 `node tools/recheck-ledger-pointers.js` 退出码与输出**逐字没翻面** —— 它只在 `档:号` 落在空行／节标题行时才问这一手，而 `docs/AGENTS-why.md` 压根不在它的射程里。结论降级成「射程内写得出来的一种形状」；**做法不变**（`targets` 仍照旧留着），只是理由不许冒充读数。
+- **⛔ 不修成整族豁免**：第 54 格自带三条正控 —— 真未跟踪目标（`notes/tmp.md`）照旧告警、真目标加排除写法照旧判 hit、串里与散文里的冒号都不进这一格；且「会红与告警的全文」必须与「不加那五行夹具」逐字相等。
+- **反向验证（五把，各只让 1/44 格红，跑完按字节还原、sha 回起点 `dfde3ec101e09c96`）**：摘识别／让那一格静默丢掉／放宽成无条件豁免／把魔块从目标名单里摘掉（顺带量上面那条 A/B）／让那一格回头去告警。驱动 `.workbuddy/t427-knives-1fd1c8df.py`。⚠️ 刀自己先咬空过一次：`run_selftest` 少带 `--selftest`，五把全读到「0 枚红」—— 修法是在开跑前钉一句「基线那句必须真读到自测通过与 44 格」，否则刀具本身就是空尺（§5）。
+- **名册与读数**：自测 43 → **44** 格（格数以真源打印那一行为准），`check.js` 第 43 项地板与点名名单同步、不新开项号；出口句整页档那一面 `pathspec-filter=4`、两档会红 **0** 条；套件：`npm test` 退 0（集成 **1286**／worker **149**）、`npm run check` 退 0（告警 **6 → 2**，剩那两项本轮前就在）；⚠️ **e2e 那一本本轮没跑** —— 没动浏览器行为，那本账停在 2026-12-16。
+- **现读（本节不抄行号）**：判据那一枚现读 `grep -n "filters.push" tools/audit-live-pointers.js`；那一格现读 `grep -n "pathspec-filter" tools/audit-live-pointers.js`；点名那一枚现读 `grep -n "pathspec 排除写法那一格逐态落位" tools/check.js`；四处教人写排除的原句现读 `grep -n "REV97" docs/AGENTS-why.md`。
+
 ### 批次 426 · 2026-12-17 · 队列 #229 收口（回写锚撞车那一族从「当场拒写」变成「先有名册」：量两形、⛔ 不判红也不改标题）
 - **门面**：不用补（理由：本轮 tracked 改动是 `tools/audit-live-pointers.js`、`tools/check.js` 与三本文档 —— 用户看得见的下载入口、安装步骤、版本说明一个字没变；`main` 门面页保持 1.3.2 冻结态，预览通道照旧只发 `omitone-preview.zip`。）
 - **症状（板上 #229 原文，本轮逐条现读复量）**：批次 424 往 `tools/README.md` 的「### 已知的自己踩过的坑」前插新节时，锚命中 **2** 枚，一次性脚本当场拒写（`append-anchor=2`）；批次 425 改那张表的行时，同一句行尾样板串在 **2** 行尾巴上都在，同样只能拒写。两处都不是尺的 bug，是**门面缺一道「回写锚会不会撞」的体检** —— 锚不唯一时脚本只能拒写、不能选边。
