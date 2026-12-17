@@ -7,6 +7,16 @@
 
 
 ## 1.3.3 — 实验版（2026-12-05，预览那一发的 tag 落在哪一发现在读得回来）
+### 批次 428 · 2026-12-18 · 队列 #231 收口（一格的名字宽过它的判据 —— 六种「不是排除」的 pathspec 形被说成「这条命令没有可判的目标」）
+- **门面**：不用补（理由：本轮 tracked 改动只有 `tools/audit-live-pointers.js` 与 `tools/README.md`，两样都不在打包 `INCLUDE` 白名单里 ⇒ 用户装到的东西零改动，也没有「自检 N 项」这类要回填的计数句。门面那一页现读 `grep -n "pathspec" README.md` 今天 **0** 处）
+- **症状（先钉住那句话为什么是假的，⛔ 不是推理）**：`filters` 收的是**整族** pathspec 魔块（判据＝落在 grep 命令目标位、首字符是冒号，现读 `grep -n "filters.push" tools/audit-live-pointers.js`），可这一格的名字、头注、`tools/README.md` 那一行、自测 label 都只承认**排除**两形（现读 `grep -n "清一色.*是 git pathspec 排除写法" tools/audit-live-pointers.js`）。⚠️ 代码自己那条行内注早就把 `:/X` 写进去了（现读 `grep -n "pathspec 魔块" tools/audit-live-pointers.js`）⇒ **文档与文档、文档与脚边的注释互相矛盾，不是笔误**。后果不只是名字窄：`:(glob)`／`:/`／`:./`／`:(icase)`／`:(literal)` 这几形**恰恰指向真文件**，落进「这条命令没有可判的目标」那一格等于把可判的账咽掉 —— 是批次 427 那枚假告警的**反向同族**（那一枚多报，这一枚少判）。
+- **代价是量出来的**：只读探针 `.workbuddy/t428-probe2-1fd1c8df.js` → 同名 `.txt`，合成 11 形分别喂 `parseGrep` 与 `auditExits`：实测 **8 形进 `filters`、8 形全落 `pathspec-filter`**，三条对照同时到位（盘符 `C:\foo` 不进 → `target-untracked`、真目标混排除照旧 `hit`、串里的冒号不进 → `absent`）。全域命中清单：`git grep` 扫跟踪文档，盘上只有排除两形共 **11 处／2 形**（与批次 427 同一本账），非排除六形今天 **0 处** ⇒ 本轮量到的是**潜伏的错标加一格空心**，今天不响不等于不存在。
+- **⚠️ 第一发探针那一维读不出，单独占一格**：`.workbuddy/t428-probe-1fd1c8df.js` 交回时 `cells` 那本计数器是空的 ＋「一枚 `grep -n …` 都没认出来」—— 成因是**我的夹具不合法**：`collectSpans` 只走反引号片段（现读 `grep -n "RE_SPAN = " tools/audit-live-pointers.js`），裸写的 `- git grep …` 一枚 span 都不产生。⛔ 不当成「这些形都没落格」（§2 那条「读不出单独占一格」）。v2 把命令裹进反引号才量到上面那 8 形 —— 顺带说一句：工具那句「一把尺从此扫不到东西」是对的，它没有替我的假绿说话。
+- **做法**：判据拆两格。新增 `pathspecExclude()`（只认 `:!` 与 `:(exclude`，⛔ 不按「首字符冒号」一刀切，现读现取）；目标**清一色**排除仍落 `pathspec-filter`，含**非排除**魔块落新格 `pathspec-magic` 且**出声**（告警点名那一枚，只告警不红）；只要还有真目标，那枚照常判 `hit`／`dead`，只多一句告警。`targets` 里照旧留着魔块（形状判定一个字没动，理由同批次 427）。⛔ 没把整族豁免：真未跟踪目标照旧告警。
+- **出路 A 被否（拿刀量的，不是嘴上说的）**：收窄判据只认 `:!`／`:(exclude)` ⇒ 非排除形退回 `targets`、`expand()` 摊成空集、又落回一句关于跟踪件的假告警 —— 只是换个方向假。五把刀里 K5 那一把量的就是它。
+- **自测 44 → 45**：新第 55 格带四条正控（真目标混魔块照旧判 `hit`／魔块告警恰好 **4** 枚点名那一枚／会红一枚都不多仍 **12**／清一色排除仍走旧那一格）。
+- **反向验证五把**（`.workbuddy/t428-knives-1fd1c8df.py`）各只让 **1/45** 格红：判据认不出排除与非排除之别／让魔块静默／把「目标存在」说成「没有可判目标」／把出声不判改成判红／收窄成出路 A 的形状 —— 跑完按字节还原，sha 回起点 `ff0630d3f1df8f98`（CR／LF 两枚同复量）。
+- **读数**：`node tools/audit-live-pointers.js --exits` 整页档那面 `pathspec-filter=4`／`pathspec-magic` **0 枚**（盘上今天确实没有非排除形，逐条现读 `.workbuddy/t428-exits-1fd1c8df.txt`）、台账档 `pathspec-filter=1`，两档会红 **0** 条；`node tools/check.js` 退出 **0**、告警 **2** 项（与批次 427 收口时同一本账，逐条现读 `.workbuddy/t428-check9-1fd1c8df.log`）。⚠️ **e2e 本轮没跑** —— 没动浏览器行为，那本账停在 2026-12-16。
 ### 批次 427 · 2026-12-17 · 队列 #230 收口（出口句的目标提取把 git 的 pathspec 排除写法当成文件路径 —— 六项告警里四项在说一句关于**跟踪件**的假话；新开一格 `pathspec-filter` 把它接住，⛔ 不整族豁免）
 - **门面**：不用补（理由：本轮 tracked 改动是 `tools/audit-live-pointers.js`、`tools/check.js`、`tools/README.md` —— 用户看得见的下载入口、安装步骤、版本说明一个字没变，`main` 门面页保持 1.3.2 冻结态，预览通道照旧只发 `omitone-preview.zip`。）
 - **症状（板上 #230 原文，本轮逐条现读复量）**：`docs/AGENTS-why.md` 有四处教人**把排除写进命令**，写的是 `git grep -l REV97 -- ':!CHANGELOG.md'`（现读 `grep -n "REV97" docs/AGENTS-why.md`）；`parseGrep` 把 `:!CHANGELOG.md` 收进目标名单、`expand()` 摊成空集、落进 `dead`，于是 `readFail()` 报出「目标 `:!CHANGELOG.md` 不在跟踪名单里（`.gitignore` 区），换台机器读不到」。

@@ -278,6 +278,17 @@ function parseGrep(span) {
   return { cell: null, flags: flags, needle: needle, needleQuoted: needleQuoted, targets: targets, filters: filters };
 }
 
+/**
+ * `filters` 收的是**整族** pathspec 魔块（首字符冒号），可「不是文件路径」不等于「没有可判的目标」：
+ * `:!X`／`:(exclude)X` 才是排除（那一条命令确实没剩下可判的目标），而 `:(glob)`／`:/`／`:^`／`:./`／
+ * `:(icase)`／`:(literal)` 这六形**恰恰指向真文件**（批次 428／队列 #231 实测：八形全落同一格）。
+ * 判据只认盘上的形，⛔ 不按「首字符是冒号」一刀切；两种拼法之外不认。
+ */
+function pathspecExclude(tok) {
+  var s = String(tok);
+  return s.indexOf(':!') === 0 || s.indexOf(':(exclude') === 0;
+}
+
 var RE_JS_MET = /[.*+?^${}()|[\]\\]/g;
 /**
  * 把手在两通路是否同义（批次 423／队列 #226）。⚠️ 静态判据，不是「跑两遍比读数」——
@@ -523,9 +534,13 @@ function auditFiles(opts) {
  *              `zero-witness`（紧贴 span 的独立 0 ⇒ 这句的真值条件是「跑出 0」，面不再要求 ≥1 命中；
  *                目标读不到仍走 `target-absent`，不被这一格吞掉。批次 408／队列 #211）／
  *              `unsupported`／`bad-regex`（`-w`、`[[:alpha:]]`、JS 没有等价物的码型）、
- *              `pathspec-filter`（目标**清一色**是 git pathspec 排除写法 `:!X`／`:(exclude)X`：这条命令没有可判的目标，
+ *              `pathspec-filter`（目标**清一色**是 git pathspec **排除**写法 `:!X`／`:(exclude)X`：这条命令没有可判的目标，
  *                于是既不按跟踪名单告警、也不判红，但枚数与落点留在这一格里 —— 批次 427／队列 #230。
  *                ⛔ 不是把这一族整个豁免：真未跟踪目标照旧告警，正控在自测第 54 格）、
+ *              `pathspec-magic`（目标里混着**非排除**的 pathspec 魔块 `:(glob)`／`:/`／`:^`／`:./`／`:(icase)`／`:(literal)`：
+ *                这些**指向真文件**而本尺不会展开它们 ⇒ 目标**清一色**是这一族时落这一格并出声，
+ *                ⛔ 不许说成「没有可判的目标」；只要还有真目标，那枚照常判（hit／dead 照旧），只多一句告警 ——
+ *                批次 428／队列 #231。判据只认盘上的形，见 `pathspecExclude()`）、
  *              `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command`（拆不出唯一形状）。
  *  ⚠️ 命中数按**匹配次数**数（`grep` 打印的是行数，一条里两处命中这里算两枚）；本维度只判「有没有」，不判「几行」。
  *
@@ -602,9 +617,13 @@ function auditExits(opts) {
         + JSON.stringify(String(g.needle).slice(0, 40)) + ' —— 人抄终端与脚本 spawn 的读数不是同一本账');
     }
 
-    var files = [], dead = [], poolBlind = false;
+    var files = [], dead = [], poolBlind = false, magicOther = [];
     g.targets.forEach(function (tok) {
-      if ((g.filters || []).indexOf(tok) >= 0) return;   // pathspec 排除写法不是文件目标，别拿跟踪名单判它
+      if ((g.filters || []).indexOf(tok) >= 0) {
+        // pathspec 魔块不是朴素路径，别拿跟踪名单判它；但**非排除**那一族是有目标的，不许咽掉（批次 428）
+        if (!pathspecExclude(tok)) magicOther.push(tok);
+        return;
+      }
       var got = expand(tok);
       if (got === null) { poolBlind = true; return; }
       if (got.length) files = files.concat(got); else dead.push(tok);
@@ -614,10 +633,17 @@ function auditExits(opts) {
       problems.push('出口句 ' + at + ' 的目标要按跟踪名单展开，而 git 答不出名单 —— 这一格读不出，不许读成「都正常」（§2 #12 三态）');
       return;
     }
+    if (magicOther.length) {
+      warnings.push('出口句 ' + at + ' 的目标里有本尺**不会展开**的 pathspec 魔块（非排除）：`' + magicOther.join(' ')
+        + '` —— 这一枚没判，⛔ 不许读成「这条命令没有可判的目标」，更不许读成「都正常」（批次 428／队列 #231）');
+    }
     // 目标**清一色**是排除写法：这条命令没有可判的目标，但信息不许静默丢掉（批次 427／队列 #230）。
     // ⛔ 不是把这一族整个豁免 —— 真未跟踪目标照旧告警，正控就在自测第 54 格里。
+    // ⚠️ 混着**非排除**魔块时另走 `pathspec-magic`：那一格说的是「目标存在、本尺摊不开」，
+    //    跟「压根没有可判目标」是两件事，压成一格就是替假话说话（批次 428／队列 #231）。
     if (!files.length && !dead.length && (g.filters || []).length) {
-      bump('pathspec-filter', { at: at, span: rec.span, cell: 'pathspec-filter', needle: g.needle, filters: g.filters.join(' ') });
+      var pfCell = magicOther.length ? 'pathspec-magic' : 'pathspec-filter';
+      bump(pfCell, { at: at, span: rec.span, cell: pfCell, needle: g.needle, filters: g.filters.join(' ') });
       return;
     }
     if (!files.length && dead.length) {
@@ -1774,6 +1800,47 @@ function runSelfTest() {
       + '／告警=' + pfRig.r.warnings.length + '（基线 ' + pfRig.r0.warnings.length + '）'
       + '／会红=' + pfRig.r.problems.length + '（基线 ' + pfRig.r0.problems.length + '）');
 
+  // 55（批次 428／队列 #231）：`filters` 收的是**整族** pathspec 魔块，可「不是文件路径」≠「没有可判的目标」——
+  // `:(glob)`／`:/`／`:./`／`:(icase)`／`:(literal)` 这六形**指向真文件**，落进 `pathspec-filter`
+  // 就是替一句假话说话（那条命令明明有目标）。于是分两格：清一色排除才 `pathspec-filter`，
+  // 含非排除魔块走 `pathspec-magic`，且**不管哪种都出声**（告警点名那一枚，⛔ 不许读成「都正常」）。
+  // ⚠️ 追加在夹具尾部（⛔ 不动既有行号），所以 ㉙／㉚ 钉的那些枚数一枚都不会变。
+  var pgRig = (function () {
+    var d = exitDocs();
+    var tail = d['AGENTS.md'].split('\n').length;
+    d['AGENTS.md'] += '\n'
+      + '- 非排除魔块独占（glob）：`git grep -l "if (x)" -- \':(glob)tools/*.js\'`。'
+      + '\n- 非排除魔块独占（根相对斜杠）：`git grep -l "if (x)" -- \':/tools\'`。'
+      + '\n- 排除混非排除：`git grep -l "if (x)" -- \':!CHANGELOG.md\' \':/tools\'`。'
+      + '\n- 真目标混非排除魔块，真目标照常判：`grep -n "if (x)" tools/check.js \':(glob)tools/*.js\'`。'
+      + '\n- 清一色排除仍走旧那一格：`git grep -l "if (x)" -- \':!CHANGELOG.md\'`。';
+    return {
+      at: {
+        glob: 'AGENTS.md:' + (tail + 1), root: 'AGENTS.md:' + (tail + 2),
+        mixed: 'AGENTS.md:' + (tail + 3), real: 'AGENTS.md:' + (tail + 4), excl: 'AGENTS.md:' + (tail + 5)
+      },
+      r: runExits(d)
+    };
+  })();
+  record('55pathspec 魔块分两格：非排除六形（glob／根相对／点斜杠／icase／literal）落 `pathspec-magic` 并**出声**，清一色排除仍落 `pathspec-filter`；正控四条 —— 真目标混魔块照旧判 hit、告警恰好 4 枚点名那一枚、会红一枚都不多（仍 12）、⛔ 这一格不许把「目标存在」说成「没有可判目标」（批次 428／队列 #231）',
+    cellOf(pgRig.at.glob, pgRig.r) === 'pathspec-magic'
+      && cellOf(pgRig.at.root, pgRig.r) === 'pathspec-magic'
+      && cellOf(pgRig.at.mixed, pgRig.r) === 'pathspec-magic'
+      && cellOf(pgRig.at.real, pgRig.r) === 'hit'
+      && cellOf(pgRig.at.excl, pgRig.r) === 'pathspec-filter'
+      && pgRig.r.cells['pathspec-magic'] === 3
+      && pgRig.r.cells['pathspec-filter'] === 1
+      && pgRig.r.warnings.filter(function (w) { return /pathspec 魔块/.test(w); }).length === 4
+      && pgRig.r.problems.length === 12
+      && !pgRig.r.problems.some(function (p) { return /:\(glob\)|CHANGELOG\.md/.test(p); })
+      && !pgRig.r.warnings.some(function (w) { return /CHANGELOG\.md/.test(w); }),
+    'glob=' + cellOf(pgRig.at.glob, pgRig.r) + '／根相对=' + cellOf(pgRig.at.root, pgRig.r)
+      + '／排除混非排除=' + cellOf(pgRig.at.mixed, pgRig.r) + '／真目标混=' + cellOf(pgRig.at.real, pgRig.r)
+      + '／清一色排除=' + cellOf(pgRig.at.excl, pgRig.r)
+      + '／格数 magic=' + (pgRig.r.cells['pathspec-magic'] || 0) + ' filter=' + (pgRig.r.cells['pathspec-filter'] || 0)
+      + '／魔块告警=' + pgRig.r.warnings.filter(function (w) { return /pathspec 魔块/.test(w); }).length
+      + '／会红=' + pgRig.r.problems.length);
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -2083,7 +2150,8 @@ module.exports = {
   NAME: NAME, PAGES: PAGES, CODE_EXT: CODE_EXT, MASK: MASK, LEDGER_SECTIONS: LEDGER_SECTIONS,
   docFace: docFace, DOC_PAGE_EXT: DOC_PAGE_EXT,
   parseSpan: parseSpan, auditFiles: auditFiles, readRealPages: readRealPages,
-  collectSpans: collectSpans, parseGrep: parseGrep, grepToJs: grepToJs, rxCount: rxCount,
+  collectSpans: collectSpans, parseGrep: parseGrep, pathspecExclude: pathspecExclude,
+  grepToJs: grepToJs, rxCount: rxCount,
   auditExits: auditExits, auditExitFaces: auditExitFaces, exitsOnPages: exitsOnPages,
   zeroLieRoster: zeroLieRoster,
   anchorClashRoster: anchorClashRoster,
