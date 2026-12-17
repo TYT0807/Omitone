@@ -16,12 +16,16 @@
  *   ② `target-absent`：目标文件按原名与裸名都读不到 ⇒ **红**（写死一份不存在的档当证据）。
  *   ③ `drift`：同行抽得出合格证人、证人不在那一行、但整份文件里有 ⇒ **红**，给候选新号（唯一候选直接点名）。
  *   ④ `witness-absent`：合格证人整份文件都找不到 ⇒ **红**（那句「逐字取自」在盘上没出处）。
- *   ⑤ `hit`／`no-witness`／`no-assertion`／`self-ref`／`history-mask`／`range-shape`／`bare-number`／`no-object`：登记不红 ——
+ *   ⑤ `hit`／`no-witness`／`no-assertion`／`self-ref`／`self-cross`／`history-mask`／`range-shape`／`bare-number`／`no-object`：登记不红 ——
  *      后几格是**尺的射程边界**，不是放行：句子读不出「在对今天的盘负责」（顺带提一句、报错现场、改前改后）
  *      或带「当时／当场／被顶偏」形状的不判（历轮段那句「node 报 SyntaxError at 某文件 166 行」说的是坏掉那一刻的行）；
  *      证人形状不合格就不硬造判据，号指向指针自己那一行（`CHANGELOG.md:36` 写在 36 行）判据必自中、只登记，
  *      区间写法（`file:1234-1236`）只吃首号，
  *      裸号串（`281／388／788`，不带档名）压根认不出指哪本（本轮自己踩到的那一发）。
+ *   ⑥ `self-cross` 是**两面不同名册**的一格（批次 416／队列 #219）：号指回本档另一行时，证人只能从作者此刻写的
+ *      台账散文里抽，而台账每轮在页首插一节 ⇒ 这一族落笔当天或许还对得上、下一轮整体顶偏一次。所以它**只在最新段判红**
+ *      （挡的是"正在写的这一句"，代价为零：本轮量到 live 面 0 枚、历轮面 15 枚），历轮面只登记不判 ——
+ *      那块面天生在动，判它就是逼每一轮回头改史（作者 2026-12-16 已裁「A 只管落笔之后」）。
  *
  * 证人合格形状（写死在这里，可复现）：指针**之后** 90 字内第一枚 `「…」`／反引号串；没有就取**之前** 60 字内最后一枚。
  *   须同处一行、去空白 ≥6 字、不含 `文件:行号` 形状、不含路径分隔符、不以标点开头；
@@ -80,12 +84,16 @@ var ASSERT_WORDS = ['那一行', '那行', '行里', '写的是', '写着', '逐
 // 裸名解析的已知根（台账常写 `check.js:3103` 这种简形）
 var ROOTS = ['tools/', 'src/page/', 'src/', 'docs/', 'notes/', 'popup/', 'libs/', '.workbuddy/', '.workbuddy/partners/', ''];
 
-// 红名单只有 4 格：out-of-range／target-absent／drift／witness-absent；其余是登记面。
+// 红名单：两面共同那 4 格 + 只咬最新段的一格（`self-cross` 的不对称见文件头 ⑥，批次 416／队列 #219）。
 // `self-ref`＝号指的就是指针自己这一行（证人必落本行，判它毫无意义）；`bare-number`＝同行没有档名、
 // 只有「281／388／788」这种号串——机器认不出它指哪本，故不进指针计数，单独登记（射程边界要诚实）。
 var BUCKETS = ['hit', 'out-of-range', 'target-absent', 'drift', 'witness-absent',
-  'no-witness', 'no-assertion', 'self-ref', 'history-mask', 'range-shape', 'bare-number', 'no-object',
+  'no-witness', 'no-assertion', 'self-ref', 'self-cross', 'history-mask', 'range-shape', 'bare-number', 'no-object',
   'faces-unreadable'];
+var SHARED_RED = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
+var LIVE_RED = SHARED_RED.concat(['self-cross']);
+function isLiveRed(b) { return LIVE_RED.indexOf(b) >= 0; }
+function isHistoryRed(b) { return SHARED_RED.indexOf(b) >= 0; }
 
 /** 读文件并按它自己的行尾切开（台账是 CRLF，工具是 LF，两种都要对得上磁盘行号） */
 function readLines(rel) {
@@ -191,6 +199,10 @@ function auditFace(face, lines, secStart, secEnd, read) {
       } else if (rt.rel === face.file && num === ln) {
         rec.bucket = 'self-ref';
         rec.why = '号指的就是指针自己这一行，证人必落本行——这一判无意义，只登记不判';
+      } else if (rt.rel === face.file) {
+        rec.bucket = 'self-cross';
+        rec.why = '号指回本档另一行（该档现读 ' + rt.lines.length + ' 行的第 ' + num + ' 行）；台账在页首生长，' +
+          '插一节这一族就整体顶偏 ⇒ 只许写出口句（真跑 `grep -n`），两面红名册不同（文件头 ⑥）';
       } else if (!wit) {
         rec.bucket = 'no-witness';
         rec.why = '同行抽不出合格证人（只登记目标行现读，不硬造判据）';
@@ -211,9 +223,9 @@ function auditFace(face, lines, secStart, secEnd, read) {
             rec.why = '证人现读在 ' + rt.rel + ':' + where.slice(0, 5).join(',') +
               '（' + where.length + ' 枚候选' + (where.length === 1 ? '，唯一' : '') + '）';
           } else if (rt.rel === face.file && (line.replace(/\*\*/g, '')).indexOf(wit.text) >= 0) {
-            // 证人只落在自己那一行 ⇒ 是抽错了对象，不是盘上没出处（§2 #12：宁可读不出，不许硬咬）
+            // 走到这里只可能是"别的档"却恰好同名（同档那一族在上面就落 self-cross 了）—— 留这一手防有人调换分支次序
             rec.bucket = 'no-witness';
-            rec.why = '证人只落在指针自己那一行（同本台账互指），判成没出处是假红';
+            rec.why = '证人只落在指针自己那一行（同本互指），判成没出处是假红';
           } else {
             rec.bucket = 'witness-absent';
             rec.why = '证人 ' + JSON.stringify(wit.text.slice(0, 28)) + ' 在 ' + rt.rel + ' 全文找不到';
@@ -266,11 +278,11 @@ function auditReal() {
   var reds = [];
   faces.forEach(function (fc) {
     fc.rows.forEach(function (r) {
-      if (r.bucket === 'out-of-range' || r.bucket === 'target-absent' || r.bucket === 'drift' || r.bucket === 'witness-absent') reds.push(r);
+      if (isLiveRed(r.bucket)) reds.push(r);
     });
   });
   if (unreadable.length) counts['faces-unreadable'] = unreadable.length;
-  if (!counts['hit'] && !reds.length && !counts['no-witness'] && !counts['history-mask'] &&
+  if (!counts['hit'] && !reds.length && !counts['no-witness'] && !counts['history-mask'] && !counts['self-cross'] &&
       !counts['out-of-range'] && !counts['target-absent'] && !counts['drift'] && !counts['witness-absent']) {
     counts['no-object'] = 1;
   }
@@ -329,13 +341,33 @@ function selftest() {
     'self-ref=' + self.counts['self-ref'] + ' hit=' + self.counts.hit +
     '｜' + (self.rows[0] ? self.rows[0].why : '无行'));
 
-  // ④″ 互指他行、证人只在指针本行出现 ⇒ 落 no-witness，不许咬成「没出处」（假红形状之二）
+  // ④″ 号指回本档另一行 ⇒ 落 self-cross，不再走证人那一路（批次 416／队列 #219：这块面每插一节就整体顶偏，
+  //      让证人判定去处理它，报出来的"新号"其实是作者此刻写的台账散文，假红且没指导意义）
   var self2 = run(mk(['a', 'b', 'c', 'd', 'e',
     '- `x.md:3` 那一行写的是「这句话只有本行才写哦」，别处没有。']), 'x.md', null);
-  record('同本台账互指：证人只落在指针自己那一行要落 no-witness（不是 witness-absent）',
-    self2.counts['witness-absent'] === 0 && self2.counts['no-witness'] === 1 && self2.rows[0].num === 3,
-    'witness-absent=' + self2.counts['witness-absent'] + ' no-witness=' + self2.counts['no-witness'] +
-    ' 实落=' + (self2.rows[0] ? self2.rows[0].bucket + '｜' + self2.rows[0].why : '无行'));
+  record('同档互指他行要落 self-cross（指回本档另一行，证人那一路不再吃它）',
+    self2.counts['self-cross'] === 1 && self2.counts['no-witness'] === 0 &&
+    self2.counts['witness-absent'] === 0 && self2.counts.drift === 0 && self2.rows[0].num === 3,
+    'self-cross=' + self2.counts['self-cross'] + ' no-witness=' + self2.counts['no-witness'] +
+    ' drift=' + self2.counts.drift + ' 实落=' + (self2.rows[0] ? self2.rows[0].bucket + '｜' + self2.rows[0].why : '无行'));
+
+  // ④‴ 即便被指那一行今天真写着那句证人，也落 self-cross 而不给 hit —— hit 会让"下一轮插一节就顶偏"这一族白拿绿灯
+  var self3 = run(mk(['第一句「互指的证人就在这行哦」', 'b',
+    '- `x.md:3` 那一行写的是「互指的证人就在这行哦」。']), 'x.md', null);
+  record('同档互指即使证人真落在被指那一行也只落 self-cross（不给 hit）',
+    self3.counts['self-cross'] === 1 && self3.counts.hit === 0 && self3.rows[0].num === 3,
+    'self-cross=' + self3.counts['self-cross'] + ' hit=' + self3.counts.hit +
+    ' 实落=' + (self3.rows[0] ? self3.rows[0].bucket : '无行'));
+
+  // ④⁗ 两面红名册分账：self-cross 只进最新面那一本；判据是把两本名册真套在同一批行上跑，不是数名字
+  var scRed = self2.rows.filter(function (r) { return isLiveRed(r.bucket); }).length;
+  var scHist = self2.rows.filter(function (r) { return isHistoryRed(r.bucket); }).length;
+  var scReg = self2.rows.filter(function (r) { return r.bucket === 'self-cross'; }).length;
+  record('红名册两面分账：同一枚 self-cross 在最新面算红、在历轮面不算（面天生会漂）',
+    scRed === 1 && scHist === 0 && scReg === 1 && isLiveRed('self-cross') && !isHistoryRed('self-cross') &&
+    SHARED_RED.every(function (b) { return isLiveRed(b) && isHistoryRed(b); }) &&
+    LIVE_RED.length === SHARED_RED.length + 1,
+    'live=' + scRed + ' history=' + scHist + ' 登记=' + scReg + '｜名册 ' + SHARED_RED.join('/') + ' ＋最新面 ' + 'self-cross');
 
   // ⑤ 抽不出合格证人 ⇒ 只登记，不红（尺不许硬造判据）
   var nw = run(mk(['- 指 `' + 'x.js' + ':2` 那一行的内容今天已改。']), 'x.md', { rel: 'x.js', lines: tgtLines });
@@ -388,11 +420,13 @@ function selftest() {
   var noHead = sectionRange(['# 标题', '正文'], /^### 批次 /);
   record('找不到节头要读不出（不是通过）', noHead === null, String(noHead));
 
-  // ⑬ 名册在场：判定态每一格都在 BUCKETS 里，且红名单恰四格
+  // ⑬ 名册在场：判定态每一格都在 BUCKETS 里，且两面红名册分别恰 4 格与 5 格（少一格就是判据与桶名分叉）
   var redSet = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
-  record('判定态名册 ' + BUCKETS.length + ' 格在场且红名单恰 4 格',
-    BUCKETS.length === 13 && redSet.every(function (r) { return BUCKETS.indexOf(r) >= 0; }) &&
-    BUCKETS.filter(function (b) { return redSet.indexOf(b) >= 0; }).length === 4,
+  record('判定态名册 ' + BUCKETS.length + ' 格在场且两面红名册分别恰 ' + redSet.length + '／' + (redSet.length + 1) + ' 格',
+    BUCKETS.length === 14 && redSet.every(function (r) { return BUCKETS.indexOf(r) >= 0; }) &&
+    BUCKETS.filter(function (b) { return redSet.indexOf(b) >= 0; }).length === 4 &&
+    SHARED_RED.length === 4 && LIVE_RED.length === 5 && LIVE_RED[4] === 'self-cross' &&
+    BUCKETS.indexOf('self-cross') >= 0,
     BUCKETS.join('/'));
 
   // ⑭ 门面那一族（批次 411 接进来的第三族）四格承重 —— 射程、漂号、围栏示例、当时掩码各占一名。
@@ -456,7 +490,7 @@ function auditHistory() {
     readCache[rel] = v;
     return v;
   }
-  var counts = {}, rows = [];
+  var counts = {}, rows = [], cross = [], anchors = [];
   BUCKETS.forEach(function (b) { counts[b] = 0; });
   for (var i = 0; i < FACES.length; i++) {
     var f = FACES[i], lines = read(f.file);
@@ -464,18 +498,26 @@ function auditHistory() {
     var st = [];
     for (var j = 0; j < lines.length; j++) if (f.head.test(lines[j])) st.push(j);
     if (!st.length) continue;
+    anchors.push({
+      file: f.file, sections: Math.max(0, st.length - 1),
+      // 射程边界要跟着读数一起印出去：台账每轮在页首插一节，"历轮"这块面就往前挪一节，
+      // 所以任何「历轮会红 N 条」都只对**这一趟读到的边界**成立（队列 #219）
+      excluded: String(lines[st[0]] || '').slice(0, 46),
+      oldest: String(lines[st[st.length - 1]] || '').slice(0, 46)
+    });
     for (var k = 0; k < st.length; k++) {
       if (k === 0) continue;                                     // 0 是最新段
       var s = st[k], e = (k + 1 < st.length ? st[k + 1] - 1 : lines.length - 1);
       var one = auditFace(f, lines, s, e, read);
       BUCKETS.forEach(function (b) { counts[b] += one.counts[b]; });
-      rows = rows.concat(one.rows.filter(function (r) {
-        return r.bucket === 'out-of-range' || r.bucket === 'target-absent' || r.bucket === 'drift' || r.bucket === 'witness-absent';
-      }));
+      rows = rows.concat(one.rows.filter(function (r) { return isHistoryRed(r.bucket); }));
+      // 历轮面「只登记不判」不等于不印：那一族每插一节就整体顶偏，判它是逼每一轮回头改史，
+      // 但台账要引用它就必须有个现读的出口（队列 #219），所以照行列出去
+      cross = cross.concat(one.rows.filter(function (r) { return r.bucket === 'self-cross'; }));
     }
     counts._sections = (counts._sections || 0) + Math.max(0, st.length - 1);
   }
-  return { counts: counts, reds: rows };
+  return { counts: counts, reds: rows, cross: cross, anchors: anchors };
 }
 
 function main() {
@@ -489,10 +531,19 @@ function main() {
     var hh = auditHistory(), c0 = hh.counts;
     console.log('历轮段假红面普查（只读诊断，**不参与退出码**）：段 ' + (c0._sections || 0) +
       ' 节｜指针 ' + (c0.hit + c0['out-of-range'] + c0['target-absent'] + c0.drift + c0['witness-absent'] +
-        c0['no-witness'] + c0['no-assertion'] + c0['history-mask']) + ' 枚｜按现行判据会红 ' + hh.reds.length + ' 条');
+        c0['no-witness'] + c0['no-assertion'] + c0['history-mask'] + c0['self-cross']) + ' 枚｜按现行判据会红 ' + hh.reds.length + ' 条');
     console.log('  分桶：' + BUCKETS.filter(function (b) { return b !== '_sections'; })
       .map(function (b) { return b + ' ' + c0[b]; }).join('／'));
-    console.log('  裸号串 ' + c0['bare-number'] + ' 处、区间写法 ' + c0['range-shape'] + ' 枚');
+    console.log('  裸号串 ' + c0['bare-number'] + ' 处、区间写法 ' + c0['range-shape'] + ' 枚、自指跨行 ' +
+      c0['self-cross'] + ' 枚（这一格在历轮面只登记：那块面每插一节就整体顶偏一次）');
+    hh.cross.slice(0, 6).forEach(function (r) {
+      console.log('  [registered] ' + r.face + ':' + r.line + ' 指 `' + r.target + ':' + r.num + '` → self-cross：' +
+        '历轮面不判红，行号只在本趟边界内成立');
+    });
+    hh.anchors.forEach(function (a) {
+      console.log('  射程锚 ' + a.file + '：' + a.sections + ' 节，不含最新那一节「' + a.excluded +
+        '」，最老到「' + a.oldest + '」—— 上面那个数只在这趟读到的边界内成立，落笔之后插一节就变一次');
+    });
     var lim = (argv.filter(function (x) { return /^\d+$/.test(x); })[0]);
     hh.reds.slice(0, lim ? Number(lim) : 12).forEach(function (r) {
       console.log('  [would-red] ' + r.face + ':' + r.line + ' 指 `' + r.target + ':' + r.num + '` → ' + r.bucket + '：' + r.why);
@@ -504,7 +555,7 @@ function main() {
     real.faces.forEach(function (f) {
       console.log(f.label + '：' + f.face + ' 磁盘行 ' + f.sec[0] + '..' + f.sec[1] +
         '｜指针 ' + f.rows.length + ' 枚｜红 ' + f.rows.filter(function (r) {
-          return r.bucket === 'out-of-range' || r.bucket === 'target-absent' || r.bucket === 'drift' || r.bucket === 'witness-absent';
+          return isLiveRed(r.bucket);
         }).length + ' 条');
     });
     console.log('各面读不出 ' + real.unreadable.length + ' 份' + (real.unreadable.length ? '：' + real.unreadable.join('、') : ''));
@@ -528,13 +579,14 @@ function main() {
   });
   var c = real.counts;
   var total = c.hit + c['out-of-range'] + c['target-absent'] + c.drift + c['witness-absent'] +
-    c['no-witness'] + c['no-assertion'] + c['history-mask'];
+    c['no-witness'] + c['no-assertion'] + c['history-mask'] + c['self-cross'];
   if (!total && !c['no-object']) c['no-object'] = 1;
   console.log((real.reds.length ? 'recheck-ledger-pointers 红 ' + real.reds.length + ' 条' : 'recheck-ledger-pointers ok') +
     ' —— 台账最新段与门面→台账两面指针共 ' + total + ' 枚（证人命中 ' + c.hit + '／读不出证人 ' + c['no-witness'] +
     '／非断言 ' + c['no-assertion'] + '／当时掩码 ' + c['history-mask'] + '），会红 ' + real.reds.length + ' 条' +
     '；红因分格：越界 ' + c['out-of-range'] + '／档不在 ' + c['target-absent'] + '／漂 ' + c.drift +
-    '／无出处 ' + c['witness-absent'] + '；裸号串 ' + c['bare-number'] + ' 处、自指 ' + c['self-ref'] + ' 枚、区间写法 ' + c['range-shape'] +
+    '／无出处 ' + c['witness-absent'] + '；自指跨行 ' + c['self-cross'] + ' 枚（**最新段判红，历轮面只登记** —— 台账在页首生长，写指回自己的号就是把账挂在移动的面上）；' +
+    '裸号串 ' + c['bare-number'] + ' 处、自指 ' + c['self-ref'] + ' 枚、区间写法 ' + c['range-shape'] +
     ' 枚（这几格是**射程边界**，不判红）' + (c['no-object'] ? '；**今天各面都没钉号 ⇒ 这一把尺空转，不是通过**' : ''));
   process.exitCode = real.reds.length ? 1 : 0;
 }
@@ -542,6 +594,7 @@ function main() {
 if (require.main === module) main();
 
 module.exports = { FACES: FACES, BUCKETS: BUCKETS, THEN_WORDS: THEN_WORDS, ASSERT_WORDS: ASSERT_WORDS, ROOTS: ROOTS,
+  SHARED_RED: SHARED_RED, LIVE_RED: LIVE_RED, isLiveRed: isLiveRed, isHistoryRed: isHistoryRed,
   readLines: readLines, resolveTarget: resolveTarget, norm: norm, cjkCount: cjkCount,
   witnessOk: witnessOk, pickWitness: pickWitness, auditFace: auditFace, sectionRange: sectionRange,
   auditReal: auditReal, auditHistory: auditHistory, selftest: selftest, main: main };

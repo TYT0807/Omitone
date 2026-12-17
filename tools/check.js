@@ -11202,7 +11202,7 @@ function checkRuleShape() {
 //     的散文形状」有 92% 的贴 0 反引号片段压根没声称量过、真断言里 70% 连目标都取不到（§2 #22 两枚数
 //     不同口径），接进硬闸只会喂出一堆假红。射程边界：指向源码的号仍归第 43 项，这一面一枚都不登记。
 //     五根柱子（接线形状抄第 50/51 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚
-//     点名在场；b 真仓当场复量（要拿到各面段区间与 13 桶读数，台账两面靠段长上限防「节头正则被改坏 ⇒
+//     点名在场；b 真仓当场复量（要拿到各面段区间与 14 桶读数，台账两面靠段长上限防「节头正则被改坏 ⇒
 //     一路扫到文件尾」那一形 —— 本轮探针 v1 正好踩过，§2 #21；门面三页吃整页，改拿盘上全文行数对账，
 //     防止有人把整页面偷偷改成切片）；c 判据真接在执行段；d 登记面（tools/README 把文件名与
 //     「第 52 项」写在同一页；本轮裁「钉号必须带档名」这条只登记进台账、不动门面，所以那条工序的证据
@@ -11274,12 +11274,14 @@ function checkLedgerPointers() {
   var POINTER_CELLS = ['干净夹具 0 红且落 hit', '号越界要红并打印现读行数',
     '证人不在那一行、整份有 ⇒ 红并给唯一新号 3', '证人全文找不到要红（那句「逐字取自」没出处）',
     '号指向指针自己那一行要落 self-ref（自指无判据）',
-    '同本台账互指：证人只落在指针自己那一行要落 no-witness（不是 witness-absent）',
+    '同档互指他行要落 self-cross（指回本档另一行，证人那一路不再吃它）',
+    '同档互指即使证人真落在被指那一行也只落 self-cross（不给 hit）',
+    '红名册两面分账：同一枚 self-cross 在最新面算红、在历轮面不算（面天生会漂）',
     '同行没证人要落 no-witness 且 0 红', '同行带「当时／被顶偏」要落 history-mask 且 0 红',
     '非断言句只登记 no-assertion（越界也不硬咬）', '证人形状筛：四种不合格、第五种合格',
     '反引号证人：纯命令拒、带中文或代码形收', '裸号串不能被当成指针吃进来',
     '目标档读不到要落 target-absent 并红', '区间写法只吃首号且登记 range-shape',
-    '找不到节头要读不出（不是通过）', '判定态名册 13 格在场且红名单恰 4 格',
+    '找不到节头要读不出（不是通过）', '判定态名册 14 格在场且两面红名册分别恰 4／5 格',
     // ㊻～㊾（批次 411／队列 #214）：门面→台账那一面。缺「只吃指向台账的号」则门面里那枚指向源码的
     // 硬号被第 52 项抢过来判，与第 43 项两头各咬一口；缺「漂号要红」这一面就是白扫，缺「围栏示例
     // 一枚都不判」则 tools/README 整页代码块全是假红，缺「『当时』落掩码」则历轮钉过的号无法留档。
@@ -11373,12 +11375,22 @@ function checkLedgerPointers() {
     var missing = mod.BUCKETS.filter(function (b) { return typeof res.counts[b] !== 'number'; });
     if (missing.length) bad.push('判定态读数缺 ' + missing.join('／') + ' 桶 —— 少一桶就是那条判据没入账，不是它等于 0');
     var ptrs = res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0);
-    var REDK = ['out-of-range', 'target-absent', 'drift', 'witness-absent'];
-    var redKeys = res.reds.filter(function (r) { return REDK.indexOf(r.bucket) < 0; });
-    if (redKeys.length) {
-      bad.push('复量吐出 ' + redKeys.length + ' 条红名单之外的桶（' + redKeys.map(function (r) {
-        return r.bucket;
-      }).join('／') + '）—— 红名单是那 4 格，多出来意味着桶名与判据分叉了');
+    var REDK = Array.isArray(mod.LIVE_RED) ? mod.LIVE_RED : null;
+    if (!REDK) {
+      bad.push('真源里读不出 `LIVE_RED` 名册 —— 红名单此刻没有证人，单独说话（不许拿一份手抄名单顶上，§2 #18）');
+    } else {
+      var redKeys = res.reds.filter(function (r) { return REDK.indexOf(r.bucket) < 0; });
+      if (redKeys.length) {
+        bad.push('复量吐出 ' + redKeys.length + ' 条红名册之外的桶（' + redKeys.map(function (r) {
+          return r.bucket;
+        }).join('／') + '）—— 名册是从真源读回来的，多出来意味着桶名与判据分叉了');
+      }
+      if (REDK.indexOf('self-cross') < 0) {
+        bad.push('真源的 `LIVE_RED` 不含 self-cross —— 最新段那一族当场没人管，而这把尺照样报「会红 0 条」');
+      }
+      if (mod.SHARED_RED && mod.SHARED_RED.indexOf('self-cross') >= 0) {
+        bad.push('真源的历轮名册 `SHARED_RED` 含 self-cross —— 历轮那块面天生会漂，判它等于逼每一轮回头改史');
+      }
     }
     if (res.reds.length) {
       bad.push('台账最新段与门面里落下的号有 ' + res.reds.length + ' 枚今天指不住：\n      ' +
@@ -11450,6 +11462,7 @@ function checkLedgerPointers() {
     }).join(' / ') + ' 共 ' + res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0) +
       ' 枚指针，命中 ' + res.counts.hit + '／当时掩码 ' + res.counts['history-mask'] +
       '／非断言 ' + res.counts['no-assertion'] + '／自指 ' + res.counts['self-ref'] +
+      '／自指跨行 ' + res.counts['self-cross'] +
       '／读不出证人 ' + res.counts['no-witness'] + '，会红 0 条' : '读不出') +
     '；判据接在 check.js 执行段；tools/README 与台账两处登记都在）');
 }
