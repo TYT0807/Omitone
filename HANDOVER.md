@@ -2169,6 +2169,21 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+### 1.53 两通路分家钉到成因（三种）：字符组才是现行写法，反斜杠只在一半字符上安全（批次 423，队列 #226）
+- **本节把 1.51 那句「机制没证」补完了**：分家在**原生父进程 → MSYS2 那层命令行再解析** —— Node `spawnSync`／Python `subprocess` 的 list 形把参数交给 `CreateProcess` 拼成一串命令行，MSYS 程序启动时又把自己那串**重新拆一遍**，于是同一枚参数在两条通路上根本不是同一枚。1.51 当时猜的边界（「同一枚参数里带方括号字符组才会吃」）本轮实测**与方括号无关**。
+- **三种成因（每一形都在盘上把两条通路各跑过一遍，脚本 `.workbuddy/t423-fixforms2-1fd1c8df.py`）**：
+  ① **花括号**：`zz{b}` 到 MSYS 手里变 `zzb`；`x{1,3}` 更狠 —— 一枚参数裂成两枚（`x1` 与 `x3`），排在它后面的目标位被顶掉。**拿字符组去包花括号挡不住**：`[{]` 那一形实测被吃出一枚裸左括号，脚本直调那侧当场退出 2。
+  ② **单引号**：参数里不含空格时那枚单引号被整枚删掉（`X` + 引号 + `yZ` 变 `XyZ`）；写成字符组里的引号则**两条通路一起坏**（都退出 2）—— 所以带引号的锚只能换字面，本轮那枚「键名冒号空格引号」只能改成宽点（现读 `grep -n "tag: ." tools/check-concurrency.js`）。
+  ③ **反斜杠紧跟 `* ? [ { } ( )`**：这六个字符前面那枚反斜杠被丢掉；而紧跟 `. + | $ ^ ]` 与反斜杠本身时**保留**。所以「反斜杠点」一直是安全的、只有另外那一半会漂 —— 这正是 1.51 那句「不带方括号的反斜杠点对」的成因，本轮补上了「为什么」。
+- **⛔ 证人必须站在 MSYS 那一层**：Windows 原生的 python 打印 `sys.argv` 只能证明「原生侧收到了什么」，证明不了 MSYS 自己那次重建 —— 本轮头两发探针就栽在这里（那两版的读数现在不算证）。可用的证人是与 grep 同一层的 `D:/Software/Git/usr/bin/printf.exe`：把把手原样交给它、看它印回来的还是不是那一串，才算字节没被改写；命中数一律由 grep 自己跑，⛔ 别拿 python 的字符串计数顶。
+- **1.51 那发给的药方有一味是错的**：`[.]bubble[{]position` 里那枚包花括号的字符组，本轮实测终端 2 枚、脚本直调退出 2。现行那两枚文档改成了宽点一形（现读 `grep -n "bubble.position" content.js`，两通路各 2 枚）。**别照抄上一轮的补救形** —— 尺给的药方同样要过两通路这一遍（同族见 1.52「尺给的药方会自咬」）。
+- **现行写法（这一条取代 1.51 的「点与括号一律交给字符组」那半句）**：写进文档的 grep 把手 ⛔ 不含花括号、不含单引号、不含「反斜杠紧跟 `* ? [ { } ( )`」；点交给 `[.]` 或宽点，方括号／圆括号交给 `[[]` `[]]` `[(]`（这三形本轮实测两通路同义）；**改锚比造形便宜** —— 换一个不含这些字符的锚常常一发就过；拿不准就两条通路各跑一遍，读数一致才落盘（只按写它那一发量，落的就是半个数）。
+- **尺补的那一格叫 `path-divergent`（#226 活③）**：静态形状判据，只看模式、与目标读不读得到无关（判据现读 `grep -n "function pathDivergent" tools/audit-live-pointers.js`）；⛔ **不是 presence 尺** —— 它不吞原有判据（同一枚照常落 hit，两本账各记各的，现读 `grep -n "不吞掉原有判据" tools/check.js`），分母那句「进判据 N 枚」独立印在统计里（现读 `grep -n "把手两通路面：进判据" tools/audit-live-pointers.js`），一枚可判把手都没扫到时另印「没扫到不等于都同义」。自测三格：㊻ 逐形落位／㊼ 换成安全形后归零而分母不动／㊽ 分母归零那一格。
+- **⚠️ 史实句那一支有意不进这一格**：`history-mask` 在 grip 判据之前就返回（现读 `grep -n "EXIT_HISTORY.test" tools/audit-live-pointers.js`）—— 1.51 之前那些台账原样留着带花括号的形状，回改就是逼历轮改史（AGENTS §2 #14 那族）。这一格只管**今天还让人抄的现行把手**：三页指令档 + 两本台账最新那一段。
+- **顺手修掉翻译层一枚真 bug**：BRE 的字符组以右方括号打头（`[]]` 在 BRE 里是「只含右方括号」）以前被翻成 JS 的同一串 —— JS 读成空字符组再加一枚字面右括号，**永远不命中**，于是新写法依赖的 `[[]f.action[]]` 那一形会在闸内被误判成 absent。真源现读 `grep -n "var head = cls.charAt" tools/audit-live-pointers.js`。
+- **施工卫生（本轮自己又撞两发，同一族「拼装自咬」）**：① 把整串命令 `split()` 喂给 argv 通路，引号成了字面字符 ⇒ argv 恒 0，看着像「两通路分家」其实是拼装写坏（`.workbuddy/t423-handlecheck-1fd1c8df.py` 第一版就这样）；② 非 raw 的 python 字符串里写反斜杠 b 又被吃成 0x08 —— 第 53 项（`audit-ctrl-chars.js`）早就为这一形立的尺，批次 412 记过一次、本轮再犯，那枚退格符让夹具里的替换整发空转（自测报「分母仍 24」而不是「归零」，方向恰好相反）。③ 更贵的一发：**把回写脚本的 payload 当整行覆盖**去改索引表那一行 —— 首格那枚反引号包住的件名连同半行被吞掉，`node tools/audit-tool-index-coverage.js` 当场报「漏登一枚」（本轮真踩，靠这把尺抓回来的）；而那一发的回读验收同样漏了 —— 它只数「替换了几处」，不看**替换后的行还留不留下旧行的头**。处置两条：台账回写一律行内子串替换（锚必须仍在新行里），回读加一格「旧行首 24 字必须还在新行开头」。
+- **现读（本节不抄行号）**：三格记录名现读 `grep -n "把手两通路那一格逐格落位" tools/audit-live-pointers.js`；地板格数与点名名单都在 `node tools/check.js` 第 43 项那一行现读；存量两档读数现读 `node tools/audit-live-pointers.js --exits`。
+
 ### 1.52 尺给的药方会自咬：补一枚"出口句把手"，把手自己被同一行的证人提取器当成引文（批次 422，队列 #225）
 - **症状**：按体例给门面那批烂号补出口句把手之后，`node tools/recheck-ledger-pointers.js` 当场红 2 条 `witness-absent`，红因写着「本行 1 枚候选在 CHANGELOG.md 全文都找不到（最近那枚 "才是真漂的读数，走掩码，见下；证人现读"）」—— 那枚候选是**指针闭引号与把手开引号之间**那段散文，压根不是谁写的引文。
 - **机制（量到才写）**：`pickWitness` 的取证窗口从指针末尾切开，而指针本身在反引号里 ⇒ 窗口第一个反引号是那枚指针的**闭引号**，它与把手的**开引号**自配成一串。真正该被拒的是把手那一枚：`witnessOk` 头注一直写着「纯命令句不当证人」，实现只问「含不含中文」，带中文 needle 的 grep 出口句恰好含中文。**判据的口径要回读它自己的头注**，否则文档说一套、尺做一套。
@@ -2622,7 +2637,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - ⚠️ **弹窗里 `chrome.tabs.query({active:true, currentWindow:true})` 拿到的常常是弹窗自己那一枚**（宠物那台沉浸窗口的 active tab = `chrome-extension://…/popup.html`）。任何"对用户页面动手"的动作都不许用它当选址：`popup/popup.js` 现在把名单整个交给 `libs/diagnose.js` 的 `pickRemedyTarget(tabs)`，五格 `study / course-home / any-chaoxing / none / unreadable` 各占一格（§2 #12），先认主机再认路径、浏览器自己的 scheme 先排掉。判断层保持**纯函数**（第 35 项 e 格：它要同时跑在隔离世界与 Node 里），名单是喂进来的，不是它自己去问宿主的。
 - ⚠️ **元素存在 ≠ 跳得过去**：`apiKey` 在逗玩窗口里整块被 `pet.css` 白名单藏掉（`offsetParent=null`、矩形 0×0、`details.open=false`），可卡片照样回「已跳到 API 那一栏」—— 那是**一句谎**，比沉默更糟（§2 #16 的姊妹格）。量可见性再回执；这一栏确实看不见就 `tabs.create` 另开一栏设置页**并把这句话告诉你**。同理做完动作要自己复量一次（1.5 秒后重读日志环），别把"修没修好"留给用户手动再点。
 - **界面字样要有一张表当唯一真源，还得有闸管它**：`popup/pet.js` 的 `DIAG_ACTION_LABEL` 是按钮字样真源，表里没有的 action **宁可不画按钮**（画一枚点了没反应的更坏）。三面钉它：集成 ⑨″ 要求表键集合与规则表 action **双向相等**、`audit-diagnose-needles.js` 判据 11（`V`/`W`/`X`）管整块读不出与两处正则漂移、`audit-manual-ui-labels.js` 面 ⑦ + 第 27 项第五根投毒轴管**说明书有没有跟着教**。本轮正是这条轴抓到手册教了一枚盘上根本不存在的按钮名「打开 Key 那一格」。
-- ⚠️ **锚必须落在声明上**（`= {`，不是光搜名字）：只搜名字在改名后先命中**使用处**（号现读 `grep -n "DIAG_ACTION_LABEL\[f.action\]" popup/pet.js`），红落在错句上、形状合口味时还打印「都对得上」。`labelsFrom` 那一族已经这样咬过两次了。
+- ⚠️ **锚必须落在声明上**（`= {`，不是光搜名字）：只搜名字在改名后先命中**使用处**（号现读 `grep -n "DIAG_ACTION_LABEL[[]f.action[]]" popup/pet.js`），红落在错句上、形状合口味时还打印「都对得上」。`labelsFrom` 那一族已经这样咬过两次了。
 - **离线全绿不等于按钮真能做事**：`selfCheck()` 47 格全绿的那份代码，在真浏览器里照样把「重载这一页」重载成弹窗自己、照样一条日志都不重读。沙盒台（临时 profile + 假站 + `--host-resolver-rules`）量的是**动作落在谁身上**：tabId、学习页 `performance.now()` 前后、重读日志次数（阳性对照必须 ≥1）、另开的 URL。要验治理面就得上这一层。
 - ⚠️ **Bash 后台默认 10 分钟会截断长套件**：`npm run e2e` 被切在 1213 行（没有收尾汇总），通知却照样报 `completed (exit code 0)`，还留下孤儿进程与临时 profile。长套件一律显式给预算，且**收尾只认盘上那一行汇总**（`功能交叉检验全部通过：N / N 项`）；被切断后先 `npm run e2e:unblock` 再重跑。
 - ⚠️ **认领条子的时刻不许用 UTC 串硬贴本地偏移**：`toISOString()` + `'+08:00'` 会让门读成「条子距今 8.0 小时」→ `stamp stale` → `--mine` 自认领当场失效（尺是对的）。要按本地墙上时钟与真实偏移一起生成；这是 `276fd72` 那条"时刻要读回来"的新变体。
@@ -2763,7 +2778,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 ### 0.92 `push` 写完远端之后：「远端有没有写成」与「本地对不对齐」是两本账（批次 362，队列 #161，主会话）
 
-- **盘上事实（现读，别背这里的数）**：`grep -n "gitAlignStep(\['fetch'" tools/github-release.js` 与 `grep -n "function pushSyncLedgers" tools/github-release.js` 都只该有一枚；`grep -n "git(\['fetch'" tools/github-release.js` 在 `cmdPush()` 体内必须 **0 枚**（第 46 项 b 格就钉这一枚）。出口 `npm run release -- push-align-selftest`（不联网、不起 git，格数由它自己打印那一行读回来）。
+- **盘上事实（现读，别背这里的数）**：`grep -n "gitAlignStep[(][[].fetch" tools/github-release.js` 与 `grep -n "function pushSyncLedgers" tools/github-release.js` 都只该有一枚；`grep -n "git[(][[].fetch" tools/github-release.js` 在 `cmdPush()` 体内必须 **0 枚**（第 46 项 b 格就钉这一枚）。出口 `npm run release -- push-align-selftest`（不联网、不起 git，格数由它自己打印那一行读回来）。
 - **为什么分账而不是一起重试**：REST 写完那一发之后本地 `git fetch` 红，**不代表远端没写成**；而拿"远端已写成"当判据的东西必须来自远端，不能来自本地。所以 A 账走 `remoteWriteProof()`（现读远端那一发的树、逐枚比 blob、删除项确认没回来），B 账走 `gitAlignStep()`（90 秒硬上限、**永不抛出**）。**退出码只由 A 账定**；B 账红只印「本地：**没对齐** —— 原因：…」加一句能直接敲的补对齐命令。
 - **⚠️ 最贵的一格：桩不许顺着被测方的假设写**。`remoteWriteProof()` 第一版按「一发 `GET /git/commits/<sha>?recursive=1` 带回可枚举清单」写，而真接口那一发只回 `tree: {url, sha}` 引用 —— 现场 `push` **远端真写成了**，A 账却印「字节回证没做成」把整发判红。**当时自测全绿**，因为假服务端也顺着同一个假设答（`/git/commits` 直接回 `tree.tree`），那把尺从头到尾没碰过真接口的形状。修法两半：代码改两发（commits 取 `tree.sha` → `/git/trees/<sha>?recursive=1` 取清单）；**桩改成只回引用**，再加一格数请求序列、一格"清单只给顶层"的反证、一格按 `stage` 把「提交读不到」与「树读不到」分开。凡"接口回什么形状"这种断言，要么现场真发一发，要么让桩故意比假设更狠。
 - **⚠️ 比修复值钱的那格**：本轮第 46 项 b 格原先钉 `indexOf('gitAlignStep(')` —— **它自己会假绿**：摘掉 fetch 那一发时 reset 那一发还在，needle 照样命中。rv2 现场抓到（只有自测红、b 格一声不出），收紧成 `gitAlignStep(['fetch'`。一条永不红的守卫比没守卫更危险，因为它写着"我盯着"（§5）。

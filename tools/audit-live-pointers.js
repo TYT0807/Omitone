@@ -254,6 +254,30 @@ function parseGrep(span) {
 }
 
 var RE_JS_MET = /[.*+?^${}()|[\]\\]/g;
+/**
+ * 把手在两通路是否同义（批次 423／队列 #226）。⚠️ 静态判据，不是「跑两遍比读数」——
+ * 分家发生在 **Windows 原生父进程（Node/Python 直接 spawn）交给 MSYS2 程序时，MSYS 自己那层把命令行再解析一遍**，
+ * 与文档、与 grep 都无关，所以能从模式形状当场判死。实测（`.workbuddy/t423-matrix2-1fd1c8df.py`、
+ * `.workbuddy/t423-fixforms2-1fd1c8df.py`，证人一律是同层的 `printf.exe`，⛔ 不能拿原生 python 当证人——
+ * 它证明不了 MSYS 那一层）：
+ *   · `{` `}` —— 整枚参数不含空格时被当 brace group 吃掉（`a{b}` → `ab`），带逗号还**拆成两枚参数**
+ *     （`x{1,3}` → `x1`、`x3`）；字符组装不住它（`bubble[{]position` → `bubble[`）。
+ *   · `'` —— 不含空格时整枚剥掉（`X'yZ` → `XyZ`）；装进字符组 `[']` 之后**两条通路都 exit 2**。
+ *   · 反斜杠紧跟 `* ? [ { } ( )` —— 反斜杠被吃掉，语义当场翻转（`\[f.action\]` 由「字面括号」变「字符组」：1 枚 → 0 枚）。
+ *   实测原样到达：`\.` `\+` `\|` `\$` `\^` `\]`、纯字面串、字符组 `[[]` `[]]` `[(]` `[.]`。
+ * @returns {Array|null} 撞上的成因数组；没撞返回 null（读不出的串由调用方挡在前面）
+ */
+var PATH_UNSAFE_ESC = /\\([*?[{}()])/g;
+function pathDivergent(needle) {
+  var s = String(needle == null ? '' : needle), why = [], m;
+  if (s.indexOf('{') >= 0 || s.indexOf('}') >= 0) why.push('花括号');
+  if (s.indexOf("'") >= 0) why.push('单引号');
+  PATH_UNSAFE_ESC.lastIndex = 0;
+  var eaten = [];
+  while ((m = PATH_UNSAFE_ESC.exec(s))) { if (eaten.indexOf(m[1]) < 0) eaten.push(m[1]); }
+  if (eaten.length) why.push('反斜杠紧跟' + eaten.join(''));
+  return why.length ? why : null;
+}
 function escLit(s) { return String(s).replace(RE_JS_MET, '\\$&'); }
 // BRE 里这些**反斜杠形式**才是特殊语义，裸写的是字面量（GNU grep 手册 BRE 那一节）
 var BRE_ESC = { '(': '(', ')': ')', '{': '{', '}': '}', '+': '+', '?': '?', '|': '|' };
@@ -301,6 +325,10 @@ function grepToJs(pattern, flags) {
       if (k >= pattern.length) return { ok: false, why: '字符类没闭合' };
       var cls = pattern.slice(i, k + 1);
       if (cls.indexOf('[:') >= 0) return { ok: false, why: 'POSIX 字符类 [:…:] JS 不认' };
+      // BRE 允许 `]` 打头当字面成员（`[]]` 读作「一个右方括号」），JS 却把 `[]` 当空集 ⇒ 整条永不命中。
+      //   批次 423／队列 #226 的新口径正是教人拿 `[]]` 表右括号，翻译层不修就会把合口味的把手判成 absent。
+      var head = cls.charAt(1) === '^' ? 2 : 1;
+      if (cls.charAt(head) === ']') cls = cls.slice(0, head) + '\\]' + cls.slice(head + 1);
       out += cls; i = k; continue;
     }
     if ('|(){}+?'.indexOf(c) >= 0) { out += ere ? c : '\\' + c; continue; }
@@ -462,7 +490,9 @@ function auditFiles(opts) {
  *                `anchor-shift`（`^` 打头，去掉锚同一句就在目标里 → 写法人跑不出东西）／
  *                `dollar-trailing`（`$` 收尾，去锚就在 —— 那一行尾部还有别的东西，锚把出口句钉死）／
  *                `zero-lie`（**只在开了 `assertZeroLive` 的闸内两面**：句子明说跑出 0，点名的目标今天却有 N 枚）／
- *                `pool-unknown`（git 读不出跟踪名单 → 这一格读不出，不许读成「都正常」）。
+ *                `pool-unknown`（git 读不出跟踪名单 → 这一格读不出，不许读成「都正常」）／
+ *                `path-divergent`（把手的模式两通路不同义：花括号／单引号／反斜杠紧跟 `* ? [ { } ( )`
+ *                —— 分家在「原生父进程 → MSYS2 那层命令行再解析」，判据见 `pathDivergent()`）。
  *   出声但不判：`placeholder`（`<真名>`／「关键字」/「…」是**留给人换的洞**）、
  *              `history-mask`（同行明说「当时／已作废」，按史实留着）、
  *              `zero-witness`（紧贴 span 的独立 0 ⇒ 这句的真值条件是「跑出 0」，面不再要求 ≥1 命中；
@@ -486,6 +516,7 @@ function auditExits(opts) {
   var assertZeroLive = opts.assertZeroLive === true;
 
   var problems = [], warnings = [], rows = [], cells = {}, exits = [];
+  var gripScanned = 0;                 // 形状拆得出、能进判据的 grep 把手枚数（两通路那一维的分母）
   function bump(k, row) { cells[k] = (cells[k] || 0) + 1; if (row) { exits.push(row); rows.push(k + ' ' + row.at); } }
 
   var walk = collectSpans(pages, pageList, opts.lineBase || {});
@@ -534,6 +565,14 @@ function auditExits(opts) {
     }
     var t = grepToJs(g.needle, g.flags);
     if (!t.ok) { bump('unsupported', { at: at, span: rec.span, cell: 'unsupported', why: t.why }); return; }
+    // 两通路同义那一维：放在翻译层之后、目标展开之前 —— 它只看模式形状，目标读不读得到都不该影响它
+    gripScanned++;
+    var pd = pathDivergent(g.needle);
+    if (pd) {
+      bump('path-divergent', { at: at, span: rec.span, cell: 'path-divergent', needle: g.needle, why: pd.join('／') });
+      problems.push('出口句 ' + at + ' 的把手**两条通路不同义**（' + pd.join('／') + ' 会被 MSYS 那层命令行再解析改掉）：'
+        + JSON.stringify(String(g.needle).slice(0, 40)) + ' —— 人抄终端与脚本 spawn 的读数不是同一本账');
+    }
 
     var files = [], dead = [], poolBlind = false;
     g.targets.forEach(function (tok) {
@@ -677,12 +716,21 @@ function auditExits(opts) {
     '会红格 wrong-file=' + (cells['wrong-file'] || 0) + '／absent=' + (cells['absent'] || 0)
       + '／target-absent=' + (cells['target-absent'] || 0) + '／anchor-shift=' + (cells['anchor-shift'] || 0)
       + '／dollar-trailing=' + (cells['dollar-trailing'] || 0) + '／zero-lie=' + (cells['zero-lie'] || 0)
-      + '／pool-unknown=' + (cells['pool-unknown'] || 0),
+      + '／pool-unknown=' + (cells['pool-unknown'] || 0)
+      + '／path-divergent=' + (cells['path-divergent'] || 0),
     // 零证人那一格单独说一句：它把「这句本来就说 0」从「这句把人带去错的门」里摘出去，
     // 没有这句就分不清「豁免了多少」与「压根没扫到」（§2 #21 最坏的绿）
     '负命中证人 ' + (zw.length + zl.length) + ' 枚（说 0 且目标今天仍为 0 的 ' + zStill
-      + ' 枚／说 0 而目标今天有命中的 ' + zLie + ' 枚 —— 后者在闸内判成 zero-lie 会红，史外面只出声）'
+      + ' 枚／说 0 而目标今天有命中的 ' + zLie + ' 枚 —— 后者在闸内判成 zero-lie 会红，史外面只出声）',
+    // 两通路同义那一维（批次 423／队列 #226）：分母与分子都要印出来，光有「不同义 0 枚」分不清
+    // 是「扫过了都同义」还是「压根没扫到」（§5 判据自指＝永远绿的空尺）
+    '把手两通路面：进判据 ' + gripScanned + ' 枚／不同义 ' + (cells['path-divergent'] || 0)
+      + ' 枚（成因只有三种：花括号／单引号／反斜杠紧跟 `* ? [ { } ( )`）'
   ];
+  if (!gripScanned) {
+    stats.push('把手两通路面这一档**一枚都没扫到** —— 单独说一句：只说明这一段没有可判的 grep 把手，'
+      + '不说明判据在跑，更不许读成「两通路都同义」（§5）');
+  }
   if (!recognized && !missingPages.length && !zeroGuard) {
     stats.push('这一档里一枚出口句都没有 —— **只说明这一段没写出口句，不说明判据在跑**（台账档合法地可以没有）');
   }
@@ -1083,7 +1131,7 @@ function runSelfTest() {
       'AGENTS.md': [
         '# 工序',
         '',
-        '- 号现读 `grep -n "if (x) {" tools/check.js`（BRE 的括号是字面量）。',
+        '- 号现读 `grep -n "if (x)" tools/check.js`（BRE 的括号是字面量）。',
         '- 或然两支 `grep -n "aa\\|bb" tools/check.js`。',
         '- 顶格锚 `grep -n "^var TOP = " tools/check.js`。',
         '- ERE 一支 `grep -nE "aa|cc" tools/check.js`。',
@@ -1091,8 +1139,8 @@ function runSelfTest() {
         '- 忽略大小写 `grep -ni "AA" tools/check.js`。',
         '- 真身在别的门里 `grep -n "only_in_other" tools/check.js`。',
         '- 全仓没有 `grep -n "nothing_here_zz" tools/check.js`。',
-        '- 锚打头却真身在缩进后 `grep -n "^if (y) {" tools/check.js`。',
-        '- 行尾锚对不上正文 `grep -n "if (x) {end$" tools/check.js`。',
+        '- 锚打头却真身在缩进后 `grep -n "^if (y)" tools/check.js`。',
+        '- 行尾锚对不上正文 `grep -n "if (x) .end$" tools/check.js`。',
         '- 目标在名单里却读不到 `grep -n "whatever" tools/vanished.js`。',
         '- 换台机器不在名单 `grep -n "whatever" notes/tmp.md`。',
         '- 这是洞：`grep -n "<真名>" tools/check.js`、`grep -n this._字段名 tools/check.js`。',
@@ -1110,7 +1158,14 @@ function runSelfTest() {
         '- 说 0 而盘上有：`grep -n "TOP" tools/check.js` 逐字命中 **0** 次。',
         '- 「命中 10 处」不是零证人：`grep -n "nothing_here_zz" tools/check.js` 全仓只 10 处。',
         '- 405 里那枚是号不是零证人：`grep -n "only_in_other" tools/check.js` 仍该红。',
-        '- 说 0 也不许吞掉断链：`grep -n "whatever" tools/vanished.js` **0 处**。'
+        '- 说 0 也不许吞掉断链：`grep -n "whatever" tools/vanished.js` **0 处**。',
+        // ㊻／㊼ 两通路同义那一族（批次 423／队列 #226）：三形各自撞一种成因，第四行是阴性对照 ——
+        // 夹具的目标件里备了 `zz{b}`／`tag: '`／`want[rel]` 三段真文，所以前三枚照常落 hit，
+        // 只有 path-divergent 那一格额外点名（⛔ 这一格不吞别的判据，两套账各记各的）。
+        '- 花括号那一形两通路不同义：`grep -n "zz{b}" tools/check.js`。',
+        '- 单引号那一形同理：`grep -n "tag: \'" tools/check.js`。',
+        '- 反斜杠紧跟方括号那一形也被吃：`grep -n "want\\[rel\\]" tools/check.js`。',
+        '- 字符组那一形两通路同义（阴性对照）：`grep -n "want[[]rel[]]" tools/check.js`。'
       ].join('\n'),
       'tools/README.md': '| 工具 | 号现读 `grep -n TOP tools/check.js` |\n',
       'src/page/README.md': '本段方法 `grep -n aa tools/check.js` 现读。\n'
@@ -1123,7 +1178,8 @@ function runSelfTest() {
       'if (x) {',
       '  aa and bb and cc',
       'a.b plus axb',
-      'if (x) {end? no'
+      'if (x) {end? no',
+      "grip zz{b} tag: 'z' want[rel] 两通路"
     ].join('\r\n'),                                     // CRLF：这台 grep 丢行尾 CR 再锚（第 25 行那枚证人就是冲这一手摆的）
     'tools/other.js': 'only_in_other\n',
     'notes/tmp.md': 'whatever\n'
@@ -1167,9 +1223,9 @@ function runSelfTest() {
     ['AGENTS.md:3', 'AGENTS.md:4', 'AGENTS.md:5', 'AGENTS.md:6', 'AGENTS.md:7', 'AGENTS.md:8', 'AGENTS.md:9',
       'AGENTS.md:10', 'AGENTS.md:11', 'AGENTS.md:12', 'AGENTS.md:13', 'AGENTS.md:14'].map(function (a) { return a + '=' + cellOf(a); }).join(' '));
 
-  record('㉚会红的只有那六格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent／zero-lie），未跟踪目标只告警，洞与历史句与零证人与拆不出形状的全都不红',
-    !ex.ok && ex.problems.length === 8
-      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13|28|29|30) /.test(p); })
+  record('㉚会红的只有那七格（wrong-file／absent／anchor-shift／dollar-trailing／target-absent／zero-lie／path-divergent），未跟踪目标只告警，洞与历史句与零证人与拆不出形状的全都不红',
+    !ex.ok && ex.problems.length === 11
+      && ex.problems.every(function (p) { return /^出口句 AGENTS\.md:(9|10|11|12|13|28|29|30|31|32|33) /.test(p); })
       && ex.warnings.length === 2 && /notes\/tmp\.md/.test(ex.warnings[0]) && /AGENTS\.md:27/.test(ex.warnings[1])
       && cellOf('AGENTS.md:15') === 'placeholder' && cellOf('AGENTS.md:16') === 'history-mask'
       && cellOf('AGENTS.md:17') === 'unsupported'
@@ -1413,6 +1469,49 @@ function runSelfTest() {
       && /负命中证人 2 枚（说 0 且目标今天仍为 0 的 1 枚／说 0 而目标今天有命中的 1 枚/.test(exLive.stats.join('\n'))
       && ex.exits.filter(function (x) { return x.cell === 'zero-witness' && x.n; }).length === 1,
     '历史面 ' + (ex.stats[3] || '(没这句)') + ' ／闸内 ' + (exLive.stats[3] || '(没这句)'));
+
+  // ㊻／㊼（批次 423／队列 #226）：把手在两通路是否同义那一族。判据是**静态形状**（分家在原生父进程
+  // → MSYS2 那层命令行再解析，与目标读不读得到无关），⛔ 不是 presence 尺：㊼ 拿「换成字符组后归 0、
+  // 分母却照旧」证明摘掉判据这格就永远绿，而分母为 0 时统计另有单独一句（见 `!gripScanned`）。
+  record('㊻把手两通路那一格逐格落位：花括号／单引号／反斜杠紧跟方括号三形各点名一次且红因各写自己那种成因，字符组那一形（阴性对照）不落这一格，三形也不吞掉原有判据（照常落 hit）',
+    ['AGENTS.md:31', 'AGENTS.md:32', 'AGENTS.md:33'].every(function (a) {
+      return ex.exits.some(function (e) { return e.at === a && e.cell === 'path-divergent'; });
+    })
+      && ex.cells['path-divergent'] === 3
+      && ['AGENTS.md:31', 'AGENTS.md:32', 'AGENTS.md:33', 'AGENTS.md:34'].every(function (a) { return cellOf(a) === 'hit'; })
+      && !ex.exits.some(function (e) { return e.at === 'AGENTS.md:34' && e.cell === 'path-divergent'; })
+      && (function () {
+        var w = {};
+        ex.exits.forEach(function (e) { if (e.cell === 'path-divergent') w[e.at] = String(e.why || ''); });
+        return /花括号/.test(w['AGENTS.md:31']) && /单引号/.test(w['AGENTS.md:32'])
+          && /反斜杠紧跟/.test(w['AGENTS.md:33']);
+      })()
+      && /把手两通路面：进判据 \d+ 枚／不同义 3 枚/.test(ex.stats.join('\n')),
+    ex.exits.filter(function (e) { return e.cell === 'path-divergent'; })
+      .map(function (e) { return e.at + '=' + (e.why || ''); }).join(' ') + ' ／分母句=' + (ex.stats[4] || '(没这句)'));
+  var exGripSafe = patched(function (d) {
+    d['AGENTS.md'] = d['AGENTS.md'].replace('"zz{b}"', '"zz.b"')
+      .replace('"tag: \'"', '"tag: ."').replace('"want\\[rel\\]"', '"want[[]rel[]]"');
+  });
+  record('㊼那一格在承重而不是挡箭牌：把三形换成字符组／宽点之后 path-divergent 归 0、四枚 hit 一枚不少，且「进判据」那句的分母与换形前同一枚 —— 分母没跟着掉才说明判据还在扫（写成 presence 尺就会一边归零一边悄悄少扫）',
+    !exGripSafe.cells['path-divergent']
+      && ['AGENTS.md:31', 'AGENTS.md:32', 'AGENTS.md:33', 'AGENTS.md:34'].every(function (a) { return cellOf(a, exGripSafe) === 'hit'; })
+      && (function () {
+        function den(res) { var m = /进判据 (\d+) 枚／不同义 (\d+) 枚/.exec(res.stats.join('\n')); return m ? [Number(m[1]), Number(m[2])] : null; }
+        var a = den(ex), b = den(exGripSafe);
+        return !!(a && b) && a[0] === b[0] && a[1] === 3 && b[1] === 0;
+      })(),
+    '换形前 ' + (ex.stats[4] || '(没这句)') + ' ／换形后 ' + (exGripSafe.stats[4] || '(没这句)'));
+  // 分母为 0 那一格：整档没有可判把手时，必须另印一句「没扫到不等于都同义」（§5）
+  var exNoGrip = patched(function (d) {
+    Object.keys(d).forEach(function (k) { d[k] = d[k].replace(/grep[ ]/g, 'grepz '); });
+  });
+  record('㊽整档扫不出一枚可判把手时单独说一句「没扫到不等于都同义」，且「进判据 0 枚」那句必须同页在场（不许拿一个空分母冒充成绩）（§5 判据自指＝永远绿的空尺）',
+    (function () {
+      var s = exNoGrip.stats.join('\n');
+      return /一枚都没扫到/.test(s) && /进判据 0 枚／不同义 0 枚/.test(s);
+    })(),
+    exNoGrip.stats.filter(function (s) { return /两通路|一枚都没扫到/.test(s); }).join(' | ') || '(两句都没有)');
 
   var n = cases.length;
   cases.forEach(function (c) {
