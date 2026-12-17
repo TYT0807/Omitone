@@ -20,7 +20,7 @@
  *      后几格是**尺的射程边界**，不是放行：句子读不出「在对今天的盘负责」（顺带提一句、报错现场、改前改后）
  *      或带「当时／当场／被顶偏」形状的不判（历轮段那句「node 报 SyntaxError at 某文件 166 行」说的是坏掉那一刻的行）；
  *      证人形状不合格就不硬造判据，号指向指针自己那一行（`CHANGELOG.md:36` 写在 36 行）判据必自中、只登记，
- *      区间写法（`file:1234-1236`）只吃首号，
+ *      区间写法（`file:1234-1236`）形状只登记、但两号都要落得出去（第二号越界或倒挂落 ①，批次 417／队列 #220），
  *      裸号串（`281／388／788`，不带档名）压根认不出指哪本（本轮自己踩到的那一发）。
  *   ⑥ `self-cross` 是**两面不同名册**的一格（批次 416／队列 #219）：号指回本档另一行时，证人只能从作者此刻写的
  *      台账散文里抽，而台账每轮在页首插一节 ⇒ 这一族落笔当天或许还对得上、下一轮整体顶偏一次。所以它**只在最新段判红**
@@ -30,6 +30,10 @@
  * 证人合格形状（写死在这里，可复现）：指针**之后** 90 字内第一枚 `「…」`／反引号串；没有就取**之前** 60 字内最后一枚。
  *   须同处一行、去空白 ≥6 字、不含 `文件:行号` 形状、不含路径分隔符、不以标点开头；
  *   反引号那一支还要额外满足「含中文」或「含 ≥10 字代码形 token」——纯命令句不当证人（`grep -n ...` 那种）。
+ *   **两维取的候选不一样**（批次 417／队列 #220）：`hit` 吃**本行全部**够格候选 —— 同一行常常既引了别处的文案、又写了
+ *   目标行该长什么样，只认最近那枚就会拿台账自己的散文当原文、把真话判成没出处；`drift`／`witness-absent` 仍只吃
+ *   **最近那枚** —— 让远端候选去全文乱撞会凭空造出 drift 与红（历轮 1335 行那一发实测：最近处抽不出证人时，
+ *   放宽到候选就把该登记的 `no-witness` 变成了会红的 `witness-absent`）。
  *
  * 不核什么：
  *   - 历轮段那 514 枚（射程外，见上）；三页指令页里**指向代码或别的档**的号仍由 `tools/audit-live-pointers.js` 判 ——
@@ -158,13 +162,34 @@ function pickWitness(line, endIdx, startIdx) {
   return last;
 }
 
+/** 指针那一行里**全部**够格的证人候选（按出现顺序去重）。
+ *  只取「离指针最近的那一枚」会把台账自己的散文当成目标行的原文（队列 #220）：同一行常常既引了别处的句子、
+ *  又写了目标行该长什么样，判红之前得把这一行的候选都问过一遍。 */
+function pickWitnesses(line) {
+  var out = [], re = new RegExp(WIT.source, 'g'), m;
+  while ((m = re.exec(line))) {
+    var isTick = m[0].charCodeAt(0) === 96;
+    var cap = isTick ? m[2] : m[1];
+    if (!witnessOk(cap, isTick)) continue;
+    var t = norm(cap);
+    if (t && out.indexOf(t) < 0) out.push(t);
+  }
+  return out;
+}
+
+/** 这一面真正要扫的行：整页那种面先把围栏与注释抹平（几何只许有一份，探针与判定共用） */
+function faceLines(face, lines) {
+  if (!lines || !face.whole) return lines;
+  return maskInvisible(lines.join('\n'), false).split(/\r?\n/);
+}
+
 /** 单面复量：返回逐枚判定与分桶计数 */
 function auditFace(face, lines, secStart, secEnd, read) {
   var rows = [], counts = {};
   BUCKETS.forEach(function (b) { counts[b] = 0; });
   // 整页那种面（门面三页）：围栏代码块与 HTML 注释里的号是**示例**不是承诺。掩码只许有一份 —— 薄委托第 30 项那份真源，
   // 它 `blankOut` 只吃非换行字符，所以行号与列位都保得住（报出来的绝对号仍对得上原文）。
-  if (face.whole) lines = maskInvisible(lines.join('\n'), false).split(/\r?\n/);
+  lines = faceLines(face, lines);
   var only = face.onlyTargets || null;
   // 门面那两页的 basename 都叫 `README.md`，红因里只印短名会指不到门 —— 整页那一族保留相对路径
   var ctx = face.whole ? face.file : face.file.split('/').pop();
@@ -181,6 +206,7 @@ function auditFace(face, lines, secStart, secEnd, read) {
       ptrInLine++;
       var rt = resolveTarget(rel, read);
       var wit = pickWitness(line, m.index + m[0].length, m.index);
+      var cands = pickWitnesses(line);
       var then = THEN_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
       var asserts = ASSERT_WORDS.some(function (w) { return line.indexOf(w) >= 0; });
       var rec = { face: ctx, line: ln, target: rel, num: num, bucket: '', why: '', resolved: rt.rel };
@@ -196,6 +222,10 @@ function auditFace(face, lines, secStart, secEnd, read) {
       } else if (!(num >= 1 && num <= rt.lines.length)) {
         rec.bucket = 'out-of-range';
         rec.why = '目标现读 ' + rt.lines.length + ' 行，号 ' + num + ' 指不出去';
+      } else if (isRange && !(Number(m[3]) >= num && Number(m[3]) <= rt.lines.length)) {
+        rec.bucket = 'out-of-range';
+        rec.why = '区间第二号 ' + m[3] + ' 指不出去（目标现读 ' + rt.lines.length + ' 行，首号 ' + num +
+          '）—— 这一族从前只吃首号，第二号从不核验（队列 #220）';
       } else if (rt.rel === face.file && num === ln) {
         rec.bucket = 'self-ref';
         rec.why = '号指的就是指针自己这一行，证人必落本行——这一判无意义，只登记不判';
@@ -203,14 +233,21 @@ function auditFace(face, lines, secStart, secEnd, read) {
         rec.bucket = 'self-cross';
         rec.why = '号指回本档另一行（该档现读 ' + rt.lines.length + ' 行的第 ' + num + ' 行）；台账在页首生长，' +
           '插一节这一族就整体顶偏 ⇒ 只许写出口句（真跑 `grep -n`），两面红名册不同（文件头 ⑥）';
-      } else if (!wit) {
+      } else if (!cands.length) {
         rec.bucket = 'no-witness';
         rec.why = '同行抽不出合格证人（只登记目标行现读，不硬造判据）';
       } else {
         var cur = (rt.lines[num - 1] || '').replace(/\*\*/g, '');
-        if (cur.indexOf(wit.text) >= 0) {
+        var hitAt = -1;
+        for (var ci = 0; ci < cands.length; ci++) if (cur.indexOf(cands[ci]) >= 0) { hitAt = ci; break; }
+        if (hitAt >= 0) {
           rec.bucket = 'hit';
-          rec.why = '证人落在目标行（' + wit.side + ' 侧）';
+          rec.why = '证人落在目标行（本行 ' + cands.length + ' 枚候选里第 ' + (hitAt + 1) + ' 枚' +
+            (wit && cands[hitAt] === wit.text ? '，正是离指针最近那枚' : '，最近那枚没落上') + '）';
+        } else if (!wit) {
+          // 离指针最近那枚抽不出（行里只有够远或够短的引用）⇒ 仍是"没证人"那一格，不许改判成没出处（批次 417 探针量到 1335 行那一发）
+          rec.bucket = 'no-witness';
+          rec.why = '本行 ' + cands.length + ' 枚候选没一枚落在被指那一行，最近处也抽不出够格的证人';
         } else {
           var where = [];
           for (var i = 0; i < rt.lines.length; i++) {
@@ -221,18 +258,20 @@ function auditFace(face, lines, secStart, secEnd, read) {
           if (where.length) {
             rec.bucket = 'drift';
             rec.why = '证人现读在 ' + rt.rel + ':' + where.slice(0, 5).join(',') +
-              '（' + where.length + ' 枚候选' + (where.length === 1 ? '，唯一' : '') + '）';
-          } else if (rt.rel === face.file && (line.replace(/\*\*/g, '')).indexOf(wit.text) >= 0) {
+              '（' + where.length + ' 枚候选' + (where.length === 1 ? '，唯一' : '') + '，取最近那枚 ' +
+              JSON.stringify(wit.text.slice(0, 20)) + '）';
+          } else if (rt.rel === face.file && cands.some(function (c) { return line.replace(/\*\*/g, '').indexOf(c) >= 0; })) {
             // 走到这里只可能是"别的档"却恰好同名（同档那一族在上面就落 self-cross 了）—— 留这一手防有人调换分支次序
             rec.bucket = 'no-witness';
             rec.why = '证人只落在指针自己那一行（同本互指），判成没出处是假红';
           } else {
             rec.bucket = 'witness-absent';
-            rec.why = '证人 ' + JSON.stringify(wit.text.slice(0, 28)) + ' 在 ' + rt.rel + ' 全文找不到';
+            rec.why = '本行 ' + cands.length + ' 枚候选在 ' + rt.rel + ' 全文都找不到（最近那枚 ' +
+              JSON.stringify(wit.text.slice(0, 24)) + '）';
           }
         }
       }
-      if (isRange && rec.bucket !== 'hit') rec.why += '｜区间写法 ' + num + '-' + m[3] + '，只吃首号';
+      if (isRange && rec.bucket !== 'hit') rec.why += '｜区间写法 ' + num + '-' + m[3] + '，两号都核过';
       if (isRange) counts['range-shape']++;
       counts[rec.bucket]++;
       rows.push(rec);
@@ -410,11 +449,38 @@ function selftest() {
   record('目标档读不到要落 target-absent 并红', gone.counts['target-absent'] === 1,
     gone.counts['target-absent'] + ' / ' + gone.rows[0].why);
 
-  // ⑪ 区间写法（`file:1234-1236`）只吃首号并登记形状
+  // ⑪ 区间写法（`file:1234-1236`）：两号都核，形状仍只登记
   var rg = run(mk(['- 那一路（`' + 'x.js' + ':3-4`）里那一行写的是「效率模式在效率设置里」']), 'x.md',
     { rel: 'x.js', lines: tgtLines });
-  record('区间写法只吃首号且登记 range-shape', rg.counts['range-shape'] === 1 && rg.rows[0].num === 3 &&
-    rg.counts.hit === 1, 'range=' + rg.counts['range-shape'] + ' num=' + rg.rows[0].num + ' hit=' + rg.counts.hit);
+  record('区间写法两号都核且登记 range-shape', rg.counts['range-shape'] === 1 && rg.rows[0].num === 3 &&
+    rg.counts.hit === 1 && rg.counts['out-of-range'] === 0 && !/只吃首号/.test(rg.rows[0].why),
+    'range=' + rg.counts['range-shape'] + ' num=' + rg.rows[0].num + ' hit=' + rg.counts.hit + ' 越界=' + rg.counts['out-of-range']);
+
+  // ⑪′ 区间第二号越界／倒挂要红（从前只吃首号，第二号从不核验 —— 队列 #220）
+  var rg2 = run(mk(['- 那一路（`' + 'x.js' + ':3-99`）里那一行写的是「效率模式在效率设置里」']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  var rg3 = run(mk(['- 那一路（`' + 'x.js' + ':4-2`）里那一行写的是「效率模式在效率设置里」']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  record('区间第二号越界或倒挂要红并点名第二号', rg2.counts['out-of-range'] === 1 &&
+    /第二号 99/.test(rg2.rows[0].why) && rg3.counts['out-of-range'] === 1 && /第二号 2/.test(rg3.rows[0].why),
+    '越界=' + rg2.counts['out-of-range'] + '/' + rg3.counts['out-of-range'] + '｜' + rg2.rows[0].why.slice(0, 30));
+
+  // ⑪″ 同一行躺着"引别处文案"与"目标行原文"两枚号时，较远那枚落在被指行也算 hit（假红的正解）
+  var far = run(mk(['- 指 `' + 'x.js' + ':3` 那句「盘上压根没有哦」不算，原文其实是「效率模式在效率设置里」。']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  record('同行较远那枚候选落在被指那一行也算 hit（散文不再顶掉原文）',
+    far.counts.hit === 1 && far.counts['witness-absent'] === 0 && /第 2 枚/.test(far.rows[0].why) &&
+    /最近那枚没落上/.test(far.rows[0].why),
+    far.counts.hit + ' / ' + far.rows[0].why);
+
+  // ⑪‴ 候选枚举只放宽 hit 那一维：最近处抽不出证人时，别拿远处的引用去全文乱撞造 drift
+  var fill = new Array(96).join('填');
+  var noNear = run(mk(['- 指 `' + 'x.js' + ':2` 后面' + fill + '「效率模式在效率设置里」，那行原文其实另有其字。']), 'x.md',
+    { rel: 'x.js', lines: tgtLines });
+  record('最近处抽不出证人时只登记 no-witness，候选不许去全文造 drift',
+    noNear.counts['no-witness'] === 1 && noNear.counts.drift === 0 && noNear.counts['witness-absent'] === 0,
+    'no-witness=' + noNear.counts['no-witness'] + ' drift=' + noNear.counts.drift +
+    ' 无出处=' + noNear.counts['witness-absent'] + '｜实际落格 ' + (noNear.rows[0] ? noNear.rows[0].bucket : '无行'));
 
   // ⑫ 节头找不到 ⇒ faces-unreadable 单独一格，不许读成通过
   var noHead = sectionRange(['# 标题', '正文'], /^### 批次 /);
@@ -594,7 +660,9 @@ function main() {
 if (require.main === module) main();
 
 module.exports = { FACES: FACES, BUCKETS: BUCKETS, THEN_WORDS: THEN_WORDS, ASSERT_WORDS: ASSERT_WORDS, ROOTS: ROOTS,
+  PTR: PTR, WIT: WIT,
   SHARED_RED: SHARED_RED, LIVE_RED: LIVE_RED, isLiveRed: isLiveRed, isHistoryRed: isHistoryRed,
   readLines: readLines, resolveTarget: resolveTarget, norm: norm, cjkCount: cjkCount,
-  witnessOk: witnessOk, pickWitness: pickWitness, auditFace: auditFace, sectionRange: sectionRange,
+  witnessOk: witnessOk, pickWitness: pickWitness, pickWitnesses: pickWitnesses,
+  faceLines: faceLines, auditFace: auditFace, sectionRange: sectionRange,
   auditReal: auditReal, auditHistory: auditHistory, selftest: selftest, main: main };
