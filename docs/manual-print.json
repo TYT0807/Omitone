@@ -1,11 +1,11 @@
 {
-  "at": "2026-12-14T13:09:28.035Z",
-  "version": "1.3.3",
+  "at": "2026-12-18T10:02:06.328Z",
+  "version": "1.3.4",
   "pages": 41,
   "srcSha256": "4f0f69d4c4dd4f6c720689d160229ddb9d5250127b2ac1edb6f0104f7b4156cf",
-  "stampedSha256": "4f0f69d4c4dd4f6c720689d160229ddb9d5250127b2ac1edb6f0104f7b4156cf",
-  "pdfSha256": "57ebedc163baae335a83429e62dfb35fd46310e66aee3d1c74e34b9337d10b2a",
-  "pdfCreated": "2026-12-14T13:09:27+00:00",
+  "stampedSha256": "51845b1cb3555fffd3dd80bd5b3b522045620fe73a3f94d2f5af42e29065064d",
+  "pdfSha256": "51b2a3130d2a31fa17eecaeee0dbce524d02ff560a155877c17b15301dbc63f4",
+  "pdfCreated": "2026-12-18T10:02:05+00:00",
   "stamps": {
     "品牌名": 4,
     "版本行": 2,

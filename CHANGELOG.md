@@ -3,6 +3,14 @@
 版本号同步规则见 [`AGENTS.md`](AGENTS.md) 的「3. 改完的固定动作」。
 1.0.2 之前的记录未留存。
 
+## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 433 · 2026-12-18 · 实验线切到 1.3.4：先 bump 再并转正线
+- **门面**：不用补（开轮只动实验线；main 门面那页 2026-12-18 已随转正重写并上线，本轮零改动）。
+- **守卫出处**：AGENTS §3 第 8 条那句「刚转正那一轮别直接合」，完整原文沉在 `docs/AGENTS-why.md`（现读 `grep -n "刚转正那一轮别直接合" docs/AGENTS-why.md`）；操作口径＝先把本支版本号 bump 上去，合并就会真冲突、看得见。
+- **做了什么**：版本点位切到 1.3.4（manifest 的 name/version/version_name/action.default_title、popup 的 title/.ver/简介行、content 面板品牌、package.json、README 两枚徽章）；README 草稿段与说明来源表换到 1.3.4 周期口径；新开 `release-notes-1.3.4.md` 草稿；HANDOVER 顶部状态块补 12-18 更新行。
+- **并回转正线**：merge main（`ceb7322`，含批次 432 的 e2e 断言修复与转正台账）进本支——冲突逐份裁决：版本点留本支 1.3.4、README 留工作笔记版（门面不过桥）、`release-notes-1.3.3.md` 取 main 那份（已发布说明的真源）、CHANGELOG/HANDOVER 两侧台账都留。
+- **下一件事**：六件套收口（套件读数、推送、预览包、回填）——读数在收口那一发回填，开轮不落手抄数。
+
 ---
 
 

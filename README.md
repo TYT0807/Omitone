@@ -6,8 +6,8 @@
 
 ![Edge / Chrome 扩展](https://img.shields.io/badge/扩展-Edge%20%2F%20Chrome-0078d4?logo=microsoftedge&logoColor=white)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-orange)
-![版本](https://img.shields.io/badge/版本-1.3.3-orange)
-![通道](https://img.shields.io/badge/通道-实验版%20·%201.3.3-yellow)
+![版本](https://img.shields.io/badge/版本-1.3.4-orange)
+![通道](https://img.shields.io/badge/通道-实验版%20·%201.3.4-yellow)
 ![许可](https://img.shields.io/badge/License-GPL--3.0-green)
 ![公益](https://img.shields.io/badge/公益-免费%20·%20不盈利%20·%20不引流-brightgreen)
 
@@ -61,14 +61,14 @@
 </div>
 
 <details>
-<summary><strong>1.3.3 实验版（已同步正式版修复）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
+<summary><strong>1.3.4 实验版（已同步 1.3.3 正式版）· 这一支在动什么 · 怎么才算转正</strong> —— 这一段是下一版的草稿，转正时并回默认那一页</summary>
 
 **这一支的下载口就是那条 🧪 预览通道。** `preview` 标签与 `omitone-preview.zip` 在批次 289 重新开放，
-不带 🧪 的稳定入口下载的仍是 **1.3.2 正式版**（它本身已冻结，不再追加改动）。给人看的入口写在**默认那一页（`main`）的门面上**，
+不带 🧪 的稳定入口下载的仍是 **1.3.3 正式版**（2026-12-18 转正上线并已冻结，不再追加改动）。给人看的入口写在**默认那一页（`main`）的门面上**，
 任何人进仓库都看得见，不用切分支（这一页只留工作记录，见顶部那条 🧭）；这一条分支只是我们频繁更新的草稿本，
 要装实验版就照门面那一页的预览入口下。
 
-**1.3.2 正式版的修复已并进本支**（1.3.2 条目留作备案；1.3.3 是实验版本号，从这里继续；预览包每轮收口都在发，而 `v1.3.2` 本身从 2026-12-04 起冻结不再追加改动）：
+**本支已含转正线上线时的全部改动**（`v1.3.3` 已于 2026-12-18 转正上线并冻结、不再追加改动；1.3.4 是这一支新的实验版本号，从这里继续；预览包每轮收口都在发）：
 
 - 思考强度改成三个场景各设上下限，默认发出去的字节一个不变
 - 新用户点「检测 API 连接」终于有结果了 —— 以前弹窗与后台各拿一把尺，新用户永远对不上
@@ -86,7 +86,7 @@
 才把这一支并回稳定版、发正式 Release、换正式附件。**转正之前**：预览包每轮收口都在发，正式版那两个附件名一个都不动（也不改它们的名字），
 但正式版的 `omitone.zip` 与说明书 PDF 一个字都不换 —— 这一条由 `tools/channel-gate.js` 挡住，不靠人记得。
 
-逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.3 段。
+逐条来龙去脉在 [CHANGELOG.md](CHANGELOG.md) 的 1.3.4 段。
 
 </details>
 
@@ -721,8 +721,9 @@ grep -rhoE "https?://[a-zA-Z0-9.-]+" --include="*.js" --include="*.html" . | sor
 | [`CHANGELOG.md`](CHANGELOG.md) | 每个版本改了什么、为什么这么改 |
 | [`tools/README.md`](tools/README.md) | 开发脚本说明 + **测试脚手架的全部踩坑记录** |
 | [`legacy/README.md`](legacy/README.md) | 为什么那些代码被停用、为什么不能接回去 |
-| [`release-notes-1.3.2.md`](release-notes-1.3.2.md) | **当前公开版（1.3.2）Release 说明的源文件**（GitHub 上那一页就是它，2026-11-29 转正后重写）。改完用 `PATCH /releases/{id}` 同步过去，不必重发版本。⚠️ 这份以前只存在于 `.workbuddy/` 里（**gitignore 掉的暂存目录**），等于「线上那页说明没有源文件」 —— 已挪进仓库根目录 |
-| [`release-notes-1.3.3.md`](release-notes-1.3.3.md) | 1.3.3 实验版的说明草稿，未发布；只在本机跟随正式版验证 |
+| [`release-notes-1.3.2.md`](release-notes-1.3.2.md) | **1.3.2 的 Release 说明源文件**（曾为当前公开版；2026-12-18 起由 1.3.3 接替）（GitHub 上那一页就是它，2026-11-29 转正后重写）。改完用 `PATCH /releases/{id}` 同步过去，不必重发版本。⚠️ 这份以前只存在于 `.workbuddy/` 里（**gitignore 掉的暂存目录**），等于「线上那页说明没有源文件」 —— 已挪进仓库根目录 |
+| [`release-notes-1.3.3.md`](release-notes-1.3.3.md) | **1.3.3 正式版 Release 页的源**（2026-12-18 转正上线；线上那一页与它逐字一致，`verify v1.3.3` 量过） |
+| [`release-notes-1.3.4.md`](release-notes-1.3.4.md) | 1.3.4 实验版的说明草稿，未发布；只在本机跟随正式版验证 |
 | [`release-notes-1.2.9.md`](release-notes-1.2.9.md) | 上一版（1.2.9）的 Release 说明存档，留着只为对照口径 |
 
 > **源码目录里还有一份「就地说明」**：`src/` · `docs/` · `libs/` · `popup/` ·

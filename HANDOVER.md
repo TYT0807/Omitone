@@ -3,6 +3,7 @@
 写给**下一个接手的人，尤其是接手这份代码的 AI**。
 
 > **当前状态（2026-12-03，批次 281）**：对外能装到的最新稳定版是 **`v1.3.2`** —— 2026-12-01 经 GitHub API 复核：
+> ⚠️ **2026-12-18 更新（批次 432 转正落地、433 开轮补记）**：`releases/latest` 已是 **`v1.3.3`**、两枚附件核验过；上面几段「v1.3.2 当前稳定」按史实读。本支版本号已切到 **1.3.4 实验版**。
 > `releases/latest` 是 `v1.3.2`（`omitone.zip` 附件当天换过）、`main` 的 manifest 也是 1.3.2，
 > **没有 v1.3.3 的 tag / Release**。`CHANGELOG.md` 里「1.3.3 — 正式版」那一节按史实保留（当时草稿写成已发），
 > 但发布状态以本段与 API 读数为准：**1.3.3 只是实验支线的版本号（`1.3.3 experimental`，不另升号），从未对外发布**。
@@ -2170,6 +2171,11 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 ### 1.60 接线钉「挡下之后非零退出」取第一发会钉到别家闸上：同一函数体里串着两枚同形闸、通道闸的 exitCode 行排在前面 —— K3 刀实测（批次 431）
+### 1.62 实验线开 1.3.4 周期：先 bump 再并转正线（批次 433）
+
+- **一句话**：转正刚落地就把实验线版本号切到 1.3.4、再 merge main —— 守卫「刚转正那一轮别直接合」要求的顺序，版本点冲突看得见，不会把实验标记默默抹成正式版。
+- **接手的人请注意**：正式版那条 `v1.3.3` 已冻结；预览通道继续在本支走 `preview` tag。通道闸只认 `manifest.version_name` 里的 `experimental`/「实验」token（真源 `tools/channel-gate.js`），分支名照旧叫 `exp/1.3.3` 不改。
+- **可复用教训**：「版本号五处」实际是十枚字面点——manifest 就占四枚（name/version/version_name/action.default_title），popup 占三枚（title/.ver/简介行）；切版本轮先跑 `npm run check` 让 `checkVersionConsistency` 逐枚点名，再谈提交。
 - **一句话**：`cmdRelease`／`cmdReplaceAsset`／`cmdPreview` 各串着两枚同形闸 —— 通道闸（`channelGate.blockReasonForRepo(…)`）与印刷记录闸（`printGateBlockReason()`），两枚钉的判据都要求「挡下之后非零退出」。若对函数体取 `body.indexOf('process.exitCode = 1')` 的第一发，永远命中通道闸那一行 —— 把印刷闸的退出行整段摘掉，钉照样绿（假绿），发版流程照旧不挡就上传。
 - **怎么修的**：钉写成 `body.indexOf('process.exitCode = 1', pgAsk)` —— 从印刷闸那一问起找，理由写进钉旁注释，防下一位「简化」回第一发。**实测**：`.workbuddy/t431-knife3-1fd1c8df.log`，`KNIFE3_EXIT=0` —— K3 只摘 `cmdRelease` 闸内退出行、问句保留，`check.js` 退出 1、点名「cmdRelease 的印刷记录闸挡下之后没有非零退出」红，且不误报两枚「没问」钉；还原后逐字节复量一致（sha == 基线 `153160310efddd0cbf…`）。闸问句原文现读 `grep -n "var pgReason" tools/github-release.js`（今天盘上 **3** 处）。
 - **⛔ 没另立新尺**：判据并进 `tools/check.js` 第 34 项 l 格（批次 431，不新开项号）；这一族的教训写在钉旁注释里，不另开一把尺。
