@@ -5916,14 +5916,92 @@ function checkProfileSweep() {
     }
   }
 
+  // ---- k. `.workbuddy/` 根目录一次件的清理档口（批次 435 / 队列 #248）—— 同一族不新开项号 ----
+  //   登记 #248 时量到的假红面决定了这一组**只管档口在不在、不管盘子多大**（裁决见 CHANGELOG 批次 435）：
+  //   年龄当判据没有射程（>60 天只剩 2 份）、体量当判据一响就要人删 5,000+，所以这里钉的是
+  //   "有没有一条能把一次件收掉的路，以及那条路有没有把闸装在删除之前"，不是"堆到多少 MB 报警"。
+  var WB_CELLS_MIN = 19;   // 实测 19 格，钉下限：删一格对照当场红，加格不碍事（口径同 PORT_CELLS_MIN）
+  var wbCells = null;
+  if (!exists('tools/clean-workbuddy.js')) {
+    bad.push('一次件档口的真源不存在：tools/clean-workbuddy.js —— 队列 #248 登记时是"一把尺都不量它、也没有清理入口"，' +
+      '现在入口没了就等于回到登记前那一格');
+  } else {
+    var wr = spawnSync(process.execPath, [path.join(__dirname, 'clean-workbuddy.js'), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    var wout = String(wr.stdout || '') + String(wr.stderr || '');
+    // 只认那枚 ASCII 机器可读行：936 代码页下中文那句按 utf8 读不回来，"尺坏了"与"屏上全是乱码"会同形（口径同 e2）
+    var wm = wout.match(/WB-SELFTEST pass=(\d+) total=(\d+)/);
+    if (wr.error) {
+      bad.push('一次件档口的逐格自证没跑成（' + String(wr.error.code || wr.error.message) + '）—— 读不出当失败，不当通过');
+    } else if (!wm) {
+      bad.push('一次件档口自证那句机器可读行 `WB-SELFTEST pass=N total=M` 没打印（退出码 ' + wr.status +
+        '，末行=' + JSON.stringify(wout.trim().split(/\r?\n/).pop()) + '）');
+    } else if (Number(wm[1]) !== Number(wm[2])) {
+      bad.push('一次件档口自证红 ' + (Number(wm[2]) - Number(wm[1])) + ' / ' + wm[2] + ' 格（退出码 ' + wr.status + '）');
+    } else if (wr.status !== 0) {
+      bad.push('一次件档口自证全绿却退出码 ' + wr.status + ' —— 读数与退出码反着说，不许读成通过');
+    } else if (Number(wm[2]) < WB_CELLS_MIN) {
+      bad.push('一次件档口的对照格数从下限 ' + WB_CELLS_MIN + ' 掉到 ' + wm[2] +
+        ' —— 删掉的那格不会自己喊（备份类豁免与引用闸正是这一族最贵的两格）');
+    } else {
+      wbCells = Number(wm[2]);
+    }
+
+    // 自证必须一枚真件都不删：`npm run check` 每一次提交都跑它，真删一次就是把别人的取证件清掉
+    var wbCode = stripComments(read('tools/clean-workbuddy.js'));
+    var wbBody = fnBodyAt(wbCode, 'selfTest');
+    if (!wbBody) {
+      bad.push('tools/clean-workbuddy.js 里找不到 selfTest 的函数体 —— 那一族对照格是否真动盘无从可查');
+    } else if (/\b(unlinkSync|rmSync|rmdirSync|writeFileSync|appendFileSync|createWriteStream|spawnSync|execFileSync)\s*\(/.test(wbBody)) {
+      bad.push('selfTest 里真调了删除/写盘/起子进程的那一手 —— 这一发每轮 check 都跑，跑自检不该动盘');
+    }
+    // 射程由结构守：只看根目录直属的普通文件，且只会 unlink 单件（永远不给递归删目录留通路）
+    if (/\brmSync\s*\(|recursive:\s*true/.test(wbCode)) {
+      bad.push('tools/clean-workbuddy.js 里出现递归删（rmSync/recursive:true）—— 档口的射程只到根目录那一直层文件');
+    }
+    if (!/withFileTypes/.test(wbCode) || !/isFile\(\)/.test(wbCode)) {
+      bad.push('tools/clean-workbuddy.js 的快照不再按"直属普通文件"取条目 —— 目录与下一层就会顺着进射程');
+    }
+    // 两道最不该被"顺手放宽"的闸：备份类豁免与"引用面读不出就不动手"
+    if (!/RE_BACKUP/.test(wbCode) || !/b\.backups/.test(wbCode)) {
+      bad.push('一次件档口少了备份类豁免那一格 —— 误删的代价是某一轮的恢复点没了，而它只占 14.9 MB');
+    }
+    if (!/function blocked/.test(wbCode)) {
+      bad.push('一次件档口少了 blocked() 那一手 —— 引用面读不出时必须整轮不动手，"不知道有没有被点名"不是"没被点名"');
+    }
+  }
+
+  // 手工入口三条各占一格，且行为与名字不许错边（口径同 h）
+  ['clean:workbuddy', 'clean:workbuddy:dry', 'clean:workbuddy:selftest'].forEach(function (key) {
+    var v = String(sc[key] || '');
+    if (!v) { bad.push('package.json 少了脚本 ' + key + ' —— 一次件堆在盘上却没有可执行入口，就是 #248 登记的原症状'); return; }
+    if (v.indexOf('clean-workbuddy.js') === -1) {
+      bad.push(key + ' 没指向真源 tools/clean-workbuddy.js（写的是 ' + v + '）');
+    }
+  });
+  if (sc['clean:workbuddy'] && sc['clean:workbuddy'].indexOf('--apply') === -1) {
+    bad.push('npm run clean:workbuddy 是干跑 —— 名字里没 dry 而行为是 dry，跑完盘还是堆着');
+  }
+  if (sc['clean:workbuddy:dry'] && sc['clean:workbuddy:dry'].indexOf('--apply') !== -1) {
+    bad.push('npm run clean:workbuddy:dry 带着 --apply —— "先看一眼名单"那一格变成真删取证件');
+  }
+  if (sc['clean:workbuddy:selftest'] && sc['clean:workbuddy:selftest'].indexOf('--selftest') === -1) {
+    bad.push('npm run clean:workbuddy:selftest 没带 --selftest —— 那一格会去真删盘上的一次件');
+  }
+
+  // 文档登记：工具表那一行（行首竖线 + 反引号名字）—— 只在别处出现过名字不算登记（口径同 i）
+  if (!/^\|\s*`?clean-workbuddy\.js`?\s*\|/m.test(treadmePort)) {
+    bad.push('tools/README.md 那张工具表里没有 `clean-workbuddy.js` 那一行 —— 链外的工具会无声腐烂');
+  }
+
   if (bad.length) {
     fail('临时 profile 自动清理没接牢（这族 bug 的表现是"C 盘又被堆满"或"e2e 开局说端口被占"，而一条测试都不会红）：\n      ' +
       bad.join('\n      '));
     return;
   }
-  pass('临时 profile 跑完即清 + e2e 开局端口自收（逐闸自证 ' + cells + ' 格、端口自收 ' + portCells +
-    ' 格、名单取径 ' + (ps1Cells === null ? '本机没能跑' : ps1Cells + ' 格') +
-    ' 全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
+  pass('临时 profile 跑完即清 + e2e 开局端口自收 + `.workbuddy/` 一次件档口（逐闸自证 ' + cells + ' 格、端口自收 ' + portCells +
+    ' 格、名单取径 ' + (ps1Cells === null ? '本机没能跑' : ps1Cells + ' 格') + '、一次件档口自证 ' + wbCells +
+    ' 格全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
 }
 
 // ---------------------------------------------------------------------------
