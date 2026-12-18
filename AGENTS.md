@@ -8,7 +8,7 @@
 
 `page.js` 是**构建产物** —— 源码在 `src/page/` 下的 16 个**按域**片段里（地图见 [`src/page/README.md`](src/page/README.md)）。**改代码改片段，然后跑 `npm run concat`**：直接改根目录那份会「改完立刻生效、下次拼接全丢」，`npm test` 有一条拦这个漂移。
 
-1. 读 [`README.md`](README.md) 的第一屏 —— **别整份读**：`grep -n "给接手的人" README.md` 定位后从那个偏移读起 60 行。
+1. 读 [`README.md`](README.md) 的第一屏 —— **别整份读**：接手入口现读 `grep -n "给接手的人" docs/DEVELOPER.md` 定位后从那个偏移读起 60 行。
 2. 按任务类型跳到 README 对应章节，尤其 **§5 易纠缠点** 与 **§6 易错点**；用 **§8 的定位表** 找到片段文件，再 `grep -n "<关键字>" src/page/*.js` 缩小范围。
 3. `Read` 带 `offset` + `limit` **只读目标函数附近**（行号从 `grep` 拿）；先跑 `npm test` 建基线。
 
@@ -96,8 +96,8 @@ npm run e2e       # 真实 Edge 功能交叉检验（175 个场景 / 1899 项）
 5. **提交信息只写一行主题** —— **≤ 30 字**、不加 `chore:` / `docs:` 前缀，用「用户能看见的症状」当主语；「为什么」写进 `CHANGELOG.md`。
 6. **Release 说明写给「用户」，不写「过程」** —— 写清 **修了什么 · 有没有影响我 · 怎么升级**，正式版那一页 **600~800 字足够**。❌ 不写内部函数名 / 代码与 diff / 调试过程 / 测试数字。⚠️ 预览版那一页**每条就一行**。
 7. **不到五条 bug 就不升版本号** —— 并进当前版本的说明（改 `release-notes-<版本>.md` 再 `npm run release -- notes`，**不要**临时 curl `PATCH` 线上）。⚠️ **两个附件是两个东西**：代码进 `omitone.zip`，说明书以 `Omitone-manual.pdf` 独立上传。`npm run build` 不许跳过，**`verify` 不是可选项**，见红就重跑、**别改判据**。
-8. **发布线：稳定版在 `main`（当前 1.3.2）已冻结；实验支线 `exp/1.3.3` 继续维护，预览通道在发** —— **已经转正的那一版不再追加改动**，每轮收口的改动只进支线与预览包。**但实验版不许被孤立**：每轮把 `main` 合进 `exp/1.3.3`。
-   - `main` 只动 `README.md`（**门面只写那一份**，支线上再抄一遍就红）；这条线上跑 `release` / `replace-asset` 会被当场挡下（真源 [`tools/channel-gate.js`](tools/channel-gate.js)），`preview` **只在支线上打得开**。⚠️ **发预览包归我、转正归他**：发预览包**不许问、不许攒**，六件套全绿后同一轮内发；转正只在用户明确说了之后做，推完从远端读回来比一次 sha。推送口径：支线推 `exp/1.3.3`、门面推 `main`。
+8. **发布线：稳定版在 `main`（当前 1.3.3）已冻结；实验支线 `exp/1.3.4` 继续维护，预览通道在发** —— **已经转正的那一版不再追加改动**，每轮收口的改动只进支线与预览包。**但实验版不许被孤立**：每轮把 `main` 合进 `exp/1.3.4`；⚠️ 刚转正那一轮别直接合（存档 §3）。
+   - `main` 只动 `README.md`（**门面只写那一份**，支线上再抄一遍就红）；这条线上跑 `release` / `replace-asset` 会被当场挡下（真源 [`tools/channel-gate.js`](tools/channel-gate.js)），`preview` **只在支线上打得开**。⚠️ **发预览包归我、转正归他**：发预览包**不许问、不许攒**，六件套全绿后同一轮内发；转正只在用户明确说了之后做，推完从远端读回来比一次 sha。推送口径：支线推 `exp/1.3.4`、门面推 `main`。
    - 机检是 `npm run check` 第 34 项：**闸自带 20 格**逐格对照（改闸加格时把三处手抄的格数一起改），那个号有尺对着（第 41 项，真源 `tools/audit-release-line-claims.js`）。⚠️ **门面逐轮是一行要写的账**：每轮在 `CHANGELOG.md` 那一节下写 `- **门面**：`，反引号包住门面那一页**真取得到的一句原话**，或写 `不用补（理由）`。
 
 ## 4. 验证清单
@@ -134,7 +134,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（175 个场景 / 1899 项）
 ### 7.3 `git push` 用不了 —— 但**先分凭据与通路两格**
 ```bash
 TOKEN=$(cat ~/.omitone-release.ghtoken|tr -d '\r\n')
-git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT0807/Omitone.git" exp/1.3.3
+git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT0807/Omitone.git" exp/1.3.4
 ```
 
 - ⛔ 绝不裸跑 `git push origin <分支>`（弹登录框，取消后退出码 128）；联网的 `push`/`ls-remote` 一律带 `-c credential.helper=` 与令牌 URL；**输出可能带令牌，需要就打码**。
@@ -152,7 +152,7 @@ git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT08
 - ⚠️ 令牌口径跨页对账（第 44 项，真源 `tools/audit-token-policy.js`）：谈令牌清理的那一页必须同页带一句现行口径，判页不判行。
 
 ### 7.6 **发布附件名固定为 `omitone.zip`，不要改**
-README 顶部下载入口按**附件名**取最新一版；`build.js` 产物仍叫 `dist/omitone-<版本>.zip`，**上传时改名**即可；说明书附件必须用 ASCII 名。
+附件命名与改名口径见存档 §7.6。
 
 ### 7.7 SW 里「把部署中那份代码取出来跑」走不通 —— MV3 的 CSP 禁 `unsafe-eval`
 `new Function` 必死。正解是**换证法不是换判据**：SW 里用 `crypto.subtle.digest('SHA-256', …)` 与磁盘那份比。尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读）：八格，**读不出永远不许读成 `stale`**。

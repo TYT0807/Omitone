@@ -5044,6 +5044,12 @@ SCENARIOS.push({
 // 前端专项（一c）：精美模式顶栏随内容滚走
 // 现场症状（精美模式）：顶栏吸死后，滚动正文透过玻璃叠在固定文字上；加实底又有割裂感。
 // 正解：不把顶栏钉在屏幕上，让它和内容一起滚走；玻璃质感与层级完全保留。
+// ⚠️ 批次 432 教训：旧断言拿「滚动量 > 50px」当门槛，可那一页的高度被 version_name 的长度推着走 ——
+// 预览支线的「1.3.3 experimental」与构建戳「1.3.3 b20261218-1533」都把弹窗版本行撑得更高
+// （滚动量 >50px），源码目录装的裸「1.3.3」撑不动 → 只有 39px，门槛踩空翻红
+// （五处读数钉死因果：exp 支线绿 / dist 构建绿 / 合并树红 / main HEAD 红 / 工作树单变量翻转绿）。
+// 断言改成钉不变量：顶栏位移 == 滚动量（吸顶的原地不动，钉死的根本不跟），
+// 可滚动量下限（≥10px）单独占一格，空页面不许恒绿。改的是预期怎么写；被验的「顶栏不吸顶、不叠字」一个字没动。
 // ══════════════════════════════════════════════════════════════════════
 SCENARIOS.push({
   name: '弹窗：精美模式顶栏随内容滚走（不叠字、不撕裂）',
@@ -5063,16 +5069,17 @@ SCENARIOS.push({
       'out.atTop=snap();' +
       'window.scrollTo(0,document.documentElement.scrollHeight); await new Promise(function(x){setTimeout(x,350);});' +
       'out.scrolled=snap(); out.y=window.scrollY;' +
+      'out.overflow=document.documentElement.scrollHeight-window.innerHeight;' +
       'window.scrollTo(0,0); return out;})()'
     );
     function glass(s) { return s && s.pos === 'relative' && /rgba\(255, 255, 255, 0\.05\)/.test(s.bg) && /blur\(18px\)/.test(s.blur); }
     check('顶部保留玻璃质感且不吸顶，视觉调试 API 在显式开关下可用',
       !!r && r.apiReady === true && glass(r.atTop) && r.atTop.y === 0, JSON.stringify(r && r.atTop));
-    check('滚下去后顶栏随内容离开屏幕，不再把正文压在固定文字下面',
-      glass(r && r.scrolled) && r.scrolled.y < -50,
-      JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
-    check('这一页真的能滚动（y>50；否则上面三条在空页面上恒绿）',
-      !!r && Number(r.y) > 50, String(r && r.y));
+    check('滚下去后顶栏跟着内容滚走：位移正好等于滚动量（吸顶的会原地不动，钉死的根本不跟）',
+      glass(r && r.scrolled) && r.scrolled.y < 0 && Math.abs(r.scrolled.y + r.overflow) <= 2,
+      JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y, overflow: r && r.overflow }));
+    check('这一页真的能滚动，且滚动量够验证顶栏跟随（overflow≥10px；空页面或读不出时上面那条不算通过）',
+      !!r && Number(r.overflow) >= 10, String(r && r.overflow));
   }
 });
 
