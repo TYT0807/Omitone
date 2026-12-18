@@ -10,6 +10,7 @@
 - **做了什么**：版本点位切到 1.3.4（manifest 的 name/version/version_name/action.default_title、popup 的 title/.ver/简介行、content 面板品牌、package.json、README 两枚徽章）；README 草稿段与说明来源表换到 1.3.4 周期口径；新开 `release-notes-1.3.4.md` 草稿；HANDOVER 顶部状态块补 12-18 更新行。
 - **并回转正线**：merge main（`ceb7322`，含批次 432 的 e2e 断言修复与转正台账）进本支——冲突逐份裁决：版本点留本支 1.3.4、README 留工作笔记版（门面不过桥）、`release-notes-1.3.3.md` 取 main 那份（已发布说明的真源）、CHANGELOG/HANDOVER 两侧台账都留。
 - **下一件事**：六件套收口（套件读数、推送、预览包、回填）——读数在收口那一发回填，开轮不落手抄数。
+- **收口读数（2026-12-18 晚，按开轮那句承诺回填）**：集成 **1286/1286**、worker **149**、e2e **175 场景 / 1899 项**全绿（临时 profile 跑完自收；批次 432 那口顶栏新断言在长名树 `1.3.4 experimental` 上同场景复绿）；`node tools/check.js` 自检通过（剩两告警为存量）。**反向验证**：本轮零新增断言，守卫自证就是这个 merge 真冲突 **5 份**逐份裁决上盘（版本点留本支、README 留工作笔记、`release-notes-1.3.3.md` 取 main、双侧台账都留）。**推送**：新支名 `exp/1.3.4` 首推，`ls-remote` 读回 `2010951c67e2bf…` 与本地逐字相同；老支 `exp/1.3.3` 留远端存档未删。**预览包**：`npm run build` → `dist/omitone-1.3.4.zip` **2455.8 KB** sha256 `ae87d48bbc5a…`（构建戳 `1.3.4 experimental b20261218-1832`）；`preview` tag 落点 **match** → `2010951`；两附件按「先传新→证到位→删旧」顶上 —— `omitone-preview.zip` `ae87d48bbc5a…`（== 本地 dist）、`Omitone-manual-preview.pdf` `907b28e9e46e…`（== 印刷记录 `pdfSha256`，说明书翻到 1.3.4 周期后重印的 41 页），均 state=uploaded；`verify preview` **EXIT=0**：说明 **8371 字**与 `release-notes-preview.md` 逐字一致、本地 dist 不早于进包源文件、正式通道 `/releases/latest` 照旧 v1.3.3。
 
 ---
 
