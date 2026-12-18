@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* audit-live-pointers.js —— 核「讲工序的那三页」里的代码行号指针有没有被写死（批次 313，队列 #116），
- *   以及那些指针写出来的**出口句**（`grep -n …`）今天还认不认得回东西（批次 405，队列 #208）。
+ *   以及那些指针写出来的**出口句**（`grep -n …`）今天还认不认得回东西（批次 405，队列 #208），
+ *   以及台账最新段点名的 `.workbuddy/` 取证件今天还在不在盘上（批次 436，队列 #249）。
  *
  * 为什么要这一条：
  *   队列 #116 让给「活指针面」立尺。三轮取证（批次 307 / 308 / 311）已经反复量到同一件事：
@@ -56,9 +57,21 @@
  *   所以 JS 带 `m` 的 `$` 是同一口径 —— 原来打算立的 `dollar-crlf` 那格是幻影，已换成 `dollar-trailing`。
  *   面与指针族**共用同一个 `collectSpans`**（同套围栏、同一套绝对号），判据则各判各的格子。
  *
+ * 取证件名那一维（批次 436，队列 #249 —— 同一张段锚上的第三族判据）：
+ *   台账最新段里点名的 `.workbuddy/<件名>` 是「这一轮的读数在这儿」那句承诺，而那一面是 gitignore 的一次性取证区 ——
+ *   件会随收尾被删（§4 那条「没留下临时文件、探测脚本」），承诺也就随之悬空。批次 435 新建的清理档口反向护的是
+ *   **在场件不被删**，管不到**写台账当场敲错的名**。只读排查轮量过假红面（`.workbuddy/t436-probe2-1fd1c8df.log`）：
+ *   整档 **81** 枚悬空**全在历史段**、**0** 枚能归因到那次清理、**0** 枚呈错名形（件名里的批次号没有一枚超过该页已记录的最大批次）
+ *   ⇒ 整档口径一立就红 81 格而格格合规，那是一把只能靠改史变绿的闸（§5「会误报的守卫和没有守卫一样害人」）。
+ *   所以射程与 `auditLedger` **共用同一份段锚**（§2 #18：同一件事先收敛成一种写法），只判最新那一段；
+ *   六格各占一格：在场／目录／泛指／约定／读不出／不在盘 —— ⛔ 实测「读不出 127／目录 120／泛指 28」，压成一格就全数假红。
+ *   只有「不在盘」那一格会红。`.workbuddy/` 整面读不出时枚数全落 unverifiable 并出声：那是换台机器的常态，不判红，
+ *   但「没有证人」也不许读成「都在场」（§2 #12）。
+ *
  * 用法：
  *   node tools/audit-live-pointers.js            # 核盘上那三页，有问题退出 1
  *   node tools/audit-live-pointers.js --ledger   # 核台账那两页「最新那一批的段」（历史段一枚都不判）
+ *   node tools/audit-live-pointers.js --evidence # 只跑取证件那一维（台账最新段点名的件还在不在盘上）
  *   node tools/audit-live-pointers.js --json     # 同上，机器可读
  *   node tools/audit-live-pointers.js --report   # 把识别到的每一枚指针原样列出来（只读，不改判据；与 `--ledger` 可同给）
  *   node tools/audit-live-pointers.js --exits    # 只跑出口句那一维（整页档 + 台账最新段），有问题退出 1
@@ -966,6 +979,121 @@ function auditLedger(opts) {
   };
 }
 
+/* ------------------------------------------------------------------ 取证件名那一维 */
+
+/** `.workbuddy/` 后面那一串就是件名。切断字符与反引号把手同一口径（`RE_SPAN` 也不吃这些字符）。 */
+var EV_PREFIX = '.workbuddy/';
+var EV_CUT = /[\s`"'()\[\]{}<>|,;:]/;
+var EV_TAIL = /[.,;:!?_\-]$/;
+// 并发条子那一枚：交卷后本就该不在场，点名它是纪律而不是承诺（批次 435 的清理档口同口径豁免）
+var EV_CONVENTION = { 'main-active.stamp': 1 };
+
+/** 扫盘上 `.workbuddy/` 那一面 —— 文件与目录分开记账，读不到单独一态。
+ *  ⚠️ 这一面**不是 git 跟踪面**（gitignore 的本地取证区），换台机器没有它是常态，
+ *     所以读不出时只出声、不判红；但点名的枚数照样得数出来，不许塌进「都在场」（§2 #12）。 */
+function evidenceFace() {
+  var out = { state: 'ok', files: {}, dirs: {}, why: '' };
+  var ents;
+  try {
+    ents = fs.readdirSync(path.join(ROOT, '.workbuddy'), { withFileTypes: true });
+  } catch (e) {
+    out.state = 'face-unreadable';
+    out.why = String((e && e.code) || (e && e.message) || e);
+    return out;
+  }
+  for (var i = 0; i < ents.length; i++) {
+    if (ents[i].isFile()) out.files[ents[i].name] = 1;
+    else if (ents[i].isDirectory()) out.dirs[ents[i].name] = 1;
+  }
+  if (!Object.keys(out.files).length && !Object.keys(out.dirs).length) out.state = 'face-empty';
+  return out;
+}
+
+/** 一批行 → 六格各占一格：在场／目录／泛指／约定／读不出／不在盘。
+ *  ⛔ 六格不许压成两态：假红面实测「读不出」127 枚、「目录」120 枚、「泛指」28 枚，压成一格就全数当场变红。 */
+function scanEvidence(lines, face) {
+  var r = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0, gone: [] };
+  for (var i = 0; i < lines.length; i++) {
+    var ln = lines[i], at = 0;
+    while (true) {
+      var k = ln.indexOf(EV_PREFIX, at);
+      if (k < 0) break;
+      at = k + 1;                        // 步进一格：重叠的 `.workbuddy/` 也要数到
+      var j = k + EV_PREFIX.length, name = '';
+      while (j < ln.length) {
+        var ch = ln.charAt(j);
+        if (EV_CUT.test(ch) || ch.codePointAt(0) >= 0x2e80) break;
+        name += ch; j++;
+      }
+      r.tokens++;
+      if (!name || EV_TAIL.test(name)) { r.unreadable++; continue; }   // 被中文标点／句号／连字符切断 ⇒ 名读不出
+      if (/[*?]/.test(name)) { r.glob++; continue; }                    // `t381-*` 这类泛指不是件名承诺
+      var slash = name.indexOf('/');
+      if (!face) { r.unverifiable++; continue; }                        // 面读不出 ⇒ 单独一格，不许算在场也不算悬空
+      if (slash >= 0) {
+        if (face.dirs[name.slice(0, slash)]) r.dir++; else r.unreadable++;   // 下一层路径要跟着这一层一起还原 ⇒ 读不出
+        continue;
+      }
+      if (face.files[name]) { r.present++; continue; }
+      if (face.dirs[name] || EV_CONVENTION[name]) { if (face.dirs[name]) r.dir++; else r.convention++; continue; }
+      r.gone.push({ line: i + 1, name: name });
+    }
+  }
+  return r;
+}
+
+/** 台账档那一维：只判「最新那一批的段」点名的取证件（段锚与 `auditLedger` 同一份，不另起第二把尺）。
+ *  @param {{readOf?:Function, face?:{state:string,files:Object,dirs:Object}|null}} opts 全部可注入，自测不落盘。 */
+function auditEvidence(opts) {
+  opts = opts || {};
+  var readOf = opts.readOf || function (rel) {
+    try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+  };
+  var face = opts.face === undefined ? evidenceFace() : opts.face;
+  var faceOk = !!face && face.state === 'ok';
+  var sections = [], problems = [], warnings = [], gone = [], pages = 0;
+  var sum = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0 };
+  LEDGER_SECTIONS.forEach(function (spec) {
+    var text = readOf(spec.page);
+    if (text == null) {
+      problems.push('取证件档这一页**没跑**：' + spec.page + ' 整页读不出来 —— 不许读成「这一段没有悬空件」（§2 #21 最坏的绿）');
+      return;
+    }
+    var sec = latestBatchSection(text, spec.anchor);
+    if (!sec) {
+      problems.push('取证件档这一页**没跑**：段锚 ' + spec.anchor + ' 在 ' + spec.page + ' 一段都没命中 —— 认不出最新段时不许退回整页、也不许读成干净');
+      return;
+    }
+    pages++;
+    var r = scanEvidence(String(text).split(/\r?\n/).slice(sec.start, sec.end), faceOk ? face : null);
+    sections.push({ page: spec.page, title: sec.title, from: sec.start + 1, to: sec.end, tokens: r.tokens });
+    Object.keys(sum).forEach(function (kk) { sum[kk] += r[kk]; });
+    r.gone.forEach(function (g) { gone.push({ page: spec.page, line: sec.start + g.line, name: g.name }); });
+  });
+  gone.forEach(function (g) {
+    problems.push('取证件 ' + g.page + ':' + g.line + ' 点名 `.workbuddy/' + g.name + '` —— 盘上没有这一枚。'
+      + '改法只有两种：把这枚留在盘上（`npm run clean:workbuddy:dry` 的引用面认得它），或把那句话改成不点名（「当时那份 log」）');
+  });
+  if (!pages) {
+    problems.push('取证件档这一轮**没跑**：' + LEDGER_SECTIONS.length + ' 页段锚一枚都没认出来 —— 两页都读不出时不许打印通过');
+  }
+  if (!faceOk) {
+    warnings.push('`.workbuddy/` 那一面读不出／是空的（state=' + (face ? face.state : 'null')
+      + (face && face.why ? '：' + face.why : '') + '），最新段点名的 ' + sum.tokens
+      + ' 枚全落 unverifiable —— 只出声不判红（这一面是 gitignore 的本地取证区，换台机器没有它是常态），但「没有证人」不许读成「都在场」');
+  }
+  var stats = ['取证件档 ' + pages + '/' + LEDGER_SECTIONS.length + ' 页判了最新段',
+    '枚数 ' + sum.tokens + '：在场 ' + sum.present + '／目录 ' + sum.dir + '／泛指 ' + sum.glob
+      + '／约定 ' + sum.convention + '／读不出 ' + sum.unreadable + '／无证人 ' + sum.unverifiable + '／不在盘 ' + gone.length];
+  if (faceOk && sum.present + gone.length === 0) {
+    stats.push('这一段一枚可判件名都没扫到 —— **没扫到不等于都在场**（§5 空心绿那一格）');
+  }
+  return {
+    ok: problems.length === 0, problems: problems, warnings: warnings, stats: stats,
+    sections: sections, sum: sum, gone: gone, faceState: face ? face.state : 'null', faceOk: faceOk
+  };
+}
+
 /* ------------------------------------------------------------------ 自测 */
 
 /** 干净夹具：一枚带出口句的代码指针、一枚历史句的代码指针、一枚文档指针（越界也不判）、
@@ -1841,6 +1969,72 @@ function runSelfTest() {
       + '／魔块告警=' + pgRig.r.warnings.filter(function (w) { return /pathspec 魔块/.test(w); }).length
       + '／会红=' + pgRig.r.problems.length);
 
+  // ---- 56～59（批次 436／队列 #249）：取证件名那一维 —— 六格分账、段锚在承重、face 读不出只出声 ----
+  function evFace(files, dirs) {
+    var f = { state: 'ok', files: {}, dirs: {}, why: '' };
+    (files || []).forEach(function (x) { f.files[x] = 1; });
+    (dirs || []).forEach(function (x) { f.dirs[x] = 1; });
+    return f;
+  }
+  var EV_FACE_KEEP = ['keep-1fd1c8df.log', 'hand-1fd1c8df.txt', 'x.js'];
+  var EV_FACE_DIRS = ['real-edge-profile', 'partners'];
+  // 最新段里六格各摆一枚；历史段（第二段）再摆一枚**同样悬空**的名作反控
+  var EV_PAGE = [
+    '### 批次 436 · 今天',
+    '',
+    '- 在场 `.workbuddy/keep-1fd1c8df.log`',
+    '- 悬空 `.workbuddy/gone-1fd1c8df.log`',
+    '- 目录 `.workbuddy/real-edge-profile`',
+    '- 下一层 `.workbuddy/partners/board.md`',
+    '- 泛指 `.workbuddy/t381-*`',
+    '- 约定 `.workbuddy/main-active.stamp`',
+    '- 断尾 `.workbuddy/t381-',
+    '',
+    '### 批次 436 · 昨天',
+    '',
+    '- 历史段也点一枚 `.workbuddy/gone-old-1fd1c8df.log`',
+    ''
+  ].join('\n');
+  var EV_PAGE_H2 = ['### 1.65 · 今天', '', '- 在场 `.workbuddy/hand-1fd1c8df.txt`', ''].join('\n');
+  // 同一页，但把悬空那枚整行搬进历史段（段锚没变）—— 只挪位置，不改判据
+  var EV_PAGE_MOVED = EV_PAGE
+    .replace('- 悬空 `.workbuddy/gone-1fd1c8df.log`\n', '')
+    .replace('- 历史段也点一枚', '- 历史段也点一枚 `.workbuddy/gone-1fd1c8df.log`\n- 历史段另一点一枚');
+  function evRead(docs) {
+    return function (p) { return Object.prototype.hasOwnProperty.call(docs, p) ? docs[p] : null; };
+  }
+  var EV_DOCS = { 'CHANGELOG.md': EV_PAGE, 'HANDOVER.md': EV_PAGE_H2 };
+  var evA = auditEvidence({ readOf: evRead(EV_DOCS), face: evFace(EV_FACE_KEEP, EV_FACE_DIRS) });
+  var evB = auditEvidence({ readOf: evRead(EV_DOCS), face: evFace(EV_FACE_KEEP.concat(['gone-1fd1c8df.log']), EV_FACE_DIRS) });
+  var evC = auditEvidence({ readOf: evRead({ 'CHANGELOG.md': EV_PAGE_MOVED, 'HANDOVER.md': EV_PAGE_H2 }), face: evFace(EV_FACE_KEEP, EV_FACE_DIRS) });
+  var evD = auditEvidence({ readOf: function () { return '这一页没有段锚'; }, face: evFace(EV_FACE_KEEP, EV_FACE_DIRS) });
+  var evE = auditEvidence({ readOf: evRead(EV_DOCS), face: { state: 'face-unreadable', files: {}, dirs: {}, why: 'ENOENT' } });
+  record('56取证件那一格六格各自落位：在场／悬空／目录／下一层／泛指／约定／断尾各归自己那格，只有真不在盘那枚会红，且带的是段内绝对号',
+    evA.sections.length === 2 && evA.sum.present === 2 && evA.sum.dir === 2 && evA.sum.glob === 1
+      && evA.sum.convention === 1 && evA.sum.unreadable === 1 && evA.gone.length === 1
+      && evA.gone[0].name === 'gone-1fd1c8df.log' && evA.gone[0].page === 'CHANGELOG.md' && evA.gone[0].line === 4
+      && !evA.ok && evA.problems.length === 1,
+    '在场=' + evA.sum.present + '／目录=' + evA.sum.dir + '／泛指=' + evA.sum.glob + '／约定=' + evA.sum.convention
+      + '／读不出=' + evA.sum.unreadable + '／不在盘=' + evA.gone.length
+      + '（' + evA.gone.map(function (g) { return g.page + ':' + g.line; }).join(',') + '）／会红=' + evA.problems.length);
+  record('57那一格在承重而不是挡箭牌：只把盘上多出来的那枚认回来，六格枚数一枚不少（在场 3／目录 2／泛指 1／约定 1／读不出 1）、悬空掉到 0 而整档转绿 —— 判红的是「不在盘」这一格，不是「扫到了东西」',
+    evB.ok && evB.gone.length === 0 && evB.sum.present === 3 && evB.sum.dir === 2 && evB.sum.glob === 1
+      && evB.sum.convention === 1 && evB.sum.unreadable === 1 && evB.problems.length === 0,
+    '在场=' + evB.sum.present + '／目录=' + evB.sum.dir + '／泛指=' + evB.sum.glob + '／约定=' + evB.sum.convention
+      + '／读不出=' + evB.sum.unreadable + '／不在盘=' + evB.gone.length + '／会红=' + evB.problems.length);
+  record('58段锚真在射程上：同一枚悬空名从最新段挪进历史段后 gone 归零（台账 append-only，历史段一枚都不判）；反控 —— 两页段锚都认不出时必红「这一轮没跑」，且枚数不许被读成「没有悬空件」',
+    evC.ok && evC.gone.length === 0 && evC.sum.unreadable === 1
+      && !evD.ok && evD.gone.length === 0 && evD.sections.length === 0 && evD.problems.length === 3
+      && evD.problems.join(' ').indexOf('没跑') >= 0,
+    '挪进历史段 gone=' + evC.gone.length + '（会红 ' + evC.problems.length + '）／无段锚 会红=' + evD.problems.length
+      + ' 判了页=' + evD.sections.length + ' 不在盘=' + evD.gone.length);
+  record('59face 读不出只出声不判红：`.workbuddy/` 是 gitignore 的本地取证区，换台机器没有它是常态 —— 这一态把枚数全落 unverifiable 并点名，⛔ 不许塌进「在场」也不许塌进「没有悬空」；正控是同一份页换回可读的面立刻出 1 枚悬空',
+    evE.ok && !evE.faceOk && evE.warnings.length === 1 && /unverifiable/.test(evE.warnings[0])
+      && evE.sum.unverifiable + evE.sum.glob + evE.sum.unreadable === evE.sum.tokens
+      && evE.sum.present === 0 && evE.gone.length === 0 && evA.gone.length === 1,
+    'state=' + evE.faceState + ' 枚数=' + evE.sum.tokens + ' 无证人=' + evE.sum.unverifiable
+      + ' 在场=' + evE.sum.present + ' 告警=' + evE.warnings.length + '／可读面正控不在盘=' + evA.gone.length);
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -2038,6 +2232,21 @@ function main() {
     var r = runSelfTest();
     process.exit(r.ok ? 0 : 2);
   }
+  if (argv.indexOf('--evidence') >= 0) {
+    var er = auditEvidence({});
+    er.sections.forEach(function (s) {
+      console.log('  · ' + s.page + ' 认到「' + s.title + '」行 ' + s.from + '…' + s.to + '（只判这一段，点名 ' + s.tokens + ' 枚）');
+    });
+    er.stats.forEach(function (s) { console.log('  · ' + s); });
+    er.warnings.forEach(function (w) { console.log('  [warn] ' + w); });
+    if (!er.ok) {
+      er.problems.forEach(function (p) { console.log('  [FAIL] ' + p); });
+      console.log('取证件在场对账未通过：' + er.problems.length + ' 条');
+      process.exit(1);
+    }
+    console.log('取证件在场对账通过：最新那一批的段点名的件全在盘上（历史段一枚都不判）');
+    process.exit(0);
+  }
   if (argv.indexOf('--exits') >= 0) {
     var both = auditExitFaces();
     console.log('== 出口句对账（整页档）==');
@@ -2157,6 +2366,7 @@ module.exports = {
   anchorClashRoster: anchorClashRoster,
   trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
+  evidenceFace: evidenceFace, scanEvidence: scanEvidence, auditEvidence: auditEvidence,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
   cleanFixture: cleanFixture, runSelfTest: runSelfTest
 };

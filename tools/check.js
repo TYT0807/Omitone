@@ -9693,7 +9693,7 @@ function checkLivePointers() {
   }
   // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
-  var LIVE_POINTER_SELF_MIN_CELLS = 44;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿，批次 425 起加下标与只读名册那两格 51～52，批次 426 起加回写锚撞车名册那一格 53，批次 427 起加 pathspec 排除写法那一格 54（圈号到 ㊿ 用尽，往后用阿拉伯数字）
+  var LIVE_POINTER_SELF_MIN_CELLS = 48;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿，批次 425 起加下标与只读名册那两格 51～52，批次 426 起加回写锚撞车名册那一格 53，批次 427 起加 pathspec 排除写法那一格 54（圈号到 ㊿ 用尽，往后用阿拉伯数字），批次 436 起加取证件在场那四格 56～59（盘上 49 格，下限留一格余量）
   if (selfErr) {
     bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
@@ -9736,7 +9736,10 @@ function checkLivePointers() {
     '只读名册那一格逐态落位',
     '回写锚撞车名册那一格逐态落位',
     // 54（批次 427／队列 #230）：目标清一色是 git pathspec 排除写法（`:!X`／`:(exclude)X`）的那一格。只抬地板抓不到「把这一族整个豁免掉」那一手 —— 点名要的是**正控在场**：真未跟踪目标照旧告警、真目标加排除写法照旧判 hit、会红与告警全文与不加时逐字相等。
-    'pathspec 排除写法那一格逐态落位'];
+    'pathspec 排除写法那一格逐态落位',
+    // 56～59（批次 436／队列 #249）：取证件在场那一维。只抬地板抓不到「六格被压成两态」「段锚失效后退回整页」
+    // 这两手 —— 点名要的是**六格各占一格 + 挪进历史段立刻归零 + face 读不出只出声**那三句在场。
+    '六格各自落位', '承重而不是挡箭牌', '段锚真在射程上', 'face 读不出只出声不判红'];
   if (!selfErr) {
     LIVE_POINTER_MASKS.forEach(function (needle) {
       if (selfOut.indexOf(needle) < 0) {
@@ -9839,6 +9842,38 @@ function checkLivePointers() {
     }
   }
 
+  // ---- b3. 取证件名那一维（批次 436／队列 #249）：台账最新段点名的 `.workbuddy/` 件必须还在盘上 ----
+  //    与 a～b2 **各自独立**：指针没写死 ≠ 指路那句跑得通 ≠ 段里点名的取证件还在。
+  //    射程为什么只能这么窄（假红面实测 `.workbuddy/t436-probe2-1fd1c8df.log`）：整档扫到 81 枚悬空，
+  //    **全在历史段**、0 枚能归因到 435 那次清理、0 枚呈错名形（件名批次号没有一枚超过该页已记录的最大批次）——
+  //    而 §4 收尾清单本来就要求「没留下临时文件、探测脚本」，历史段点名一枚已按规矩删掉的件**是合规的**。
+  //    段锚与 `auditLedger` 共用同一份（§2 #18：同一件事先收敛成一种写法），不另起第二把方向尺。
+  var evRes43 = null;
+  if (mod && typeof mod.auditEvidence === 'function') {
+    try {
+      evRes43 = mod.auditEvidence({});
+    } catch (e) {
+      bad.push('取证件在场对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('取证件那一维读不出真源 —— 第 43 项此刻只剩「行号没写死」与「出口句」两半，第三件事没有证人（单独占一格，不许塌进通过）');
+  }
+  if (evRes43) {
+    if (!evRes43.ok) {
+      bad.push('台账最新段点名的 `.workbuddy/` 取证件有 ' + evRes43.gone.length + ' 枚不在盘上：\n      ' +
+        evRes43.gone.map(function (g) { return g.page + ':' + g.line + ' → .workbuddy/' + g.name; }).join('\n      ') +
+        '\n      改法是**要么把那枚留在盘上（`npm run clean:workbuddy:dry` 的引用面认得它），要么把那句改成不点名**，不是放宽段锚与那六格');
+    }
+    evRes43.warnings.forEach(function (w) { warn('取证件（只告警不红）：' + w); });
+    // 空心绿闸：两页判到了段而一枚点名都扫不到 = 形状被整体改写；一页都没判到却报绿 = 段锚整族失效（§2 #21）
+    if (evRes43.sections.length && !evRes43.sum.tokens) {
+      bad.push('取证件档判了 ' + evRes43.sections.length + ' 页却一枚 `.workbuddy/` 点名都没扫到 —— 面还在、尺扫不到东西，'
+        + '这一格不能算绿（前缀被改名／段锚漂走都会是这个形状，§5 空心绿那一格）');
+    } else if (!evRes43.sections.length && evRes43.ok) {
+      bad.push('取证件档一页都没判到而它报绿 —— 段锚失效时的形状，单独红');
+    }
+  }
+
   // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
   var selfSrc = '';
   try {
@@ -9884,6 +9919,14 @@ function checkLivePointers() {
       }
       if (!/if \(mod && typeof mod\.auditExitFaces === 'function'\)/.test(selfSrc)) {
         bad.push('出口句那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
+      }
+      // 取证件那一维同理（批次 436／队列 #249）：锚写成转义正则，⛔ 不许把字面串躺在自己那两行里（§5 自指空尺）
+      if (!/evRes43\s*=\s*mod\.auditEvidence\(\{\}\);/.test(selfSrc)) {
+        bad.push('check.js 里找不到取证件那一维的调用点（`auditEvidence` 被改名／挪走／整块删了）—— ' +
+          '第 43 项此刻又只剩前两半，而自测 49 格照样全绿：判据在库里跑，闸却没接');
+      }
+      if (!/if \(mod && typeof mod\.auditEvidence === 'function'\)/.test(selfSrc)) {
+        bad.push('取证件那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
       }
     }
   }
@@ -9990,8 +10033,15 @@ function checkLivePointers() {
     exNote = '出口句 整页档认回 ' + ((exRes.whole && exRes.whole.cells.hit) || 0) + ' 枚／台账最新段认回 ' +
       ((exRes.led && exRes.led.cells.hit) || 0) + ' 枚，两档合计会红 ' + exRes.problems.length + ' 条';
   }
+  var evNote43 = '取证件面读不出';
+  if (evRes43) {
+    evNote43 = '取证件 最新段点名 ' + evRes43.sum.tokens + ' 枚（在场 ' + evRes43.sum.present +
+      '／目录 ' + evRes43.sum.dir + '／泛指 ' + evRes43.sum.glob + '／约定 ' + evRes43.sum.convention +
+      '／读不出 ' + evRes43.sum.unreadable + '／无证人 ' + evRes43.sum.unverifiable + '／不在盘 ' + evRes43.gone.length +
+      '），取证面 ' + evRes43.faceState + '、会红 ' + evRes43.problems.length + ' 条';
+  }
   pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
-    '真页 ' + (res ? res.stats.join('，') : '读不出') + (ptrFace ? '／面宽 ' + ptrFace.list.length + ' 页（' + ptrFace.state + '）' : '／面宽读不出') + '；' + ledNote + '；' + exNote + '；判据接在 check.js 执行段；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + (ptrFace ? '／面宽 ' + ptrFace.list.length + ' 页（' + ptrFace.state + '）' : '／面宽读不出') + '；' + ledNote + '；' + exNote + '；' + evNote43 + '；判据接在 check.js 执行段；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 
