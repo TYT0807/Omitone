@@ -27,6 +27,7 @@
  *   verify-expect                             只核对 verify 的**通道期望表**，不联网（#203）
  *   retry-selftest                            只核对**传输层退避重试**那张表，不联网也不读令牌（#104）
  *   swap-selftest                             只核对**附件替换的先后**那张表，不联网也不读令牌（#136）
+ *   print-gate-selftest                       只核对**印刷记录闸**的挡线格，不联网也不读令牌（#192-A）
  *
  * ⚠️ **换附件一律走 `swapAsset()`：先把新字节传到暂存名，证到位了才删旧的、再改名顶上。**
  *   现场那一次（批次 334 收口）`npm run release -- preview` 第一发 EXIT=1：老顺序是先
@@ -95,6 +96,7 @@ var crypto = require('crypto');
 
 var ROOT = path.join(__dirname, '..');
 var channelGate = require('./channel-gate.js');
+var manualPdf = require('./manual-pdf.js');   // 印刷记录闸：摘要口径只从这一份真源来（§2 #18，批次 431）
 var OWNER = 'TYT0807';
 var REPO = 'Omitone';
 var API = 'https://api.github.com';
@@ -1534,6 +1536,113 @@ async function swapAsset(relId, w, data, label) {
 }
 
 // ---------------------------------------------------------------------------
+// 印刷记录闸：上传之前先问「说明书 PDF 与印刷记录配不配」对（批次 431，队列 #192-A）
+//
+// 起因是批次 386 登记的那一次：check.js「用户入口守卫」量得出 PDF 与记录配不配，
+// 但只在 `npm run check` 那一刻量；release / preview / replace-asset 是**独立的跑**，
+// 陈旧的一对（改过手册没重印）会照样被传上去 —— 上传这一处是唯一能当场抓住 #192 的位置。
+//
+// ⚠️ 摘要口径**只**从 manual-pdf.js 导出的原语来 —— 与写下那份记录的是同一批函数；
+//    闸这边另写一份就会算出两个 sha（§2 #18）。判据九格照 check.js「用户入口守卫」镜像，
+//    各格单独说话，读不出永远不许读成「已核对」。
+// ---------------------------------------------------------------------------
+var PRINT_GATE_NEED = ['at', 'version', 'pages', 'srcSha256', 'stampedSha256', 'pdfSha256', 'pdfCreated', 'stamps'];
+
+// 记录侧：不存在 / 读不出 JSON / 缺字段三种形状各说各的 —— judge 里并成同一条「读不出」路（早退）。
+// recPath 只给离线自测喂幽灵路径用，生产调用方不传。
+function printGateReadRecord(recPath) {
+  try {
+    var rec = JSON.parse(fs.readFileSync(recPath || manualPdf.RECORD, 'utf8').replace(/^\uFEFF/, ''));
+    if (!rec || typeof rec !== 'object') return { err: '记录不是对象 —— 重跑 `npm run manual`' };
+    var lack = PRINT_GATE_NEED.filter(function (k) {
+      return rec[k] === undefined || rec[k] === null || rec[k] === '';
+    });
+    if (lack.length) return { rec: rec, err: '记录缺字段：' + lack.join('、') + ' —— 重跑 `npm run manual`' };
+    return { rec: rec };
+  } catch (e) {
+    if (e && e.code === 'ENOENT') {
+      return { err: 'docs/manual-print.json 不存在 —— 盘上没有「这一份 PDF 印自哪一份 HTML」的凭据，' +
+        '重跑 `npm run manual` 生成' };
+    }
+    return { err: 'docs/manual-print.json 读不出 JSON（' + String((e && e.message) || e) + '）—— 重跑 `npm run manual`' };
+  }
+}
+
+// 盘侧：HTML、manifest 版本、PDF 三份现读 —— 同样只用 manual-pdf.js 的原语。
+function printGateReadDisk() {
+  try {
+    var html = fs.readFileSync(manualPdf.SRC, 'utf8');
+    var version = manifestVersion();
+    var pdfBuf = fs.readFileSync(manualPdf.OUT);
+    var stamped = manualPdf.stamp(html, version);
+    return {
+      srcSha: manualPdf.textSha(html),
+      stampedSha: manualPdf.textSha(stamped.html),
+      stampsNow: stamped.counts,
+      version: version,
+      pdfSha: manualPdf.sha256(pdfBuf),
+      created: manualPdf.readPdfCreated(pdfBuf.toString('latin1'))
+    };
+  } catch (e) {
+    return { err: String((e && e.message) || e) };
+  }
+}
+
+// 纯判定：两侧都读到 → 九格对照；任一侧读不出 → 那一格单独说话且**不再往下比**（早退）。
+function printGateJudge(recOut, diskOut) {
+  var out = [];
+  if (!recOut || recOut.err || !recOut.rec) {
+    out.push('印刷记录侧读不出：' + ((recOut && recOut.err) || '没有回话') +
+      ' —— **读不出单独占一格，不许读成「已核对」**，重跑 `npm run manual`');
+    return out;
+  }
+  if (!diskOut || diskOut.err) {
+    out.push('盘侧读不出：' + ((diskOut && diskOut.err) || '没有回话') +
+      ' —— 证不出「现在要上传的就是那一对」，**这一格没量到，不许读成通过**');
+    return out;
+  }
+  var rec = recOut.rec;
+  if (diskOut.pdfSha !== rec.pdfSha256) {
+    out.push('使用说明.pdf 的摘要与记录对不上（盘上 ' + diskOut.pdfSha.slice(0, 12) +
+      ' ≠ 记录 ' + String(rec.pdfSha256).slice(0, 12) + '）—— PDF 被换过而记录没跟上，或记录是手改的');
+  }
+  if (!diskOut.created) {
+    out.push('使用说明.pdf 里读不出 `/CreationDate` —— 没法证明记录描述的就是这一次打印' +
+      '（**读不出单独占一格，不许读成「已核对」**）');
+  } else if (diskOut.created !== rec.pdfCreated) {
+    out.push('记录说的打印时刻（' + rec.pdfCreated + '）与 PDF 自己带的（' + diskOut.created +
+      '）不是同一次 —— 记录和产物串了，重跑 `npm run manual`');
+  }
+  if (diskOut.stampedSha !== rec.stampedSha256) {
+    // 两种成因方向不同，必须分开说（§2 #12）—— 与 check.js「用户入口守卫」同一措辞。
+    if (diskOut.srcSha === rec.srcSha256) {
+      out.push('docs/manual.html 一个字没改，但 `manifest.json` 升到 ' + diskOut.version +
+        ' 而 使用说明.pdf 还是按 ' + rec.version + ' 印的 —— 说明书里的版本号是旧的那一枚，跑 `npm run manual` 再传');
+    } else {
+      out.push('使用说明.pdf 印的是记录当时那一份 HTML，而 docs/manual.html 已经变了 —— 改过手册没重印，' +
+        '用户下载到的还是旧内容（队列 #192 那一族），跑 `npm run manual` 再传');
+    }
+  } else if (JSON.stringify(diskOut.stampsNow) !== JSON.stringify(rec.stamps || {})) {
+    // 只有两侧内容都对得上时才比计数：那时唯一的变量是 stamp() 本身（§2 #18）。
+    out.push('`tools/manual-pdf.js` 现算的盖入计数与记录对不上：现算 ' +
+      JSON.stringify(diskOut.stampsNow) + ' ≠ 记录里的 ' + JSON.stringify(rec.stamps) +
+      ' —— 记录是旧口径 stamp() 写的，重跑 `npm run manual` 让两侧同基准');
+  }
+  return out;
+}
+
+// 三条上传路径的闸出口：'' = 放行；非空 = 挡线理由（打印它、非零退出）。
+function printGateBlockReason() {
+  var recOut = printGateReadRecord();
+  var diskOut = (recOut.rec && !recOut.err) ? printGateReadDisk() : { err: '记录侧已经读不出，盘侧不再读' };
+  var reasons = printGateJudge(recOut, diskOut);
+  if (!reasons.length) return '';
+  return '⛔ 印刷记录闸：说明书 PDF 与印刷记录不配对，挡住这一次上传（队列 #192-A）\n' +
+    reasons.map(function (r) { return '  · ' + r; }).join('\n') +
+    '\n  → 先跑 `npm run manual` 重印成对的一份，再重跑本命令';
+}
+
+// ---------------------------------------------------------------------------
 // release：打 tag + 建 Release + 传附件
 // ---------------------------------------------------------------------------
 async function cmdRelease(tag, notesFile) {
@@ -1543,6 +1652,9 @@ async function cmdRelease(tag, notesFile) {
   if (gate) { console.log(gate); process.exitCode = 1; return; }
   if (!notesFile) throw new Error('release 需要 --notes-file');
   var body = fs.readFileSync(path.resolve(ROOT, notesFile), 'utf8').replace(/\s+$/, '');
+  // 印刷记录闸：传附件之前先问「PDF 与记录配不配」对（队列 #192-A）—— 挡在联网之前
+  var pgReason = printGateBlockReason();
+  if (pgReason) { console.log(pgReason); process.exitCode = 1; return; }
 
   var ref = await api('GET', base + '/git/ref/heads/' + BRANCH);
   var head = ref.object.sha;
@@ -1658,6 +1770,9 @@ async function cmdReplaceAsset(tag) {
       throw new Error('缺附件源文件 ' + w.file + '（先跑 npm run build 或 npm run manual）');
     }
   });
+  // 印刷记录闸：replace-asset 会按同名传 使用说明.pdf，同样先问（队列 #192-A）
+  var pgReason = printGateBlockReason();
+  if (pgReason) { console.log(pgReason); process.exitCode = 1; return; }
 
   var rel = await api('GET', base + '/releases/tags/' + tag);
   console.log('release ' + tag + ' → ' + rel.html_url);
@@ -1808,7 +1923,7 @@ async function cmdPreview() {
   var version = manifestVersion();
   var names = channelGate.readChannelNames();
 
-  // ---- 本地四道前置（全部联网之前，一道不过就一个字都不动）----
+  // ---- 本地五道前置（全部联网之前，一道不过就一个字都不动；第五道＝印刷记录闸，批次 431）----
   var notesFile = path.join(ROOT, PREVIEW_NOTES);
   if (!fs.existsSync(notesFile)) {
     throw new Error('缺预览说明源文件 ' + PREVIEW_NOTES +
@@ -1847,6 +1962,9 @@ async function cmdPreview() {
     throw new Error('进包的那批文件里有未提交的改动：\n      ' + dirty.split(/\r?\n/).join('\n      ') +
       '\n  → 预览包会带着仓库里查不到的字节上线；先提交（或还原）再发');
   }
+  // 印刷记录闸：预览包同样带着 使用说明.pdf，先问「PDF 与记录配不配」对（队列 #192-A）
+  var pgReason = printGateBlockReason();
+  if (pgReason) { console.log(pgReason); process.exitCode = 1; return; }
 
   // ---- 远端必须已经有这一支的同一个提交 ----
   var ref;
@@ -2811,6 +2929,120 @@ async function cmdSwapSelftest() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// print-gate-selftest：印刷记录闸判据的逐格对照（批次 431，队列 #192-A）
+// 不联网、不读令牌、不动附件 —— 九格判定喂纯内存夹具；记录侧三种形状另用
+// printGateReadRecord **只读**真盘验（幽灵路径 / 源码文件 / manifest），零残留。
+// 用法：node tools/github-release.js print-gate-selftest
+// ---------------------------------------------------------------------------
+function cmdPrintGateSelftest() {
+  var cells = [];
+  var fails = [];
+  function cell(name, ok, detail) {
+    cells.push(name);
+    if (!ok) fails.push({ name: name, detail: detail || '那一格红了' });
+  }
+
+  function hex64(ch) {
+    var s = '';
+    for (var i = 0; i < 64; i++) s += ch;
+    return s;
+  }
+  var SRC_SHA = hex64('1'), STAMPED_SHA = hex64('2'), PDF_SHA = hex64('3');
+  var CREATED = '2026-12-14T13:09:27+00:00';
+  var STAMPS = { 品牌名: 4, 版本行: 2, 压缩包名: 0 };
+  function recOut() {
+    return { rec: { at: '2026-12-14T13:09:28+08:00', version: '1.3.3', pages: 41,
+      srcSha256: SRC_SHA, stampedSha256: STAMPED_SHA, pdfSha256: PDF_SHA,
+      pdfCreated: CREATED, stamps: JSON.parse(JSON.stringify(STAMPS)) } };
+  }
+  function diskOut() {
+    return { srcSha: SRC_SHA, stampedSha: STAMPED_SHA, stampsNow: JSON.parse(JSON.stringify(STAMPS)),
+      version: '1.3.3', pdfSha: PDF_SHA, created: CREATED };
+  }
+  function has(list, frag) {
+    return list.some(function (s) { return s.indexOf(frag) !== -1; });
+  }
+
+  // 0) 样本自证：夹具摘要必须 64 位十六进制且互不相同 —— 样本坏了整轮判据都空转
+  cell('样本号自己是 64 位十六进制且互不相同（样本坏了整轮判据都空转）',
+    /^[0-9a-f]{64}$/.test(SRC_SHA) && /^[0-9a-f]{64}$/.test(STAMPED_SHA) &&
+    /^[0-9a-f]{64}$/.test(PDF_SHA) && SRC_SHA !== STAMPED_SHA && STAMPED_SHA !== PDF_SHA,
+    '样本形状坏了');
+
+  // 1) 绿控：两侧全配 → 0 格红（这一格红了，下面的刀全是空转）
+  var g = printGateJudge(recOut(), diskOut());
+  cell('绿控：记录与盘两侧全配 → 0 格红', g.length === 0, JSON.stringify(g));
+
+  // 2–4) 记录侧三种形状：不存在 / 读不出 JSON / 缺字段 —— 只读真盘，零残留
+  var ghost = path.join(__dirname, 'print-gate-ghost-' + process.pid + '.json');
+  var eGhost = printGateReadRecord(ghost);
+  cell('记录不存在 → err 形状点名「不存在」且不带 rec',
+    eGhost.err && eGhost.err.indexOf('不存在') !== -1 && !eGhost.rec, String(eGhost.err));
+  var eSrc = printGateReadRecord(require.resolve('./manual-pdf.js'));
+  cell('记录读不出 JSON → err 形状点名「读不出 JSON」',
+    eSrc.err && eSrc.err.indexOf('读不出 JSON') !== -1, String(eSrc.err));
+  var eMan = printGateReadRecord(path.join(ROOT, 'manifest.json'));
+  cell('记录缺字段 → err 点名缺哪些字段',
+    eMan.err && eMan.err.indexOf('缺字段') !== -1 && eMan.err.indexOf('at') !== -1, String(eMan.err));
+
+  // 5) judge 记录侧 err → 只出一格、盘侧不再比（早退，#12）
+  var r5 = printGateJudge({ err: '记录侧坏了' }, diskOut());
+  cell('记录侧读不出 → judge 只出一格且不继续比盘侧',
+    r5.length === 1 && r5[0].indexOf('读不出') !== -1, JSON.stringify(r5));
+
+  // 6) judge 盘侧读不出 → 恰好一格、原因原样透传，不许读成通过
+  var r6 = printGateJudge(recOut(), { err: 'PDF 不见了' });
+  cell('盘侧读不出 → 恰好一格且原因原样透传',
+    r6.length === 1 && r6[0].indexOf('PDF 不见了') !== -1, JSON.stringify(r6));
+
+  // 7) PDF 摘要对不上
+  var d7 = diskOut(); d7.pdfSha = hex64('9');
+  var r7 = printGateJudge(recOut(), d7);
+  cell('PDF 摘要对不上 → 那一格说话（含「摘要」）', has(r7, '摘要'), JSON.stringify(r7));
+
+  // 8) 打印时刻读不出 —— 单独占一格，不许读成「已核对」
+  var d8 = diskOut(); d8.created = null;
+  var r8 = printGateJudge(recOut(), d8);
+  cell('打印时刻读不出 → 「不许读成已核对」形状',
+    has(r8, '读不出') && has(r8, '不许读成'), JSON.stringify(r8));
+
+  // 9) 打印时刻串了
+  var d9 = diskOut(); d9.created = '2026-12-15T00:00:00+00:00';
+  var r9 = printGateJudge(recOut(), d9);
+  cell('打印时刻串了 → 「不是同一次」', has(r9, '不是同一次'), JSON.stringify(r9));
+
+  // 10) 版本升了没重印（stamped 不等 + src 相等）—— 不许误判成「改过手册」
+  var d10 = diskOut(); d10.stampedSha = hex64('8'); d10.version = '1.3.4';
+  var r10 = printGateJudge(recOut(), d10);
+  cell('版本升了没重印 → 点名「还是按旧版印的」，不误判成改过手册',
+    has(r10, '还是按') && !has(r10, '改过手册没重印'), JSON.stringify(r10));
+
+  // 11) 改过手册没重印（stamped 不等 + src 不等）—— #192 那一族
+  var d11 = diskOut(); d11.stampedSha = hex64('7'); d11.srcSha = hex64('6');
+  var r11 = printGateJudge(recOut(), d11);
+  cell('改过手册没重印 → 点名 #192，不误判成版本升',
+    has(r11, '改过手册没重印') && has(r11, '#192') && !has(r11, '还是按'), JSON.stringify(r11));
+
+  // 12) 盖入计数换了口径（内容全配、计数不同）
+  var d12 = diskOut(); d12.stampsNow = { 品牌名: 5, 版本行: 2, 压缩包名: 0 };
+  var r12 = printGateJudge(recOut(), d12);
+  cell('盖入计数换了口径 → 「盖入计数」那一格说话', has(r12, '盖入计数'), JSON.stringify(r12));
+
+  // 13) 多处不一致不许并格：摘要＋时刻都不同 → 两格各说各的
+  var d13 = diskOut(); d13.pdfSha = hex64('9'); d13.created = '2026-12-15T00:00:00+00:00';
+  var r13 = printGateJudge(recOut(), d13);
+  cell('多处不一致不并格 → 两格各说各的', r13.length === 2, JSON.stringify(r13));
+
+  fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });
+  if (fails.length) {
+    console.log('\n印刷记录闸自测未通过：' + fails.length + ' / ' + cells.length + ' 格红');
+    process.exitCode = 1;
+    return;
+  }
+  console.log('自测通过（共 ' + cells.length + ' 格）—— 印刷记录闸九格不联网即可核对');
+}
+
 async function cmdVerify(tag) {
   if (!tag) throw new Error('verify 需要 tag');
 
@@ -3105,7 +3337,8 @@ async function cmdVerify(tag) {
 }
 
 // ---------------------------------------------------------------------------
-(async function () {
+// 被 require 时（check.js 离线对照、`.workbuddy` 绿控取证跑）不跑 CLI —— manual-pdf.js 同一先例。
+if (require.main === module) (async function () {
   var cmd = process.argv[2];
   var rest = parseArgs(process.argv.slice(3));
 
@@ -3128,6 +3361,7 @@ async function cmdVerify(tag) {
   else if (cmd === 'swap-selftest') await cmdSwapSelftest();
   else if (cmd === 'push-selftest') await cmdPushBranchSelftest();
   else if (cmd === 'push-align-selftest') await cmdPushAlignSelftest();
+  else if (cmd === 'print-gate-selftest') cmdPrintGateSelftest();
   else {
     console.log('用法:');
     console.log('  node tools/github-release.js push --message-file <文件> [--branch=<目标>] [--delete a,b] <文件...>');
@@ -3144,6 +3378,7 @@ async function cmdVerify(tag) {
     console.log('  node tools/github-release.js swap-selftest       # 只核对附件「先传新再删旧」的先后（不联网、不读令牌，#136）');
     console.log('  node tools/github-release.js push-selftest        # 只核对提交目标分支的判定（不联网、不读令牌、不动分支，#155）');
     console.log('  node tools/github-release.js push-align-selftest   # 只核对「远端写成 / 本地对齐」两本账（不联网、不读令牌、不起 git，#161）');
+    console.log('  node tools/github-release.js print-gate-selftest   # 只核对印刷记录闸的挡线格（不联网、不读令牌，#192-A）');
     console.log('  （通道闸 tools/channel-gate.js：实验支线上 release / replace-asset 被挡，发布线上 preview 被挡 —— 见 AGENTS §3.8）');
     process.exitCode = 1;
   }
@@ -3151,3 +3386,12 @@ async function cmdVerify(tag) {
   console.error('\n失败：' + e.message);
   process.exitCode = 1;
 });
+
+// 被 require 时只交印刷记录闸的判据（摘要口径的真源是 manual-pdf.js，这里只交接线）。
+module.exports = {
+  PRINT_GATE_NEED: PRINT_GATE_NEED,
+  printGateReadRecord: printGateReadRecord,
+  printGateReadDisk: printGateReadDisk,
+  printGateJudge: printGateJudge,
+  printGateBlockReason: printGateBlockReason
+};

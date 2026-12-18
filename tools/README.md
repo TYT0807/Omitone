@@ -29,7 +29,7 @@
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest`、`print-gate-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
 | `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）/ `npm run e2e:unblock:named`（命名 profile 的**只读点名**，一个进程都不碰，误带 `--apply` 也只打印一句「被忽略」）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当「不知道」。**另一路 `--named` 是只读点名**（判断栏 12-09 裁的「只加只读识别 + dry 名单」）：按 `--user-data-dir` 把还占着端口的浏览器进程归到 `field-live / named-idle / temp-e2e` 三格，现场那台单列并标 ⛔「永远不许动」，盘上有目录却没监听的补 `disk-idle`；磁盘名单读不出走 `diskBlocked`、现场那台的路径读不出整份名单不跑走 `blocked` —— 这两种都不许读成「没有遗留」。现场那台的目录**只从 `tools/field-browser.js` 的 `profileDir` 读回来**（§2 #23 单一真源，抄第二份的漂移方向就是把带登录态那台读成可以动），机器可读那行恒带 `killed=0`（AGENTS §7.9b）。**读数预算**：`netstat -ano` 在本机常态就超 Node 默认 1 MiB（13:3x 量 46,506 行 / 3,580,676 字节，14:0x 复量 21,981 行 / 1,692,335 字节 —— 表随连接数涨跌，两个数都不是常数），超了拿到的是 `ENOBUFS` + **空 stdout**，于是三发大输出读取一律带 `maxBuffer: READ_BUF`（64 MiB，真源那枚常数号现读 `grep -n READ_BUF tools/clear-e2e-ports.js`），自证 ㊱（大表尾部认得到）与 ㊲（预算形状）各钉一格 |
@@ -1575,6 +1575,7 @@ npm run release -- preview-selftest             # 只核对预览 tag 落点四�
 npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
 npm run release -- push-selftest                # 只核对提交目标分支的判定，不联网也不读令牌（第 46 项）
 npm run release -- push-align-selftest           # 只核对「远端写成 / 本地对齐」两本账，不联网也不起 git（同第 46 项）
+npm run release -- print-gate-selftest           # 只核对印刷记录闸的挡线格，不联网也不读令牌（#192-A）
 ```
 
 **为什么 `push` 收尾要对两本账**（批次 362，队列 #161）：REST 把提交写上去之后，老实现紧跟一发裸
@@ -1718,6 +1719,31 @@ node tools/github-release.js swap-selftest      # 逐格对照，不联网、不
 失败路径仍说「旧附件照旧在位」，并钉住**只有一条路**：两个 helper 之外不许再出现删附件、
 全文件只许一处传字节 POST 与一处"附件上传失败"出口、三个落点（`release` / `replace-asset` / `preview`）
 都得真调 `swapAsset()`。摘掉任意一格都要红。
+
+### `print-gate-selftest`（印刷记录闸，批次 431 / 队列 #192-A）
+
+现场起因（批次 386 记下的残账）：手册 HTML 源被改过之后，印出来的 PDF 与印刷记录
+（`manual-print.json`）**未必跟着重印** —— 用户下载到的说明书与包里的版本对不上，
+而接口、退出码、日志全都不知道这件事（队列 #192 那一族）。裁决（用户点单）：**挡线** ——
+三条上传路径（`release` / `replace-asset` / `preview`）都在第一次联网之前问
+`printGateBlockReason()`，记录与盘对不上就打印原因、非零退出；`verify` 是只读核验，
+**不装这道闸**（装了就得到一条恒红的发版流程）。
+
+闸的判据九格、**读不出永不读成绿**：记录侧（不存在 / 读不出 JSON / 缺字段）与盘侧
+（PDF 摘要对不上 / 打印时刻读不出 / 时刻不是同一次 / manifest 升了版还是按旧版印的 /
+改过手册没重印 / 盖入计数换了口径）各占一格，多处不一致不并格。
+
+这个子自测**不联网、不读令牌**：判据刀全部走纯内存夹具，记录侧三种形状借只读真盘证人
+（永不存在的幽灵路径、`manual-pdf.js` 源码、`manifest.json`），跑完零残留。
+
+```bash
+node tools/github-release.js print-gate-selftest  # 逐格对照，不联网、不读令牌
+```
+
+接线由 `npm run check` **第 34 项**守着（不新开项号，与通道闸 / 预览落点同族）：
+三条路径钉「问在第一次联网之前、挡下之后非零退出」（exitCode 那枚从闸那问起找 ——
+函数体里通道闸在前，取第一发会把通道闸当成印刷闸）、`cmdVerify` 钉「没被接进印刷闸」、
+当场真跑上面那条、**格数从工具自己打印的那一行读回来**（本页不抄数）。摘掉任意一格都要红。
 
 **首选 `git push`，不是这里的 `push` 子命令**（2026-09-21 更正过）：原先写的是"这台机器
 `git push` 能连上却永远不返回"，实测真正的报错是 **缺凭据** ——

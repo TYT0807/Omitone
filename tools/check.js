@@ -5984,6 +5984,11 @@ function checkProfileSweep() {
 //         结构上不可能成立的断言，而每轮收口第 ⑥ 件都要跑它
 //       k 预览通道的口径全场只能有一份（#97）：stance 从 AGENTS §1.1 那一格读回来，读不出单独红；
 //         与真源反着说的那一族句子在任何一页命中都点名到文件:行号（并存三个批次、一条尺没有）
+//       l 印刷记录闸（批次 431，队列 #192-A）：三条上传路径（release / replace-asset / preview）都必须
+//         问 printGateBlockReason、问在第一次联网之前、挡下后非零退出（exitCode 行从闸那问起找 ——
+//         通道闸在前，取第一发会把通道闸当成印刷闸）；cmdVerify 不许被挡（只读核验挡死＝恒红发版流程）；
+//         真跑 print-gate-selftest，格数从工具自己打印那行读回，地板 14（读不出当失败）；
+//         tools/README.md 登记这一子命令（toolsReadme 不在本函数作用域，就地读一份）
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -6071,12 +6076,74 @@ function checkChannelGate() {
       }
     }
   });
+  // 批次 431（队列 #192-A）：印刷记录闸同样接线三条上传路径 —— 形状与通道闸同款：
+  // 问在第一次联网之前、挡下之后非零退出；cmdVerify 同样不许被挡（只读核验）。
+  if (relCode.indexOf("require('./manual-pdf.js')") === -1) {
+    bad.push("tools/github-release.js 没有 require manual-pdf.js —— 印刷记录闸拿不到写下记录的那份摘要口径（§2 #18）");
+  }
+  [['cmdRelease', 'release'], ['cmdReplaceAsset', 'replace-asset'], ['cmdPreview', 'preview']].forEach(function (pair) {
+    var body = fnBodyAt(relCode, pair[0]);
+    if (!body) return; // 函数体缺失上面通道闸那圈已经报过红，同一故障不叠第二条
+    var pgAsk = body.indexOf('printGateBlockReason()');
+    if (pgAsk === -1) {
+      bad.push(pair[0] + ' 没问印刷记录闸 —— PDF 与印刷记录不配对时照样上传（队列 #192 那一族）');
+    } else {
+      var pgNet = body.indexOf('await api(');
+      if (pgNet !== -1 && pgNet < pgAsk) {
+        bad.push(pair[0] + ' 的印刷记录闸问在**第一次联网之后** —— 挡要挡在最前面');
+      }
+      // ⚠️ 必须从 pgAsk 起找：那函数体里通道闸先有一发 exitCode 行，取第一发会把
+      //    通道闸当成印刷闸（§2 #22：日志名对上 ≠ 成因对上）
+      if (body.indexOf('process.exitCode = 1', pgAsk) === -1) {
+        bad.push(pair[0] + ' 的印刷记录闸挡下之后没有非零退出 —— 打印红字却回 0，链式命令会当成成功继续跑');
+      }
+    }
+  });
   var verifyBody = fnBodyAt(relCode, 'cmdVerify');
   if (!verifyBody) {
     bad.push('发版工具里找不到 cmdVerify 的函数体 —— 「只读核验不许被挡」那一格没处可查');
   } else if (verifyBody.indexOf('blockReasonForRepo') !== -1) {
     bad.push('cmdVerify 被接进了通道闸 —— verify 是 §3.7 要求**发版必跑**的只读核验，' +
       '把它挡死就得到一条恒红的发版流程（会误报的守卫和没有守卫一样害人）');
+  }
+  // 批次 431：印刷记录闸也不许挡 verify —— 同一条理由（只读核验挡死＝恒红发版流程）
+  if (verifyBody && verifyBody.indexOf('printGateBlockReason') !== -1) {
+    bad.push('cmdVerify 被接进了印刷记录闸 —— verify 是只读核验，挡死它就得到一条恒红的发版流程');
+  }
+  // 批次 431：真跑 print-gate-selftest（不联网、不读令牌），格数从工具自己打印那行读回
+  var pgCells = null;
+  var pgRunErr = null;
+  for (var pgAttempt = 0; pgAttempt < 2; pgAttempt++) {
+    var pgr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'print-gate-selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    pgRunErr = pgr.error || null;
+    if (!pgr.error || pgr.error.code === 'ETIMEDOUT') {
+      if (pgr.status !== 0) {
+        pgRunErr = new Error('退出码 ' + pgr.status + '，末行=' +
+          JSON.stringify(String(pgr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        var pgm = String(pgr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+        if (!pgm) pgRunErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+          JSON.stringify(String(pgr.stdout || '').trim().split(/\r?\n/).pop()));
+        else pgCells = Number(pgm[1]);
+      }
+      break;
+    }
+  }
+  var PRINT_GATE_SELF_MIN_CELLS = 14;   // 比较与红名那句同读这一枚（地板不许散在字符串里）
+  if (pgRunErr) {
+    bad.push('印刷记录闸的逐格自测没跑成或本身是红的：' + String(pgRunErr) +
+      '\n      读不出当失败 —— 「九格不联网即可核对」这句话不能靠上一轮的绿灯续着');
+  } else if (pgCells < PRINT_GATE_SELF_MIN_CELLS) {
+    bad.push('印刷记录闸只报了 ' + pgCells + ' 格（下限 ' + PRINT_GATE_SELF_MIN_CELLS + '）—— 有格被删时"全绿"就没有内容；' +
+      '「读不出永不绿」「两成因不并格」「多处不一致不并格」三族尤其承重');
+  }
+  // 登记面：toolsReadme 不在本函数作用域里，就地读一份（口径同第 41 项 retry-selftest 那格）
+  var pgReadme = exists('tools/README.md') ? read('tools/README.md') : '';
+  if (!pgReadme) {
+    bad.push('tools/README.md 读不出来 —— 印刷记录闸自测的登记面读不出单独红（§2 #12）');
+  } else if (pgReadme.indexOf('print-gate-selftest') < 0) {
+    bad.push('tools/README.md 没登记 `print-gate-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比日志');
   }
   // d. 预览那一发的三条命门（名字、prerelease、发完回读）—— 任何一条漏了，线上都不会红
   var prevBody = fnBodyAt(relCode, 'cmdPreview');
