@@ -1,55 +1,78 @@
 # tools/ — 开发脚本
 
-全部零依赖，只用 Node 内置模块。Node >= 18。
+全部零依赖，只用 Node 内置模块。Node >= 18。 **一张表里一枚件只占一行** —— 同名两行＝登记面有歧义（两行常互相矛盾，读表的人按哪一行做事都可能错），`npm run check` 第 48 项当场点名（队列 #166）。 **`tools/` 的件只登记在上面那张主索引表** —— 挪进别的表底下（哪怕全页还扫得到那枚名字）＝**落错表**，同一项当场点名（队列 #167）。 **反方向同样认归属**：根目录独有入口混进主索引表也判落错表；两目录同名以 tools/ 为准，根目录清单读不出单独红（队列 #169）。
 
 | 脚本 | 命令 | 作用 |
 | --- | --- | --- |
 | `check.js` | `npm run check` | 工程自检 |
 | `prompt-bench.js` | `npm run bench` | 提示词 token 基准 + 兼容性自检 |
 | `integration-test.js` | `npm run itest` | 集成测试：真实 `content.js` 的答题往返链路 |
-| `background-test.js` | `npm run bgtest` | worker 单测：作用域判定 / 配置投影 / 授权 / 抓图护栏，含 4 组负控 |
-| `browser-e2e.js` | `npm run e2e` | 真实 Edge 端到端：加载扩展 + mock 测验页 + mock 模型（含 mooc2 / PDF.js / 字体残留等真实结构场景与**前端混沌猴**，共 171 个场景）。加 `OMITONE_EXT_DIR=dist/omitone-1.3.0` 可改成验**打包产物**（见下方专节）。`--validate-fixtures` 是**离线**入口：不起浏览器，把 112 页夹具逐段试解析 + 自证沙盒切片契约（见下方专节） |
+| `background-test.js` | `npm run bgtest` | worker 单测：作用域判定 / 配置投影 / 授权 / 抓图护栏，含 4 组负控；全绿那一趟把条数落 `.workbuddy/bg-counts.json`，供第 22 项核对文档里写的「worker N 项」（批次 354） |
+| `check-agents-bloat.js` | `npm run agents:bloat`（`--selftest` 跑十五格纯内存对照、`--json` 机器读）；已挂进 `npm test` 链尾 | `AGENTS.md` 的**体量与结构尺**（队列 #150 / 批次 351）：它是每轮都要被注入的那一份，长过注入窗就**静默截断** —— 2026-12-11 在压缩过的会话里实测只进了 **31.8%**（截断点含 CR 13,357 / 第 235 行），而守在最后面的 §7「环境地雷」恰好是代价最高的那几枚。七格：**① 字数预算** 含 CR ≤ `LIMIT`=12000（⚠️ 那是**规划值不是实测天花板**，推导与测量日期 `LIMIT_DERIVED_AT` 就写在常量旁边，别把它读成量到的红线）；**② 八枚 `## N.` 按序不重编号**（规则 B：节沉下去时原位留一行指针占住编号）；**③ 下沉档案真在盘上**（`docs/AGENTS-why.md` 的搬出块 ≥1 且「### 原第 」切片 ≥8 —— `AGENTS.md` 变短而档案没长，就是这一族**最坏的绿**：判据被删了却没人知道）；**④ 定位规矩** 两格（提到 `README.md` / `docs/AGENTS-why.md` 的行里说「通读 / 整份读 / 整份 / 读全部」时，同行必须有 `grep -n` 或 `offset`；且两份大文件各有一处 `grep -n` 定位行 —— 只讲道理不指尺等于没有尺）；**⑤ 相对链接**指得到的文件真在盘上；**⑥ 三样尺面都真扫到了东西**（链接 / 定位行 / 档案块任一为 0 就单独说话，防 ③④⑤ **空转成绿**，口径同批次 315）。**计数口径与输入无关**：先把行尾归一成 LF，再把每一枚行尾按 CRLF 两枚字符算 —— 写成「去 CR + (行数−1) + CR 枚数」在 LF 输入上刚好对、喂 CRLF 就每行多算一枚，于是「改完刚好过、装机就红」（自测里那格钉的就是它）。**按节偏移表**只印不断言（验收用），但**标签与范围必须对得上** —— 早先那版整体错开一节（标着 `0.` 的那行配的其实是文件头），自测两格钉住「`from` 是那枚 `## N.` 自己所在的 1-based 行、`to` 是下一节首行之前那一行、末节不计行尾那枚空串」。**不占自检项号**：它是独立套件，挂载路径同根目录那批 `omitone-*.cjs`；`npm run check` 里那些登记面各项照旧各管各的字符串与窗口 |
+| `audit-doc-selftest-counts.js` | `node tools/audit-doc-selftest-counts.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄；`--no-spawn` 只量正文那一族）；已挂进 `npm test` 链尾 | 本文件里**手抄的自测枚数**对账尺（队列 #151 / 批次 352）：手抄着两类，**一枚都没有尺盯着** —— ① 表里那 8 行「某把尺 `--selftest` 跑 N 格／先跑 N 格自证」；② 正文那 3 处「`check.js` 第 N 条另存一份期望数字跑 N 格对照」。①**真跑**那把尺的 `--selftest`、从它自己打印的那一行把总格数读回来比（口径同 `audit-rate-ask-claims.js` 那一族：**不在文档里手抄第二份**；打印里读出两个以上不同的数 ⇒ `ambiguous`、单独占一格）；② 的项号→函数**不靠手抄的映射表**，从 `check.js` 里 `// N. ` 那枚标记现读、再往下找第一枚顶层 `function `，然后数函数体里 `var CASES = [` 区间的顶层元素 —— **两把互证**（开括号行枚数 与 `name:` 出现枚数，按次不按行），对不上就 `数不清`、单独占一格，不许挑一个充数。⚠️ **口径必须先收敛成一种再比**：文档那句「跑 N 格对照」是**夹具总枚数**（含那一格「全写对所以不报」的阳性对照），而 `check.js` 自己 `pass(...)` 那句说的「含 N 格**阴性**对照」只数要报的那些 —— 第 29 项那句写 5 而夹具总枚数是 6，两个数都对；拿 `pass` 那句去比文档会把「口径不同」读成「漂了」。⚠️ 括配数 `{` 数不了：`{}` 与 `Object.assign({}, x, {…})` 会被多算（批次 351 那一发一次性探针真踩中过，数出 8／9 而真值 6／6）。⚠️ 掩码那一格另算：数 `checkMaskShape(` 的**调用点**（定义那一行不算），到「第 N 项的**第二把尺**」那枚标记为止，没那枚标记就收到函数尾（收到文件尾会把别的项的调用点算进来）。**⑤ 是一枚禁形**（队列 #158）：本表任何一行都不许写「（格数）掉到 N 以下」—— 地板只许写在 `check.js` 那一族的 `*_SELF_MIN_CELLS` 常数里，红名那句「下限 N」也从同一枚读，抄第三份必然漂。⚠️ `掉到` 后面那枚空格要容（盘上原样带空格）：少了它这一格**恒绿**，而禁形的「0 命中」不能自证，正控落在自测里阿拉伯数字那一枚。**⑥⑦ 是同一枚禁形的另外两面**（队列 #163）：⑥ 本表任何一行都不许再写「（下限 N）」—— 正文那几处「下限 18」是历轮反向验证的**当时读数**，所以和 ⑤ 一样只扫表行、不误伤史实；⑦ 拿 `check.js` **剥完注释**的那一份扫同一枚形状，命中即红 —— 地板只许住在比较上方那族 `*_SELF_MIN_CELLS` 常数里，比较与红名那句同读一枚（第 30 项之外的那 12 处本轮已提完）。⚠️ ⑦ 的剥注释**薄委托真源** `strip-comments.js`（§5 只有一把尺）：真源读不回来时**单独占一格报「读不出」**，既不放行也不判违规，绝不退化成按裸源码扫；剥完连一枚「下限 ' + 常数」好形都读不到时报**扫描面空转**而不是通过。两面各带注入正控，与 ⑤ 同档算**真漂了**（退码 1）。**这一族量不到的，单独说话**：本文件还有三处「它**自带 N 格**阴性对照／N 格对照」是**第三族**，真源在 `check.js` 内部按 `pin` 索引的期望数字表里，这一尺**一枚都没比**（落点现读 `grep -n "另存一份按" tools/README.md`，别抄行号 —— 行号会随插行烂）。退出码 `0` 放行 / `1` **真漂了** / `2` **读不出或空转**：两态分开，因为「没扫到」该去修尺面、「对不上」该去改文档。 |
+| `browser-e2e.js` | `npm run e2e` | 真实 Edge 端到端：加载扩展 + mock 测验页 + mock 模型（含 mooc2 / PDF.js / 字体残留等真实结构场景与**前端混沌猴**，共 175 个场景）。加 `OMITONE_EXT_DIR=dist/omitone-1.3.0` 可改成验**打包产物**（见下方专节）。`--validate-fixtures` 是**离线**入口：不起浏览器，把 112 页夹具逐段试解析 + 自证沙盒切片契约（见下方专节） |
 | `fixture-parse-guard.js` | 被 `check.js` 与 `browser-e2e.js` 调用 | 夹具可解析守卫：把夹具 HTML 里每一段程序（内联 `<script>` 体、`javascript:` 协议的 `src` / `href`）用 `vm.Script` 试解析，解析不了就点名到"第几段"。**零依赖、不起浏览器** —— 因为这一族**实测没有任何断言抓得住**（批次 47/48） |
 | `e2e-expr-guard.js` | `node tools/e2e-expr-guard.js [文件]`；被 `check.js` 第 28 条调用 | 页面脚本串守卫：把测试台里那些**拼成字符串、再交给页面执行**的纯字面串折出来，逐条 `vm.Script` 试解析。**零依赖、不起浏览器** —— 这一族的错在字符串**内容**，`node --check` 与夹具守卫都量不到（见下方第 28 条）。覆盖面自己报数：认到几处入口、折叠解析几条、几条因含变量而跳过 |
 | `audit-browser-only.js` | `node tools/audit-browser-only.js`（`--report` 逐处打印每一族字样在不在、`--selftest` 跑九格自证）；被 `check.js` 第 29 条调用 | 装机口径审计：按**位置**逐个点名（说明书封面红框 / §7 那一行 / §9.2 那一行 / README 封面警示），每处都要求传达齐「电脑浏览器」「客户端」「手机」「装不了」「地址栏」「chaoxing.com」这几件事。**只认可见正文**（注释与 `script` 里的出现不算）、**别处出现不能替这一处交差**、**锚点认不出算一条问题**（位置数恒钉 4，不许缩成 3 还打印「0 条问题」）。要拦的是第 27 条管不到的**方向性断言**：删掉封面那句，集成、真实浏览器、界面字样三项全绿，只有拿去装客户端的新用户会发现装不了 |
-| `audit-safedoc.js` | `node tools/audit-safedoc.js`（`--json` 出机器可读）；被 `check.js` 第 24 项调用 | 跨域裸读审计：扫 `src/page/*.js`，逐字符判每一处 `.contentDocument` / `.contentWindow.document` **当下**在不在 try 体内。先跑 9 格自证再出结论：自证不过退出 2（结论作废），有裸奔退出 1，干净退出 0。`catch` / `finally` 体不算保护 |
-| `audit-md-tables.js` | `node tools/audit-md-tables.js`（`--json` 出机器可读）；被 `check.js` 第 25 项调用 | 公开文档表格审计：扫全部跟踪中的 md 文件（排除 legacy 目录），逐行**按 GFM 的切法数格子**（行首竖线之前、行尾竖线之后那两格是空格子，丢掉），与表头格数不符就点名到文件行号。**三族都报**：格里有未转义竖线溢成多一列、**句子写在收尾竖线之外**（旧口径数竖线根数，规整行「格数 + 1 根」与这种行「格数根」相等，于是对它恒绿）、**缺行首竖线把表截断**。先跑 11 格对照（五格要报、六格不报：转义、围栏代码块、合法省略行尾竖线、表后散文提到竖线都不报）再出结论：对照不过退出 2，有不一致退出 1，干净退出 0 |
+| `audit-safedoc.js` | `node tools/audit-safedoc.js`（`--json` 出机器可读）；被 `check.js` 第 24 项调用 | 跨域裸读审计：扫 `src/page/*.js`，逐字符判每一处 `.contentDocument` / `.contentWindow.document` **当下**在不在 try 体内。先跑 9 格自证再出结论：自证不过退出 2（结论作废），有裸奔退出 1，干净退出 0。`catch` / `finally` 体不算保护（见下方专节） |
+| `audit-md-tables.js` | `node tools/audit-md-tables.js`（`--json` 出机器可读）；被 `check.js` 第 25 项调用 | 公开文档表格审计：扫全部跟踪中的 md 文件（排除 legacy 目录），逐行**按 GFM 的切法数格子**（行首竖线之前、行尾竖线之后那两格是空格子，丢掉），与表头格数不符就点名到文件行号。**四族都报**：格里有未转义竖线溢成多一列、**句子写在收尾竖线之外**（旧口径数竖线根数，规整行「格数 + 1 根」与这种行「格数根」相等，于是对它恒绿）、**缺行首竖线把表截断**、**围栏到文末没闭合**（一发孤立的三个反引号把后面整篇变成一坨代码，标题表格列表全不再是 markup —— 批次 296 现场就有那样一发）。先跑 14 格对照（6 格要报、8 格不报：转义、围栏代码块、合法省略行尾竖线、表后散文提到竖线、格数对得上但表没接着写、围栏成对都不报）再出结论：对照不过退出 2，有不一致退出 1，干净退出 0。**格数由 `cellCensus()` 读回来，`check.js` 第 25 项拿它对账本文件这两句手抄数** |
 | `audit-slice-stats.js` | `node tools/audit-slice-stats.js`（`--json` 出机器可读、`--selftest` 跑十格自证）；被 `check.js` 第 26 项调用 | 片段快照审计：核 `src/page/README.md` 里逐段手抄的「*N 行 / M 方法（+ K 状态字段）*」与合计句，和 `src/page/*.js` 的实际值（与第 15 项同一把尺）比对得上；形状不认识、少一段、多一段、合计句三个数不对都点名。先跑十格自证再出结论：自证不过退出 2，有不一致退出 1，干净退出 0 |
-| `audit-manual-ui-labels.js` | `node tools/audit-manual-ui-labels.js`（`--json` 出机器可读、`--selftest` 跑十七格自证）；被 `check.js` 第 27 项调用 | 界面字样审计：真值从代码读**五份表**（`content.js` 的 `setStatusPanel` 徽标 `labels` + `popup/popup.js` 顶部状态那两个分支 + `content.js` 的 `jobKindLabel` 任务种类词 + `popup/popup.html` 里**每一枚 `role="switch"` 开关身上的字** + 同一份 html 里**白名单点名的按钮身上的字**（`TAUGHT_BUTTON_IDS`，#211）），逐个要求它出现在 `docs/manual.html` 的**可见正文**里（注释、`script`、`style` 里的出现不算；被行内标签切开算、被块级标签切开不算）。另做**键对账**：任务种类键清单也从代码读（`src/page/60-tasks-detect.js` 的 `fromDom = 'x'` 与兜底 `\|\| 'other'`），每个键必须在 `jobKindLabel` 有中文取值，缺一个就是面板直接打英文原词。开关那一族认两种形状：有 `<label for>` 配对的与没有 label、字写在身上 `<span>` 里的（顶部「精简 / 精美」分段开关是后一族的原型）；**枚数由审计现场从 html 数出来，文档不抄具体数字**（抄了必然过期，口径同第 26 项）。**一枚开关读不出任何字就报红**，配对数低于地板（8 枚）也报红；白名单里的按钮读不出字同样报红。读不出来（锚点丢失 / 命中多处 / 值为空串 / 键清单缩成一条）一律报红，不当成"没东西要核"。先跑十七格自证再出结论：自证不过退出 2，有不一致退出 1，干净退出 0 |
-| `audit-switch-budget.js` | `node tools/audit-switch-budget.js`（`--json` 出机器可读、`--selftest` 跑八格自证）；被 `check.js` 第 30 项调用 | 换课上限数字对账：真值从代码读（`src/page/64-tasks-loop.js` 里 `_COURSE_SWITCH_LIMIT: <整数>,` 那一行），要求 README / HANDOVER / 说明书 / Release 说明里「最多 · 最少 · 上限 · 预算 …N 门」这一族逐个等于它。**只认可见正文**（围栏代码块、HTML 注释、`script` 与 `style` 里的不算，且掩码保持行数与列宽），另加一条卫生检查：命中要落在至少两个文件上，否则"正则失效"会打印成全绿。`CHANGELOG.md` 按史实不扫。要拦的是批次 85/86 那一族漂移：代码把 8 提到 30 再改成按课数取大，Release 页带着旧数活了 8 个批次而一条测试都不会红 |
-| `audit-rate-ask-claims.js` | `node tools/audit-rate-ask-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第二半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或格数掉到 13 以下都报红）（**不占新的自检项**，口径同批次 148 把「预览附件名」并进第 34 项） | 倍速问价发数对账：真值从代码读（`src/page/40-media.js` 里 `this._rateUnknownTries < <整数>` 那一行；0 处、多处、不是正整数一律**抛错**，不塌成"没东西要核"），要求 README / AGENTS / HANDOVER / Release 说明 / 说明书里「一支·问不到·上限·读不到·按原速·连 …问 N 发」这一族逐个等于它。**掩码函数只许有一份** —— 直接 `require` 上面那把 `audit-switch-budget.js` 的 `maskInvisible`，`check.js` 第 30 项当场比**各把尺**拿到的是不是同一个函数引用（立尺时两把、批次 157 三把、批次 168 起四把），任何一把自己再写一份就红（各写一份 = 同一件事两种口径，正是 AGENTS §2 #18 那一族）。**四族刻意不扫**：弹题的「同一道最多问 N 发/次」（真源是弹题安全阀，不是倍速）、探针的「一轮最多问 N 门」（第 31 项）、换课的「一轮 N 门」（第 30 项第一半）、以及量词「那一发」—— 第一版没排前两项时**在 README:113 真咬出一条假红**（文档说 6、代码是 3），那两族现在各有一格跨族阴性对照钉着。卫生检查同样要命中落在 ≥2 份文件上；要拦的是批次 146/150 改了行为、而对用户说话那 7 处（README 2 / 说明书 3 / HANDOVER 2）**零尺覆盖** |
-| `audit-quiz-ask-claims.js` | `node tools/audit-quiz-ask-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第三半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或格数掉到 14 以下都报红）（**不占新的自检项**，口径同上两把尺） | 弹题问价「同一道题最多问几发」对账：**两档真值**都从代码读 —— 放手档是 `src/page/00-shell-constants.js` 里 `popupQuizMaxAttempts: N`（默认 3），预算档 = 放手档 × 倍率，倍率从 `src/page/80-popup-quiz.js` 里 `_getPopupQuizMaxAttempts()) * M` 那一行读回（M 为 2 时预算是 6）；命中 0 处、多处、不是正整数一律**抛错**，不许塌成"没东西要核"。文档里带「同一道 · 这一道 · 这类题 · 认不出的 · 弹题」引导的那一句，按**后半句线索词**分档（放手 / 冷却 / 作废 / 跳过 → 放手档；本地选 / 到顶 / 记账 / 两倍 / 这一节 → 预算档），**两半都有或都没有时只按"等于两档之一"弱核，绝不猜档**（AGENTS §2 #18）；分不出档的处数会印在通过行里。**跨族刻意不扫**：倍速「一支最多问 N 发」（第 30 项第二半）、探针「一轮最多问 N 门」（第 31 项）、以及没有引导词的量词句（重问一次 / 问了不止一遍 / 钱付了两次）—— 各占一格跨族阴性对照，放宽引导词或邻接窗就当场红。掩码 `require` 第一把尺的 `maskInvisible`，第 30 项比的是**五把尺同一个函数引用**（批次 168 起四把、批次 184 起五把）。卫生检查同样要求命中落在 ≥2 份文件上，两份真源缺任何一份都单独红，不许"只比另一个"；要拦的是 #205 剩下的那半 —— 弹题的问价行为改过，而对用户说话那几句从来没有尺对着 |
-| `audit-fixture-pages.js` | `node tools/audit-fixture-pages.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第四半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或格数掉到 14 以下都报红）（**不占新的自检项**，口径同上三把尺） | 夹具覆盖范围对账：真值从代码读（`tools/browser-e2e.js` 里顶格的 `var MOCK_PAGES = { … };` 那一段，只有缩进 ≤2 格的 `'路径':` 才算一枚键 —— 注释、空行、函数体都不算），要求 README / tools/README / HANDOVER 里「N 页夹具」与「全表 N 页」两种句式逐个等于它。**数两遍、各占一格**：文本键数与**去重后的运行时键数**分开印，不等就点名是哪一枚键、写在哪两行 —— 要拦的是批次 168 立尺当场抓到的那一枚：`/mycourse/studentstudy` 被写了两遍，对象字面量里后写的静默盖掉先写的，于是批次 89 那枚「网址像课程页、DOM 还空着」的夹具**自写下那天起就没真被端上来过**，而它的前提断言在盖掉它的那份诱饵形状上恰好也成立，**一条测试都不红**（AGENTS §2 #18 那一族：症状与改之前一模一样）。另外两格接线：① 离线守卫那句自报**既要在、也真在用** `Object.keys(MOCK_PAGES).length` —— 改成手写数字就变成"文档对代码、代码对空气"；② **对照表吃夹具自己那份常数、真文档那一轮才吃盘上真读数**（两边共用一个浮动的数，夹具涨一页就把这张表整张顶红 —— 本轮第一版真踩在这里）。**跨族刻意不扫**：说明书 PDF 的「N 页」、`N 页面`、中文数字那句、「N 个场景」那一族（真数由数场景那把尺与计数账管 —— 把当前的场景数照抄进这一行等于新立一条承诺，下一轮加场景就得到一句假过期，口径同 §5「反例照抄进正文 = 新增一条断言」）各占一格阴性对照。掩码 `require` 第一把尺的 `maskInvisible`，第 30 号那把闸现在比的是**五把尺同一个函数引用**。要拦的是同一族第四次漂移：`--validate-fixtures` 从批次 48 那一刻的 71 页长到 100 页，而台账那一行一个字没改 |
-| `audit-recount-window-claims.js` | `node tools/audit-recount-window-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第五半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或格数掉到 22 以下都报红）（**不占新的自检项**，口径同上四把尺） | 换课「起账窗口」对账：真值从代码读两半 —— ① `src/page/64-tasks-loop.js` 里 `Number(ledger.at …)` 与 `N * 3600 * 1000` 比的那一行（命中 0 处、多处、或那一行换成**裸毫秒**一律**抛错**并点名行号，不塌成"没东西要核"）；② **紧挨它的那句运行时原话**（「等 N 小时换课名单重新起账」），原话与常数**不同档就单独红** —— 因为对用户说的那句话本身也是一处承诺，只钉常数会放过它。文档侧要求 README / AGENTS / HANDOVER / Release 说明 / 说明书里「N 小时 · 重新起账／起账／只进一次／换课名单」那一族逐个等于真值。**中文数字进词表**（`〇零一二两三四五六七八九十廿卅`）—— 界面与说明书大量写「六小时」而不是「6 小时」，只认阿拉伯数字等于这把尺对着一大半承诺恒绿。**认不出就跳过不猜**（AGENTS §2 #18：词表少一枚会让正则从词中间起匹配、凭空造出一处承诺）。**掩码 `require` 第一把尺的 `maskInvisible`**，第 30 项比的是**五把尺同一个函数引用**。要拦的是队列 #26 量到的那一格：`6 * 3600 * 1000` 这一起账窗口在仓库里**零尺覆盖**，而它写在 5 份文档里 10 处对用户说话的句子中 —— 行为改了文档没改，一条测试都不会红 |
+| `audit-manual-ui-labels.js` | `node tools/audit-manual-ui-labels.js`（`--json` 出机器可读、`--selftest` 跑25 格自证）；被 `check.js` 第 27 项调用 | 界面字样审计：真值从代码读**六份表**（`content.js` 的 `setStatusPanel` 徽标 `labels` + `popup/popup.js` 顶部状态那两个分支 + `content.js` 的 `jobKindLabel` 任务种类词 + `popup/popup.html` 里**每一枚 `role="switch"` 开关身上的字** + 同一份 html 里**白名单点名的按钮身上的字**（`TAUGHT_BUTTON_IDS`，#211）+ `popup/pet.js` 的**医生按钮字样表 `DIAG_ACTION_LABEL`**（批次 375：沙盒量到手册教「打开 Key 那一格」而盘上发的是「去设置里补」，锚带 ` = {` 只认声明、不认使用处）），逐个要求它出现在 `docs/manual.html` 的**可见正文**里（注释、`script`、`style` 里的出现不算；被行内标签切开算、被块级标签切开不算）。另做**键对账**：任务种类键清单也从代码读（`src/page/60-tasks-detect.js` 的 `fromDom = 'x'` 与兜底 `\|\| 'other'`），每个键必须在 `jobKindLabel` 有中文取值，缺一个就是面板直接打英文原词。开关那一族认两种形状：有 `<label for>` 配对的与没有 label、字写在身上 `<span>` 里的（顶部「精简 / 精美」分段开关是后一族的原型）；**枚数由审计现场从 html 数出来，文档不抄具体数字**（抄了必然过期，口径同第 26 项）。**一枚开关读不出任何字就报红**，配对数低于地板（8 枚）也报红；白名单里的按钮读不出字同样报红；医生那张表整块改名或只读出一行也报红（地板 2 行）。读不出来（锚点丢失 / 命中多处 / 值为空串 / 键清单缩成一条）一律报红，不当成"没东西要核"。另做**近失维**（批次 381 / 队列 #187）：把 `docs/manual.html` + `release-notes-preview.md` + `README.md` 里每一处 `「…」` 归一化后对着**真字样池**（上面六份表 + 同一份 `popup/popup.html` 里**全部**按钮字样）找"差几个字、顺序全对"的错名字 —— 不是逐字同名、却是某枚更长真名的子序列、比 ≥ 0.5、候选 ≥ 4 字 → 报（「检测连接」vs「检测 API 连接」就是这一族，以前没有任何尺盯过发布文案）。三条防误报：逐字同名不算（那是上面那一族）、低于地板不算、真名套真名不算（抽候选的式子排除「」，只拿到最内层）。按钮全集读不出（地板 12 枚）或一处候选都没扫到 → **单独说话**，不许塌进"没有近失"。先跑25 格自证再出结论：自证不过退出 2，有不一致退出 1，干净退出 0 |
+| `audit-switch-budget.js` | `node tools/audit-switch-budget.js`（`--json` 出机器可读、`--selftest` 跑九格自证）；被 `check.js` 第 30 项调用 | 换课上限数字对账：真值从代码读（`src/page/64-tasks-loop.js` 里 `_COURSE_SWITCH_LIMIT: <整数>,` 那一行），要求 README / HANDOVER / 说明书 / Release 说明里「最多 · 最少 · 上限 · 预算 …N 门」这一族逐个等于它。**只认可见正文**（围栏代码块、HTML 注释、`script` 与 `style` 里的不算，且掩码保持行数与列宽），另加一条卫生检查：命中要落在至少两个文件上，否则"正则失效"会打印成全绿。`CHANGELOG.md` 按史实不扫。要拦的是批次 85/86 那一族漂移：代码把 8 提到 30 再改成按课数取大，Release 页带着旧数活了 8 个批次而一条测试都不会红 |
+| `audit-rate-ask-claims.js` | `node tools/audit-rate-ask-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第二半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或它自报的对照格数掉到 `check.js` 那一族的地板常数以下都报红 —— 地板数值只写在那枚常数里，文档不抄）（**不占新的自检项**，口径同批次 148 把「预览附件名」并进第 34 项） | 倍速问价发数对账：真值从代码读（`src/page/40-media.js` 里 `this._rateUnknownTries < <整数>` 那一行；0 处、多处、不是正整数一律**抛错**，不塌成"没东西要核"），要求 README / AGENTS / HANDOVER / Release 说明 / 说明书里「一支·问不到·上限·读不到·按原速·连 …问 N 发」这一族逐个等于它。**掩码函数只许有一份** —— 直接 `require` 上面那把 `audit-switch-budget.js` 的 `maskInvisible`，`check.js` 第 30 项当场比**各把尺**拿到的是不是同一个函数引用（立尺时两把、批次 157 三把、批次 168 起四把），任何一把自己再写一份就红（各写一份 = 同一件事两种口径，正是 AGENTS §2 #18 那一族）。**四族刻意不扫**：弹题的「同一道最多问 N 发/次」（真源是弹题安全阀，不是倍速）、探针的「一轮最多问 N 门」（第 31 项）、换课的「一轮 N 门」（第 30 项第一半）、以及量词「那一发」—— 第一版没排前两项时**在 README:113 真咬出一条假红**（文档说 6、代码是 3），那两族现在各有一格跨族阴性对照钉着。卫生检查同样要命中落在 ≥2 份文件上；要拦的是批次 146/150 改了行为、而对用户说话那 7 处（README 2 / 说明书 3 / HANDOVER 2）**零尺覆盖** **阴控不遮后族**：坏阴控只跳本族真页，结清掩码游标后继续独立子尺；不把本族坏读数打印成通过（见HANDOVER批次371）。 |
+| `audit-quiz-ask-claims.js` | `node tools/audit-quiz-ask-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第三半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或它自报的对照格数掉到 `check.js` 那一族的地板常数以下都报红 —— 地板数值只写在那枚常数里，文档不抄）（**不占新的自检项**，口径同上两把尺） | 弹题问价「同一道题最多问几发」对账：**两档真值**都从代码读 —— 放手档是 `src/page/00-shell-constants.js` 里 `popupQuizMaxAttempts: N`（默认 3），预算档 = 放手档 × 倍率，倍率从 `src/page/80-popup-quiz.js` 里 `_getPopupQuizMaxAttempts()) * M` 那一行读回（M 为 2 时预算是 6）；命中 0 处、多处、不是正整数一律**抛错**，不许塌成"没东西要核"。文档里带「同一道 · 这一道 · 这类题 · 认不出的 · 弹题」引导的那一句，按**后半句线索词**分档（放手 / 冷却 / 作废 / 跳过 → 放手档；本地选 / 到顶 / 记账 / 两倍 / 这一节 → 预算档），**两半都有或都没有时只按"等于两档之一"弱核，绝不猜档**（AGENTS §2 #18）；分不出档的处数会印在通过行里。**跨族刻意不扫**：倍速「一支最多问 N 发」（第 30 项第二半）、探针「一轮最多问 N 门」（第 31 项）、以及没有引导词的量词句（重问一次 / 问了不止一遍 / 钱付了两次）—— 各占一格跨族阴性对照，放宽引导词或邻接窗就当场红。掩码 `require` 第一把尺的 `maskInvisible`，第 30 项比的是**五把尺同一个函数引用**（批次 168 起四把、批次 184 起五把）。卫生检查同样要求命中落在 ≥2 份文件上，两份真源缺任何一份都单独红，不许"只比另一个"；要拦的是 #205 剩下的那半 —— 弹题的问价行为改过，而对用户说话那几句从来没有尺对着 **阴控不遮后族**：坏阴控只跳本族真页，结清掩码游标后继续独立子尺；不把本族坏读数打印成通过（见HANDOVER批次371）。 |
+| `audit-fixture-pages.js` | `node tools/audit-fixture-pages.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第四半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或它自报的对照格数掉到 `check.js` 那一族的地板常数以下都报红 —— 地板数值只写在那枚常数里，文档不抄）（**不占新的自检项**，口径同上三把尺） | 夹具覆盖范围对账：真值从代码读（`tools/browser-e2e.js` 里顶格的 `var MOCK_PAGES = { … };` 那一段，只有缩进 ≤2 格的 `'路径':` 才算一枚键 —— 注释、空行、函数体都不算），要求 README / tools/README / HANDOVER 里「N 页夹具」与「全表 N 页」两种句式逐个等于它。**数两遍、各占一格**：文本键数与**去重后的运行时键数**分开印，不等就点名是哪一枚键、写在哪两行 —— 要拦的是批次 168 立尺当场抓到的那一枚：`/mycourse/studentstudy` 被写了两遍，对象字面量里后写的静默盖掉先写的，于是批次 89 那枚「网址像课程页、DOM 还空着」的夹具**自写下那天起就没真被端上来过**，而它的前提断言在盖掉它的那份诱饵形状上恰好也成立，**一条测试都不红**（AGENTS §2 #18 那一族：症状与改之前一模一样）。另外两格接线：① 离线守卫那句自报**既要在、也真在用** `Object.keys(MOCK_PAGES).length` —— 改成手写数字就变成"文档对代码、代码对空气"；② **对照表吃夹具自己那份常数、真文档那一轮才吃盘上真读数**（两边共用一个浮动的数，夹具涨一页就把这张表整张顶红 —— 本轮第一版真踩在这里）。**跨族刻意不扫**：说明书 PDF 的「N 页」、`N 页面`、中文数字那句、「N 个场景」那一族（真数由数场景那把尺与计数账管 —— 把当前的场景数照抄进这一行等于新立一条承诺，下一轮加场景就得到一句假过期，口径同 §5「反例照抄进正文 = 新增一条断言」）各占一格阴性对照。掩码 `require` 第一把尺的 `maskInvisible`，第 30 号那把闸现在比的是**五把尺同一个函数引用**。要拦的是同一族第四次漂移：`--validate-fixtures` 从批次 48 那一刻的 71 页长到 100 页，而台账那一行一个字没改 **阴控不遮后族**：坏阴控只跳本族真页，结清掩码游标后继续独立子尺；不把本族坏读数打印成通过（见HANDOVER批次371）。 |
+| `audit-recount-window-claims.js` | `node tools/audit-recount-window-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 30 项的**第五半**调用，且第 30 项**当场真跑一次那批格子**（退出码非 0、或它自报的对照格数掉到 `check.js` 那一族的地板常数以下都报红 —— 地板数值只写在那枚常数里，文档不抄）（**不占新的自检项**，口径同上四把尺） | 换课「起账窗口」对账：真值从代码读两半 —— ① `src/page/64-tasks-loop.js` 里 `Number(ledger.at …)` 与 `N * 3600 * 1000` 比的那一行（命中 0 处、多处、或那一行换成**裸毫秒**一律**抛错**并点名行号，不塌成"没东西要核"）；② **紧挨它的那句运行时原话**（「等 N 小时换课名单重新起账」），原话与常数**不同档就单独红** —— 因为对用户说的那句话本身也是一处承诺，只钉常数会放过它。文档侧要求 README / AGENTS / HANDOVER / Release 说明 / 说明书里「N 小时 · 重新起账／起账／只进一次／换课名单」那一族逐个等于真值。**中文数字进词表**（`〇零一二两三四五六七八九十廿卅`）—— 界面与说明书大量写「六小时」而不是「6 小时」，只认阿拉伯数字等于这把尺对着一大半承诺恒绿。**认不出就跳过不猜**（AGENTS §2 #18：词表少一枚会让正则从词中间起匹配、凭空造出一处承诺）。**掩码 `require` 第一把尺的 `maskInvisible`**，第 30 项比的是**五把尺同一个函数引用**。要拦的是队列 #26 量到的那一格：`6 * 3600 * 1000` 这一起账窗口在仓库里**零尺覆盖**，而它写在 5 份文档里 10 处对用户说话的句子中 —— 行为改了文档没改，一条测试都不会红 **末族边界**：坏阴控仍不判本族真页；独立形状见证先执行后再返回，不静音别的检查（见HANDOVER批次371）。 |
+| `audit-course-probe-claims.js` | `node tools/audit-course-probe-claims.js`（`--json` 出机器可读、`--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄）；被 `check.js` 第 31 项调用（那一项另存一张夹具对照表，枚数从真源算回来，不吃审计自带的格数） | 换课前「先在后台挨门读一遍站点自己的课程首页」那一族的数字对账：**真源只认代码里的 `COURSE_PROBE_*`**，分三处 —— `background.js` / `src/page/00-shell-constants.js` / `content.js`；任何一枚读不到、认出多处、或不是正整数一律**抛错**，绝不返回 0 让闸以为"没东西要核"。文档侧只认**带本族引导词**的那几种句式（`最多为它等 N 秒` / `桥那一头 N 秒` / `页面等桥 N 秒` / `单页最多 N 秒` / `整轮最多 N 秒` / `最多问 N 门` / `N 分钟内不重问`），逐个要求等于真源。⚠️ **句式故意做窄，而且每一种的引导词彼此必须咬不住**：本仓库文档里 `20 秒` `12 秒` 大量属于解密等待／站点重绘／退避窗口那一族，照"扫所有 N 秒"办会一次报出十几条假红（会误报的守卫和没有守卫一样害人）；上一版让 `桥…N 秒` 与 `页面…N 秒` 各扫各的，于是「页面等桥 36 秒」被两格各抓一次、桥那一头那格把 36 当 34 报红 —— **一份写对了的文档凭空挨假红**。代价是句式被改写就等于脱审，所以由卫生检查兜着：命中要落在**至少两个文件**上、`最多为它等 N 秒`（对用户唯一那句"可能要等一会儿"）**一处都不许缺**、每一种句式**都至少出现一次**（正则被改坏时扫描会静默变成 0 条命中并打印"通过"，那是最坏的一种绿）。**刻意不扫**：`CHANGELOG.md`（历史条目写的是**当时**的数，回改等于抹史实，口径同 `audit-switch-budget.js`）、`AGENTS.md`（那是守则，不是用户看得见的那几页）、换课**上限**那一族（`_COURSE_SWITCH_LIMIT` 由 `audit-switch-budget.js` 承重，本件只认带「问」字那一句，两把尺各管一头、互不误报）、常量之间的大小嵌套（由集成层 `[25]` 的第 ⑩ 从同样三处真源比，它比的是关系不只是相等，比这里更严）。**掩码只许有一份** —— 直接 `require` `audit-switch-budget.js` 的 `maskInvisible`，第 31 项当场比各把尺拿到的是不是同一个函数引用。要拦的是批次 97 那一族：一轮加出九个数字，而用户看得见的那几页只挑其中几个说话，**数字改了文档没改是这一族唯一的失败形状**（这一行本身也补上了它缺的文档面 —— `audit-doc-selftest-counts.js` 的扫描面就是本表） |
 | `audit-readme-size.js` | `node tools/audit-readme-size.js`（`--report` 把实测与文档逐格并排打印、`--selftest` 跑十八格对照）；被 `check.js` 的**用户入口守卫**（第 5 项第 8 格）调用 | README §12.1「体积账本」对账：真值是 `npm run build` 那份 `dist/omitone-<版本>.zip` 的**中央目录逐条目解压字节**合计（不是磁盘目录、不是 `du`），要求每一行「约 N KB/MB（P%）」等于按同一份包算出来的数、占比按各自那一档精度重算并收在 100.0；另核「解压后约 3.50 MB」「`dist/*.zip` 约 2.25 MB」「去掉 `popup/` 整目录只剩 ~1.69 MB」这三句合计，以及「48 套服装 / 25 表情 / 28 姿势」那一格素材池读数（池数从 `popup/pet-game.js` 的 SKINS / FACES / POSES 读回来，**不按文件名猜**，口径同 `check.js` 的「立绘池守卫」那一格）。四格各自单独占位、谁都不许塌进通过：没有 zip / 量不出 / 按通道取回的门面那一份读不到 / 表格里一行都没认出来。要拦的是批次 143 实测那一族漂移：代码与素材一路在长，那一页手抄的五个数从「2.87 MB」漂到实际 3.50 MB，而集成、真实浏览器、界面字样三条闸**一条都不会红** |
 | `audit-dark-theme.js` | `node tools/audit-dark-theme.js`（`--dump` 把两处真源的读数原样打印、`--selftest` 跑十二格对照）；被 `check.js` 第 39 项调用 | 白天／黑夜主题成对审计：真源两份 —— `popup/popup.html` 的 `:root` 与 `@media (prefers-color-scheme:dark)` 里那组 `--token`、`popup/pet.css` 的四季底色（`body.im` 那五条浅色 + 暗色那一族）。七格各自承重：**底色成对**（浅孪生与暗孪生缺任何一边都点名）、**中性色阶成对且值必须变**（暗色只删一句声明会红"值没变"那一格，摘掉整块会红"读不出"）、**逐对 WCAG 实算**（`--fg`/`--fg-2`/`--muted` × 页面底与卡片，卡片按 alpha 合成到页面底；四季底色按**最后一个色标**算，那才是舞台文字真正压着的那一层）、**未声明 token**、**兜底名单双向对账**、**读不出单独占一格**。要拦的是 #191 现场量到那一族：四季底色**只有白天那一版**，暗色下 `--fg` 翻成近白却仍铺在浅天光上 —— 弹窗本体 391 格全绿，舞台那两格 **1.05 / 2.84**（AA 地板 4.5）。**刻意不判强调色**（`--accent` 一族），理由与量出来的矩阵见 `docs/theme-191-dark-audit.md` §3 |
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
 | `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
-| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验 |
-| `audit-safedoc.js` | `node tools/audit-safedoc.js` | **按需跑**：审计"裸读跨域 `.document`"有没有被 `try` 包住（见下方专节） |
+| `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest`、`print-gate-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
-| `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当"不知道"（AGENTS §7.9b） |
+| `clear-e2e-ports.js` | `npm run e2e:unblock`（真收）/ `npm run e2e:unblock:dry`（只看名单，不带 `--apply`）/ `npm run e2e:unblock:selftest`（逐格对照，**纯内存一格都不真杀**）/ `npm run e2e:unblock:named`（命名 profile 的**只读点名**，一个进程都不碰，误带 `--apply` 也只打印一句「被忽略」）；`browser-e2e.js` 开局在 `waitForPortFree` **之前**调它 | e2e 端口自收：`netstat` 只取 LISTENING（IPv4 + IPv6）拿占用 pid，再向 `tools/list-port-candidates.ps1` 要命令行，**归属只从命令行判、不从端口判** —— 五格 `ours-node / ours-browser / not-ours / unknown / self` 各占一格（"读不出"既不塌进"不是我们的"也不塌进"是我们的"）。只收我们这一族：命令行含 `browser-e2e.js` 的 node，或浏览器进程的 `--user-data-dir` 落在临时目录三族前缀（**复用** `clean-e2e-profiles.js` 的 `isOursPath`，不另写名单）；杀完把每枚端口都读回来打印 `free` / `仍被占` / `读不出`，收不掉点名交回人。**现场那台（CDP 9334 带学习通登录态）恒落 `not-ours`**；进程列表读不出退出 2 当「不知道」。**另一路 `--named` 是只读点名**（判断栏 12-09 裁的「只加只读识别 + dry 名单」）：按 `--user-data-dir` 把还占着端口的浏览器进程归到 `field-live / named-idle / temp-e2e` 三格，现场那台单列并标 ⛔「永远不许动」，盘上有目录却没监听的补 `disk-idle`；磁盘名单读不出走 `diskBlocked`、现场那台的路径读不出整份名单不跑走 `blocked` —— 这两种都不许读成「没有遗留」。现场那台的目录**只从 `tools/field-browser.js` 的 `profileDir` 读回来**（§2 #23 单一真源，抄第二份的漂移方向就是把带登录态那台读成可以动），机器可读那行恒带 `killed=0`（AGENTS §7.9b）。**读数预算**：`netstat -ano` 在本机常态就超 Node 默认 1 MiB（13:3x 量 46,506 行 / 3,580,676 字节，14:0x 复量 21,981 行 / 1,692,335 字节 —— 表随连接数涨跌，两个数都不是常数），超了拿到的是 `ENOBUFS` + **空 stdout**，于是三发大输出读取一律带 `maxBuffer: READ_BUF`（64 MiB，真源那枚常数号现读 `grep -n READ_BUF tools/clear-e2e-ports.js`），自证 ㊱（大表尾部认得到）与 ㊲（预算形状）各钉一格 |
 | `list-port-candidates.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-port-candidates.ps1` | 上面那把尺的探针：出 node / msedge / chrome 的 `{pid, ppid, name, created, cmd}` JSON 行。**读不到进程列表退出 2** —— 端口自收把"不知道"当"读不出"那一格单独说话，不当"没人在跑"（AGENTS §7.8 第 1 道闸同规矩） |
-| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（4 份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把两本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
-| `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删） |
+| `source-fingerprint.js` | `node tools/source-fingerprint.js --selftest`（纯内存，只数不落盘） | **测试台账本的源码身份**（批次 274 / 队列 #75 的真源）。对进包的那批字节（`LOOSE_FILES` 那几份散件 + `src/page` `libs` `popup` `resources` 四目录）逐文件算 SHA-256 再汇总，导出 `fileList` / `digestOf` / `collect` / `diffParts` / `shortParts` / `selftest`。⚠️ **文件名单只许在这里有一份** —— `tools/*.js` 里再出现一份，`check.js` 第 9 项当场点名「指纹名单出现了第二份定义」。**文档与 `tools/` 不在名单里**：只改台账不该把三本账判成跑的是旧源码。为什么用内容指纹不用 mtime：`git checkout`、`npm run concat`、跑测试本身都会碰文件时间，以 mtime 为准的尺恒红（AGENTS §1.05 腿 2 同一族） |
+| `list-edge-user-data-dirs.ps1` | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/list-edge-user-data-dirs.ps1` | 上面那一把尺的第 1 道闸的探针：列出正在跑的 msedge / chrome 进程的 `--user-data-dir`。**读不到进程列表退出 2** —— 清理工具把"不知道"当 FATAL 而不是"没在跑"（判据写反一次就是一次不可逆的删）。**批次 322 起带 `-Full`**：每一行交 `pid`+制表符+档案目录+制表符+调试端口，`tools/field-browser.js` 只拆字段、**不再另写第二个 `--user-data-dir` 正则**（两份口径必然各自漂移，§7.9b「不另写第二份名单」）。⚠️ 已知粗糙：路径带空格时那个切法在空格处截断，只认回第一段 —— 板尾 **#126** 登记，本轮不修 |
 | `fix-bom.js` | `node tools/fix-bom.js --write` | 清除被编辑器写回的 UTF-8 BOM |
 | `ext-id.js` | `node tools/ext-id.js <目录> [已知ID]` | 反推未打包扩展的确定性 ID 编码 |
 | `debug-live.js` | `node tools/debug-live.js [起始URL]` | 起一个**独立 profile、不自动关**的真实 Edge（端口 9333），加载本仓库扩展，等用户扫码登录 |
 | `debug-probe.js` | `node tools/debug-probe.js` | 连上面那个浏览器，在**真学习通页面**上跑插件的只读探针 `xxtAI.probe()`（`--expr=` 可换成任意表达式）。**排查真实问题的唯一入口** —— 见下方专节 |
 | `field-shape.expr` | `npm run field-shape` | 同一条 CDP 通道上的**形状测绘**表达式：逐文档打印任务盒 class、`#isFinished` 原值、讨论卡所在层级、投票覆盖层的出厂状态、`window.attachments` 与 `_kindFromAttachment` 的实跑结果。**用来定"夹具 vs 现场谁对"**（AGENTS §5）；只读，不点、不写、不读 `chrome.storage` |
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
-| `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
-| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒） |
-| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；六种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window-min=` 换窗口、`--session=` 让条子认出是不是自己、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
+| `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；**读环之前先认牌**（批次 330 / 队列 #132）—— 现场那台浏览器同时挂着好几枚扩展的 SW，而它们的 `url` **都以 `background.js` 结尾**（微软那枚也是），按文件名认等于猜：现在**逐枚**问 `chrome.runtime.getManifest().name`，只连自报 Omitone 的那一枚，**没认到牌子就不连名单第 1 枚**并把逐枚台账（`#序号 自报名=(空) → no-api/no-name/ours/other`）整份印出来；六格 `ours / other / no-name / no-api / no-answer / attach-error` 各占一格，**单枚问牌报错不许把整轮顶死**（记 `attach-error` 继续问下一枚）；`--json` 那一行与头部那句都带 `swName` / `swScan`，"这一发连的是哪一枚"从此是读回来的而不是推的；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
+| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒）；另有**第二根轴** `rev` 说「那一页跑的 `content.js` 是哪一枚」（批次 345 / 队列 #143，见下方那一节） |
+| `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。八格 `match`／`stale`／`no-target`／`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2，**`background.js` 这个名字不是身份，认不到牌子就不比字节**，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
+| `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、`--recheck` 连问两发对账（盘证＝条子文本 × 盘上 `mtime` 七态：文本比文件被写的那一刻还新、或 mtime 量不到 ⇒ `stamp-uncorroborated` **撤回放行**；两发**不同判定＝没放行**、只跑到一发＝2；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
+| `restore-hygiene.js` | `node tools/restore-hygiene.js --audit=<路径或目录>` / `--compare=<基线> --against=<盘上>` / `npm run restore:selftest`（跑十四格纯内存对照）；`npm run restore:audit` 直接审计 `tools/` 那一族 | **「我还原了」这句话的复量尺**（队列 #159 / 批次 360）：`core.autocrlf=true` 且仓库**没有 `.gitattributes`**，于是 `git checkout --` 会把纯 LF 的 blob 按 CRLF 落盘 —— 现场 `tools/audit-doc-selftest-counts.js` 40,746 → 41,377 字节、CR 0 → 631，而 `git status` 一个字都没报（**git 没意见 ≠ 盘上没变**）。审计那七格、比较那四态各占一格，退码 0/1/2 三态不压两态；⚠️ 只看字节数（等长的换行被换成回车看不出）或只看"文件在不在"都不能当还原成功，正控在自测 ⑥。另一发不在工具里：`checkout` 之后手写过盘，`git status` 会因**索引 stat 缓存过期**报 ` M` 而 `git diff --stat` 是空的 —— 要认 `git hash-object` 与 `git rev-parse HEAD:<路径>` 两枚。 |
+| `audit-release-line-claims.js` | `node tools/audit-release-line-claims.js`（`--json` 机器可读，`--selftest` 跑逐格对照）；被 `check.js` 第 41 项调用 | 核**发布线**的那几个版本号：文档写的与 git 里真有的是不是同一个数。真源**四份全部从 git／盘上读回**（`main:manifest.json` 的 version 与 version_name、工作树 `manifest.json`、`git branch --show-current`、门面那两枚徽章），**取哪一份随「这一轮站在哪条线上」变** —— 支线上门面读 `main:README.md`，稳定线上读工作树那份（红句点名的是真被读过的那一页）。文档只认**四条引导词钉死的句式**（稳定版在／实验支线／每轮把 main 合进／支线推）**外加一面身份句**（「N 正式版／N 稳定版」那一族，除四条句式扫的那几页外还扫 `docs/manual.html`、`release-notes-preview.md` 与当前那一版的 `release-notes-N.md`），围栏代码块／HTML 注释／`CHANGELOG.md` 里的旧数不算承诺，「旧名 `exp/1.3.1` 保留为归档」那一类史实句天生不在口径里。要拦的是批次 279 现场量到的那一族：AGENTS 那份第 902 行那一句的分支号当时还停在 1.3.2，而盘上与 git 都是 1.3.3，而**改 main 的发布状态时没有任何一处会因此变红**（第 34 项只比门面句与台账引句，版本号一致性只读工作树）；批次 294 / 队列 #103 起还核**冻结口径**那一面 —— 文档与盘上在「正式版还要不要追加改动」上**反着说**就点名到 文件:行号（真源从 AGENTS §3.8 那一节的**形状**读回、不写死布尔：两样形状都有 = 矛盾、一样都没有 = 读不出，各单独占一格） **独立报红**：版本比对已红也不遮住自测与登记检查，只有段尾统一收口；见 HANDOVER 的批次 369。 |
+| `audit-live-pointers.js` | `node tools/audit-live-pointers.js`（`--report` 只印台账不判成败，`--exits` 只跑出口句那一维，`--zerolie` 只出历轮台账那一族名册、**不判红**，`--dupanchor` 只出回写锚撞车名册（同名节标题＋表格行尾样板串）、**同样不判红**，`--selftest` 跑逐格对照）；被 `check.js` 第 43 项调用，格数由它自己打印那一行读回来、文档不抄 | 核**指令页里写死的「文件:行号」指针还是不是活的**。整页档那一面从批次 424 起是「地板三页（`AGENTS.md`／本页／`src/page/README.md`）∪ 全部 git 跟踪的 `.md`／`.html`」（名册由 `docFace()` 从盘上算、页宽由它自己打印那一行读回来，文档不抄；两本台账**仍只判最新那一批的段**，⛔ 不许并进整页面 —— 理由见下「面宽」那一节），面里的指针**按类别分档**：只有**代码文件的裸行号判成败**，文档之间互指的号只登记不判 —— 立尺前用只读探针量过两轮，引句回读当场假红 **740 / 1153（64%）**、"引用目标里找得到那句话" **22 / 33（67%）**，**会误报的守卫和没有守卫一样害人**。合法写法两种：**指出口**（「号现读 `grep -n <真名> <文件>`」「号不写死」）或**写成历史句**（「当时」「按史实」「已作废」那一族掩码；词表故意**不含**「实测／现场／量过／读数」—— 那几个词任何一轮都能顺手补上，等于让写号的人自己把门拆了）。目标文件**三态分开**：未跟踪只告警、已跟踪而号越界才是真断链、git 自己读不出单独红（「不知道」不许塌进"没问题"）；某一页整个读不到也单独红，且整面全都读不到时直接作废这一轮结论。要拦的是批次 307／308 现场那一族：说明书页加长之后，台账里那几枚号漂了一整轮，而集成、真实浏览器、界面字样三条闸**一条都不红** **把手两通路那一维（批次 423／队列 #226）**：出口句的 grep 模式若含花括号、含单引号，或含「反斜杠紧跟 `* ? [ { } ( )`」这一族，人抄进终端与脚本 spawn 出来的读数不是同一本账 —— 新格 `path-divergent` 按**静态形状**点名（只看模式，与目标读不读得到无关），判据现读 `grep -n "function pathDivergent" tools/audit-live-pointers.js`，写法口径见 HANDOVER 的 1.53。 **下标与只读名册那一维（批次 425／队列 #228）**：`zeroWitnessGap()` 只认**独立成词的零**，而「独立」原先只看数字与点号 —— 被**一整对**方括号／圆括号包住的 `0`（`sws[0]`、`f(0)`）是下标或参数，不算「这句跑出 0」的断言（⚠️ 它既能凭空造 `zero-lie`，也能把真死句从 `absent` 兜进 `zero-witness` 咽掉），单侧沾括号与裸零照旧算，判据现读 `grep -n "一整对括号" tools/audit-live-pointers.js`；历轮台账那一族「说 0 而目标今天有命中」不并回闸面（批次 424 实测整页判会红 24 条），改由 `--zerolie` 只读名册逐枚出数并带**段题时刻**（段锚拿不到时退吃行内时刻那一形，⛔ 两样都拿不到才落「时刻读不出」那一格），枚数永不进退出码。自测格数那一枚由尺自己印、文档不抄；圈号到 ㊿ 用尽，51 起用阿拉伯数字。回写锚会不会撞由 `--dupanchor` 只读名册出数，⛔ 组数永不进退出码 —— `docs/AGENTS-why.md` 的同名节是 AGENTS §0 下沉规则设计出来的、`CHANGELOG.md` 那几组躺在历轮段落里，改成唯一只能改史或打烂活指针（批次 426）。 **独立报红**：加载真源失败不早退，真页读不出单独说，接线与登记检查照跑；见 HANDOVER 的批次 369。 |
+| `audit-token-policy.js` | `node tools/audit-token-policy.js`（`--selftest` 跑逐格对照）；被 `check.js` 第 44 项调用，格数由它自己打印那一行读回来、文档不抄 | 核**谈令牌清理的每一页都带着现行口径**。要拦的是旧口径被谁顺手抄回文档：批次 314 之前本页写着「用完**立刻 revoke 并删掉**」，而 AGENTS §3.5 那次事故（令牌提前删掉 → Release 和附件没发出去）正是照那句做的 —— 那时三页各说各话，一条测试都不红。判据是**页级反向**：一页主语是令牌、又谈清理（revoke／撤销／删掉／清理／留在磁盘那一族），整页却读不出任何一句现行口径（不许催／不要一直催／不许主动删／直接复用／有效期内／才谈令牌…）才算违纪。**不按行判** —— 那种句子天生把"命令句 + 免责句 + 顺序句"写进同一行，行级掩码分不开它和真话（只读探针量过的阶梯 553 → 13 → 5 → 3 → 1，每层口径写在工具头部）。`CHANGELOG.md` 与本尺自己、`tools/check.js` 三处**豁免**：台账按史实不回改，后两份逐字列着被禁词表，不豁免就是恒红（§5「会误报的守卫和没有守卫一样害人」）。另两格防"尺自己瞎了"：整面一页都没谈清理、连豁免页都没谈过 → 红（措辞被整体改写，那是最坏的一种绿）；某一页列在面上却整个读不到 → 单独红，不许塌进通过（§2 #12）。真历史阳性不靠假注入 —— 把 314 改前那一句原样摆上盘，它当场点名那一页 **独立报红**：加载真源失败不早退，真页读不出单独说，接线与登记检查照跑；见 HANDOVER 的批次 369。 |
+| `strip-comments.js` | `node tools/strip-comments.js`（`--selftest` / `--json`） | 剥注释的唯一真源：`strip`（JS，认字符串与正则字面量）与 `stripCss`（CSS / HTML，不认 `//`）两档口径，逐行剥、剥完等长、位置不动；自证格数以它自己打印那一行为准，`--json` 交机器可读。被 `check.js` 第 45 项与 `audit-comment-stripper.js` 调用 |
+| `audit-comment-stripper.js` | `node tools/audit-comment-stripper.js`（`--selftest` / `--json`） | 剥注释口径对账：消费表 `CONSUMERS` 逐条真委托、盘上未登记的副本为 0、`EXEMPT` 按「文件 + 名字 + 理由」逐条留名、等长不变式在语料上逐份量。被 `check.js` 第 45 项调用 **独立报红**：审计真源加载或剥注释自证失败都不早退，空源不冒充审计抛错，其他独立检查照跑；见 HANDOVER 的批次 369。 |
+| `audit-agents-cell-claims.js` | `node tools/audit-agents-cell-claims.js`（`--json` 机器可读，`--selftest` 跑逐格对照）；被 `check.js` 第 47 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核 **AGENTS.md 里写死的「N 格」有没有真源证人**：名册只有三种承重 —— `witness`（本尺亲自从真源代码里抠出那组状态名来数）、`owned`（别的尺已钉死，只核那枚指针还活着，同一事实只留一个基准）、`no-pair`（现场量回来确认天生没有硬成对面，豁免理由与探针都留在名册里并**当场重验**）。要拦的是队列 #153 探针坐实的那一格：把 §2 #15、§2 #17、§7.7、§7.9b 那四句的数量词各 +1，`npm run check` 照样全绿 —— 守则拿「分几格」当判据，却没人回去数过真源；最坏的方向不是数字漂而是**假绿**（人照着八格数现场日志，数到第七格就以为扩展坏了，§2 #12 禁的那一形）。`--selftest` 自带阴性对照，`check.js` 第 47 项还当场把每枚数量词 +1 重注入一遍要求变红（§5 批次 315 的自指空尺禁令） |
+| `concat-page.js` | `npm run concat`（`npm run concat:check` 只比不改，已并入 `npm test`） | 把 `src/page/*.js` 按文件名排序拼回根目录的 `page.js` —— 那份是**构建产物**（扩展真正加载的是它，`content.js` 用 `getURL('page.js')` 注入），所以改代码改片段、别直接改产物，否则「改完立刻生效、下次拼接全丢」。被 `check.js` 第 14 项 `require`：拼接顺序与桥戳都从它要回来，不在 `check.js` 里抄第二份 |
+| `table-pack.js` | `node tools/table-pack.js --pack` / `--verify` / `--unpack` / `--stats` | 字形哈希表 `resources/table.json` ↔ `table.bin` 的打包、校验、还原（347 KB 文本压成 122 KB，占扩展体积的那一截全靠它）。`--verify` 由 `check.js` 第 6 项 `spawnSync` 跑，两者不一致即红 —— 用户下到的那一份必须与源对得上 |
+| `channel-gate.js` | `node tools/channel-gate.js check <cmd>`（`--selftest` 逐格对照，`check.js` 第 34 项钉这个） | 通道闸：稳定线与实验支线各自只能碰自己那条下载口 —— `release` / `replace-asset` 在支线上挡下，`preview` 只在支线上打得开。四条用户口径方向各不相同，判据只写在这一个文件里，`github-release.js` 与 `check.js` 都薄委托它；在别处重写「哪条线能干什么」就是抄第二份 |
+| `audit-manual-log-names.js` | `node tools/audit-manual-log-names.js`（`--selftest` 逐格对照 / `--dump` 只印字样） | 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句，正反两向都核。第 27 项只管界面字样，这张日志名表曾经谁都不对着；比**整句**而不比冒号前的前缀 —— 批次 117 就是被「前缀还对得上、整句早改名」那一形骗过的。被 `check.js` 第 32 项 `require` |
+| `audit-diagnose-needles.js` | `node tools/audit-diagnose-needles.js`（`--selftest` 逐格对照） | 本地自愈「医生」`libs/diagnose.js` 规则表里每一条 needle 必须是代码里真发出去过的那句日志：needle 写错不抛、不红、不留日志，只让那一条规则一辈子不触发。复用第 32 项的取法但**不复用**它的 `[a-z]` 形状筛 —— 整句中文的日志名会被那道筛静默丢掉。**剥注释那一面自批次 407（队列 #210）起按文件后缀分派**：`commentMask(src, kind)` 仍是一把尺，`.html`/`.htm` 多认 `<!-- … -->`（未闭合一路遮到文件尾 —— 少遮等于把注释读成在场），`.js` 那一路逐字节不变；后缀由 `kindOf()` 独造，六处取源各传自己那一枚，`raw: true` 那一行仍读原样（那一面本来就要看见注释里的字）。要拦的是：弹窗里那句用户看得见的说明被 `<!-- -->` 藏起来后，按 JS 口径它仍算「在盘上」—— 一句没人看得见的承诺被尺读成「已经告诉用户了」。被 `check.js` 第 35 项调用 |
+| `field-browser.js` | `npm run field-browser [url]`（`--selftest` 由 `check.js` 第 37 项每轮 spawn） | 起一台「装了本仓库扩展 + 登着真实学习通」的 Edge 做现场排查与挂刷课。与那套真浏览器验收台架的差别只有一个但决定性：这里**不做任何域名映射**，跑真页面真账号真 DOM。profile 固定在 `.workbuddy/real-edge-profile`（登录态只在那一份里，换目录等于让用户重新扫码）；`profileDir` / `fieldPort` 是现场路径的唯一真源，别处抄第二份由第 33 项点名 |
+| `publish-audit.js` | `npm run audit:publish`（`--all` 才连未跟踪件一起看） | 发布前审查公开面：疑似密钥、本机绝对路径、邮箱手机号、大文件。私有信息推到 GitHub 上**删了提交历史也不算彻底删除**（GH Archive / fork / 搜索引擎缓存都可能留着），所以赶在 push 之前扫一遍。`check.js` 第 21 项把它列在「自带解释的文件」名单里读取 —— 那份名单里的正则本来就会在自己的注释里出现，不豁免就自己抓自己 |
+| `audit-tool-index-coverage.js` | `node tools/audit-tool-index-coverage.js`（`--selftest` 逐格对照；被 `check.js` 第 48 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**本页顶上这张索引表**：`tools/check.js` 剥完注释后真点名的 `tools/` 件是否每一枚都有行；反方向（表里有行而盘上没有那枚文件）也钉。拦的是腐烂往低可见度那一侧走 —— 一把没人登记的尺被改坏了，下一轮既不会有人从索引找到它，也没有尺替他喊一声。射程先剥注释（薄委托 `strip-comments.js` 唯一真源）是为了不把散文里提过的名字算成接线；`covered` / `uncovered` / `dangling` / `mixed` / `ambiguous` / `misfiled` 各占一格，读不出与射程为空另占两格，谁都不许塌进「通过」或「没有这种东西」。**同名两行是第三根柱子**（队列 #166）：一枚件在表里占两行＝登记面有歧义（`audit-safedoc.js` 就占过两行、还互相矛盾），判 `ambiguous` 退 1 并点名它占的每一行，与「漏登／悬空」互不顶掉；机器读数那一行由纯函数 `machineLine()` 独造，读不出印 `ambig=-1` 而不是 0 —— 下游只信那一行，行说什么整轮就是什么。⚠️ **结论那句与名单不许分头说谎**：`verdictText()` 在 `covered` 那一支原本直接返回「全覆盖」，把梯子挪断（`state` 压根轮不到 `ambiguous`）时下游只拿得到 `ambig=1` 这个数、点不出是哪一枚（打印成「（名单没印出来）」）；现在那一支也走 `dupRoster()`，判定说干净而名单说不干净时同一行同时印出来，光秃秃的「全覆盖」在这一格不存在。**行归属是第四根柱子**（队列 #167）：主索引表＝这一页**第一张**「表头 + 分隔行」的表（只认盘面结构，不认行号、也不认表头字样），`tools/` 下真存在的那枚件落在别的表底下判 `misfiled` 退 1，红话点名它占的行与「落在第几行那张表」；现场是 14 枚被历轮 append 到「独立测试入口」那张表底下 —— 那行引言明写「不依赖 tools/」，登记表却全是 tools/ 的件，而 `rowsOf` 只扫行首反引号，所以**登记面照样绿**、读名册的人找不到它。**反方向也钉**（队列 #169）：根目录真实清单里独有的入口混进主索引表，同判 `misfiled`；两目录同名时 tools/ 身份优先。名单逐枚指出应在根目录独立入口表或 tools 主索引表，禁止一概教人搬进主表；根目录清单读不出判 `unreadable`、`mis=-1`，不是清单为空。全页一张带分隔行的表都认不出时判 `unreadable`、机器读数印 `mis=-1`（不是 0），塌进「没有落错表」这一形有格子盯着 |
+| `audit-ring-restated.js` | `node tools/audit-ring-restated.js`（`--selftest` 逐格对照；被 `check.js` 第 50 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**运行日志环容量在散文里被复述成几**：真源是 `runtime-log-store.js` 里那枚 `var RING_MAX`，扩容那一发只改了自己身边时，别的页面会用**现在时**继续教人"最近 200 条"（批次 395 量回 19 处候选、12 处现在时错数；本轮复量 `docs/DEVELOPER.md` 仍在）。判"容量承诺"不判"现场读数"：靠**邻近形状**认（容量词紧贴数左侧／环名紧贴数右侧／环名紧贴数左侧），所以 `环内 4 条` 这种观测值不会被读成容量，`只 1 条` 与 `只有 200 条` 分得开。三张面分开记账 —— 台账面（CHANGELOG／HANDOVER／docs/AGENTS-why）只登记不判（append-only 的历史句子改不回）、构建产物 `page.js` 只计数（判的是 `src/page/` 片段）、其余跟踪文件是活面；掩码可以落在同一段的上一行（批次 395 那种「现场实测（2026-11-13…）」抬头离数字有好几行）。真源读不出／扫描面读不出／扫描面为空／活面一处复述都没扫到各占一格，六态谁都不许塌进「通过」或「0 条」 |
+| `audit-rule-shape.js` | `node tools/audit-rule-shape.js`（`--json` 出机器可读；`--selftest` 逐格对照；被 `check.js` 第 51 项调用，格数由它自己打印那一行读回来、本页不抄数） | 核**诊断规则表的形状，以及两处消费方快照有没有按现行键集还原它**：`tools/browser-e2e.js` 那套四拍（批次 397 / 队列 #198）把快照写成 `Array.isArray(src[k]) ? src[k].slice() : src[k]` —— 原始值按值、数组按拷贝、**对象按引用**，于是「往规则对象肚子里加一枚对象值字段」那一型：比对恒等、还原是空操作、毒液顺着 require 缓存漏给后面每一场（批次 384 同族）。判据三件：① `CANON` 六枚键与各自值类逐枚对现读的 `libs/diagnose.js`（缺键／加字段／值类漂移各点各名）；② 值类只许原始值与**全由原始值组成**的数组，对象／正则／方法／`null` 各认一名（`slice()` 是浅切，数组里装对象同样按引用漏）；③ 四处落点（e2e 的 `snap()`／`api.restore()`、集成层 ㊽ 的 `saved`／`finally`）必须**动态枚键**，写死键名就读出来与现行键集比、缺哪枚点哪枚。⚠️ 落点锚词找不到落 `site-unreadable` 单独一格，**不许读成「没写死所以放行」**；规则表 0 枚落 `no-rule`、`RULES` require 回来不是数组落 `truth-unreadable`，六态谁都不许塌进「通过」或「0 条」。CANON 自己漂了由「盘上现行键集对得上」那一格当场红（尺判人之前先被盘判一次）。**刻意不核**：针脚文案是不是源码真发出去那句（`audit-diagnose-needles.js`）、规则判得准不准（那是行为）、`GIVEUP_FAMILY`／`MAX_FINDINGS` 那些别的常数（各由自己的尺管，跨族误报会把人训练成忽略这把尺） |
+| `recheck-ledger-pointers.js` | `node tools/recheck-ledger-pointers.js`（`--selftest` 逐格对照 / `--faces` 只印段界 / `--history` 历轮只报不判）；被 `check.js` 第 52 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**两本台账最新段、以及门面三页里指向这两本台账的 `文件:行号` 落笔之后还指不指得住**（批次 410 / 队列 #213；门面那一面 批次 411 / 队列 #214）：批次 409 往台账各插一段，把 408 钉在别的文件上的号全部顶偏，而 `--exits`／`check.js`／`npm test` 三道全绿 —— 第 43 项只判「最新段写死的号在该段自己范围内对不对」，被指的历史行不在它射程里。判据是**同行证人**：指针那一句里必须有可逐字回比的引文（`「…」` 或反引号片段），到目标那一行找不到就全文找，唯一命中报新号、处处没有才算漂。历轮段只由 `--history` 报不判（作者裁「A 只管落笔之后」）；门面三页吃整页但**只吃目标落在两本台账的号** —— 台账在页首长一节就把门面那枚硬号顶偏，而第 43 项对文档指针只做越界检查；指向源码的号仍归第 43 项，这一面一枚都不登记；整页面的围栏与 HTML 注释走 `audit-switch-budget.maskInvisible` 抹平（薄委托真源，不写第二把掩码尺），否则 `tools/README.md` 那些示例号全是假红；同行没有档名的裸号串、自指、区间写法、非断言句各占一格只登记；指回本档另一行的号单占一格 `self-cross`，**只咬最新段**（历轮那块面天生会漂，只登记不判），名册现读真源 `LIVE_RED`／`SHARED_RED`；**证人两维不同候选** —— `hit` 吃本行全部够格候选（台账散文不再顶掉原文），漂与没出处仍只用最近那枚；区间第二号也要落得出去，越界或倒挂落越界那一格（批次 417／队列 #220）；**掩码那一格从此自带说明** —— 印出哪一枚掩码词、落在这一枚指针之前还是之后、这一行够格的指针共几枚，多于 1 枚时追加「一行多枚号被同一枚掩码词全包」的体例提醒（批次 418／队列 #221：要咬住「混合行里的新号」得先摘掩码，代价量过是最新面 1 枚＋历轮面 91 枚会红、且最新面那一枚是假警报 ⇒ **不补判据格**，证件 `.workbuddy/t418-wordcost-1fd1c8df.txt`）；**证人合格形状补一格「CSS 属性形」**（批次 419／队列 #222：`overflow-wrap` 这种被连字符切成两段短碎片的标识符从前不够格当证人，台账钉「全仓真源只有某一行」时反而报无出处 ⇒ 松紧分成两维、只喂 `hit`，历轮会红 3 掉到 2 且新红 0 枚；只给字符集补 `:` 的那一版当场多出两枚真红 ⇒ 按板上「一枚都不许多」否掉，证件 `.workbuddy/t419-v2-dash-colon-history-1fd1c8df.txt`）；**号落空也算塌门**（批次 422／队列 #225）—— 一枚号的落点今天是一枚空行或一节标题行时，「当时」那一族掩码只豁免"这句不主张今天的盘"、豁免不了读者顺着号走到的那一格，故补 `dead-landing` 一格且**只挂 live 面**（历轮台账每轮在页首长一节，判它等于逼每轮回头改史，口径同 `self-cross`），同行有一枚出口句把手才放行（把手本身交第 43 项盯，两把尺射程不重叠）；配套一手：出口句把手**不当证人** —— 文件头一直写着「纯命令句不当证人」而实现只看「含中文」，带中文 needle 的 grep 命令恰好含中文就钻了进来，本轮按尺给的药方补把手当场自造 2 枚假红 `.workbuddy/t422-doorfix-1fd1c8df.txt` |
+| `audit-ctrl-chars.js` | `node tools/audit-ctrl-chars.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 53 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**跟踪文件的文本面里有没有落进 C0 控制字符**（0x08 退格／裸 0x0D／NUL／0x1A／其余 0x00–0x1F）：批次 408 用 Python **非 raw 字符串**写反斜杠 b，转义被吃成 0x08 落进本页与 `HANDOVER.md`；批次 407 同族是一枚裸回车。这一族的特征是**所有现成的尺都读不到它** —— 编辑器看不见、grep 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` 三道全绿。射程按文本面限定（⛔ 不限定则上岗当天点红一百多份 .png，批次 390 那一课）：白名单优先命中即照判，**NUL 嗅探只在白名单外兜底** —— 拿「含 NUL ⇒ 这是二进制」当唯一判据等于让缺陷自己给自己开豁免，往 `.md` 写进一枚 NUL 正好躲过这把尺。恒不判 TAB 与 LF，CR **只在后面不跟 LF 时**判：本仓一万八千行台账全是 CRLF，判「CR」而不是「裸 CR」会一夜之间点红全仓。红名单恰 8 格 `nul`／`backspace`／`bare-cr`／`sub`／`other-c0`／`unreadable`／`empty-face`／`git-unknown`：逐字节命中的那些给到行与列与字节偏移，读不出与空尺各占一格，谁都不许塌进「通过」或「没有这种东西」 |
+| `audit-build-claims.js` | `node tools/audit-build-claims.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 54 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**`tools/build.js` 收尾那两句「已排除 …」与「文件数 …」是不是从名单与实物拼回来的**：批次 413 那份构建日志印「以及**全部 .md**」而包里躺着 4 枚 `README.md` 共 8828 字节，改前 `grep -c "\.md" tools/build.js` 恒为 **1**、那一枚命中就是打印本身（承诺比过滤器宽）；同一趟还印「解压目录共 **136** 个」而实测 135 —— 那是剔除**之前**的累加器。判据拆**三面**，因为一面红说不出哪一头分家：**面单**读源码（那句必须引用 `EXCLUDE_EXT`、枚数必须来自从盘上走回来的那枚，`handwritten-promise`／`promise-not-from-list`／`no-print`／`no-count-print`／`count-not-from-disk`／`unreadable` 各占一格，手写承诺的扫描吃整份源码与那一块的字符串字面量两处，因为改前那形跨三条 `console.log` 链出去）；**面行**当场 `require('./build.js')` 调导出的 `isExcluded` 跑 13 例夹具（大写 `.MD`、带点的目录名、无扩展名各钉一格）—— ⛔ 尺里不许再抄一份名单，抄的那份迟早与真源分家（§2 #18）；**面物**拿现读的 zip 条目与 `dist/omitone-<version>/` 走回来的清单对名单量（`no-zip`／`no-stage-dir`／`empty-artifact`／`no-spec`／`promise-not-kept`／`two-faces-differ` 各占一格）。剥注释薄委托 `strip-comments.js` 真源，zip 解析薄委托 `audit-readme-size.js` 的 `readZipEntries`（第三份解析器就是第三个真相）。⚠️ 缺 `dist/` 时**红而不跳**：没有包就没有"用户下载到的字节"这份真源，口径同体积账本。**刻意不核**白名单该不该多一枚（打包口径由人裁）、zip 体积数字（体积账本的活）、`dist/` 新鲜度（`github-release.js` 的 `distFreshness` 在发版链上量） |
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
 和 `acceptance:built`（要起真浏览器）；`npm run check` 有一条「独立套件挂载」按目录里**实际存在哪些套件**
 来要求新增的必须挂进 `npm test`，写死的排除表要能被核对（文件还在、且仍被它声称的那个脚本调用得到）。
 
-根目录还有一批**独立测试入口**（不依赖 tools/，秒级件已挂在 `npm test` 上，同时被 `npm run sandbox` 纳入临时副本基线）：
+根目录还有一批**独立测试入口**（不依赖 tools/，秒级件已挂在 `npm test` 上，同时被 `npm run sandbox` 纳入临时副本基线）。**这张表只登记根目录那批入口** —— `tools/` 下的件一律进上面那张主索引表，落错表由 `npm run check` 第 48 项当场点名（队列 #167）；反方向的根目录独有入口混进主索引表同样点名（队列 #169），两处同名时以 tools/ 身份为准：
 
 | 入口 | 命令 | 是什么 |
 | --- | --- | --- |
@@ -57,7 +80,6 @@
 | `omitone-pet-game-test.cjs` | `npm run pet-game:test` | 小游戏纯规则：活跃计秒 / 好感度 / 等级与水位 |
 | `omitone-fuzz-test.cjs` | `npm run fuzz:test` | 暴力测试：错误分类状态码 0~999 全扫 + 垃圾响应体 + 随机时钟/存档（固定种子可复现） |
 | `omitone-log-store-test.cjs` / `omitone-popup-log-test.cjs` / `omitone-acceptance-test.cjs` / `omitone-sandbox.cjs` | 见 `package.json` | 日志模块 / 日志视图 / 产物验收（唯一编号 JSONL 证据）/ 沙盒 |
-| `audit-release-line-claims.js` | `node tools/audit-release-line-claims.js`（`--json` 机器可读，`--selftest` 跑逐格对照）；被 `check.js` 第 41 项调用 | 核**发布线**的那几个版本号：文档写的与 git 里真有的是不是同一个数。真源**四份全部从 git／盘上读回**（`main:manifest.json` 的 version 与 version_name、工作树 `manifest.json`、`git branch --show-current`、门面那两枚徽章），**取哪一份随「这一轮站在哪条线上」变** —— 支线上门面读 `main:README.md`，稳定线上读工作树那份（红句点名的是真被读过的那一页）。文档只认**四条引导词钉死的句式**（稳定版在／实验支线／每轮把 main 合进／支线推），围栏代码块／HTML 注释／`CHANGELOG.md` 里的旧数不算承诺，「旧名 `exp/1.3.1` 保留为归档」那一类史实句天生不在口径里。要拦的是批次 279 现场量到的那一族：`AGENTS.md:902` 那一句的分支号当时还停在 1.3.2，而盘上与 git 都是 1.3.3，而**改 main 的发布状态时没有任何一处会因此变红**（第 34 项只比门面句与台账引句，版本号一致性只读工作树） |
 
 ---
 
@@ -100,6 +122,19 @@
    各红 1 条且红头点名对症（K4 那轮读数「只绿 17 / 17 格（下限 18）」—— 删一格 N 与 M 一起掉），
    还原后复跑红 0 条。
    反向验证见批次 139（刀 C / D / E / I 各红 2～3 条，落在第 34 项与本项两族容器里）
+   2026-12-14 批次 386 起这一项再钉**第 9 格「印刷记录」**（队列 #192）：`npm run manual` 每印完一次
+   落一份 `docs/manual-print.json` —— 源文摘要、盖完版本那份摘要、PDF 摘要、PDF 自带的打印时刻、
+   页数与三枚盖入计数；本项拿**同一套摘要口径**（`manual-pdf.js` 导出的 `textSha` / `stamp` / `sha256` /
+   `readPdfCreated`）复算一遍，九格各占一格：`不存在 / 读不出 JSON / 缺字段 / PDF 摘要对不上 /
+   打印时刻串了 / 读不出打印时刻 / 改过手册没重印 / 版本升了没重印 / 盖入计数换了口径`。
+   绿的那一行带读数：「说明书印自 src <前 12 位>（N 页 · 印于 … · 盖入 …）」。
+   ⚠️ 为什么不走「抽 PDF 文本比对内容」那条路：实测源文 **2164** 段可见文本里，逐字含的口径漏 **545** 段
+   （假红率 **25.2%**），去全部空白后仍漏 **6** 段（**0.3%**），而那 6 段逐枚定性**全是抽取口径的产物**
+   （四枚折行吃掉连字符、两枚邻列表格列串进来），没有一段是真的没印上 —— §5「会误报的守卫和没有守卫
+   一样害人」。摘要一律按**换行折叠后**的字节算：`core.autocrlf` 是每台机器自己的配置，
+   拿原始字节算会把「换行约定」当成「内容变了」。
+   反向验证 **11 发**（1 发自校准 + 9 把刀 + 1 发绿控），每把刀断言「恰好 1 条问题且只命中本格关键词」，
+   见 CHANGELOG 批次 386。
 8. **编码损坏探测**（告警级）—— 非注释行里的 GBK 乱码残留字符，如 `閫夐」`
 9. **幽灵调用** —— 调用了但没定义的方法（剥注释后比对 `this._x(` 与定义）
 10. **死方法**（告警级）—— 定义了但全项目无人调用的下划线方法
@@ -107,7 +142,7 @@
     `web_accessible_resources` / HTML 的 `<script src>`），都不沾的 `.js` 会告警
 12. **配置接线守卫** —— 每个配置项必须"默认值 + 界面绑定 + 读取 + 保存"四件齐全，
     拦"开关做出来了但没接上"这种配好了却不生效的情况
-13. **测试数字守卫** —— 文档里写的场景数 / e2e 断言总数 / 集成条数 / 自检项数
+13. **测试数字守卫** —— 六页门面（AGENTS / README / tools/README / HANDOVER / CHANGELOG 最新段 / `docs/DEVELOPER.md`，批次 376 接进来）里写的场景数 / e2e 断言总数 / 集成条数 / 自检项数
     必须等于实测值。三个总数静态都数不出来（e2e 与集成含动态断言，
     自检项数则是"执行段里调了几个 `checkXxx()`"），来源各不相同：
 
@@ -228,11 +263,14 @@
     只认「第一行以竖线开头 + 第二行是分隔行」那一族形状，逐行**按 GFM 的切法数格子**
     （行首竖线之前、行尾竖线之后那两格是空格子，丢掉；没被奇数个反斜杠转义的竖线才算分隔符），
     和表头不一致就点名到 `文件:行号 —— N 格，表头是 M 格`。
-    它自带 11 格对照（五格要报、六格不报），`check.js` 第 25 项**另存一份按名字索引的期望数字**逐格复算；
+    `audit-md-tables.js` 自带 14 格对照（6 格要报、8 格不报），`check.js` 第 25 项**另存一份按名字索引的期望数字**逐格复算，
+    并把**格数真源**（`cellCensus()` 读回来的那份）对着本文件那两句手抄数（上面工具表那一行 + 这里）逐处比 ——
+    手抄的格数正是批次 142 那一族：数格子的尺只比代码里的下限，量不到散文里手抄的那个数；
     另有四道自证：接线（清单必须含 `README.md` / `HANDOVER.md` / `AGENTS.md`，且不碰 `legacy/`）、
     走到（README **正文**（围栏代码块之外）里必须认得出一张真表，还要有一张**至少两行数据**的表）、
-    反向验证（**在整份 README 上**对那张真表下三刀，每刀必须**恰好比原本多报 1 条并点名到那一行**：
-    多加一格 / 在收尾竖线外面续一句 / 摘掉一行的行首竖线）。
+    反向验证（**在整份 README 上**下四刀，每刀必须**恰好比原本多报 1 条并点名到那一行**：
+    真表多加一格 / 在收尾竖线外面续一句 / 摘掉一行的行首竖线 / 文末补一发没关的围栏）、
+    一处都扫不到也报红（那句手抄格数被整句改写掉时扫描静默变 0 命中，那是最坏的一种绿）。
     **为什么单独守这一条**：这类损坏只存在于 GitHub 渲染出来的那一页 —— 文件语法正常、
     测试全绿，而那一页正是用户与接手的人第一眼读的东西。2026-11-14 抓到 4 行
     （`README.md` §6 #52 与 `HANDOVER.md` §9 三行，其中一行是**两条被并成一条**、后半条的首格整个不见了）。
@@ -240,6 +278,13 @@
     根数与规整行**相等**（规整行「格数 + 1 根」、这种行「格数根」），于是 `HANDOVER.md` 里
     **15 行**溢出成第 4 列而本项一条不报；另一族是**缺行首竖线** —— GFM 一见不以竖线开头的行就收表，
     那一行**连同后面整段**在网页上不再是表（批次 34 实测 §9 因此掉了 37 行）。
+    ⚠️ 2026-12-05 补第四族（批次 296 / 队列 #105）：**围栏到文末没闭合** —— 上一轮改写第 42 项那段时，
+    本文件原地留下一发**孤立的围栏符（三个反引号）**，把它后面 **54 行**（其中 42 行有内容，含一个二级标题
+    与两份工具表）在 GitHub 上渲染成一坨代码：标题、表格、列表全不再是 markup。这一族以前**结构性是哑的** ——
+    「缺行首竖线把表截断」那一闸要求孤行**后面真的接着写表**，而孤围栏后面根本没有表，`resumed` 恒 0。
+    落点是**复用跳表格用的同一台围栏状态机**，不另写第二把尺（「什么算开、什么算闭」两侧口径必须逐字相同，
+    否则两份文档各漂各的）；被吞的行数按**有内容的行**数算，不按「总行数 − 行号」——
+    `split` 末尾那个空元素会凭空 +1（第一版就把 54 行报成 55）。
     ⚠️ 反向验证用**真实文档**而不是合成夹具，且判据是**增量**：截三行片段的话，
     "扫描器只对夹具有效、对几百行真文档失效"照样绿；只测夹具的话，
     "README 里一张表都没认出来"和"文档很干净"也都报 0 条 —— 两者都是本项最危险的假绿。
@@ -260,7 +305,7 @@
     ⚠️ 状态字段那一格**只有片段头部自己声明了才要求文档写**（`00` / `65` 那类
     4 空格缩进的配置项会让"数字"看起来像字段清单，第 15 项不核它，这里也不逼文档抄它）。
 27. **说明书教的界面字样 == 代码真实会显示的那几个字** —— `audit-manual-ui-labels.js`
-    把取值真源钉在**代码**上，现在读**五份表**：`content.js` 的 `setStatusPanel` 里那份徽标 `labels` 表
+    把取值真源钉在**代码**上，现在读**六份表**：`content.js` 的 `setStatusPanel` 里那份徽标 `labels` 表
     （4 个值：正常运行 / 等待中 / 注意 / 异常运行）、`popup/popup.js` 顶部状态那两个分支
     （已开启 / 未开启）、`content.js` 的 `jobKindLabel`（面板第二行「执行任务：××」那 9 个种类词），
     再要求每一个值出现在 `docs/manual.html` 的**可见正文**里。
@@ -272,23 +317,28 @@
     现在只有 `listModels` 一枚（「获取模型列表」）—— 弹窗有几十枚 `<button>`，全列进去等于把说明书改成按钮清单。
     ⚠️ **白名单过期与按钮漏教长同一个样子**：id 改了名 → 那一格交出 0 条要求、看起来像"全核过了"，
     所以「白名单有 N 枚就必须读出 N 个带 `buttonKey` 的取值」由 `check.js` 第 27 项单独钉住。
+    第六份是 `popup/pet.js` 里医生卡片那几枚按钮的字样表 `DIAG_ACTION_LABEL`（批次 375 沙盒量出来的一族）：
+    盘上发出去的是「去设置里补」，而手册教的是「打开 Key 那一格」—— **界面上压根没有这个名字**，新手照着说明书去找那枚按钮会找不到，
+    而这一族以前一条尺都没盯过。⚠️ 锚必须带 ` = {`：这个名字在 `pet.js` 里还有一处**使用** `DIAG_ACTION_LABEL[f.action]`，
+    只搜名字的话整块改名后先命中的是使用处，红会落在不相干的那一句上、形状合口味时照样打印「都对得上」——
+    同一发在 `audit-diagnose-needles.js` 的 `labelsFrom` 上被 A2 刀量出来过。
     它还做**键对账**：任务种类的**键**清单也从代码读（`src/page/60-tasks-detect.js` 的
     `fromDom = 'x'` 8 个 + 兜底 `|| 'other'`），每个键必须在 `jobKindLabel` 里有中文取值 ——
     批次 21 加投票任务点时只加了键、没加取值，于是那一节的面板写着「执行任务：vote」，
     三周里没有任何一条测试报过（这两份清单从来没人比过）。
-    它自带十七格对照（三格防误报：干净正文、`正常<b>运行</b>` 这种被行内标签加粗切开的字样、真说明书对真代码；
-    十四格各破一个判据：少写一个徽标词 / 只在注释里 / 被块级标签切开 / 取值表读出 0 个 / 两个真源只读出一个 /
+    它自带25 格对照（防误报那一族：干净正文、`正常<b>运行</b>` 这种被行内标签加粗切开的字样、真说明书对真代码；
+    十六格各破一个判据：少写一个徽标词 / 只在注释里 / 被块级标签切开 / 取值表读出 0 个 / 两个真源只读出一个 /
     唯一一次出现被搬进 `script` / 少写一个任务种类词 / 种类表漏一个键 /
-    **开关名漏教一枚 / 开关配对只读出几枚 / 分段开关只教了一半 / 按钮名漏教一枚 / 按钮字样只活在 script 里 / 白名单里的按钮读不出**），
+    **开关名漏教一枚 / 开关配对只读出几枚 / 分段开关只教了一半 / 按钮名漏教一枚 / 按钮字样只活在 script 里 / 白名单里的按钮读不出 / 医生按钮名漏教一枚 / 医生按钮字样表整块读不出**），
     `check.js` 第 27 项**另存一份按 `pin` 索引的期望数字与点名串**逐格复算 —— 红在别处等于这一格没测到。
-    另有五道自证：接线（**五份真源必须各出一份**取值，只读出两份也算没测到；种类键清单只剩一个同样报红；
+    另有五道自证：接线（**六份真源必须各出一份**取值，只读出两份也算没测到；种类键清单只剩一个同样报红；
     按钮那一族按白名单枚数对账，少读出一枚就点名）、
     覆盖面（弹窗里 `role="switch"` 的根数与审计配对出的 id 数**逐枚相等** —— 新增一枚而审计口径没跟上时，
     宁可红着让人来改口径，也不许悄悄缩小范围报通过）、分段开关（顶部那枚的名字必须被读出来，
     它没有 label，只按形状 A 取值就整个漏掉）、非开关对照（`<input>` / `<select>` 的 label
     —— 回帖、API 地址、模型 —— 不许混进开关那一族）。
     反向验证（**在整份真说明书上**把某个字样全部摘掉，必须恰好比原本多报 1 条**并且点名那个字样**，
-    **状态徽标 / 任务种类 / 弹窗开关 / 白名单按钮四个轴各摘一次** —— 只摘一个轴的话"另一族对真说明书失效"没人看得见；
+    **状态徽标 / 任务种类 / 弹窗开关 / 白名单按钮 / 医生按钮五个轴各摘一次** —— 只摘一个轴的话"另一族对真说明书失效"没人看得见；
     按钮那一族**必须单独占一个轴**：并进徽标那一轴的话摘的是徽标字样，那一格永远没有证人）。
     **为什么单独守这一条**：界面字样是说明书里唯一"用户要照着认屏幕"的部分，而它一直是**手抄**的。
     2026-11-14 实测三处抄错：图 3 面板画了「进度：2.1 节 / 共 8 节」「最近事件：answer filled 10/10」
@@ -360,8 +410,8 @@
     第一版没排这两族时**在 README:113 真咬出一条假红**（文档说 6、代码是 3），
     现在这两族各占一格**跨族阴性对照**，把白名单放宽就会当场红；
     ③ 认不出来的数字写法**跳过不猜**（口径同 AGENTS §2 #18）。
-    `check.js` 第 30 条另存一份期望数字跑五格对照（数字全写对 / 文档退回 8 门要点名文件 /
-    README 单独写歪 / 整套一句都不提要响 / 代码侧没读到要响）＋ 两格掩码形状自证；
+    `check.js` 第 30 条另存一份期望数字跑六格对照（数字全写对 / 文档退回 8 门要点名文件 /
+    README 单独写歪 / 整套一句都不提要响 / 代码侧没读到要响 / 探针那一族「一轮最多问 40 门」不许被抓成换课上限）＋ 两格掩码形状自证；
     真注入的验收记录在 CHANGELOG「批次 94」段。
     **第三半：弹题问价那一族「同一道最多问 N 发 / 次」** —— `audit-quiz-ask-claims.js`，同一项、还是不占新项号
     （批次 148 的口径）。这一族**天生是两档数**，所以真源也是两个：放手档从
@@ -400,9 +450,23 @@
 31. **换课前"问一轮课程首页进度"承诺的那几个数字必须等于代码里的常量** —— `audit-course-probe.js`
     从代码读那 10 个常量（一轮 40 门 / 整轮 20 秒 / 桥 34 秒 / 页面 36 秒 / 为它等 24 秒），
     逐个核 README / HANDOVER / 说明书 / Release 说明里那一族读数（口径同第 30 条，历史数按史实不扫）。
-32. **说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句** —— `audit-manual-log-names.js`
+32. **说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句（正反两向）** —— `audit-manual-log-names.js`
     真源 = 代码里作为 `emitRuntimeLog` / `appendRuntimeLog` **名字那一格**出现的字面量（+ `console.*` 那一族，
     各自记面别）；**比整句而不是比前缀**，表找不到就 FATAL（批次 117 立的，抓到三条教错的字样）。
+    队列 #33（作者 2026-12-07 点单「立窄尺 + 补那 2 行」）补**反方向**那一半：正向只能证
+    「手册教的字样代码里发得出来」，**证不了「代码发过的手册教没教」** —— 把 §7 删掉一整行，
+    正向那 50 格照旧全绿（批次 r51 反向验证刀 D 实测）。反向尺 = `reverseAudit()`，
+    **复用同一条 `matches()` 梯子**（不另写第二份判据，AGENTS §2 #23 同一口径），
+    射程**只窄在这一族**：面板会发的（`via === 'panel'`）、名字里含汉字的那几条真日志名。
+    为什么不放宽成「每条真名都要教」：这一族**两个口径都量过，别混**。本轮生产尺摘掉汉字那一格判据
+    （反向验证 K4）后，面板 **437** 条真名里 **381** 条没教；r51 那把只读探针按三档命中率量的是
+    **355 / 400**，其中 338 条是英文内部句（`notes/field-r51-manual-rows-and-concurrent-writer.md` §8，
+    11 月那批候选集）。分母与匹配档都不同，两个数谁都不许当另一个的复核 —— 放宽就是恒红守卫，
+    与没有守卫一样害人。
+    三格各说一句、谁都不许塌进谁：射程为空（判据被改哑）／有没教的（点名到 `出处 文件:行`，要补的是手册那一行）／
+    全教了。「头 … 尾」那一族缩写**算教过**，散文格（第一个 td 没有 `<code>`）**不算教过**。
+    闸门侧另有 6 格合成对照（教过／没教／只在 F12／纯英文／散文冒充／省略号），审计自带自证的格数
+    由它自己打印那一行读回来，不在文档里手抄。
 33. **临时测试浏览器的 profile 跑完就清 + e2e 开局的端口自己收** —— `clean-e2e-profiles.js` / `clear-e2e-ports.js`
     **为什么要单独守**：`%LOCALAPPDATA%\Temp` 里实测积了 **106 枚** Edge 临时 profile / **10.2 GB**，
     而 `browser-e2e.js` 每次只打印一句「可手动删除」—— 一句**没有任何东西执行**的承诺。
@@ -431,7 +495,7 @@
     闸只挡改「下载到的字节」那几条（`release` / `replace-asset`；反向还有 `preview` —— 发布线上发预览
     会多出一份与正式版同字节的「预览包」），**`verify` / `notes` / `push` 照旧放行** ——
     把 §3.7 要求必跑的只读核验一起挡死就得到一条恒红的发版流程，而会误报的守卫和没有守卫一样害人。
-    这一项钉十格：闸自带的 **20 格逐格对照**全绿且格数不许掉、文档里手抄那三处（含本文件）逐处要等于 a 格 selftest 读回来的数（h 格，批次 142 补）、`github-release.js` 真的 `require` 了它、
+    这一项每一格独立承重（格子从 a 一直排到 k，含批次 310 补的 i2 与批次 340 补的 i3；**本句不抄格数** —— 没有尺对着的手抄数正是批次 142 那一族，名单以 `checkChannelGate` 里 `// ---- 字母.` 那些注释为准）：闸自带的 **20 格逐格对照**全绿且格数不许掉、文档里手抄那三处（含本文件）逐处要等于 a 格 selftest 读回来的数（h 格，批次 142 补）、`github-release.js` 真的 `require` 了它、
     `cmdRelease` / `cmdReplaceAsset` / `cmdPreview` **在第一次联网之前**问了闸（问在后面等于没问）、
     `cmdVerify` 不许被圈进来、预览那一发的附件名与 `prerelease:true` 与发完回读三格齐、
     **门面两族通道都带着 🧪 预览入口**且不撞稳定通道的地址、
@@ -443,6 +507,32 @@
     这一格是批次 148 补的：146 那三条用户看得见的改动欠了一整天，**没有任何东西替人记这笔账**）——
     最后这一格是 2026-11-20 补的：之前那把尺把门面绑在 `version_name` 上「同进同退」，
     结果入口只活在支线工作树里、默认那一页一个字没有，而**两侧各自都自洽、一条都不红**。
+    **i2 那一格（批次 310 补）钉的是台账断档**：别的页写了这一轮，`CHANGELOG.md` 就得有 `### 批次 N` 那一节。
+    真源**只有盘上那两页**（板 `.workbuddy/partners/board.md` 里带批次号的「## … 收口」标题 +
+    `HANDOVER.md` 每轮那一行「`> **批次 N（**」），⛔ 不拿连续整数硬推（批次号本来就允许跳，294 从未有过）。
+    要拦的是两族现场各活了一整轮而 `npm test` 全绿：**305** 板上写了收口、CHANGELOG 一节没有；
+    **302** 的节标题被上一轮整行替换顶掉、正文留下当孤儿 —— 而 i 格扫的正是 `^### 批次 N`，
+    标题没了连「缺门面那一行」都不报。⚠️ brief 原话「从 `git log` 读到批次号而 CHANGELOG 没有节」
+    **按实测是空守卫**（795 条提交主题只数到 9 枚批次号、9 枚全有节，而 305 那一轮压根没有提交），
+    没照抄。板上另有 5 枚不写批次号的收口标题（早于编号那批）**只数不判**；反方向（有节而那两页没写行）
+    实测 13 / 122 处命中是恒红守卫，不做。`board.md` 在 gitignore 区，**读不到只出一句告警不红**（§2 #12）；
+    两个来源都读得到却一格都没扫到才单独红 —— 那是行形状被整体改写。四刀反向验证各占一种读数
+    （摘标题→点名 305／板上加诱饵→点名 987／两维的针同时改哑→红「一格都没扫到」／板路径改到读不到→
+    **0 条红 + 一句告警**），谁都不许塌进谁。
+    **i3 格（批次 340 补，队列 #132）钉的是「条目归属」那张表自己那一行的形状**：六维各占一格，全部只从盘上读、
+    不写死任何数 —— **D1** 收口那句要写在**行首**（躺在句子中间读成「没收口」，下一轮照旧领它）；
+    **D2** 已收口却还钉着主人，含 **owner= 写了没填值** 那一型（交回只认门里 TASK_RELEASED 那五个值）；
+    **D3** 行首那句指的批次要在 CHANGELOG.md 真有 **### 批次 N** 那一节（i2 只扫板上的「## … 收口」标题，台账断档的另一张脸以前没人管）；
+    **D5** 一行格子数不是 **3**，含没转义的竖线（board.md 在 gitignore 区，第 25 项那把尺结构性扫不到它）；
+    **D6** 一行点了多枚条目号（门只数 ambiguous、owner 整枚丢掉，AGENTS §1.06 那句「一行一号」从这一轮起有证人）；
+    **D0** 表外的散文把同一枚号钉了第二个主人（门读的是整份 board.md，不只那张表）。
+    ⚠️ **D0／D2／D6 一律问门自己**（require('./check-concurrency.js') 的 ownerCensus／cleanOwner／TASK_RELEASED），
+    闸门里不另写第二份「去标签」的口径 —— 第一版就是自己重写了一手，干净树上红 **13** 条，红的正是表里那 13 枚已收口的行
+    （cleanOwner 不去 owner= 标签，门读回来的主人本来就带着它）；**修的是自己那份副本，不是把尺放宽**（口径同第 30 项「掩码只许有一份」）。
+    ⛔ **D4 不做**：「未领」与「已收口」并存那一格，#132 的「新排（队尾）：」躺在故意保留的历史里，第一版量出来全是假红。
+    表里一枚「已收口」都扫不到时**报红**而不是通过（那句被整体改写时扫描会静默变 0 命中，口径同 i2／h，那是最坏的一种绿）；
+    门取不到时 D0／D2／D6 少跑**出一句告警**并照旧放行（那是「没跑」，不是「板上没有归属问题」），
+    而 board.md 本身读不出时 i2 已经先打过一句告警，这一格跟着不跑、**不许再红一遍**（§2 #12）。
     **j 格（批次 156 补，会话任务 #203）钉的是 `verify` 的期望表按通道取**：两半各自承重 ——
     一半真跑 `node tools/github-release.js verify-expect`（**离线** 10 格对照，不联网、不发版，先例是 `check-msg`）
     并钉它报回的格数不许掉到下限以下；另一半在 `cmdVerify` 体（**剥注释后**）钉「那张表真的被用上」
@@ -473,12 +563,144 @@
     `emitRuntimeLog` / `appendRuntimeLog` **名字那一格**出现的字面量，**注释里提到的不算**（走一遍
     行注释 / 块注释 / 三种引号的字符状态机，复用第 32 项那份扫描器、**不复用它的 `[a-z]` 形状筛** ——
     那把筛会把**整句中文**的日志名一起丢掉，实测 `检测到其他浏览器扩展注入了页面资源` 就从 418 条里消失了）。
-    这一项钉六格：**16 格逐格对照的名字清单写死在 `check.js` 里**（改了审计里的期望不能蒙过闸）、
+    **本句不抄格数**（口径同批次 142／310：手抄的那个数本身就是一条没人钉的假设 —— 这里原来写「钉十格：72 格」，
+    两个数都零尺覆盖，而逐格对照的真数已经从审计自己打印的那一行「对照格数: N」量回来了）：
+    **格子名单写死在两处** —— 期望在 `tools/audit-diagnose-needles.js` 的 `CELLS`，目录在 `check.js` 的 `PINS`，
+    第 35 项**双向**比这两份（改了审计里的期望不能蒙过闸；反过来**加了格子没抄进名单也红** —— 批次 391 立这一向时
+    当场抓到 `BC-2` 自批次 389 一路漏到本轮：那格一直在跑、红得了，只是这份目录少一页）、
     `--selftest` 退出 0 且报的格数与代码里的 CELLS 相等、`keepShape` **两侧都在**（筛那一侧 + 传 `true` 这一侧，
     少一边等于没有）、`libs/diagnose.js` 被 manifest **与** `popup/popup.html` 两处加载、
-    判断层代码里不许出现 `chrome.` / `document.` / `window.`（一依赖宿主环境，这条闸和 `selfCheck` 那 25 格在 node 里就跑不动）、
+    判断层代码里不许出现 `chrome.` / `document.` / `window.`（一依赖宿主环境，这条闸和 `selfCheck` 那一整套假日志自证在 node 里就跑不动）、
     「本地自愈」在 README 与**说明书可见正文**里都还在（第 27 项只量界面字样，量不到这句用户明确要过的承诺）。
+    第 10 判据（批次 343 / 队列 #139 加的）单独钉**放弃／媒体隔离那一族**：名单真源是 `libs/diagnose.js` 的
+    `GIVEUP_FAMILY`（工具里不抄第二份），**名字没在代码里发过 / 真发得出来却没有针命中 / 有针但那条规则低于
+    `content.js` 里那道 `DOCTOR_MIN_SEVERITY`** 各占一格，名单读不出与门槛读不出也各占一格（§2 #12：读不出不许
+    塌进别的态）。**为什么只做点名清单、不做「每条 warn/error 真名都得有针」的横切尺**：先量了假红面 —— 真名
+    414 条里 warn/error 233 条，无针的 182 条，一刀切下去今天恒红 78.1%（§5 批次 315／316：会误报的守卫和没有
+    守卫一样害人）。摘掉这一族**任何一条**规则的 needle，这一格当场红 —— 那条「她好像没有任何用」的老路就有人盯了。
     工具另有 `--dump` 只印读数。反向验证记录在 CHANGELOG「批次 130」段。
+    第 11 判据（批次 375 / 沙盒局 B 加的）钉**按钮那三样接线**：规则表每一型 action 在 `popup/pet.js` 的
+    `DIAG_ACTION_LABEL` 里有字样（**双向**相等：少一型画不出按钮、白登记一行也点名），且判断层挑落点用的
+    学习页正则与 `background.js` 的 `STUDY_URL_RE` 图案与修饰符逐字相同 —— 两处都读不出／只读到一处各占一格，
+    别把「没验到」打印成「都对得上」。⚠️ 这一族的现场形状不是报错而是**点了没反应 + 回执写「动作已交出去」**：
+    旧落点 `query({active:true,currentWindow:true})` 在宠物那台窗口挑中的是弹窗自己那一枚 `chrome-extension://`。
+    加这三格时把 G 格的夹具改成「字样表跟着动」，为的是**每格只在自己身上红**：让两把闸互相顶班，
+    下一轮谁删掉判据 11，G 格会悄悄变绿（§5 那条自指空尺）。
+    第 12 判据（批次 377 / 队列 #182 用户裁①加的）钉**advice 有没有承诺按钮做不到的那一步**，两支各自承重，因为盘上量到的缺陷有两张脸：
+    ①**承诺维** —— `action` 是 `reload` 的规则，advice 里出现「重载…扩展／插件」而**同句没写明那一发是手动做的**（豁免词表 `MANUAL_MARK`：手动／自己／按钮不／按钮只／做不到／`edge://extensions`）就点名。豁免必须**同句**命中，否则把「重载扩展」挪到下一句话就能躲过；真源那句 `does`／`wants` 印的是「按钮只做 chrome.tabs.reload(学习页)」与「要的是 chrome.runtime.reload」，让用户自己看见差在哪。
+    ②**字样维** —— advice 与**卡片 note**（批次 378 把射程扩到 `popup/popup.js` 里 `petDiagAction` 返回的那一句）里被「」括起来的界面字样，必须在 `popup/popup.html` + `popup/pet.js` + `docs/manual.html` 三份**逐份按文件种类剥注释之后**拼起来里逐字读得回（批次 409／队列 #212 起；原先直接拼原文）；比的是**剥掉书名号的裸名**（手册把「效率模式」写成 `<b>效率模式</b>`，带括号逐字比第一发就假红），这一维只挡「盘上压根没这个东西」。上线第一发抓到 `api-missing` 指的「检测连接」在盘上 0 命中，真名「检测 API 连接」。
+    ⚠️ 两支都不许做成 presence 尺（§5 批次 315）：**`none`（某一支一条都没扫到）与 `unreadable`（三份落点全读不出／note 整发取不出）各占一格单独说话**；豁免表 `QUOTED_UI_EXEMPT` 现在是**空表**，往里加一条等于给这把尺开一个洞，要加就在 CHANGELOG 留名。新增五格：Y 承诺维点名／Z 同句写明手动→**不报**（绿控，防一刀切禁掉「扩展」两字）／AA 字样盘上扫不到／AB 三份都读不出（批次 378 起这格还钉**分档**：摘掉 `uiBlind` 那一发会让 ok 行照印「核过 N 枚」这句假话，此刻 AB 立刻红 —— 光验「吭了一声」是 presence 尺）／AC 三支都没扫到→打印 none。批次 378 再加三格：AD note 引的假字样→点名并写明是 note 在引它／AE `petDiagAction` 改名导致整发取不出→单独说话（与 AD 不是一格）／AF note 与 advice 引同一枚假字样→只报一次而两个出处都点名（绿控，防按来源数两遍）。反向验证记录在 CHANGELOG：批次 377 六刀（K1 真源码落毒／K4 摘掉豁免…），批次 378 五刀（L1 真盘 note 落回假名／L2 真盘改函数名／L3 摘掉 note 收集／L4 摘掉 `uiBlind` 分档／L5 往豁免表开洞）—— L4 头一发**没红**，才照出 AB 那格原本只验出声不验分档，补完那一句才五刀全红。
+    第 13 判据（批次 379 / 队列 #184 加的）钉**落点维** —— 挂着按钮那一型，按钮的作用域要够得着它抱怨的那份账。
+    表真源 = `GIVEUP_STORE_PROOF`（`code` → `kind` 内存／盘 + `where` 那一份切片 + 一枚逐字探针）；每一轮都对着
+    **剥掉注释**的 `src/page/*.js` 复量那枚探针，扫不到就整维读不出 —— 抄的表会烂，不许按旧表判成通过。
+    三型里只判 `action` 真是 `reload` 的那两型（`disc-giveup` 本来不挂按钮，只登记落点、不参与红绿）：
+    落盘那一型说"重载就清掉"＝假出路（AG）；只字未提＝用户只会当成按钮没按响（AH，#184 的现场形状）；
+    内存那一型反过来把做得到的那一步说成做不到＝低估出路（AI）；写明"重载不清这份名单"才放行（AJ 绿控）。
+    ⚠️ 先判否定式再判肯定式：`重载这一页不清` 里 重载 与 清 只隔四个字，单用肯定式会把**要修的那一句**读成合规。
+    表被清空、切片整发读不到、探针扫不到 → 各占一格单独说话（AK／AL）；那一型换了动作退出射程 → 不报但印 `none`（AM）——
+    缩射程这件事要在读数里看得见，别压成「都对得上」。
+    第 14 判据（批次 380 / 队列 #186 加的）钉**页面维** —— 卡片那句话指的页面，是不是账真正住的那一页。
+    与 13 的分工不是措辞差别而是射程差别：13 量**按钮的作用域**够不够得着那份账，只判 `action` 真是 `reload` 的型；
+    而 `course-home-unreadable` 的 `action` 是空的，旧句子「刷新课程首页再看一次」因此连着两轮尺都绿着过去 ——
+    它坏了的表现同样是**照做一遍还是同一条**，却整个落在 13 的射程之外。
+    盘上证据三枚（表真源 `PAGE_LANDING_PROOF`，`code` → `kind` 后台自抓／就在这一页 + 逐字探针）：
+    首页进度是后台自己拼地址 fetch 的（`background.js` 的 `var url = COURSE_HOME_BASE + '?courseid='`）、
+    答案记在学习页内存那份 `_courseProbeCache` 里、课程尽头那一发 `this._askCourseProbe(…, true)` 才会重新问 ——
+    所以**刷新用户开着的那一枚首页一个字都改变不了，真正会重新触发的是重载学习页**。
+    新增八格：AN 让用户刷新却不讲清那一页喂不到它＝假落点（#186 现场形状）／AO 否了旧落点又点出真正会重新触发的那一发→**不报**（绿控）／
+    AP 只否旧的、没给新的出路→点名（同一族第二张脸）／AQ 账就在这一页却说"重载这一页没用"→点名低估出路（反方向）／
+    AR 「回课程首页看未完成的任务点」是教人去补作业、不是刷新指认→**不报且射程印 `none`**（防误报把正当那句砍掉）／
+    AS 表被清空、AT 探针扫不到盘上的字、AU 出处那份文件整份读不到 → 各占一格单独说话，都不许塌进「都对得上」。
+    ⚠️ AT 与 AU 必须是两格：反向验证第一版八刀砍下去，摘掉「扫不到字」那一支时 AT 仍绿 —— 因为同一条消息里
+    「整份读不到」那一支还留着一条读数，`count: 1` 照旧成立。探针失灵的两种成因共用同一句话时，
+    只钉一条等于没钉（这一格当时就是空尺）。
+    第 16 判据（批次 382 / 队列 #188 加的）钉**页面承载维** —— 学习页上那一发气泡到底把什么交给了用户。
+    前面 5／11／12／13／14 全部只在弹窗「本地体检」那张卡片那一侧成立，页面这一侧历来零尺，于是
+    「卡片都对得上」会被读成「医生说的那一句都对得上」。盘上量回来的形状（2026-12-14）：
+    `doctorDeliver`／`pagePetSayFrom`／`pagePetSay`／`pagePetBubbleText` 四段函数体**零枚 `advice`、零个按钮、零次点击绑定**，
+    气泡 CSS 还是 `pointer-events:none`，`advice` 在页面侧唯一的去处是问模型那一句提示词（行号不写死，现读 `grep -n "建议：" content.js`）
+    —— 八枚探针逐字扫回 `content.js` **剥注释**那一份（注释里写一句"只印标题"喂不出真绿），
+    而建议／落点是**从函数体里数出来的**、不是写死 0：有人把 #188 那道裁决落地（页面也印建议或挂按钮）
+    这一维先红并点名是哪一段的哪一种，逼那一轮把台账一起搬。BA 绿控／BB 建议进气泡／BC 挂落点／
+    BC-2 上限搬走后调用点自己抄一份（批次 389 / 队列 #194 加的那一枚 `cap-wired`，
+    只钉「上限存在」的话两枚一起还绿，而那正是「屏幕上那一句」与「证格里那一句」分家的形状）／
+    BD 探针扫不到／BE `content.js` 整份读不到／BF 表被清空 —— 后三格各占一格，都不许塌进「页面侧本来就没话说」；
+    BD-2（批次 393 / 队列 #193 加的第八枚 `ask-cap`）走的正是 BD 那一格：这一枚进表之前，全域
+    `grep -rn "DOCTOR_ASK_MAX_CHARS" tools/` （当时）命中 **0 处**，「把问模型的封顶压到看得见的水位」那一档改完，
+    整维照旧绿，只把 `cap` 那句写死的 says 留成假话。
+    读数另带两枚旁证：门槛 `severity≥2` 的 **18 型**页面开得了口、**6 型**永远只在卡片（表内 24 型；
+    判断层派生的 `no-progress` severity 1，也在卡片那一侧 —— 带建议的结论共 **25** 条）。
+    第 17 判据（批次 383 / 队列 #189 立的**出路覆盖维**，射程由批次 391 / 队列 #196 按盘上量回来后钉死）：
+    表真源 = `REMEDY_COVER`（`code` → `remedy` 手册里那条出路 + `manualLine` 手册逐字原句），核的是
+    「**手册已经写给用户的那条出路，医生那一型的 advice 有没有也写上**」。**⚠️ 这一维的射程 = 这张表的射程，不是全书 24 型的射程** ——
+    绿话里那句「只覆盖规则 24 型里的 1 型」是代码现算的分子／分母，不是散文；把它读成「医生的出路都对照过手册」是这一维最大的误用。
+    批次 391 量的两档都被否（只读探针，一字节不写产品）：**A 扩表到逐型**否 —— 判据要成立，同一枚字样必须同时逐字见于手册与该型
+    advice，而 24 型里 **14 型连 6 字共用字样都没有**，剩下 10 型共用的全是书名号 label 与碎片，扩面＝一次性造 ~24 枚假红；
+    **B 加反方向（advice 的出路必须逐字见于手册）**否 —— 盘上带出路标记的 advice 短句 **12 枚，手册逐字命中 0**，
+    装上即一台恒误报机（该问的是「advice 承诺的事做不做得到」，那是判据 12／13／16／18 的键）。
+    采 **C**：这一维是**人维护的同步表**，手册新教一条出路就手工加一行；配套加硬的第二把钉子是 `manualLine`
+    （原来那一栏叫 `says`，两枚值**都不是手册的原话**而判据一个字都不读它 —— 假出处 + 零尺，§2 #19/#21 那一族），
+    于是本判据落九格：`covered`／`missing`／`doc-moved`（短语被搬走）／`doc-rewritten`（短语还在、所在整句被改写）／
+    `no-anchor`（表里那一行没写 `manualLine`）／`no-rule`／`no-doc`／`not-covered`（这一维被整块关掉）／`unreadable`（表被清空），
+    **各占一格、都不许塌进「都对得上」**。
+    第 18 判据（批次 384 / 队列 #190 立的**hint 出路维**，批次 392 / 队列 #197 加第 4 行，批次 404 / 队列 #207 加第 5 行并开第三支）：
+    表真源 = `HINT_RELEASE_PROOF`，核的是「**那句日志提示点名的开关，放行这一本账的那条路到底读不读它**」——
+    键是「这条记录真被谁放行」，不是「开关名字里有没有『重学』」。读数九格各占一格：
+    `covered`／`none`／`false-way`／`no-body`／`rot`／`no-source`／`unreadable`（表被清空），
+    批次 404 起再加两格 **`deny-broken`**／**`deny-broken+false-way`**（两族同时在场时谁都不顶掉谁），
+    另带 `hintDeny`／`hintScoped`／`hintDenyOk`／`hintDenyBad` 四枚计数：**否认不是免死金牌** ——
+    同句否认它管用（含写在开关名**前面**的「不用开 X」）只许退出推荐支，**必须拿 `reads === 0` 核一遍**：
+    核过 = 数进 `hintDenyOk`（真话），却在读它 = 进 `hintDenyBad` 并当场红（#207 裁 B 的那一格：话与代码分家）。
+    **不许悄悄消失**，也不许为凑绿把否认半句删掉（删了就走进 `rot`）、更不许放宽 `hintDenies` 或删表行。
+    ⚠️ 批次 392 反向验证据盘量到一条**射程边界**：
+    `names` 那枚字样是按**逐字**扫的，而咬过用户的那句原话写的是简称「请开重学」，一个字都不带「已完成任务」——
+    按全名配表，退回假话的那一发行会直接 `return` 掉、整维照旧绿（实测：`covered`／点名 0）。
+    所以 `giveup-unit-hint` 那一行的 `names` 用简称 `重学`；**全名那一档只在正控与 62 那两行成立**，
+    别把它当这一族的通用配法。⚠️ 这一维的取证面 = `sourceFiles()`（`src/page/*.js` + `content.js` +
+    `background.js` + `popup/popup.js` + **`popup/popup.html`**）并 `libs/diagnose.js`，但**表点名谁才扫谁** ——
+    弹窗那份 html 由 `skip-quiz-popup-note` 第五行点名才进面（队列 #202 裁 A 铺管道、批次 404 落第五行），
+    覆盖只到逐行点名的那几句，⛔ 不许读成「弹窗整页已被核过」，也不许为省事把 corpus 扩成整页扫。
+    批次 407（队列 #210，判断栏裁「C 按文件分派」）把这一族的**取证面接上 HTML 注释**：`kind === 'html'` 时
+    多认 `<!-- … -->`，写在弹窗注释里的那句旧说明从此读成「没发过」，而 `popup/popup.js` 那一面**一字不动**。
+    **为什么按后缀分派而不写成全局**：`popup/popup.html` 现扫 `<!--` 12 枚，同一份剥面比原样少 6797 字符 ——
+    那 6797 全是 JS 口径（`//` 与 `/* */`）吃掉的（⚠️ 批次 409 分形复量：这一份里 `//` 遮 **0** 字，6797 全是 `<style>` 里的块注释 —— 号现读 `.workbuddy/t409-probe3-1fd1c8df.txt`），写成全局会连 `.js` 里当字面量用的 `<!--` 一起剥掉（CA 那格钉它）；
+    反过来 html 里裸 `//`（`<a href="https://…">`）被 JS 口径当行注释吃，本轮实测这种行是 0 枚 —— ⚠️ 那个 0 **只量了 `popup/popup.html` 一份**：`docs/manual.html` 里这种行遮掉 575 字活文本（批次 409 量到，正是它让"接面"那一发凭空假红，见下节）。
+    新五格 BZ／CA／CB／CC／CD 各钉一支：注释里的针在剥面上读不回而 raw 面留着它／分派不是全局／未闭合遮到文件尾
+    而同一路仍认 `/* */`／giveup 与 landing 两路也吃同一枚分派／发日志名那一面同样吃分派。
+    反向验证 8 发掰断（`.workbuddy/t407-reverse-1fd1c8df.txt`）全被对照表抓到，含「只补了 hint 那一路、
+    另两路漏接」这种**补一半**的形状 —— 那正是最容易被「今天它是惰性的」蒙过去的一型。
+    真盘刀 4 条腿（`.workbuddy/t407-knife-1fd1c8df.txt`）：未注入照旧绿；把 `skip-quiz-popup-note` 那枚 needle
+    整段包进注释后**新口径当场点名、旧口径替身退出 0**（这一发就是 #210 登记的假在场的真实形状）；
+    没有针指着的文案被注释不误伤（先自证表里 25 枚 needle 无一覆盖它）；`popup/popup.html` 逐字节复原、sha 复量一致。
+    ⚠️ **队尾登记里那句「加 HTML 注释形会同时改变判据 12 的字样落点口径」是假的**（登记时把推论当原文抄了，§1.30 那一族）：
+    判据 12 字样维走的 `uiHaystack()` 整发**一枚注释都不剥**（号现读 `grep -n "function uiHaystack" tools/audit-diagnose-needles.js`，
+    函数体只做 `p.src` 拼接），本批改动对它一个字都没动。
+    ⚠️ 但同一族缺陷在 12 那一维**确实存在，只是换个成因**：`<b>某按钮字样</b>` 被 `<!-- -->` 藏起来后用户看不见它，
+    字样维仍读成「盘上有这个东西」。这一维不在本批射程（改它要先量回「手册与弹窗哪几处该按可见正文算」，
+    而 `docs/manual.html` 有 30 枚 `<!--`），另排队尾 #212，别顺手把 `uiHaystack` 一起改了。
+    **批次 409（队列 #212）把 12 那一维接上了**：`uiHaystack()` 现在逐份按文件种类剥注释再拼面，并交回 `stripped`
+    给 ok 行当证人（真仓现读「字样面按文件剥注释少 **18152** 字」；号现读 `grep -c "字样面按文件剥注释少" tools/audit-diagnose-needles.js` = 1，
+    自测 CG 那格钉的正是这个数 > 3000）。为什么非接不可：真把写着「效率模式」那一整行包进 `<!-- -->`，
+    **原文面退出 0（照样读成"盘上有"）**、剥注释面当场点名那枚字样（`.workbuddy/t409-knife-1fd1c8df.txt` 刀④，
+    含"同一次注入把面退回原文 ⇒ 红 0 条"的对照腿 —— 这一发才证明响的是接线那一手）。
+    ⚠️ **直接换面会凭空假红一枚，根因不在 `<!--` 而在 `//`**：上一版 html 分支继承了 JS 的两种注释形，手册那句
+    「顺手去 `edge://settings/system` 看一眼<b>效率模式</b>」里的 `//` 被当行注释、一路遮到**物理行尾**，
+    连同一行的可见字样一起吃掉 ⇒ 真在场的字样读成缺席。判断栏裁 A：**html 那一路不认 `//`**（`/* */` 保留 ——
+    `<style>` 里的 CSS 注释是真的，两盘今天因此仍各剥 6797 字与 208 字）。这一改让 `popup/popup.html` 的剥面
+    **逐字符不变**（那三枚 `//` 全在引号属性里、被字面量规则保住 ⇒ 上一轮接线的判据 18 取证面读数一位没翻），
+    只把手册的 575 字活文本交回来（分形计数 `.workbuddy/t409-probe3-1fd1c8df.txt`；候选口径验盘 `.workbuddy/t409-probe4-1fd1c8df.txt`）。
+    ⛔ 也**不写**「`<script>` 块内仍认 `//`」那一支：两盘 html 今天内联脚本为零（`popup/popup.html` 12 段全是外链、
+    手册 0 段），没有对象的代码不写；将来若有人内联 JS，这一面不会剥它的行注释 —— 那一族的形状由判据 18 那几路管。
+    新格三枚各钉一支：CE 注释里的按钮字样必须算扫不到（同格还钉"注释外的活字样不许被吞"与 `stripped` 证人）／
+    CF html 不认 `//` 且不遮到文件尾、同一串写成 `.js` 时行注释照旧（防分派塌成全局）／CG 真仓三面（被引字样全扫得到
+    ＋「效率模式」还在面上 ＋ 真剥 3000 字以上）。自测对照格数 **89 → 92**，`tools/check.js` 那份 PINS 名单同步补三名 ——
+    名单是**双向**核对的（批次 391 起），漏抄会当场红，本轮刀③就是拿"只改一格 pin"验这条双向腿（`.workbuddy/t409-knife-1fd1c8df.txt`）。
+    ⚠️ 批次 409 当时**判据 17 的 `manualText` 照旧吃原文** —— 同一张假在场的脸、另一判据，那一轮不收、排到队尾（当时登记为条目 216），**这一维由批次 413 收掉**（接下文那一段）。
+    **批次 413（队列 #216）把 17 那一维接上了**：`realInput()` 从此交**剥注释那一份**当对照面（`manualFace()`，号现读 `grep -c "^function manualFace" tools/audit-diagnose-needles.js` = 1），原文面 `manualTextRaw` 与证人 `manualStripped` 一起交回、只用来**分辨成因**：字样在原文扫得到而剥面扫不到 = 只活在注释里（红 `doc-commented`，处置是把那句搬进正文）；两面都扫不到 = 被搬走或改写（照旧走 `doc-moved`／`doc-rewritten`）—— 两件处置方向相反，不许共格（AGENTS §2 第 12 条）。本判据落十二格（批次 391 那九格 + `doc-commented`／`doc-invisible`／`no-raw-face`）。
+    ⛔ **两个方向都量过才动尺**（`.workbuddy/t413-probe-1fd1c8df.txt` 与 `.workbuddy/t413-census-1fd1c8df.txt` 现读）：手册 91057 字 → 剥面 89881 字，剥掉 1176 字 = `<!-- -->` 968 字（30 枚、全闭合）＋ `<style>` 里块注释 208 字（4 枚）；**反方向 0 字误剥** —— 独立正则重找注释、与掩码逐字符对账，「尺剥而证人非注释」**0 字**、「证人是注释而尺没剥」**0 字**、`<style>` 外的裸 `/*` **0 处**、手册 223 段 `<code>` 共 6967 字被吃到 **0 字**、段内 URL 起点被吃 **0 处**。
+    ⇒ 条目里那句「别照抄 12 的口径」量完的答案是**不必另写一份剥法**：复用同一枚 `commentMask(src, kindOf(...))`，而 12 那一维「html 不认 `//`」（批次 409 判据 A）正是保住 `<code>edge://extensions</code>` 与 `href="https://…"` 那些可见字样的那一手；同向存量也量了：**表里 3 枚字样双面都在场、翻脸 0 枚**，advice 引号字样 8 枚里「只在注释里」**0 枚**，手册注释中含中文标点的只有 5 段、全在讲版式为什么这么写 ⇒ **今天换面零代价**（不新增一条红，与批次 412 那道硬闸同形）。
+    新格四枚各钉一支：CH 注释里的出路句必须红 `doc-commented`（同格还钉「注释外的活句不许被吞」与 `stripped` 证人）／CI 剥面为空而原文非空 → `doc-invisible`（不许塌进 `no-doc`，那格的处置是去找文件）／CJ 只交剥面不交原文 → `no-raw-face`（**接线断在原文面这一手不许照旧绿**）／CK 真仓那一面（证人脸：原文面由盘上独立读回比对、剥面必须比原文短、真剥 > 900 字、表里每枚出路在剥面仍逐字扫得到）。自测对照格数 **92 → 96**，`tools/check.js` 那份 PINS 名单同步补四名 —— 名单仍是**双向**核对的（批次 391 起）。
+
 36. **联网搜索那枚「会花钱的开关」有没有接牢** —— `tools/check.js` 的 `checkWebSearchGate()`（批次 160 / 会话任务 #183）
     **为什么要单独占一项**：它坏了的表现是「用户没碰开关、余额却在往下掉」，而且**一条日志都不留**。
     行为那一半集成层新段 [33] 有 ⓪–⑨ 十格，静态那一半（两处登记、出厂状态、第二把尺、对用户说的那句话）
@@ -499,7 +721,7 @@
     **f** 说明书可见正文、`release-notes-preview.md`、门面 README 三页都在**「联网搜索」那一句的 160 字邻接窗里**
     说了「默认关着」与「会花余额」；门面按通道取（支线上是 `git show main:README.md`），取不回来单独一格。
     ⚠️ **f 与反误报那一格都按邻接窗扫，不许整页 `indexOf`**：说明书整页有 5 处「默认关着」，其中三处说的是
-    **别的开关**（`docs/manual.html:753` 聊天回复、`:769` 医生主动提醒、`:1022` 按需那枚）——
+    **别的开关**（聊天回复、医生主动提醒、`它会消耗你的余额` 那三处，号现读 `grep -n 默认关着 docs/manual.html`）——
     原先按整页扫时，把讲这枚开关的两句摘干净，尺照样绿（实测「红 0 条」），那就是一条不会失败的检查（AGENTS §5）。
     反误报那一格：窗内出现「默认开着 / 自动开启 / 保证是最新 / 任何地址都能搜」这一族句子就红；
     另带一格卫生 —— 三处**一处都没扫到**教这枚开关就红（措辞被整体改写时扫描会静默变 0 命中，那是最坏的一种绿，§2 #21）。
@@ -566,20 +788,22 @@
 
 审计"裸读跨域 `.document`"这件事。`AGENTS.md` §2 第 1 条把它列为**最难查的一类 bug**
 （抛出的 `SecurityError` 会静默打断整个 tick 循环），但"有没有裸读"不能只靠 grep ——
-决定危不危险的是**它有没有被 `try` 包住**。这个脚本按行算大括号深度、
-标记每行是否落在 `try/catch` 区间内，然后给出结论。
+决定危不危险的是**它有没有被 `try` 包住**。这个脚本按**字符位置**算大括号深度、逐处标记它当下落没落在
+`try` 区间内，然后给出结论。（上一版按「行」算，把同行闭合的 `try { … } catch` 也报成危险、干净树照样退非 0 —— 见上面第 24 条）
 
 ```bash
 node tools/audit-safedoc.js     # 危险处 > 0 时退出码 1
 ```
 
-**为什么不进 `npm test`**：它需要一个"判 `/` 是正则还是除号"的词法启发式。
-第一版就栽在这里 —— `60-tasks-detect.js` 里一个**含引号的正则字面量**让它以为进了字符串，
-从此整份文件后面的行全被剥成空，那个文件里 4 处裸读**一处都没报出来**，
-而汇总行照样打印"没有保护 0 处"。现在脚本自带自校验（原文命中数 vs 剥注释后命中数对不上就报警），
-但一个启发式词法器不适合当"每次都跑"的硬门禁。**改 iframe / 跨域相关代码后手动跑一次。**
+**这里原本写的是「不进 `npm test`、改完手动跑一次」—— 那句话已经不成立，别再照它做事。** 它现在由
+`check.js` 第 24 项每轮真跑，是硬门禁。当年那句顾虑是真的：它需要一个"判 `/` 是正则还是除号"的词法启发式，
+第一版就栽在这里 —— `60-tasks-detect.js` 里一个**含引号的正则字面量**让它以为进了字符串，从此整份文件后面的
+行全被剥成空，那个文件里 4 处裸读**一处都没报出来**，而汇总行照样打印"没有保护 0 处"。接进自检的**前提**是
+那些假绿假红都各自有了格子：脚本自带逐格自证（对位不过就退 2、结论作废），第 24 项另存一份按 `pin` 索引的
+期望数字逐格复算，再加接线／走到／对位三道自证（口径见上面那条编号列表与本页顶部那一行）。
 
-**最近一次审计结论（2026-09-21）：16 处裸读全部在 `try` 块内，没有保护的 0 处。**
+**裸读处数不在本页抄**：每轮 `npm run check` 都真跑一次并印当下的读数，要此刻的数就 `node tools/audit-safedoc.js`
+—— 抄一个日期进来等于新立一条会腐烂的承诺（口径同「枚数由尺读回来、文档不抄第二份」那一族）。
 
 ## audit-fields.js
 
@@ -624,7 +848,7 @@ node tools/audit-fields.js      # 只列出来，不判失败
 | 弹窗本体 391 格 | 全绿（最低 4.6） | 4.5 |
 
 `prefers-color-scheme` 是**媒体查询**，不是页面里的类 —— 集成层与 e2e 都拿默认那一档跑，
-所以**语法正常、集成全绿、真实浏览器全绿**，只有开黑夜的人看得见。文件顶上那句注释（`popup/pet.css:2`）当时还写着
+所以**语法正常、集成全绿、真实浏览器全绿**，只有开黑夜的人看得见。文件顶上那句注释（`popup/pet.css` 开头那两行，号已随文件改写漂走；今天那一版现读 `grep -n "中性色不动" popup/pet.css`）当时还写着
 「只替换强调色与光晕；中性色不动，保证文字对比度在各季都合格」—— **那句是推论，不是量出来的**。
 
 七格各自承重（`--selftest` 十二刀注入逐刀只红各的那一格）：
@@ -662,7 +886,9 @@ npm run theme -- --dump  # 把两处真源的读数原样打印，先确认量�
 ## audit-release-line-claims.js
 
 核**发布线**的那几个版本号 —— 文档里写「稳定版在 `main`（当前 N）」「支线推 `exp/N`」那一族句子，
-与 git 里真有的那个数是不是同一个（批次 279 / 队列 #89 + #90）。
+与 git 里真有的那个数是不是同一个（批次 279 / 队列 #89 + #90）；批次 290 / 队列 #98 起**再加一面**：
+文档对用户说「某一版是正式版」那种**身份句**也归它核；批次 294 / 队列 #103 起**再加第三面**：
+文档与盘上在「正式版还能不能追加改动」这件事上**反着说**，也归它核（冻结口径）。
 登记：`npm run check` **第 41 项**（真源就是本文件），手工复量 `node tools/audit-release-line-claims.js`。
 
 为什么需要它 —— 用户原话：「那条还写着稳定版 1.3.1 的旧口径就在 AGENTS §3.8，这轮收口时连尺
@@ -670,15 +896,47 @@ npm run theme -- --dump  # 把两处真源的读数原样打印，先确认量�
 
 | 哪一句 | 文档写的 | git／盘上 | 出事之前有尺吗 |
 | --- | --- | --- | --- |
-| `AGENTS.md:902` 支线推哪一条 | `exp/1.3.2` | 分支与 manifest 都是 **1.3.3** | **0 条**（第 34 项只比门面句，版本一致性只读工作树） |
-| `AGENTS.md:826` 稳定版当前几 | 1.3.2 | `main:manifest.json` = 1.3.2（**碰巧对**） | 0 条 —— 碰巧对不等于有尺 |
+| AGENTS.md「支线推哪一条」那一句（批次 279 当时记在第 902 行，号如今早漂了） | `exp/1.3.2` | 分支与 manifest 都是 **1.3.3** | **0 条**（第 34 项只比门面句，版本一致性只读工作树） |
+| AGENTS.md §3.8 开头「稳定版当前几」那一句（批次 279 当时记在第 826 行，号如今早漂了） | 1.3.2 | `main:manifest.json` = 1.3.2（**碰巧对**） | 0 条 —— 碰巧对不等于有尺 |
 | `main` 的门面两枚徽章 | 1.3.2 | 同上 | 只比门面句与台账引句，不比 `main:manifest.json` |
+| 支线手册某一节更新说明的标题 | 把实验那一版挂在"正式版"名下 | 工作树 `version_name` 带着 experimental | **0 条** —— 四条句式只在 AGENTS／HANDOVER／README 那几页找引导词，手册与 Release 说明根本不在扫描面里 |
+| 第三面（批次 294）：HANDOVER.md 页首按史实留着的那句「同一批…已并进正式版」（当时记在 `:34`，号如今早漂了） | 与盘上的口径**反着说** | 那一批（11-30）真并过，而 12-04 起 `v1.3.2` 已冻结、改动只进支线与预览包 | **0 条** —— 冻结这件事此前没有任何尺对着文档，两种相反的话并存三个批次、`npm test` 全绿 |
 
 失败形状与批次 85/86 那句「换课上限改了而 Release 页活了 8 个批次」逐字相同：
 **线上状态改了而文档没改，一条测试都不会红**，而读文档的人（含下一轮接手的 AI）会照着那句
 去推「正式版现在报废了吗」—— 这一族最贵的正是这一句。
 
-四格句式 + 门面 + 真源，`--selftest` 逐格对照（格数**只由它自己打印的那一行交出**，
+身份句那一面**为什么单开一面**（批次 290 / 队列 #98）：四条句式靠引导词钉住（稳定版在／实验支线／
+每轮把 main 合进／支线推），而那几页之外还有三页直接对用户讲版本身份 —— `docs/manual.html` 的更新
+说明标题、`release-notes-preview.md`、当前那一版的 `release-notes-N.md`。上一轮支线手册的标题就是这么
+把尚未转正的那一版说成正式版的，尺一条都读不到；判据只拦「版本号**大于** `main` 那一版」这一形，
+带「按史实／当时／已作废／原话／不构成承诺」的引述句只登记不判，`stable` 自己读不出时**单独红一句
+"本轮没能比"**而不是宣布没有假句（§2 #12）。加宽之前先拿只读探针在两条线上各量一遍（口径同 §5
+那条"放宽尺先量新增命中"）：支线面命中 16 处、门面面 20 处，**两侧当场都是 0 红**，所以这条尺
+不可能把 `main` 上那一页顶红。
+
+冻结口径那一面**为什么并进同一把尺而不是新开项号**（批次 294 / 队列 #103）：扫面、真源按线别取、
+掩码那一份、引述句只登记不判 —— 这四条纪律与身份句那一面**逐字相同**，新开一项只会多出一份会漂移的
+名单（口径同批次 148/151/157/168/184）。判据三条：
+
+- **口径从盘上读回，不写死布尔**：锚点「发布线：稳定版在」往下 8 行数两样形状的条数 —— 只有冻结形
+  （不再追加改动／从此冻结）⇒ `frozen`；只有并进正式那一族（旧那句"改动直接进正式版"，已被叫停）⇒ `live`。
+  ⚠️ 两样**都有** = 真源自己就反着说，**单独红一句**；一样**都没有**、或锚点被整段改写 = **读不出**，
+  也单独红，不许读成"发布线口径没问题"（§2 #12）。上一版 §3.8 与 §1.1、HANDOVER 页首同时并存两种
+  相反的话三个批次、`npm test` 全绿，正是这一格该提前响的那件事。
+- **只判与真源反着说的那一族**：冻结口径下拦那三句（改动直接进正式版 ／ 每轮换一次正式附件 ／
+  把修复并进某一版）；未冻结口径下方向反过来。同一把尺同时判两族 = 恒红 —— 批次 289 那条
+  「会误报的守卫和没有守卫一样害人」在这里一字不改地成立，所以加针之前先只读探针数盘上命中
+  （真跑出 6 处，全部是引述形状）。
+- **引述句只登记不判**：靠 叫停／旧那句／旧口径／的口径／按史实／当时／已作废／反着说 认出，
+  盘上那三页（`AGENTS.md` 的叫停叙述、`HANDOVER.md` 页首的日期归因、同页那句「已并进正式版」的史实句 —— 行号只在对账那一刻对得上，之后正文插一行它就漂）
+  都属这一族 —— 改的是**台账那一行补掩码词**，不是把尺放宽。
+
+卫生格在这一族**刻意不要求"至少扫到一处"**：现状就该 0 处反着说，0 命中是合法结果；尺会不会红由
+`--selftest` **两个方向各一刀**当证人（冻结口径下顶"直接进正式版"、真源反过来顶"已冻结"），
+而不是由文档里的命中数当证人 —— 与身份句那一面的卫生格**方向相反**，因为那一面现状本来就有命中。
+
+四条句式 + 身份句 + 冻结口径 + 门面 + 真源，`--selftest` 逐格对照（格数**只由它自己打印的那一行交出**，
 文档与本文件都不抄这个数；第 41 项拿它当**下限**比）：
 
 | 格 | 问的是 | 为什么要单独问 |
@@ -687,6 +945,8 @@ npm run theme -- --dump  # 把两处真源的读数原样打印，先确认量�
 | `exp-branch-mention` | 「实验支线 `exp/N`」等于工作树 manifest 的 version | 分支名与版本号脱钩时，下一轮会把改动推去一条不存在的支线 |
 | `merge-main-into-exp` | 「每轮把 `main` 合进 `exp/N`」同上 | §3.8 那条「实验版不许被孤立」的口径，号写错就等于规矩指向别处 |
 | `push-exp` | 「支线推 `exp/N`」同上 | 现场量到的那一句，改 main 的发布状态时没有任何东西会因此变红 |
+| `stable-identity-claim` | 「N 正式版／N 稳定版」里的那个 N 不许大于 `main` 那一版；引句只登记、真源读不出单独说话 | 手册与 Release 说明是**用户直接读的那一页**，而四条句式的引导词在那三页里一个字都没有 |
+| 冻结口径 | 盘上真源读到的是冻结还是并进正式（两样都有=矛盾、都没有=读不出，各单独红），文档里**反着说**那一族点名到 文件:行号 | 用户 12-04 明确叫停"又改正式版"，而此前**一条尺都没有**：`main` 转正后又追了 69 发提交（12-04 量）、含两发主题就叫「正式版补齐」 |
 | 门面徽章 | 用户点进来看到的那两个数 | 门面在 `main`，支线工作树那份只是指针 —— 取错文件会指着没读过的那一页说话 |
 | 线别判定 | 支线取 `main:manifest.json`，稳定线取工作树；认不出按最保守 | 同一把尺在两条线上必须读**对的那一份**，否则稳定线上恒红或恒绿 |
 | 卫生格 | 四条句式每条至少 1 处、真源读不出单独占一格、稳定线的"本轮没比"要说话 | §2 #21「静默 0 命中是最坏的一种绿」+ §2 #12「读不出不许塌进通过」 |
@@ -787,7 +1047,7 @@ message 监听器驱动完整答题往返。跑完会把实测条数落盘到 `.
 ## browser-e2e.js
 
 在**独立临时 profile** 里启动 Edge（绝不碰用户正在使用的实例），加载本仓库扩展，
-逐个访问本地 mock 页面，**逐功能交叉检验实际行为**。当前 171 个场景 / 1854 项断言。
+逐个访问本地 mock 页面，**逐功能交叉检验实际行为**。当前 175 个场景 / 1899 项断言。
 `OMITONE_E2E_FILTER=子串1,子串2` 可只跑其中几条（逗号 / 分号 / 竖线分隔，**定向跑不写全套计数**）。
 
 本轮补充角色动作相关覆盖：11 种 CSS 动作与立绘册入口、手动打断漫游/待机、
@@ -932,7 +1192,7 @@ npm run field-bridge                                                            
 ```
 
 `npm run field-logs` 补的是这条路的一半盲区：`debug-probe.js` 量得到**页面**（DOM、`_xxtApp`、
-`xxtAI.probe()`），但插件"当场怎么判的"那 200 条日志存在**扩展的 service worker** 侧，
+`xxtAI.probe()`），但插件"当场怎么判的"那批日志存在**扩展的 service worker** 侧，
 原先只有弹窗里「查看日志 / 复制日志」两个出口 —— 于是 agent 在现场其实还是半蒙眼的。
 它连的是同一个 9334 端口，只是把 `Runtime.evaluate` 发到 `service_worker` 目标上，
 **只取 `runtimeLogs` 这一个键**（同一份存储里躺着 API Key，整份 dump 一次就是把密钥打进终端）。
@@ -943,12 +1203,12 @@ npm run field-bridge                                                            
 ⚠️ `--grep=` 与 `--level=` 现在**同时管住两件事**：打印哪几条，以及报出的命中条数。
 这一格先前是坏的 —— 「最新一条距今 N 秒（过滤「X」）」那句里的 `N` 取自**未过滤**的环尾时间，
 于是四条互不相干的 needle 报出**同一个数**（实测 22 秒），而 0 条匹配时它照样给一句像结论的话。
-现在环尾与命中各自成行，命中 0 条会明说**这不等于「没发生过」**：环只留最后 200 条，
+现在环尾与命中各自成行，命中 0 条会明说**这不等于「没发生过」**：环只留最后那一截（条数与字节各一道上限），
 且 needle 必须是源码 `emitRuntimeLog` 里的原句（`--grep` 是子串不是正则，写 `a|b` 恒 0）—— 口径见仓库 `AGENTS.md` §2 #22。
 
 #### 起手先问两道：那张自报的条子只能证明"写过它的人在"（真源 `tools/check-concurrency.js`）
 
-用法与六格口径见上面那一行与 HANDOVER §0.45；规矩本体在 AGENTS §1.05。
+用法与七格口径见上面那一行与 HANDOVER §0.45；规矩本体在 AGENTS §1.05。
 
 ⚠️ **为什么一张条子不够**：`main-active.stamp` 是**自愿**的。现场两次并行编辑它都写着 `idle, shell only`，
 而盘上 18 个脏文件正压在 `tools/` + `src/page/` + `page.js`/`content.js` 上；另一次并发会话改完素材原档
@@ -963,9 +1223,77 @@ npm run field-bridge                                                            
 这一族不报错，只会让我把盘上那份别人的改动当成"我上一轮留下的"（§2 #12：读不出单独占一格，不许塌进放行）。
 ⚠️ **腿 2 分不清"我这轮刚改的"**：自己的条子新鲜且命中腿 2 时，要用 `git status --porcelain` 的脏名单
 逐一对上自己这一轮的账（AGENTS §1.05 那半句），才对得起"闸门红"这三个字。
+✅ **同一族的"自己这一轮"那一半从批次 301 起有出口了**（队列 #108；基准在批次 306 / 队列 #111 修对）：
+`--mine=CHANGELOG.md,tools/check.js` 把本轮改的那几份点名，尺自己核「条子归本会话（`session=` 与自己相同或
+`--stamp-mine`）∧ 窗口内每一份新脏文件都在名单上」，两条同时成立才交 `self-claimed`／EXIT=0，不用再手工对一遍。
+「晚于认领」那一维现在**是标签而不是闸**：基准取条子里那句 `claimedAt=`（没写才退回行首那次 touch），
+早于基准的那些**不关出口，但逐份点名到文件**（`via=mine-declared-preclaim`），基准出处一起印在那句话里。
+⚠️ **旧那一版的第三条是一把会误报的尺**：行首那枚按协议「每完成一步就再 touch 一次」，于是它永远比本轮
+早先改的台账／交接稿**更新** —— 「先改台账、收尾才认领」这一族正常工序**结构上永远走不到出口**
+（现场两轮都只能退回手工 `git diff --numstat` 对账），报出来的还是一句听起来像"别人在写"的话。
+**每一维各挡一种错法**：归因不到本会话 = 谁都能把别人刚改的报成自己的（那是把腿 2 整条拆掉）；
+名单漏一份 = 照旧按有人在写；早于认领却不点名 = 把别人正在改的那一份静默算进本轮。
+⚠️ **`claimedAt=` 只挪标签的基准，永远不参与新鲜判定**（新鲜只看行首那次 touch）—— 一枚能自己往前写的字段
+若兼管新鲜度，等于让认领的人把窗口无限重开。拿不到基准的四种脸（没写／对不上日期／在未来／比 touch 还新）
+**各单独占一格并一律退回行首那枚**，不许塌进"没写"那一格；另有三格各钉「`claimedAt=` 真被采用」
+「『早于认领』的份数按新基准算」「新鲜度照旧只读行首」。
+**格号是那张对照表里的声明顺序，加一格就全体挪位 —— 要引用就拿 `grep -n "tag: ." tools/check-concurrency.js` 里的 tag 原话，别把号抄进文档**（总数只以它自己打印那一行为准）。
+⚠️ **条子里那枚时间戳认 `T` 也认恰好一枚空格** —— 与行首那次 touch 属同一族形状（真源 `STAMP_TS`），**抽取那一手必须照抄它**：
+批次 306 现场量的，写成 `claimedAt=([^\s]*)` 会在空格处截断，于是手写的本地写法（`2026-12-06 15:17:54+08:00`）
+**永远读不出**、基准恒退回行首 —— 自证格若只钉 `T` 那一发，这一族坏了也是绿的。**缺秒／只写日期仍算「对不上日期」**，不许被放宽洗成「读得出」。
+⚠️ **名单是手敲的**：它挡得住漏报，**挡不住你把别人刚改的那一份抄进名单** ——
+提交仍只 `git add` 名单里那几份，`git add -A`／`git add .` 一律不许（AGENTS §3.4）。
+
+✅ **腿 1 那枚手敲的时刻从批次 406 起有盘证了**（队列 #209）：门现在当场 `stat` 那枚文件，把**文本 ISO** 与
+**盘上 mtime** 对撞成七态（`stampCorr`）—— `agree` / `text-newer` / `disk-newer` / `no-text` /
+`single-reading` / `stat-unreadable` / `absent`。拦线只拦两态：**文本比文件被写的那一刻还新**（容差外）与
+**mtime 量不到**，落 `writing / stamp-uncorroborated`（EXIT=1）—— 立这一维之前全文 `statSync(STAMP)` 命中 0 发，
+所以「条子距今 14 分钟」与按 OS 时钟独立算回的 **651 分钟**能同时印在同一发命令里（真盘五发对撞记录
+`.workbuddy/t406-disk-1fd1c8df.txt`，起手条子原件 `.workbuddy/t406-stamp-orig-1fd1c8df.bak`）。
+`disk-newer`（盘比文本新）是**保守方向、不改放行**：写完又碰过一次而已，拦它就是把工具自己锁死（§5）。
+✅ **`--recheck` 把「可复跑」变成判据**：同一套参数再问一发，两发各压成一份可比形状逐字段对账 ——
+一致才承认这一发放行；给出**不同判定＝按没放行（1）**并点出是哪一格变了；**只跑到一发＝读不出（2）**，
+不许塌进"一致"。年龄按分钟取整比、±1 分钟走软带（跨分钟边界的墙钟抖动不是漂移，否则这把尺自己就是假红）。
+两发反证都在格：**同一发与它自己对撞必须"一致"**（恒红证人）、**改一个字段必须报漂移**（恒绿证人）。
+
+✅ **第三道问的是「这一枚条目归谁」**（批次 319 / 队列 #121）：`node tools/check-concurrency.js --session=<本会话号> --task=#NN`。
+判据读 `.workbuddy/partners/board.md`「条目归属」那张表里的 `owner=`，**十一型 state 各占一格**：
+`not-asked` 没问这一维 / `bad-task` 问法坏了（`--task=` 后面没写号、写的不是 `#数字`）/ `no-board` 板读不出 /
+`not-registered` 板上没这枚号 / `no-owner` 有行但没有一行钉得住 owner / `ambiguous` owner 全躺在「一行写了两枚号」那些行上 /
+`self-unknown` 没带 `--session=` / `mine` 归我 / `other` 归别家 / `conflict` 一行钉了多个 owner /
+`released` 已交回谁都能领。**只有 `other` 与 `conflict` 挡线（EXIT=1）**；`bad-task`／`self-unknown` 走 **2**
+（问法坏了不是盘上坏了，加参数重问即可）；余下一律放行并各说各的话。
+- ⚠️ **这一维与文件那一维是两根，不许压成一根**：合并后 `blockedFiles` 单独留一格，首行那句「可以动／本轮收窄」
+  只回答文件；条目归别家时打印的是「文件可以动，条目归别家」—— 压成两态就把「按板上的顺序换下一条领」读成「停工」。
+- ⚠️ **`--task=` 只接起手那一发，`--done` 那一路不接**：条子的语义是「我要写」，交回只看条子归谁；
+  让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的口子。
+  这一句由第 38 项 i 格钉在源码上（`--done` 那一发 `probe({...})` 的实参对象里出现 `task:` 就红）。
+- ⚠️ **「一行一号」是这一格唯一的前提**：并写 `#a / #b` 的那一行读出来是 `ambiguous`（归属钉不住），
+  **不是**「没主所以可以领」；散文里那种「队首／队尾几枚号并排」照旧留着给人看，**归属只认那张表**。
+- ⚠️ **`owner=` 的词汇表**：填会话号 = 归那一家；`none` = 无主可领（→ `released`）；`hold` = 用户叫停别领（→ 按 `other` 挡线）；
+  **只有键名没有值 = 写了没填**（→ `no-owner`），不许被读成 `none`。领的那一家自己改 `owner=`，交回由它自己改回 `none`。
+- ⚠️ **`--task=` 不参与新鲜判定**：它与 `claimedAt=` 同一族 —— 只挪「这一枚算不算归我」那把标签，
+  永远不能把窗口重开或收窄（腿 1／腿 2 的读数与它无关）。
+**为什么要立这一格**（批次 315 现场）：两家同做队尾那一条，而起手那道门只问「有没有人在写文件」——
+板上那行明明写着另一家的会话号，盘上却一个字都读不回来，于是「谁领了哪条」只能靠散文猜。
+第 38 项 i 格同时钉接线（`probe()`  bodies 里真调 `applyTask(v, taskReadout({`、`applyTask` 里真写
+`v.blockedFiles` 与 `Math.max(v.exit, t.exit)`、`reportLines` 里那两句「文件可以动…」还在、
+CLI 里 `task: argStr('task', '')` 恰一发）与四页登记（**一处都没提就红**，措辞被整体改写时扫描会静默变成 0 命中）。
 
 `--selftest` **纯内存、一个字节都不落盘**（不碰条子、不碰构建产物），所以并发窗口里也能安全跑；
 格数从代码里的 `CELLS.length` 读回来 —— 第 38 项自证时读的也是这一格，不抄文档。
+
+⚠️ **窗口那两个口子与条子里那句 `window=<分>`，从批次 297 起才真接到判据上**（队列 #100）：
+`--window=<秒>` 与 `--window-min=<分>` 都给时按**更宽**那一发并说出谁赢了；条子里那句 `window=<分>`
+**只能放宽不能收窄**（窄掉窗口等于认领的人自己把门拆了），放宽**封顶 180 分钟**；读不出的值（`window=abc`）
+单独占一格并照调用方走。放宽后的窗口同时喂给腿 1（新鲜判定）与腿 2（脏文件 mtime 过滤）——
+只改打印数字、不改判定的那种"接口通了"由对照表第 45 与 49 格逮住（那一格把条子的 raw 串整条过
+`parseStamp → applyWindow → applyStamp`，与 `probe()` 走同一把映射）。
+**为什么"更宽"不是宽容**：这一族的危险方向永远是**早放行**。把 12 分钟误读成 40 分钟不会坏事，
+把 40 分钟读成 12 分钟却让两个人同时动手 —— 旧那一版正是两种都读不到：`--window-min=40` 静默无效
+（真开关叫 `--window=`、单位是秒），条子里的 `window=` 从头到尾没人解析，
+于是「我以为窗口放到 40 分钟」与「12 分钟就放行」同时成立，一条测试都不红
+（对端读数见 `.workbuddy/partners/status-9b9cc386.md` r68/r70/r114 那三格）。
 
 **全场唯一会动盘的那一发是 `--done`**（批次 175，会话任务 #60）：`node tools/check-concurrency.js --done --session=<本会话号>`。
 它读的是起手那一发同一份读数（`probe()` 交回的 `raw`），所以"这一发归谁"在两处不会长成两种说法。六格：
@@ -1012,6 +1340,19 @@ npm run field-bridge                                                            
 以及**默认路径仍然只读** —— `Target.createTarget` 只许待在 `--open-popup` 那一支里
 （新开一枚标签属于动现场，要先跟人确认），`worker` 那一格**单独永不**给出 `invalidated`。
 
+⚠️ **认牌那一层还有接线格**（批次 330 / 队列 #132）：`field-logs.js --selftest` 那 77 格只证
+`pickOurs()` 自己算得对 —— **把调用点摘掉它照旧全绿**，而现场 Omitone 排第 4，摘掉之后读回来的是别家的环
+（同上面 b 段「判定层挂着不叫，等于还是那句猜话」那一族）。所以第 37 项另外钉：三条读取路各自的
+`pickOurs(...)` 调用点、`if (!hit) return null;` 那一发早退、`swName: idpick.hitName` **两条路各 1 处**
+（只数下限不数上限 —— 第三条路带同一枚字段是好事，不是越界）、`sws[0]` 裸取**不许复活**（`logsCode` 已剥注释，
+注释里提不算），以及那句「不去连第 1 枚」的**坐标**（必须排在 SW 那一路问牌之后，否则它只是装饰）。
+七刀反向验证各红各的格（`.workbuddy/` 一次性脚本，跑完即删）：N1 摘 SW 路红 2 条、N2 摘扩展页面路红 1 条、
+N3 摘 popup 那枚的 `{ id: id }` 红 1 条、N4 把早退改成恒假红 1 条、N5 摘掉 `swName` 红 1 条、
+N6 把拒绝话改成中性 prose 红 1 条、N7 复活裸取红 3 条（接线没了 / 裸取回来了 / 拒绝话失去坐标 —— 合法邻居）。
+第一趟七刀全部**恰好翻倍**，越界 0 缺席 0 —— 那是采集器自己的锅：`fail()` 把多条 `bad` 条目 join 进
+**一个** `[FAIL]` 块，而我把同一批续行既收进 `head` 又收进 `body`，每条红数了两遍
+（**改的永远是预期怎么写，不是被验的那把尺**）。
+
 顺带两条 `field-logs.js` 同轮补的：SW 目标不在列表时它先**换一条读得到的路**
 （任一已开着的扩展页面读同一个键，只读；要它自己开一枚才加 `--open-popup`），
 并会明说「**这不证明后台醒着**」；环超过 180 秒（地板那两发 120×2）没有新条目时单独报一句
@@ -1024,6 +1365,73 @@ npm run field-bridge                                                            
 `Runtime.consoleAPICalled` 只能收 CDP 接上以后的新事件，连接前的历史控制台补不回来，所以 `not-observed` 不等于
 「没有告警」；`capture=unavailable` 是端口/附着失败，与桥判定也各占一格。要采一条只在重连时出现的诊断，
 先启动 `field-bridge --console-wait-ms=...`，在它采样期间重载扩展，别等告警已经过去再读。
+
+#### 第二根轴：那一页跑的 `content.js` 是哪一枚（真源同上，批次 345 / 队列 #143）
+
+上面那一根问的是**桥通不通**（`verdict`），这一根问的是**这一页里执行的字节是哪一份**（`rev`）。
+两根分开是因为现场那七趟把它们混成过一句话：被动复账里 `content bridge ready` 整环 0 发，
+于是「现场跑的是哪份 `content.js`」每趟只能写「读不出」—— 而 12-10 一发 20 行的**只读**一次性探针
+当场就读回来了：顶层帧带戳 `84018400c4`，磁盘那份是 `02ceaee046`，**两枚不同**。
+所以这一发现在并进 `READ_BRIDGE` 那同一枚只读表达式（多取一个全局变量，不发任何消息、不导航、不开标签），
+戳的**形状**从 `tools/concat-page.js` 的 `BRIDGE_STAMP_RE` 读回来，不在这里抄第二份名单。
+
+| 读数 | `rev` | 这一句**不**等于 | 处置 |
+| --- | --- | --- | --- |
+| 只读到一枚戳且与磁盘首行逐字相同 | `match` | 只证 `content.js` 这一份 —— 不证 `page.js`，也不证后台（后台走 `sw-loaded-rev.js`） | —— |
+| 只读到一枚戳但与磁盘不同 | `stale` | 不等于「修坏了」：这一页跑的是**改动之前那一份** | `chrome://extensions` 里重载扩展，**然后 F5 这一枚页面**（顺序不能反，AGENTS §3.3 第 3 步） |
+| 不同世界读出 2 枚以上戳 | `mixed` | 不等于「挑最新那枚当答案」—— 那是同一枚后台带着好几份，逐页各自加载状态不同 | `--url-match=` 换页各问一发 |
+| 问了却没有一枚世界带戳 | `no-rev` | 不等于「没注入」（那一格由桥说），更不许塌进 `stale` 去叫人重装 | 换一枚确定开着的课程页，或先 F5 再问 |
+| 磁盘 `content.js` 首行读不出戳 | `disk-unreadable` | **没有基准**：现场那一枚什么都证不了，既不说一致也不说旧 | 先跑 `npm run concat` 让戳行落回首行 |
+| 本轮没问这一维（旧调用方没带读数） | `not-asked` | 不等于「现场没带戳」——「没问」与「没问题」是两件事（§2 第 12 条） | 走 `npm run field-bridge` 那一发才问得到 |
+
+三条口径：① **`rev` 永远不改 `verdict`、永远不改出口码** —— 桥能用而戳是旧的，仍然 `verdict=alive`／EXIT=0，
+只是多印一行；把两根压成一根会把「桥好但页面没重载」读成桥断。② 子帧（iframe）里那些 Omitone 世界
+**没有戳是常态**（`typeof globalThis.OMITONE_CODE_REV_BRIDGE === "undefined"` 而 `chrome.runtime.id` 非空），
+所以「不带戳的枚数」只当**计数**印出来，从不进判据。③ CLI 只在问到了这一维时才印那一行 ——
+`not-asked` 单独占一格，不许被读成「现场没戳」。`npm run check` 第 37 项钉的是四枚针脚：
+只读那一发里还问得到 `OMITONE_CODE_REV_BRIDGE`、戳的形状仍从 `concat-page.js` 读、判定层里落格那一发
+**恰好 1 处**、CLI 那一行按「问没问」决定打不打；外加旧调用方（`tools/field-logs.js` 那三条读取路）
+拿判定层真跑一遍必须落 `not-asked` 且出口码照旧读得回来。
+
+#### 现场那份后台是哪一份，从此有一把尺（真源 `tools/sw-loaded-rev.js`，批次 323 / 队列 #123）
+
+AGENTS §7.7 原先写「MV3 的 SW 每次唤醒都从注册目录重读字节」，于是那句「跑着的那份 == 磁盘」
+由两样已有读数闭合：① `sha256(服务到的 background.js) == sha256(磁盘那份)`、② `ping.startedAt >= mtime`。
+批次 323 现场把这两发都跑到了、逐条成立，**而跑着的那份仍是旧的**（缺 42 行考试族真代码，
+`why: unknown_message` 就是这么来的）—— ① 证的是「浏览器把哪个字节序列交给人取」，不是「V8 现在执行哪份」。
+所以这一族换了一把能直接问到的尺：附着 SW 的 CDP 会话，`Debugger.enable` 之后从
+`scriptParsed` 事件里挑出 `background.js` 那一枚，`Debugger.getScriptSource` 把**执行中的正文**取回来。
+
+| 读数 | verdict | EXIT | 这句**不**等于 |
+| --- | --- | --- | --- |
+| 归一换行后摘要相同 | `match` | 0 | 不等于「现场行为对」—— 只证那一份字节是这一份 |
+| 摘要不同 | `stale` | 1 | 差分只数**真代码行**，注释改动不进 `absent` |
+| 端口上问不到扩展 SW 目标 | `no-target` | 2 | 不等于「扩展坏了」—— MV3 约 30 秒空闲就回收，交给 `field-bridge` 分五格 |
+| 名单里有 SW，但没有一枚自报品牌 | `not-ours` | 2 | 不等于「我们那枚坏了」—— **不附着、不比字节**，连的是别家的同名文件 |
+| 牌子问到了却不认得（自报名非空但对不上） | `id-unknown` | 2 | 不等于「没有差异」—— 那句 `idError` 要一起印出来 |
+| 本轮根本没问身份这一维 | `id-unasked` | 2 | 不等于「问过了且是我们的」——「没问」与「没问题」是两件事 |
+| 附着上了却没解析出那份脚本 | `no-script` | 2 | 不等于 `no-target`：各枚 SW 的解析份数一起印出来，别把「那枚是别的扩展」读成「我们这枚缺文件」 |
+| 磁盘读不出／端口连不上／附着报错 | `unreadable` | 2 | **永远不许读成 `stale`** —— 那会叫人去重装扩展（§2 #12） |
+
+三条口径：① **摘要比的是归一换行后的文本**，字节数与字符数**各印一格**（同一份 `background.js`
+现场读出 75834 字节 / 62192 字符，比长度必然得到一句「不一致」的假话，§7.7）；
+② **同长度不同内容照样 `stale`** —— 长度从不进判据；
+③ **默认路径全只读**：不发消息、不导航、不开标签，`Debugger.disable` 放在收尾且不抛。
+「SW 目标进没进列表」那一手的双 URL + 有界重试**只许有一份定义**，本工具
+`require('./field-logs.js')` 复用它的 `scanSwTargets(false, port)`（为此 `getJson` 加了显式端口参数，
+§2 #23），不在这里再写一遍第二把尺。处置仍是 §3.3 第 3 步：**重载扩展 + F5 那一枚页面**。
+
+**批次 331 补的那一维（身份先于字节，真源同上）**：`tools/sw-loaded-rev.js` 原先按文件名 `background.js`
+从 SW 名单里挑第 1 枚，而 #132 量到一台**只装了我们家扩展**的 Edge 158 上名单仍有 **4 枚**、ours 排**第 4**，
+微软自带两枚扩展的 SW 也叫 `background.js`（取证 `.workbuddy/swid-132-1fd1c8df.md`）。
+现在认牌**复用**批次 330 那一份（`pickOurs()`／`identityCell()`／`logs.BRAND`），本工具**不另写第二把尺**、也不再出现品牌字面量。
+`classify()` 的闸序即取证序：**磁盘 → 端口 → 有没有目标 → 是不是我们那枚 → 拿没拿到正文 → 才轮到比字节**
+（顺序倒了会把「连错了家」读成「没差异」或读成「缺文件」，两种都是放行）；`--json` 那六枚
+`identity`／`idAsked`／`idTotal`／`idName`／`idLedger`／`idError` **没问到的交 -1、台账交空数组**，永远不交 `0`／`false`（§2 #12）。
+⚠️ 顺带记一笔本轮撞到的**工具层**地雷（不是这把尺的锅）：`tools/check.js` 的 `stripComments()` 在认字符串字面量之前
+就把块注释开括号一路抹到文末 —— 被扫文件里任何一处**写在字符串里的块注释开括号**，会让那之后的所有文本针脚静默失明
+（本轮第 37 项有三格因此「注入红 0 条」，红的是采集器不是生产）。正解落在被扫那把尺自己身上
+（真源 `tools/sw-loaded-rev.js` 的 `isCodeLine()` 只数真代码行；这枚函数 12-07 `50db5f0` 就有，本轮去掉的是它体内字符串里那对两字符块注释开符、改成正则），**不是放宽针脚**；全仓同族候选已排进队列尾。
 
 `npm run field-shape` 就是上面那条命令换成 `--file=tools/field-shape.expr`。**什么时候跑它**：
 一条 e2e 断言在沙盒里绿、在真页面上却不生效（或反过来），第一件事不是改判据，
@@ -1147,17 +1555,61 @@ npm run manual
 - 打印完**校验产物**：页数、位图数（**必须为 0**，说明图都是矢量）、字体数。
   无头模式的 stdout 没有任何有用信息，"看产物"是唯一的成功判据
 - 页数异常少（< 5）直接报错退出 —— 通常是 HTML 没渲染完就打印了
+- 印完落一份**印刷记录** `docs/manual-print.json`（批次 386）：源文摘要 / 盖完版本那份摘要 / PDF 摘要 /
+  PDF 自带的打印时刻 / 页数 / 三枚盖入计数。`npm run check` 第 7 项第 9 格拿同一套摘要口径复算它 ——
+  于是「这份 PDF 印自哪一份 HTML」不再靠时间猜（**先改后印**与**先印后改**在时间轴上同形，时间猜不准）。
+  记录排在页数闸门**之后**：一份连渲染都没渲染完的 PDF 不配上「已对账」的身份。
 
 ## github-release.js
 
 ```bash
-npm run release -- push --message-file <提交信息文件> <改动文件...>
+npm run release -- push --message-file <提交信息文件> <改动文件...>   # 目标分支默认＝你现在站的这一条
+npm run release -- push --branch main --message-file <文件> README.md   # 跨分支只许把门面这样写（第 46 项）
 npm run release -- release <tag> --notes-file <Release说明文件>
 npm run release -- notes <tag>                    # 只改那一页的说明，不动 tag、不动附件
 npm run release -- verify  <tag>
 npm run release -- replace-asset <tag>           # 附件过期时按同名替换，不必重发整版
 npm run release -- check-msg <提交信息文件>      # 只校验提交信息形状，不联网、不需要令牌
+npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
+npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
+npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
+npm run release -- push-selftest                # 只核对提交目标分支的判定，不联网也不读令牌（第 46 项）
+npm run release -- push-align-selftest           # 只核对「远端写成 / 本地对齐」两本账，不联网也不起 git（同第 46 项）
+npm run release -- print-gate-selftest           # 只核对印刷记录闸的挡线格，不联网也不读令牌（#192-A）
 ```
+
+**为什么 `push` 收尾要对两本账**（批次 362，队列 #161）：REST 把提交写上去之后，老实现紧跟一发裸
+`git fetch origin <目标>` + `git reset --hard`，而本机 git 通道**会单独不通**（`api.github.com` 一路正常）——
+那一发要么抛 `Command failed`、要么挂死，两种都把已经写成的那一发印成整发失败（退出码 1）。
+把成功印成失败比失败更坏：下一发要么把同一棵树重推一遍，要么以为没推而漏推。板上记到第七发才立条目。
+现在的口径：**A 账（远端有没有写成）与 B 账（本地对不对齐）分账，退出码只由 A 账定。**
+A 账的证人不依赖本地 git —— 把「我发出去的那几枚 blob」与「远端那一发的树」逐枚比（`remoteWriteProof()`），
+删除项还要确认没回来；树被截断而路径取不到记 `partial`（既不是 `differ` 也不是 `proven`），回读失败记 `unreadable`，
+两态都红但红话不同。⚠️ **这一族是两发请求**：`GET /git/commits/<sha>` 回的 `tree` 只是**引用**（`{url, sha}`），
+可枚举清单要再问 `GET /git/trees/<treeSha>?recursive=1`。批次 362 现场：按"一发带回清单"写出来的回证在真接口上
+恒读成 `unreadable`，把**已经写成**的那一发判成 A 账没过（假红）；自测那 22 格当时全绿，因为**桩顺着同一个假设**
+写。现在桩只让 commits 那一发回引用，另有专门一格数请求序列（少一发或没带 `recursive` 就红）。
+B 账走 `gitAlignStep()`：**永不抛出**、带 90 秒硬上限（现场补跑那一发到 90 秒仍未返回），
+挂死／直接红／reset 红／本地头没挪四种各占一格，红的时候印「远端已写成 X ／ 本地没对齐 ／ 原因 Y」并给出补对齐的命令。
+跨分支那一发仍按设计不对齐，那一格写「按设计没动」，但 A 账红照样红。
+出口：`npm run release -- push-align-selftest` —— 纯表定态那一族（A 账四态 × B 账四态都在，空尺禁令）、
+`remoteWriteProof` 直连假服务端那一族、真跑 `cmdPush` 那一族（`fetch` 与 `git` 都桩在本函数里，所以敢在
+`npm test` 里跑）；格数由它自己打印那一行读回来、本页不抄数，`npm run check` 第 46 项另钉「自测真跑」
+「打印的格数 == 执行段里的 `cell(` 调用点」「`cmdPush` 体内不再出现裸 `git(['fetch'`」「两本账两件都接上」。
+
+**为什么 `push` 的目标分支要现读**（批次 356，队列 #155）：以前它吃的是写死的常量
+`var BRANCH = 'main'`（那一枚是**发布线**，
+本该只给 Release 的 `target_commitish` 与核验基准用）。于是站在实验支线上跑一发 `push`，日志首行印
+`远端 main = …`、末行印 `main → …`，**全程没说它在写发布线**，通道闸也不管这一族
+（`push` 属于「提交代码」，不属于「提供下载」—— 划得对，但它没料到 `push` 只有一个落点）。
+现场撞过一次：三份支线台账带着 `force: true` 写上 main，事后靠读回那发的唯一父提交才还原（取证在 `CHANGELOG.md` 批次 353）。
+现在的口径：**默认推到你现在站的这一条**（`git rev-parse --abbrev-ref HEAD` 现读），要跨分支只许把门面那一份
+（`README.md`）推到发布线，带了别的文件就**在发起任何请求之前**拒掉、一个字节都不发；
+跨分支那一发也**不对齐本地**（`reset --hard` 挪的是当前分支的指针，站在支线上跟着 reset 等于把支线扔到发布线上去）。
+分离头指针与「当前分支读不出」各占一格，不许塌成"没有分支"再挑一条默认值（AGENTS §2 #12）。
+出口：`npm run release -- push-selftest` —— 判据本体的逐格对照 + 真跑 `cmdPush` 那三格（把 `fetch` 桩成一发 404，
+所以敢在 `npm test` 里跑），格数由它自己打印那一行读回来、本页不抄数；`npm run check` 第 46 项钉住
+「自测真跑」「判据接在 `cmdPush` 身上」「分发那一发真交了 `--branch`」「跨分支三条判定都在」「两处登记都在」。
 
 **为什么会有 `replace-asset`**：tag 打完之后，main 上仍可能落**会影响安装包**的改动
 （`page.js` / `content.js` / 说明书）。这时线上附件就是旧的 —— 用户点下载拿到的是修复前的版本，
@@ -1186,7 +1638,112 @@ npm run release -- check-msg <提交信息文件>      # 只校验提交信息�
 ⚠️ `verify` 曾经只按 `ASSETS[].src` 找对应附件，于是**打进 zip 的文件永远找不到附件**、
 一律被判成过期 —— 自己建议"直接替换该附件"，自己却认不出已经换过了。现已改为
 「直接附件源比它自己 / 打进包的文件比本地重新构建的 zip」，且优先比 sha256 而不是字节数。
+
+### `retry-selftest`（退避重试那张表，批次 295 / 队列 #104）
+
+现场连红三发「远端没有分支 `exp/1.3.3`（fetch failed）」，而同一时刻 `git ls-remote` 读回的是提交号 ——
+错的是网络，不是仓库。`api()` 现在对 `api.github.com` 的**传输层抖动**自己重问（隔 20 秒、再 45 秒，共三发），
+判据是纯函数 `apiRetryClass(method, status, errMsg)`，真源只有一份：退避表 `API_RETRY_DELAYS_MS`
+与幂等表 `API_IDEMPOTENT_METHODS`。**要修的永远是网络，不是尺**，所以三条边界一条都不许松：
+
+- **只有「没答上」那一族重问**：`404` / `403` / `401` 一个字都不重试 —— 把 404 重试成"最终通了"，
+  等于把 `verify` 里那道「远端必须有这一支」的闸拆了。
+- **写请求（POST）永不重发已经发出去的那一发**：`socket hang up` 可能发生在服务端已经落库之后，
+  重发等于凭空多建一个 ref 或多一个提交。只有「TLS 握手之前就没连上」（请求根本没到达）才重发；
+  用尽后抛的消息点名"可能已在服务端生效，先用只读命令查远端再决定重跑"。
+- **每一发都要说话**：静默重试等于让人以为工具坏了；一次就通时则一个字都不打印。
+
+```bash
+node tools/github-release.js retry-selftest     # 28 格逐格对照，不联网、不读令牌、纯内存打桩
 ```
+
+接线由 `npm run check` **第 42 项**（真源 `tools/check.js` 的 `checkReleaseRetryBackoff()`）守着：
+它当场真跑上面那条命令，**格数从工具自己打印的那一行读回来**（不在文档里手抄，口径同批次 142 / 151），
+再静态问四格 —— 判据接在 `api()` 的**两支**（抛异常那一支与服务端答了状态码那一支各一处）、
+等待时长取自那张表、发数等于「表长 + 1」、幂等表里有 GET/HEAD/PUT/DELETE/PATCH 而**没有 POST**、
+自测里那三格关键对照（404 不重试 / 403 与 401 不靠重试 / POST 传输层断不重发）一格都没被删、
+以及 AGENTS §7.3 与本文件两处登记都在。摘掉任意一格都要红。
+
+### `preview-selftest`（预览 tag 落在哪一发，批次 298 / 队列 #106）
+
+现场起因（批次 296）：那一轮 `preview` 跑在 12:50:28，本轮提交 `a0610b5` 的 author date 是 12:50:54 ——
+命令运行时盘上根本没有那一发，于是它诚实地把 tag 落在当时的头（`7a03c62`）上并打印成功。
+日志里只有「远端 `exp/1.3.3` = 7a03c62」一行，**本地头从头到尾没印过**，
+所以"这一发的 tag 落在哪、是不是本轮那发"在盘上**读不出来**。
+
+⚠️ 原先登记的「本地 HEAD ≠ 远端头时照样退出 0」按实测不成立：`sameTree` 那一族自 `d7ffeda` 起就会抛
+（尺是 `git log --oneline -S "sameTree" -- tools/github-release.js`）。缺口不是拦不住，是**日志没有内容**。
+
+判据是四态、不许压成两态（AGENTS §2 #12）：`match` 同一发 / `reflow` 提交号不同但树逐字相同
+（REST 回退重签）/ `behind` 既不同号又不同树（本轮没推）/ `unreadable` 连号都读不出。
+最后一格**单独占一格**：喂显示用的 7 位短号时若判成"不同 → 落后"，就等于凭空造出一条方向明确的断言。
+出口只有一条：**挡住并说「先 push 再重跑 preview（本工具不会替你 push）」** ——
+自动替人 push 会把没审过的提交推上线，不是这一族该做的事。
+
+移动 tag 之后还要**从线上读回来**再比一次（AGENTS §7.3「只看命令退出码不算」）：
+`GET /git/ref/tags/preview` → 若是标签对象再解一层 `GET /git/tags/<sha>` → 交回提交号。
+「复查本身失败」单独占一格，且**永远压过"号对上了"**：那一句只说明没能复查，不等于 tag 没移动。
+
+```bash
+node tools/github-release.js preview-selftest   # 逐格对照，不联网、不读令牌、纯内存
+```
+
+接线同样由 `npm run check` **第 42 项**守着（不新开项号，口径同批次 148 / 151 / 157 / 168 / 184 / 273）：
+它当场真跑上面那条、**格数从工具自己打印的那一行读回来**（文档里不抄数，口径同批次 142），
+再静态问 `cmdPreview()` 真的调那三个函数、不再留裸的 `if (remoteHead !== localHead)`、
+按 `fatal` 那半截挡线、把**本地头**与那一格的判定都印进日志、回读失败留下原因、
+挡线那句仍点名"工具不替你 push"。摘掉任意一格都要红。
+
+### `swap-selftest`（换附件的先后，批次 335 / 队列 #136）
+
+现场起因（批次 334 收口那一发）：`npm run release -- preview` 第一次跑就退出码 1 ——
+它先把旧附件 `DELETE` 掉，再把新字节传上去，而**传字节那一发是裸 fetch**（`api()` 的退避重试管不到它，
+§7.3 也禁止把已发出的 POST 重发），那一发撞上 `fetch failed` 之后，下载口空了约 **25 秒**。
+用户点 README 那条永久直链看到的就是 404，而工具那边只留下一句"上传失败"。
+
+判据是**先后**，不是"有没有报错"——顺序摆对了，任何一次中断都只剩"一枚暂存件躺在服务器上"，
+旧附件照旧在位、下载口不断；顺序倒了既不报错也不留日志，只在窗口里让所有人下不到包。
+所以换附件走一条固定链路：**传成 `<原名>` + `.omitone-pending` 暂存名 → 等它 `state` 转 `uploaded`
+（问线上名单，不靠上传响应）→ 证到位才 `DELETE` 原名的旧附件 → `PATCH` 把暂存件改名顶上 → 再从线上读回来比一次**。
+等不到 uploaded 就收手并说「旧附件照旧在位」，把暂存件留在原地；下一轮按**摘要**认出它就是本轮那发，接着改名顶上，
+中断因此可续，不必整发重来。
+
+```bash
+node tools/github-release.js swap-selftest      # 逐格对照，不联网、不读令牌、纯内存打桩
+```
+
+接线同样由 `npm run check` **第 42 项**守着（不新开项号，口径同批次 148 / 151 / 157 / 168 / 184 / 273 / 298）：
+它当场真跑上面那条、**格数从工具自己打印的那一行读回来**（文档里不抄数），
+再按源码顺序钉住「传新字节 → 删旧附件 → 改名顶上」三者的先后、等待那一圈真读
+`STAGE_READY_TRIES` / `STAGE_READY_MS` 两枚常数（改成写死的数字等于以后调预算没人知道）、
+失败路径仍说「旧附件照旧在位」，并钉住**只有一条路**：两个 helper 之外不许再出现删附件、
+全文件只许一处传字节 POST 与一处"附件上传失败"出口、三个落点（`release` / `replace-asset` / `preview`）
+都得真调 `swapAsset()`。摘掉任意一格都要红。
+
+### `print-gate-selftest`（印刷记录闸，批次 431 / 队列 #192-A）
+
+现场起因（批次 386 记下的残账）：手册 HTML 源被改过之后，印出来的 PDF 与印刷记录
+（`manual-print.json`）**未必跟着重印** —— 用户下载到的说明书与包里的版本对不上，
+而接口、退出码、日志全都不知道这件事（队列 #192 那一族）。裁决（用户点单）：**挡线** ——
+三条上传路径（`release` / `replace-asset` / `preview`）都在第一次联网之前问
+`printGateBlockReason()`，记录与盘对不上就打印原因、非零退出；`verify` 是只读核验，
+**不装这道闸**（装了就得到一条恒红的发版流程）。
+
+闸的判据九格、**读不出永不读成绿**：记录侧（不存在 / 读不出 JSON / 缺字段）与盘侧
+（PDF 摘要对不上 / 打印时刻读不出 / 时刻不是同一次 / manifest 升了版还是按旧版印的 /
+改过手册没重印 / 盖入计数换了口径）各占一格，多处不一致不并格。
+
+这个子自测**不联网、不读令牌**：判据刀全部走纯内存夹具，记录侧三种形状借只读真盘证人
+（永不存在的幽灵路径、`manual-pdf.js` 源码、`manifest.json`），跑完零残留。
+
+```bash
+node tools/github-release.js print-gate-selftest  # 逐格对照，不联网、不读令牌
+```
+
+接线由 `npm run check` **第 34 项**守着（不新开项号，与通道闸 / 预览落点同族）：
+三条路径钉「问在第一次联网之前、挡下之后非零退出」（exitCode 那枚从闸那问起找 ——
+函数体里通道闸在前，取第一发会把通道闸当成印刷闸）、`cmdVerify` 钉「没被接进印刷闸」、
+当场真跑上面那条、**格数从工具自己打印的那一行读回来**（本页不抄数）。摘掉任意一格都要红。
 
 **首选 `git push`，不是这里的 `push` 子命令**（2026-09-21 更正过）：原先写的是"这台机器
 `git push` 能连上却永远不返回"，实测真正的报错是 **缺凭据** ——
@@ -1232,8 +1789,629 @@ npm run release -- check-msg <提交信息文件>      # 只校验提交信息�
 （`tokenPath()` 已按此路径读）。⚠️ **刻意放在仓库之外**：仓库内的文件哪怕 .gitignore 挡住了，
 也随时可能被 `git add -f`、被打包工具带走、或被 AI 读进上下文；Windows 主目录下还有一部分
 会被 OneDrive 同步。两层叠加才安全（原因全文见脚本文件头与 HANDOVER §0.5）。
-用完**立刻 revoke 并删掉**，它不该长期留在磁盘上；顺序是"发版 → 核验远端 → 再删令牌"
-（§3.5 那次提前删令牌，结果 Release 和附件都没发出去）。
+**有效期由使用者自己定**（现在这一枚是 1 个月）：有效期内直接复用同一份，**不许催他 revoke、不许主动删那份文件**，只有他明确说了之后才删；过期或 401 就请他换一枚写进同一路径（细则见 AGENTS §7.5、HANDOVER §0.5）。
+清理的时机照旧排在发版之后：顺序是"发版 → 核验远端 → 才谈令牌"（§3.5 那次提前删令牌，结果 Release 和附件都没发出去）。
+
+## audit-live-pointers.js
+
+**指令页里那些写死的「文件:行号」，上面插进一行就漂** —— 而漂了没有任何东西会红：
+文件语法正常、集成与真实浏览器测试全绿，只有下一轮照着那个号去读的人读到别的事。
+这一族在批次 307／308 现场连续复发两次（说明书页变长把台账里三枚号顶偏；CHANGELOG 那一枚被顶成一页别的事），
+所以从批次 313 起机器化，接在 `check.js` **第 43 项**。
+
+三种跑法：
+
+- `node tools/audit-live-pointers.js` —— 对账 + 失败退出非 0（第 43 项走的是 require 进来直接调 `auditFiles`，不 spawn）
+- `--report` —— 只印台账（扫了几页、识别几枚、写死未指出口几枚），**不判成败**，给人回写台账用
+- `node tools/audit-live-pointers.js --exits` —— 只跑**出口句**那一维（整页档 + 台账最新段），有问题退出非 0（第 43 项同样走 require，调 `auditExitFaces`）
+- `--selftest` —— 逐格对照，纯内存不落盘；**格数只在它自己打印的那一行里**，第 43 项当场读回来并要求下限，文档不抄这个数
+
+### 口径为什么收窄成"只判代码文件的裸行号"
+
+立尺前跑了三轮只读探针（都落在 `.workbuddy/`，跑完即删，数抄在这里当下一轮决定"要不要加宽"的唯一依据）：
+
+| 候选判据 | 实测 | 结论 |
+| --- | --- | --- |
+| 号越界（指到文件末尾之外） | 三页里**越界 0 枚** —— 而本轮那批错号全都不越界 | 单独用它等于零覆盖，只能当其中一格 |
+| 引句回读（指针旁边那句引文要真在目标那一行） | 命中 1153 处里 **740 处当场假红（64%）** | **不做** —— 会误报的守卫和没有守卫一样害人 |
+| 引用目标里找得到那句话 | **22 / 33 误报（67%）**（同一句话被改写、挪行、或目标本身是台账的史实段） | **不做** |
+| 代码指针 ±3 行按符号名匹配 | 匹配上 40 处、匹配不上 151 处 | **不做全仓尺** —— 那个"匹配不上"里大半是合法的历史句 |
+
+留下的窄尺是**纪律闸**而不是语义闸：凡是往指令页落**代码文件的裸行号**，必须同时落一句出口（「号现读 `grep -n`」／「号不写死」）
+或一句历史掩码（「当时」「按史实」「已作废」「顶成了」）。**文档互指的号只登记不判** ——
+`notes/` 那批台账按史实不回改，而门面页那一页的行号本来就允许"当时是多少"这种句子。
+
+⚠️ 掩码词表**故意不含**「实测／现场／量过／读数」：那四个词在仓库里遍地都是，
+掺进去等于让每一句漂号都自带通行证（同一族见 AGENTS §1.05 那句「门卡只能从盘上量」）。
+
+### 三态读不到各占一格
+
+目标文件不在盘上时，这把尺**不许**直接说"断链"，也不许沉默：
+
+- **未跟踪**（`.gitignore` 区，如 `notes/`、`.workbuddy/`）→ **只告警**，因为那是"这一族不在尺的管辖范围"，不是"号写错了"
+- **已跟踪**而号超过文件行数 → **真断链**，报红并点名是哪一页的哪一行引的
+- **git 自己读不出**（没装／不是仓库／超时）→ 单独一句"没能判定是否跟踪"，**不许塌进上面两格**（AGENTS §2 #12）
+
+某一页整个读不到（改名／删掉／编码坏）单独红；整面全都读不到时这一项**作废结论**而不是打印通过（面宽现读 `grep -n "var DOC_PAGE_EXT" tools/audit-live-pointers.js`）。
+还有第 5 格：正则一格都不命中（识别 0 枚）而卫生格没红 → 报"形状被整体改写，这把尺从此扫不到东西"（AGENTS §2 #21）。
+
+### 台账档：只判「最新那一批的段」（批次 390 ／ 队列 #195）
+
+**这把尺原本只扫三页指令页，而绝大多数 `文件:行号` 躺在台账里** —— AGENTS §7.11 那句
+「写指针要么指出口、要么写成历史句」在台账本体上没有任何尺。批次 390 先量假红面再决定扩不扩
+（一次性只读探针 `.workbuddy/t390-ptrscope-1fd1c8df.js`，gitignore 区；下面这些数都是**当时**整页扫量回来的）：
+
+| 面 | 当时量到（写死／越界／目标读不到） | 只判最新那一段 |
+| --- | --- | --- |
+| `CHANGELOG.md` 整页 | 164／6／31 | **0／0／0**（当时那一段是「### 批次 389」） |
+| `HANDOVER.md` 整页 | 60／2／24 | **0／0／0**（当时那一段是「### 1.18」） |
+| `.workbuddy/partners/board.md` | 71／1／21 | **不纳入**：不在 git 跟踪里、段序也不是 newest 在前 |
+
+⇒ 整页扩面会把三百多条"历轮当时的账"当场抓红，而 §4 末规定台账 append-only 不许回改 ——
+**那条路只能靠改史来变绿**，所以判据只能落在"本轮新写的那一段"。落法是 `auditLedger()`：段锚**按页给**
+（CHANGELOG 用 `### 批次 ` 那一形、HANDOVER 用 `### 1.` 那一形，两页都不是"第一个／最后一个 `### `"），
+只喂那一段的文本、报**盘上的绝对号**，判据仍走 `auditFiles` 那一支 —— **不另写第二把尺**（另写一份就会漂，
+漂了两边各自都自洽）。两页都认不出段时单独红「这一档没跑」，**不许退回整页档**：
+退回会把「台账档没跑」伪装成「整页档跑过了」。台账那一段合法地可以一枚指针都没有，
+所以它的「识别 0 枚」只进统计、不进红；§5 要的「一处都没扫到就单独说话」由「这一档没跑」那一格承担。
+
+跑法 `node tools/audit-live-pointers.js --ledger`；接在 `check.js` **第 43 项**的 f 格（不新开项号）。
+每轮把认到的**段题与行号区间**打印出来 —— 那一眼是判据的一部分：段序一旦反过来，
+"最新那一段"会认错落点，而格数照样够、闸门照样绿。
+
+### 出口句那一维：那句 grep 命令今天还认不认得回东西（批次 405 ／ 队列 #208）
+
+上一节说的「指出口」把出口句当成合法通行证，**可从来没有尺量过这句话跑不跑得动**。
+它比行号更阴：行号漂了至少还指向另一行，出口句写错只是**返回空** —— 不报错、不留日志。
+于是一条读不回的出口句，实际效果是那一格自己把门拆了，而拆门这件事没有尺看得见。这一维就补这一眼。
+
+判据仍走同一套走针（`collectSpans`：同套围栏、同套盘上绝对号），但格子**独立成族**，与指针族互不合并：
+
+| 格 | 何时落 | 会不会红 |
+| --- | --- | --- |
+| `hit` | 目标里真读回来了 | 否 |
+| `wrong-file` | 点名的文件没有，**别的跟踪件**里有 —— 那句把人带去错的门 | **会** |
+| `absent` | 全仓读不回，同行既不是历史句也不是占位洞 | **会** |
+| `anchor-shift` | 串以 `^` 打头而去锚就命中 —— 真身在缩进后面，写法人跑不出东西 | **会** |
+| `dollar-trailing` | 串以 `$` 收尾而去锚就命中 —— 那一行尾部还有别的东西 | **会** |
+| `target-absent` | 点名目标在跟踪名单里却读不到（真断链） | **会** |
+| `pool-unknown` | git 答不出名单，目录／glob 目标无从展开 | **会**（不知道不是没事） |
+| `zero-lie` | **只在闸内两面**（`auditExitFaces` 传 `assertZeroLive`）：同行明说「跑出 0」，而点名的目标今天有命中 —— 这句话在这一面上已经说不通 | **会**（同一枚在历史面只走告警） |
+| `placeholder` | 洞还没填：串是留给人换的元名（尖括号、「字段名」、独立成词的 `批次 N`），**目标写成 `<文件>` 也算** | 否（是洞就叫洞） |
+| `history-mask` | 同行明说「当时／按史实／已作废／旧那句」 | 否 |
+| `zero-witness` | 目标读得回、盘上就是 0 命中，而出口句前后 ≤14 字内紧贴一枚**独立成词的 0** —— 这句的真值条件本来就是「跑出 0」 | 否（要求改成「目标可读」；目标真读不到仍走 `target-absent` 红） |
+| `unsupported`／`bad-regex` | 整词 `-w`／`-x`、`[[:alpha:]]` 这类 JS 没有等价物的码型 | 否，但**单独占一格** |
+| `no-needle`／`no-target`／`multi-pattern`／`pattern-file`／`not-a-command` | 拆不出唯一形状 | 否（宁缺毋滥） |
+| `target-untracked` | 目标真在 `.gitignore` 区（`notes/`、`expr/` 那一类），换台机器读不到 | **只告警**，口径同上「三态」。⚠️ 批次 427 起**不再把 git 的路径排除语法算进来** —— 那一形交下面那格 |
+| `pathspec-filter` | 目标**清一色**是 git pathspec **排除**写法（`:!X`／`:(exclude)X`）：命令没有可判的目标，照跟踪名单判它就会报出一句关于**跟踪件**的假话。⚠️ `filters` 收的是**整族**魔块（判据＝落在目标位、首字符是冒号，见 `pathspecExclude()`），非排除那六形走下一格 —— ⛔ 别把本格读成「整族都豁免」（批次 428／队列 #231） | 否（出声不判，⛔ 也不静默丢；正控在自测第 54 格） |
+| `pathspec-magic` | 目标里混着**非排除**的 pathspec 魔块（`:(glob)`／`:/`／`:^`／`:./`／`:(icase)`／`:(literal)`）—— 这几形**指向真文件**，而本尺不会展开它们，于是「这一枚没判」 | 否（出声不判：告警点名那一枚，⛔ 不许说成「这条命令没有可判的目标」，更不许读成「都正常」；目标清一色是这一族才落本格，真目标混着它照常判 hit。正控在自测第 55 格） |
+
+⛔ **别拿 JS 正则读 grep** —— 这一维的承重全在那张三向方言表（BRE／ERE／定长）：
+BRE 里裸的 `( ) | + ? { }` 是**字面量**，加了反斜杠才特殊，JS 恰好相反。本轮起手那份一次性探针
+（`.workbuddy/t405-probe-exit4-1fd1c8df.js`）据此报出「25 枚假死句」，真 `grep` 现场量到 **4 行** ——
+错在翻译层，不在台账。修法是把口径钉成差分回路：`.workbuddy/t405-diff-1fd1c8df.js` 让同一条出口句
+在真 grep 与本工具之间逐枚对撞（**一致 15 ／ 不一致 0**），`.workbuddy/t405-rxcase-1fd1c8df.js`
+再拿 7 个手写方言格对撞（7／7 同形）。`--selftest` 里「读法相反」与「字面点」两格把
+「或然与分组在两种方言里方向相反」「定长那一手不许把点当通配」钉成回归证人 ——
+表若退回 naive 正则，当场掉成 `absent`。
+
+另一枚**推翻预设**的实测分两层。第一层：这台 GNU grep 3.0 **忽略行尾的回车**（受控夹具 `ax` 加回车换行、
+模式带行尾锚，命中 1 行），而 JS 的 `m` 旗本来就把 `\r` 当行终止符 —— 所以 `串$` 两边**同口径**，
+原计划立的「CRLF 行尾锚」那一格是幻影，换成了 `dollar-trailing`（量的是「那一行尾部还有别的东西」，与换行风格无关）。
+第二层是补测出来的：分岔在 **`串\r` 这种写法** —— `printf 'aa\r\n' | grep -c 'a\r$'` = **0**（grep 把行尾 CR 丢了才匹配），
+裸 JS 却数出 **1** 枚。`rxCount()` 于是先把**行尾**那枚 CR 摘掉再匹配；行**中**的孤立 CR 照原样留着，
+那一支（grep 当数据、JS 当换行）是**说清的边界**不是漏网。自测 ㊶ 两向都有证人，取证
+`.workbuddy/t405-crlf-1fd1c8df.js` 与 `t405-knife7-1fd1c8df.js`。
+
+反向验证（§5 要的「症状注入后必须有人红」）。四把刀在翻译层与接线面上：塌方言表（`-E` 当 BRE 翻）
+→ 自测红；把 `check.js` 的调用点换成一份假读数 → 第 43 项点名「找不到调用点」红；把占位豁免表加宽成
+空分支 → 自测红。整页档那一维另跑五发，逐字节复原后 sha 与起手一致（`t405-knife5/6/7/8-1fd1c8df.js`）：
+死句 → `absent` 红、真串挪错门 → `wrong-file` 红、`^` 锚漂进缩进 → `anchor-shift` 红、
+`串$` 而真行带尾巴 → `dollar-trailing` 红，两条**真话**（含 `checkLivePointers();$` 这种 CRLF 行尾锚）
+照旧绿。⚠️ 这一轮还有一发**刀自己错了**的现场记录：`grep -n "checkLivePointers\);$"` 被期望「不红」，
+实际那句 grep 本来就 0 行（漏写 `\(`）—— 闸报 `absent` 是**对的**。教训同 §7.11 那句：
+**注入的每一发出口句，落刀前自己也要真跑一发**，否则红因分不清是尺坏还是刀歪。
+
+存量口径（上岗前先量，别拿旧探针的数当账）：整页档三页当前会红 **0** 条，台账最新段 **0** 条
+⇒ 硬闸直接上岗。闸**管不到**的历史段另有一笔账：把全部跟踪 markdown（29 页，除三页指令页）扫一遍是
+当时会红 **17** 条（`wrong-file` 14 ／ `absent` 3），**全躺在两本台账的历史行里**（这一诊断批次 408 盘上读回推翻：现读闸外会红 **0** 条，见下「负命中证人那一格」）
+（`.workbuddy/t405-census-1fd1c8df.txt`）—— 这正是「台账档只判最新段」的又一枚证据，整页扫台账等于要人去改史。
+本轮顺手改掉的只有闸外那两枚活句（`docs/AGENTS-why.md` 一处补历史掩码、一处把元名写成能跑的形状）；
+历史段那 17 条**不改**，回写时按「闸外存量」记，不当 bug 数。
+
+体量那一头也在这把尺的射程里：往 `AGENTS.md` §7.11 加这一条规矩时把它顶到含 CR **12238**（上限 12000，
+而起手那份只剩两枚字余量）。处置是走守则自己的「下沉」那条 —— §1.0 名字出处、§7.7 换证法、§7.11 方言与
+CR 口径三处理由逐字搬进 `docs/AGENTS-why.md` 第六批（只追加、纯 LF、别段不动），原位各留一行短规矩，
+出口写成 `grep -n <串> docs/AGENTS-why.md` 那一形（占位不判，但两发都当场真跑过才算落档）——
+收口后整页档 `hit` 由 8 枚涨到 **10** 枚、含 CR 回到 **11951**（余 49）。
+
+接线：`check.js` 第 43 项在自测地板之外另加**空尺闸**（识别数不为 0 且至少一枚 `hit`，否则翻译层只会说「没有」）、
+两档各判一次、以及「调用点在场」那一格（删掉接线时自测照样全绿，正是要拦的那一形）。
+
+### 负命中证人那一格：说 0 的出口句**不是**死句（批次 408 ／ 队列 #211）
+
+上一节末记的那笔「闸外存量 17 条会红」，本轮盘上读回的真相是**尺缺一格**，不是史实漂了。
+只读探针（`.workbuddy/t408-probe3-1fd1c8df.js`）逐枚量那 17 条：**16 条的出口句两侧 ≤14 字内就贴着一枚独立成词的 `0`**
+（距离实测 2～9 字），形如「`restudy` 在这两份文件里逐字命中 **0** 次」（历轮台账那一段，**当时**钉在 `CHANGELOG.md:267` —— 那一枚号今天落在台账的一枚**空行**上，证人现读 `grep -n "在这两份文件里逐字命中" CHANGELOG.md`，本轮量到命中 2 枚）、
+「`grep -c "极窄弹窗" tools/browser-e2e.js` **0 处**」（出处按史实钉在 `HANDOVER.md:2918` —— 那一枚号不再指证人，⛔ 别拿它当今天的门；证人现读 `grep -n "批次 271" HANDOVER.md` 那一节；本门面落笔前复量：那句主张今天仍 0 枚）—— 这些句子是**负命中证人**，
+作者写下它时的真值条件就是「这一发跑出 0」。老口径只有「至少命中 1 才算活句」那一判据，于是把「我量到过 0」
+当场判成「这句把人带去错的门」，**方向恰好相反**：唯一能让那句话成立的盘上事实（0 枚），正是让它变红的原因。
+剩下那一枚（`CHANGELOG.md:774`）才是真漂的读数，走掩码，见下；证人现读 `grep -n "唯一那枚真漂按" CHANGELOG.md`（恰 1 枚）。
+
+三种收法过判断栏，裁的是「修尺」：把配方本身改成跑得通的形状（B）要重写 16 条**历史行** —— §4 末规定台账
+append-only，那条路只能靠改史变绿；把硬闸扩到台账历史行更糟（同一族上一轮 390 已经量过：整页扩面会抓红三百多条
+历轮当时的账）。所以动的是判据：`total == 0` 那一支先问一句「这句是不是自己说了跑出 0」，是就叫 `zero-witness`、
+**不红**，但要求仍然在 —— 目标文件读不到还是走 `target-absent`，未跟踪还是走 `target-untracked` 告警，
+那两支都在零证人判定**之前** return，所以这一格不是挡箭牌。
+
+⚠️ 承重全在**独立成词**那一手（`zeroWitnessGap()` 里对左右邻字符的 `!/[0-9.]/` 断言）：少了它，
+「命中 **10 处**」里那枚 `0`、`**405** 枚` 里那枚 `0`、`1.0 版` 里那枚 `0` 都会把**正声称**豁免成负证人 ——
+那是最温和的一形空分支刀（自测 ㊸ 钉死，反向刀 四a 摘掉这一手，㉚ 与 ㊸ 当场双双红）。
+⛔ 这里也**不许用 `\b`**：CJK 后面从来不构成词边界，「命中 0 次」里 `0` 两侧都是汉字，`\b` 一条都不匹配。
+
+同一族的另一半是**现行那一段必须对得上盘**：`zero-lie` 只挂在闸内两面（`auditExitFaces` 给整页档与台账最新段
+都传 `assertZeroLive: true`，自测 ㊹ 数的是**函数体内**这个字面量恰 2 处（全文 `grep -n` 有 3 行，第三枚在 ㊹ 自己的源码文本里）—— 摘掉任一面，两面各自算账那格立刻红）。
+它上岗当天就抓到一枚真谎：`tools/README.md:626`（号在本页里漂了两行，证人现读 `grep -n "BD-2（批次 393" tools/README.md`）那句「命中 **0 处**」是**当时**的读数，说的是「这一枚进表之前」，
+而串今天在全仓有 7 枚 ⇒ 同行补「（当时）」掩码，**不是**把尺调宽（反向刀 三 摘掉那两个字，恰红 1 条并点名 626）。
+台账那一枚真漂同法处置：`CHANGELOG.md:774`（号今天漂到批次 369 那一节的标题上，证人现读 `grep -n "唯一那枚真漂按" CHANGELOG.md`）那两个数（13 处／16 处）是当轮读数，今天现读 1 处／32 处，
+同行补「当时」二字（同行替换、行数 18234 不变，脚本 `.workbuddy/t408-mask756-1fd1c8df.py`）。
+
+净账（现读，全部跟踪 markdown 除三页指令页，`.workbuddy/t408-census-1fd1c8df.txt`）：识别出口句 **39262 枚不变**，
+会红 **17 条 → 0**（`wrong-file` 14／`absent` 3 → 0／0）；落进新格 **26 枚**，其中 **16 枚**目标今天确实 0、
+**10 枚**是「说 0 而目标今天有命中」—— 这 10 枚以前静躺在 `hit`／`history-mask` 里，**一格都不红**，
+现在全部出声（告警 30 条里就含它们）。`hit` 177 → 166、`history-mask` 56 → 58（后两枚是 756 那句补了「当时」）。
+窗口宽度的代价也量了：`EXIT_ZERO_GAP` 从 14 放宽到 60 字，闸外零证人由 26 涨到 36（**多豁免 10 枚**），
+而会红仍 0、`--selftest` 仍全绿 —— ⇒ 夹具量不出这件事，宽度只能拿真仓量；写宽等于把「这句本来就说没有」
+的通行证发给一整段别的话。反向四刀与逐字节复原见 `.workbuddy/t408-knife-1fd1c8df.txt`。
+
+自捉一发（不在原计划里）：统计那句「负命中证人 N 枚」原先拿 `cells` 的两张**计数器**分桶，而闸外那批
+「说 0 而目标今天有命中」落的是 `zero-witness`（带 `n>0`）、只有闸内才改叫 `zero-lie` —— 于是把 10 枚假话
+数成了「今天仍为 0」，账面正好假干净。改成分桶从 `exits` **行**里数，并补自测 ㊺ 钉住。
+教训同 §2 #21 那一族：**豁免了多少**这件事必须由行来作证，不能由计数器的名字来作证。
+
+### 整页档那一面的宽度：地板三页 ∪ 全部跟踪的文档页（批次 424 ／ 队列 #227）
+
+上一轮交接词里那句「**尺的扫描面之外那一份下沉档案里，把手仍带上一轮钉死的三种危险形状 —— 11 枚**」，
+**本轮按字面复量后被自己的读数推翻**：那 11 枚是探针写粗了造成的假账。一次性只读探针
+`.workbuddy/t423-facecensus-1fd1c8df.py` 拿**整个反引号跨度**去撞「花括号／单引号／反斜杠」，
+而真尺判的是**解析出来的 needle**（模式内容），引号**定界符**从来不进判据 —— `grep -n '^### 批次 316'` 里那对
+单引号是 shell 的，不是模式的。逐枚两通路复量（`.workbuddy/t424-twopath-1fd1c8df.py`，六形各跑两条通路）：
+五形两通路**同义**（退出码也一致），第六形是管道、argv 通路根本不成形，**单独占一格**；
+而真尺对 `docs/AGENTS-why.md` 整页扫量回来 3910 枚把手、进判据 **12** 枚、不同义 **0** 枚、`path-divergent` **0** 条
+（`.workbuddy/t424-facejoin-1fd1c8df.js`，只读、判据全走导出的 `auditExits`，没另抄一份逻辑）。
+⇒ 活①的结论是**一枚都不换形**；⛔ 也别照抄 421 的补救形 —— 这一轮连"要不要补救"都还没成立。
+
+**并面（活②）先量后判**，三档读数（都是当时从盘上量回来的，别当今天的账）：
+
+| 面 | 把手 | 会红格 | 备注 |
+| --- | --- | --- | --- |
+| 地板三页 | ~110 | 0 | 上一轮的老面 |
+| 地板 ∪ 全部 tracked 的 `.md`/`.html`（不含两本台账）＝32 页 | 10842 | **0** | 指针族也从 6 枚涨到 **15** 枚（代码 1／文档 14） |
+| 再把两本台账整页扫进来 | 44285 | **24**（`path-divergent` 14 ＋ `zero-lie` 10） | 全躺在历轮那批「当时的账」里 —— 只能靠改史变绿 |
+
+第三行是 K3 那把刀真注进尺里量出来的（`.workbuddy/t424-knife-1fd1c8df.py`，跑完按字节还原、sha 与起手一致）：
+两本台账**必须留在整页面外**，判据继续走「只判最新那一批的段」。落法是 `docFace(poolRaw)`：
+名册从 `git ls-files` 现算、只收 `.md`/`.html`、扣掉 `LEDGER_SECTIONS` 那两页与地板页，**三态各占一格** ——
+`widened`／`no-extra-doc`（tracked 里真没台账外的文档页）／`pool-unknown`（git 读不出名单，退回地板并单独印）。
+⛔ 不许把名册写成硬编码清单：台账每加一页，硬清单就静默漏扫（AGENTS §5「断言"绿"有两种」那一族）。
+页宽每次跑都印在 `整页档那一面的宽度：地板 N 页 ＋ 并进来的文档页 M 页 ⇒ 共 K 页（state）` 那一行，
+台账与文档一律不抄这个数。代价：整页出口句两面 ~200ms、指针面并面 ~160ms（地板 ~100ms），都在第 43 项的预算内。
+
+**判据对新面同样成立（活③）**：并面走的是同一个 `auditExits`／`auditFiles`，所以「一处都没扫到就单独说话」那一格
+（`no-extra-doc`／`pool-unknown`／识别 0 枚时的「形状被整体改写」）自动跟着面走，**不是新写一份 presence 尺**。
+自测补两格：**㊾ 面宽那一格逐态落位**（三面各落各的 state，且 `widened` 那态必须真把 `docs/AGENTS-why.md` 收进来、
+把两本台账和 `src/page/30-log.js` 挡在外面）、**㊿ 真盘上那一面确实并到了东西**（证人从盘上读：并进来的页数 ≥1
+且每一页都真读到内容，缺页 0）—— 挂个空名单不算并面。两格都有刀：K1 把面退回地板 → ㊾ 当场红并点名；
+K2 往名单塞一枚不存在的页 → ㊿ 当场红并点名。第 43 项地板 `LIVE_POINTER_SELF_MIN_CELLS` 38 → **40**，
+点名名单补那两枚格名。
+⚠️ **接线那一头也要并**：`check.js` 第 43 项 b 族原先直接调 `auditFiles({ pages: readRealPages() })`，而真源在没收到
+`pageList` 时静默 `|| PAGES` 退回地板 —— 尺并了面、闸没并，读数照样绿。现在接线取 `mod.docFace()` 的名单，另加三格
+（真扫页数 ≠ 名单页数／面宽不超过地板／台账被并进整页面），K4 与 K5 两把刀各点名一次。
+
+
+
+### 已知的自己踩过的坑
+
+原先正则把数字上界写成"最多 5 位"，于是 `--selftest` 里那枚 6 位数的夹具**根本进不了视野** ——
+一格写了却永远看不见它跑没跑，正是 AGENTS §5「断言"绿"有两种」那一族。去掉上界后
+`自测通过（共 N 格）` 里那一格才真的在承重。
+
+## audit-token-policy.js
+
+**同一件事，三页文档可以反着说，而一条测试都不红** —— 这一族不是假设有风险，是现场已经踩过：
+批次 314 之前本页写着「用完**立刻 revoke 并删掉**，它不该长期留在磁盘上」，而 AGENTS §7.5 早已改成
+"有效期内直接复用、不许催 revoke"。用户原话是「不要一直要我登录啊」「不要一直催我 revoke」——
+照旧话做的那一轮，是**发版发到一半把令牌删了**，Release 与附件都没发出去（AGENTS §3.5）。
+从批次 328 起接在 `check.js` **第 44 项**。
+
+### 为什么判"页"不判"行"
+
+动手前先用一次性只读探针量了三层（脚本落在 `.workbuddy/probe120-1fd1c8df.js` 与 `probe120b`／`probe120c` 两份，
+每层的口径与命中数都印在日志正文）：
+
+| 口径 | 命中 | 为什么不用 |
+| --- | --- | --- |
+| 逐行找"被禁短语" | 553 行 | 绝大多数是台账史实句与工具自己的词表，逐行判等于当场造一条恒红守卫 |
+| 行级加豁免（跳过带「当时／按史实／已作废」的行） | 13 行 | 那枚违纪句子**同一行里就带着**"顺序是「发版 → 核验远端 → 再删令牌」"这种豁免词 —— 行级掩码自暴 |
+| 页级（整页读不出任何现行口径才算违纪） | 3 页谈清理，缺口径 0 页 | **采用** |
+| 把 314 改前那句原样摆回盘（真历史阳性） | 缺口径 1 页 | 用它当对照，不靠编造的假注入 |
+
+关键在于：**那句旧口径天生是"命令句 + 免责句 + 顺序句"挤在一行里**，任何按行的判据都会同时看到
+"违纪"与"合规"两半 —— 被加工掉的那一截就是断言的盲区（AGENTS §5 同一族）。
+
+### 六条口径
+
+1. **主语要真是令牌**：`令牌` 或 `ghtoken` 与清理词同一句才谈（否则「清理临时 profile」也进视野）。
+2. **清理那一族认这些词**：revoke／撤销／回收站／删掉／删除／清理／抹掉／留在磁盘／留在盘。
+3. **现行口径认这些说法**：不许催／不要一直催／不得催／不许主动删／不许主动 rm／不许 rm／直接复用／有效期内／才谈令牌／再谈清理／再谈令牌。**每一型各造一页都认得**（`--selftest` 有格）。
+4. **豁免三处**：`CHANGELOG.md`（台账按史实不回改）、本尺自己、`tools/check.js` —— 后两份逐字列着词表，
+   不豁免就是把尺写成恒红；豁免还要"真生效"（同一份内容搬到非豁免页必须点名，selftest 有对照格）。
+5. **卫生格防"尺瞎了"**：整面一页都没谈清理、且豁免页也没谈过 → 红。豁免页谈过清理算"尺读得懂措辞"，
+   不算"口径统一"（这一格第一版把 selftest 顶红两次，就是漏了 `skipped` 那一支）。
+6. **读不出单独占一格**：某一页列在面上却整个读不到 → 单独红；面本身读不出 → 退出码 3（不是 1）。
+
+### 跑法
+
+- `node tools/audit-token-policy.js` —— 对账跟踪的文档面（md／markdown／txt／js／cjs／mjs／html），失败退出非 0
+- `node tools/audit-token-policy.js --selftest` —— 逐格对照，纯内存不落盘；**格数只在它自己打印的那一行里**，
+  第 44 项当场读回来并要求下限，文档不抄这个数
+- 第 44 项（`tools/check.js` 的 `checkTokenPolicy()`）四格：a 真跑 selftest 并按名字核 12 支 needle；
+  b 真跑文档面，且"谈清理 0 页"时不许同时打印"一页都没谈"（正向断言不许自暴）；
+  c 接线（调用点、定义、被扫的面都从盘上读回来）；d 两处登记（AGENTS §7.5 那句令牌口径要指到出口、本页要登记这把尺）
+- 退出码：0 放行 / 1 违纪 / 2 判据自己不成立 / 3 面读不出
+
+### 已知的自己踩过的坑
+
+原先正则把数字上界写成"最多 5 位"
+① ⑫ 那格原先把"真历史阳性"的预期写成"谈清理 2 页"—— 那是没量过的推论；实测 **3 页**
+（`HANDOVER.md` 里那句「令牌还没 revoke」是真话、带口径所以不红）。改的是预期，不是尺（AGENTS §5）。
+② 空面那一支早退时漏交 `skipped` 与 `unreadable` —— 恰好在这一格要说话的场景里 `TypeError`，
+症状长得像"文档面读不出"（§2 #12 那一族在测试台里的同形版）。
+③ **反向验证第一刀量到的缺口在闸门自己**：a 格原先只装「格数下限 12」，而把 selftest 的 ① 那一格
+（干净夹具必须 0 红）**整格删掉**时只剩 12 格 —— 恰好等于下限，八格对照全过、闸门打印通过。
+现把下限抬到 **13** 并**按名字点名 ①**（`干净夹具` 在 a 格的 needle 名单里），K1a 只改那一格的
+标题、K1b 只把打印的格数减一，两刀各红各的那一条。口径同本页第 4 条：格数够不等于各格都在。
+
+## strip-comments.js 与 audit-comment-stripper.js（第 45 项）
+
+**这一族管的是「剥注释只有一把尺」。** §5 那条「静态 grep 方法体时，注释也照样进证据」以前只讲道理 ——
+盘上同时躺着 **9** 份互不相同的剥注释实现，新长一份没有任何东西拦，
+而**在剥歪的文本上跑对账不会让任何一格变红**：`page.js` 就被老那份正则抹平过四行真代码
+（`return true;` 与两处赋值），而 `page.js` 正是「幽灵调用对账」「死方法对账」实际读的那一份。
+
+**真源 `tools/strip-comments.js`** 导出两档口径 —— `strip`（JS：认字符串与正则字面量，除网址那枚 `//`）
+与 `stripCss`（CSS / HTML：**不认 `//`**，否则 `url(//cdn/x.css)` 整段被吃掉），另有 `byMode` 按档位分派、
+`lengthsOk` 问等长不变式。三条规矩：逐行剥、**剥完等长**、位置不动（剥成等长空格而不是删行 ——
+删行会让旁边所有偏移换算整体错位）。两档口径**不可互换**是量出来的：同一份语料上 **92** 份剥得不一样、
+合计 **17097** 行。`node tools/strip-comments.js` 跑自证，`--json` 把同一份自证交成机器可读
+（第 45 项 a 格要的是「js / css 两档都在场」，格数以它自己打印那一行为准，本页不抄数）。
+
+**尺 `tools/audit-comment-stripper.js`** 问四件事：顶部 `CONSUMERS` 那张表（`check.js` /
+`audit-dark-theme.js` ×2 / `integration-test.js`）在盘上**逐条真委托**、未登记的副本为 **0**、
+`EXEMPT` 按**「文件 + 名字 + 理由」**逐条留名（登记了却没挡住任何真实现 = 一条死豁免，红；理由写空，红），
+以及**等长不变式在语料上逐份量**（跟踪的 `.js` / `.cjs` + `page.js` + `popup/popup.html`、`popup/pet.css`）。
+`--selftest` 逐格对照，格数同样由它自己打印那一行读回来。
+
+**第 45 项 `checkCommentStripper()` 六格各独立承重**：a 真源自证当场真跑且两档口径都在场；
+b 这把尺的逐格对照当场真跑，且按「编号 + 那一格自己的话」成对钉（批次 328 那一格的规矩）；
+c 真盘对账必须交出普查数（`defs > 0`、`corpus >= 10`、委托数对得上消费表）—— **扫不到所以绿不算过**；
+d `check.js` 的 `commentStrip` 有没有真接上真源、`commentStripFallback` 有没有置位
+（读的是**本进程活值**，不是源码文本 —— 没人读的旗标是一条恒绿的空尺）；
+e 接线（函数定义 + 执行段顶格那一发 + 真源 `require`）；
+f 登记面（本页三个 token 与 AGENTS.md §5 那句规矩指到的出口）。
+新队长一份副本只有两条出路：**薄委托真源**，或进 `EXEMPT` 并写清为什么不承诺等长 ——
+要改的永远是这两条，不是放宽 `CONSUMERS` / `EXEMPT` 那两张表（放宽表等于给下一份真副本发通行证）。
+
+## audit-agents-cell-claims.js（第 47 项）
+
+**这一族管的是「守则里那句『N 格』不能只是一句话」。** AGENTS.md 拿「分几格」当判据写着 —— §2 #15、§2 #17、§7.7、§7.9b 各一处，另有 §1.05 与 §3.3，
+数量词全部**从守则现读**（名册见真源，本页不抄数）—— 而**没有任何一尺回去数过真源**。
+立尺前的两发只读探针把它量成了事实：批次 356 摸到的六处只有 §1.05 有人守着（第 38 项），队列 #153 的探针再把
+§2 #15、§2 #17、§7.7、§7.9b 那四句的数量词各 +1（五→六、八→九），`npm run check` **照样全绿**。
+
+最坏的方向不是数字漂，是**假绿**：某轮把 `no-script` 并进 `unreadable`，守则那句数量词却没人回去数，人照着守则去数现场
+日志，少数一格就以为扩展坏了 —— 正是 §2 #12 禁的那一形（把「不知道」塌进某一格）。反过来为了省事把守则改成
+含糊说法也不行：§1 明确不许删判据、不许重编号。所以这一族**新开一项**，口径同第 41 发布线句式 / 第 43 活指针 /
+第 44 令牌口径 / 第 46 目标分支 —— 那一族共同的名字叫「文档那句话 vs 代码事实」。
+
+**真源 `tools/audit-agents-cell-claims.js`** 导出 `SITES` 名册、`audit({ agents, read })`、`cn2num` / `num2cn`。
+名册只有三种承重，守则里每一处数量词**必须归到一种**（扫到没登记的句子单独红 `unlisted`，防"新写一句没人管"）：
+
+- `witness` —— 本尺**亲自数真源**：从真源代码里把那一组状态名抠出来，与守则那句的数量词（以及它点了名的那些名字）比。
+  名单分别是 `src/page/64-tasks-loop.js` 里 `_displacedStudyPagePlan` 的分支链、`src/page/40-media.js` 的站点标语态、
+  `tools/sw-loaded-rev.js` 的 `classify()` 出口、`tools/clear-e2e-ports.js` 的 `classifyOwner()`。数量词对不上报
+  `count-drift`；守则点了具体状态名而真源里没有，报 `name-drift`。
+- `owned` —— 别的尺已经把它钉死，本尺只核**那一枚指针还活着**（§1.05 那一句归第 38 项）。同一事实只留一个基准（§2 #23），
+  所以这一枚不重抄判据，只查 `check.js` 与 `tools/check-concurrency.js` 里那两处形状还在不在（不在报 `pointer-stale`）。
+- `no-pair` —— 现场量回来确认**天生没有硬成对面**，豁免理由与探针都写进名册：§3.3 那句数的是五种现场说法
+  （等／F5／重装／来错页／读不出），而 `tools/field-bridge.js` 的 `CELLS` 是夹具表（去重后另有一枚数）、
+  `verdict` 又是一枚数，两头都不与该句成对。**豁免是当场重验的**：真源哪天长出成对面，这一格立刻红。
+
+读不出永远单独占一格（`numeral-unreadable` / `names-unreadable` / `truth-missing` / `truth-unreadable` /
+`truth-empty` / `unknown-kind`），一条都不许塌进通过。`truth-missing` 是这一族最阴的一格：`clear-e2e-ports.js`
+整轮那句「端口归属读不出」若被删掉，`classifyOwner()` 的出口就少一格 —— 那是**证据没了**，不是"真源少了一格"。
+注释里的状态名一律不算数（薄委托 `tools/strip-comments.js` 那一把尺），否则改一句注释格数就跟着漂。
+
+跑法：`node tools/audit-agents-cell-claims.js`（对账，有红则退出非 0）、`--json`（机器可读）、
+`--selftest`（逐格对照；格数以它自己打印那一行为准，本页不抄数）。
+
+**第 47 项 `checkAgentsCellClaims()` 每一格独立承重**：a 逐格对照当场真跑，格数还带下限 —— 有格被跳过或删掉时
+"全绿"就没有内容；b 现场对账红必须为 0，且出行数不少于名册枚数（没出行等于没审）；c 名册自己得硬 —— witness
+枚数有下限、每枚的真源在盘，**并且当场把每一枚的数量词 +1 重新注入一遍、必须变红**（这一发才是"它不是 presence 尺"
+的证人，§5 批次 315）；d 登记面（本页把「第 47 项」与状态格数写在一起 + `HANDOVER.md` 有那一行出口）。
+⚠️ a 红时 b/c/d 照样跑（第 46 项 K7/K8 撞出来的同一族）：一早退，「判据根本没接线」就永远只有自测那一头能报。
+要改的永远是另一头那句、或真源那一格，**不是**放宽名册、下限与夹具。
+
+## recheck-ledger-pointers.js（第 52 项）
+
+**这一族管的是「台账里那句 `文件:行号`，落笔之后还指不指得住」。** 批次 409 往 `CHANGELOG.md` 插了 14 行、往
+`HANDOVER.md` 插了 11 行，把 408 钉在**别的文件**上的 4 枚指针（共 7 处引用）全部顶偏，而当场 `--exits`、`check.js`、
+`npm test` 三道全绿、一声不出 —— 旧的 `audit-live-pointers.js`（第 43 项）只判「最新段写死的号在该段自己的范围内
+对不对」，被指的那些历史行根本不在它的射程里。
+
+**与第 43 项的分界**：那把尺管**指针语法与出口句卫生**（号有没有带档名、那句 `grep -n` 出口自己跑没跑过），本尺管
+**号今天还指不指得住**（同行证人比对 + 全文唯一新号）。两把尺各自承重，共用「读不出永远单独占一格」那条口径（§2 #12）。
+
+**判据是「同行证人」，不是数字比对。** 光比数字分不清「号被顶偏」和「这句话本来就写错」，所以每枚指针都要求**同一行里
+有一句可逐字回比的引文**（`「…」` 或反引号片段，形状筛见真源 `witnessOk`）：到目标那一行找得到算 `hit`；找不到再全文找，
+唯一命中报 `drift` 并当场打印新号，处处找不到才算 `witness-absent`。同行没有证人的进 `no-witness`，不硬咬但单独计数 ——
+那正是「钉号必须带档名」这条工序的落点：`281／388／788` 这种号串机器认不出指哪一本。
+**两维取的候选不一样**（批次 417／队列 #220）：`hit` 吃**本行全部**够格候选 —— 同一行常常既引了别处的文案、又写了
+目标行该长什么样，只认最近那枚就会拿台账自己的散文当原文、把真话咬成假红；`drift`／`witness-absent` 仍只用**最近那枚** ——
+让远端候选去全文乱撞会凭空造出 drift 与红（本轮中间那一发实测：一枚本该落 `no-witness` 的号被造成 40 枚候选的 drift）。
+
+**只照落笔之后，不追改史。** 作者 2026-12-16 裁「A 只管落笔之后」：上岗当天 `--history` 复量到的存量是历轮 340 节
+451 枚指针里按现行判据会红 59 条（drift 11／witness-absent 47／out-of-range 1），另有 77 枚带「当时」那一类掩码形状。
+一次性清算那 59 枚属于改史，另排队列条目 218；本尺在台账两页的射程**只有最新那一段**（名册见真源 `FACES`，两枚节头
+正则）—— 扩面等于逼历史段改史，那条路批次 390 已经走过一次。门面三页反过来吃**整页**：它们不在页首长台账，
+漂号是当天写下的号自己漂，不属于改史。**段长上限**那一格是防「节头正则被改坏 ⇒ 段界一路吞到
+文件尾」，本轮只读探针 v1 正好踩过那一发。
+
+**判定态名册与红名单（两面不同名册，批次 416／队列 #219）**：最新面红 5 格 ＝ 共同 4 格 `out-of-range`／`target-absent`／`drift`／`witness-absent` ＋ `self-cross`（号指回本档另一行）；历轮面只吃共同那 4 格，两本名册现读真源 `LIVE_RED`／`SHARED_RED`。只登记不判的还有
+`hit`、`self-ref`（号指的就是指针自己这一行，证人必落本行，判它毫无意义）、`history-mask`（同行带「当时／当场／被顶偏」
+等掩码词，按史实句处理）、`no-assertion`（这一句不是在断言"那一行写着"）、`range-shape`（`878-879` 这种区间**写法**；两号都要落得出去 —— 第二号越界或倒挂落越界那一格，批次 417／队列 #220）、
+`bare-number`（同行没有档名、只有号串）、`no-witness`、`no-object`（最新段一枚指针都没识别到 —— 空转要出声）、
+`faces-unreadable`（定位不到最新段是**尺失效**，不是"本轮没钉号"）。名册以真源 `BUCKETS` 为准，本页不抄全也不抄数。
+
+跑法：`node tools/recheck-ledger-pointers.js`（对账最新段，有红则非 0）、`--faces`（只印各面段界与指针数，取证人说一句
+"这一段确实读到了"）、`--history`（历轮假红面普查，**恒退出 0**，台账那句「会红 N 条」只能从这里取）、`--json`、
+`--selftest`（逐格对照，格数以它自己打印那一行为准）。
+
+**第 52 项 `checkLedgerPointers()` 五根柱子**（接线形状抄第 50/51 项）：a 逐格对照当场真跑 + 打印格数 == 真源 `record('`
+调用点 + 格名逐枚点名在场（名单枚数与打印格数现场对账，不在本页抄数）；b 真仓当场复量 —— 要拿到各面段区间与逐桶读数、台账两面靠段长上限兜住节头被改坏那一形、
+门面三面靠盘上全文行数兜住「整页面被偷偷改成切片」那一形，**不许只信工具退出码**；c 判据真接在执行段（`function checkLedgerPointers` 行首定义 +
+顶格那一发调用）；d 登记面 —— 本页把文件名与「第 52 项」写在同一页，那条工序的文字落在两本台账里（本轮裁不动门面）；
+e 本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
+
+### 批次 410 · 台账最新段指针复量上岗（队列 #213）
+
+立尺前只读探针与上岗当天 `--history` 的差，是这一节唯一需要写下来的教训：探针 v1 用「节头正则匹配第一处」推段界，
+`CHANGELOG.md` 的节头写法和 `HANDOVER.md` 不同，段界一路吞到文件尾，报出 **514 枚指针／强漂 48＋越界 11**；真尺按
+**最新那一段**取面、按同行证人分桶之后，同一盘只读复量到 **451 枚／会红 59 条**。两个数都对得上各自的算法，
+但只有后者是台账引用的那一个 —— **引用只认从最终真源跑回来的读数**（§2 #22「日志名对上 ≠ 成因对上」的文档版）。
+
+### 批次 411 · 门面那枚指向台账的硬号接进射程（队列 #214）
+
+裁的是「散文形的『跑出 0』落在解析面之外」这一条，先量再裁（⛔ 读数没到手之前不动尺）。第一腿在闸外全跟踪
+markdown 上整页复量：反引号片段被 `parseGrep` 认出的 42607 枚里，`not-a-command` ∩「紧贴一枚孤立的零」= **2984 span /
+1628 行**（#214 登记 2307 枚是**行口径且不含台账全文**的另一套算法，两枚数各按各的口径，不许比大小，§2 #22）。
+其中 **2750 span（92%）压根没声称量过**（只是「某个标识符旁边写了个 0」），真断言 234 span 里 **164 枚（70%）连目标
+都取不到**。于是登记的两条原方案都站不住：「只在台账最新段那一维判」今天该面 **0 枚断言对象** —— 一把永远绿的
+空尺（§5）；「加一种可解析的散文形状」则是把那 92% 的噪音直接接进硬闸。**改接的是同一批行暴露的真洞**：门面三页
+钉在台账里的硬号，台账每插一节就漂一行，而第 43 项当天复量三页只到 6 枚指针（代码 0／文档 6），文档那一族只做
+越界检查，写死那一格只吃代码目标。
+第三面上岗当天正好抓到 **1 枚真漂**：门面里那枚指向台账的硬号钉在历轮那一段的第 267 行，而当天那一行是空行、
+证人现读在那本台账的另外两处（同日多枚候选时本尺报「不唯一」，绝不猜）。
+
+**同行替换走的是历史句那一手**（加「当时」，落 `history-mask`），不是出口句那一手：那一句的引文原样是一句
+「逐字命中若干次」的形状，若把它改写成一枚可解析的出口句，新出口句正好落进引号里那枚孤立零的邻接窗，凭空白出
+一枚**假**零断言 —— 修一枚真漂换来一枚假红，不划算。邻接窗有多宽不抄数，值现读
+`grep -n "EXIT_ZERO_GAP =" tools/audit-live-pointers.js`。
+
+### 批次 411 · 自测的第三面逐格
+
+21 格里新增 4 格（格数以真源打印那一行为准，本页不抄死）：**只吃指向台账的号**（同一行里那枚指向源码的号
+一枚都不登记，防止与第 43 项两头各咬一口）／**漂号要红并把新号写进红因**（这一格就是本轮接它的理由）／
+**围栏示例一枚都不判**（`tools/README.md` 整页都是代码块，漏这一手整页文档全是假红）／**带「当时」形状的那枚落
+history-mask**（否则门面无法引用历轮钉过的号）。真仓那一格从「两面」改名「各面」，另加「整页面枚数」那一维。
+
+**反向验证里有一把没红的刀，这条比那四格新自测更该记下来**：把第三面整段摘掉（合法的 .concat 空数组形），真源自己的
+自测 **21 格照样全绿** —— 「各面读得出」那一格的两枚数都从同一个 `FACES` 读回来，`faces.length == FACES.length`
+是自证循环（§5「判据自指＝永远绿的空尺」）。所以「门面该有几页」这个证人只许住在尺外：`check.js` 第 52 项 b 柱从
+第 43 项真源 `audit-live-pointers.PAGES` 把名册读回来比对，另补一枚反向维（多扫名册外的整页面也红）。同一把刀重跑
+⇒ `node tools/check.js` 退出 **1**、红在「门面名册里 3 页没进第 52 项的射程」；逐字节复原后 sha 与 CR／LF 两枚都回
+起点（读数 `.workbuddy/t411-knife4b-1fd1c8df.txt` 与 `.workbuddy/t411-knife4c-1fd1c8df.txt`）。
+
+
+### 批次 416 · 自指跨行那一格：两面红名册不同（队列 #219）
+
+**这一族为什么单独占一格**：台账每轮在页首插一节，那些**指回同一本台账另一行**的号就跟着整体顶偏一次 —— 它不是"写错"，是把账挂在了一块移动的面。动尺之前先把存量量回来（⛔ 假红面没量过之前不动尺，证件 `.workbuddy/t416-selfcross-1fd1c8df.txt`）：live 面（最新那一段）**0 枚**；历轮面原文 15 枚 ＝ CHANGELOG 那本 13 枚（其中 9 枚本就带「当时」那一族掩码）＋ HANDOVER 那本 2 枚，而真进判定面的只有 **1 枚**（现读 `node tools/recheck-ledger-pointers.js --history` 里那一行 `[registered]`；节数与行号都会随下一次插节顶偏，所以这里只给出口、不抄数）。这一枚从前落在 `no-witness`（不红，也不告诉你为什么），现在落 `self-cross`（历轮面同样不红）⇒ `--history` 的会红数仍是历轮那一趟的 5 条，**一格红都没多、也没逼任何一轮回头改史**。
+
+**不对称是有意的**：闸只咬"此刻正在写的这一句"（落笔当天就挡），历轮面只登记不判 —— 判它等于要求每一轮清算一次、下一轮又漂一次。作者 2026-12-16 已裁「A 只管落笔之后」，本格是那条裁决在**新写这一侧**的执行件。两本名册只许从真源读回：`check.js` 第 52 项 b 柱拿 `mod.LIVE_RED` 比对，不再手抄第二份名单（§2 #18），另钉两面各一枚（真源缺 `self-cross` 红、历轮名册含 `self-cross` 都当场红）。
+
+**`--history` 从此自带射程锚**：历轮读数天生会变，所以每一趟把边界一起印出去 —— 「不含最新那一节『<节头原文>』、最老到『<节头原文>』」。台账里那句「历轮会红 N 条」从此不必靠人肉补一句「截至本轮节之前」，边界由尺自己说（这是 #219 要裁的第①问的处置）。
+
+**自测改名一格、新增两格**（格数以真源打印那一行为准，本页不抄死）：同档互指他行落 `self-cross`（不再走证人那一路，原先那一格测的是"证人只落本行 ⇒ `no-witness`"，同档那一族被本格接管）；证人真落在被指那一行也只落 `self-cross`（不给 hit，否则下一轮插一节就悄悄变死号）；同一枚行分别套两面名册 ⇒ 最新面算红、历轮面不算（判据真跑在行上，不是数名字）。
+
+**反向验证两发对照**（`.workbuddy/t416-revcheck-1fd1c8df.txt`）：往最新段一行**同行追加**一枚自指号 ⇒ 尺退出 1 并点名 `self-cross`、`node tools/check.js` 退出 1 红在第 52 项；同一枚追加进本来就写着「当时」的那一行 ⇒ 尺一声不出而 `history-mask` 从 2 涨到 3（掩码优先是设计，顺带说明**掩码是行粒度** —— 最新段里带掩码字样的行同样豁免本格）。两发跑完逐字回备份、sha 与 CR／LF 都回起点。
+
+### 批次 417 · 证人抽取分两维、区间第二号也要落得出去（队列 #220）
+
+**为什么 `hit` 要吃全部候选**：同一行里常常躺着两种引文 —— 一句是「别处文案」（作者拿它说这件事不对），一句才是「目标行该长什么样」。只认离指针最近那枚时，前者会把后者顶掉，于是**台账自己写的散文被当成目标文件的原文**去全文找，找不到就报 `witness-absent` —— 这正是队列 #220 登记的症状（历轮那 5 条红里 1 条翻成 hit、1 条改落登记格）。动尺之前先量存量假红面（⛔ 没量过不许动尺，探针 `.workbuddy/t417-probe-1fd1c8df.js` → `.txt`）：参与复量的指针 36 枚里，**严格候选就能翻成 hit 2 枚**；还要放宽 `witnessOk` 才翻 1 枚；区间第二号越界／倒挂 0 枚。⇒ 本轮只接前两格，第三格（代码形 token 那一类漏掉 `-` 与 `:`，`overflow-wrap` 这种词不够格当证人）排进队尾 **#222**，不在本轮悄悄放宽判据。
+
+**放宽只许落在「判真话」那一维**：`drift`／`witness-absent` 仍只用最近那枚。本轮第一版把候选放宽到漂那一维，当场造出三枚假红（一枚源码档的号被报成「新号在 915」、一枚取候选取到了档名本身、一枚把本该登记 `no-witness` 的号造成 40 枚候选的 drift），还顺手摘掉了「同档那一手 guard」⇒ 自测里「证人全文找不到要红」立刻红。收回来之后：历轮 `hit` 1 → 3、`no-witness` 仍 29、会红 **5 → 3**。真源里这一句写在文件头（`grep -n "两维取的候选不一样" tools/recheck-ledger-pointers.js`），别只留在本页。
+
+**区间第二号从此也核**：`file:1234-1236` 这种写法从前只吃首号、第二号从不核验（`--history` 的红因里那句「只吃首号」就是它的自供状）。现在第二号越界或倒挂（`3-2`）落 `out-of-range` 并点名第二号；红因尾巴改印「两号都核过」。存量 52 枚区间写法里越界／倒挂 **0 枚**，所以这一格上岗当天不多一条红。
+
+**反向验证三发对照**（`.workbuddy/t417-revcheck-1fd1c8df.py` → `.txt`）：往最新段一行**同行追加**一枚区间号、第二号写成 99999 ⇒ 尺退出 1 并点名第二号、`node tools/check.js` 退出 1 红在第 52 项；同一行追加一枚「唯一候选落在别一行」的号 ⇒ 尺仍红（漂）—— 证放宽没把红吃掉；再追加一枚「散文＋真原文」两候选的号 ⇒ 尺绿且 `证人命中 1` —— 证假红那一格真被接住。⛔ 三发都只用**同行追加**（插一行就把历轮每一枚号再顶偏一次），`finally` 无条件回备份，收尾 sha 与 CR／LF 都回起点。
+
+**自测 23 → 26 格**（格数以真源打印那一行为准，本页不抄死）：区间那一格改名成「两号都核」，另补第二号越界／倒挂、较远候选落行算 hit、抽不出证人只登记 `no-witness` 三格。`check.js` 第 52 项的点名名单跟着改一枚＋补三枚 —— 名单枚数与打印格数当场对账，抄第二份名册就是空尺。
+
+### 批次 418 · 掩码那一格从此自带说明，而「混合行里的新号」这一格量完成代价后没补（队列 #221）
+
+**队列报的症状**：掩码优先且是行粒度 —— 往一行本来就写着「当时」的旧账里新写一枚真会漂的号，当天这把闸一声不出（反向验证第二发实测：注入落在带「当时」的行 ⇒ 尺退 0、`history-mask` 从 2 涨到 3）。板子上还留了一条硬约束：⛔ 不许为此把掩码改成句粒度。
+
+**动尺之前先量代价（⛔ 没量过不许动尺）**：只读探针把掩码词换成**同长度**的非掩码词、再拿真尺自己跑第二遍（不另立一套判定链），逐枚对账 —— 证件 `.workbuddy/t418-probe2-1fd1c8df.txt`。量到：掩码 142 枚（最新面 2 枚、历轮面 140 枚）落在 25 行「一行多枚号」上；掩码词在指针之前 55 枚、之后 87 枚；剥掉掩码后会红的是**最新面 1 枚＋历轮面 91 枚**（其中读数可信的 79 枚）。第二份证件 `.workbuddy/t418-wordcost-1fd1c8df.txt` 按最早那一枚掩码词归族、并与探针汇总三样逐字对账：当日 48 枚、当场 24 枚、当时 11 枚；落笔 9 枚会红**全部**不可信；已改成与旧那句 0 枚（本来就只有个位数）。
+
+**裁定：不补判据格**。「同一行混合掩码与新号」要成立只有摘掩码或收窄词表两条路，两条都先造红；而最新面那一枚红是**假警报** —— `tools/README.md` 第 1907 行那句「历轮台账那一段，**当时**钉在 …」是负命中证人那一族自己写的历史句，掩码在这儿是对的，而整页那一族把全页都算最新面 ⇒ 摘掉就当场红、直接挡住 `npm test`。同页第 1908 行的掩码词落在指针**之后**、句子主张的却是今天 ⇒ 位置不是新旧信号。⇒ 管控继续走体例（交接板 1.45：往掩码行追加时新那句另起一行）。
+
+**本轮真落地的另一半**：掩码行不再只印一句「句子不主张今天的盘」，而是印出**哪一枚掩码词**、落在**这一枚指针之前还是之后**、以及**这一行够格的指针共几枚**；多于 1 枚时追加「一行多枚号被同一枚掩码词全包」的体例提醒。配套一手防御：那一行的枚数在正则循环之前数完（`PTR` 是模块级 `/g`，说明里再进一次 `exec` 会把外层 `lastIndex` 打乱）。真源现读 `grep -n "function maskWhy" tools/recheck-ledger-pointers.js`。
+
+**自测 26 → 27 格**（格数以真源打印那一行为准，本页不抄死）：新增那格用两发行夹具逐样核说明里的词、前后、枚数，且单枚那行不许出现「一行多枚号」。`check.js` 第 52 项的点名名单跟着加一枚 —— 名单枚数与打印格数当场对账。反向验证两发（`.workbuddy/t418-revcheck-1fd1c8df.txt`）：退回旧那句 ⇒ 红在新格且 `node tools/check.js` 退出 1；只摘「一行多枚号」那一半 ⇒ 同样红在那一格，且那一半从输出里消失（**注入生效**单独量，否则「红是别处来的」会被读成承重）。⛔ 两发都只用同行替换，`finally` 无条件回备份，收尾 sha 与 CR／LF／NUL 都回起点。
+
+### 批次 419 · 证人合格形状补「CSS 属性形」那一格，而「只给字符集补 `:`」的那一版量出两枚真红被否（队列 #222）
+
+**队列报的症状**：批次 417 把证人抽成两维之后留在队尾的那一笔 —— `witnessOk` 里「代码形 token」那一类漏掉 `-` 与 `:`，`overflow-wrap` 这种被连字符切成两段短碎片的标识符不够格当证人，台账钉「全仓真源只有某一行」时反而报无出处。板子钉了验收口径：接「CSS 属性形」那一格、自带正控与阴性对照，且**放宽后历轮会红数必须从 3 掉到 2 且一枚都不许多**。
+
+**四种口径都写进真源本体量过（⛔ 没量过不许动尺）**：两发探针改的是 `tools/recheck-ledger-pointers.js` 本体、跑的是它自己的 `--selftest`／默认／`--json`／`--history`，量完 `finally` 无条件还原并比 sha 与 CR／LF／NUL 回起点 —— `.workbuddy/t419-probe-1fd1c8df.py`（基线＋v1 只补 `-`／v2 再补 `:`／v3 另接属性形但两维都放宽）与 `.workbuddy/t419-probe2-1fd1c8df.py`（v4 松紧两维）。逐枚差集另算一份只读复算 `.workbuddy/t419-spancensus-1fd1c8df.py` → `.txt`（读的是那几份证件，不重跑尺）。基线：历轮会红 3 条、最新面 4 枚指针会红 0 条、自测 27 格绿、全仓带 `-` 或 `:` 的引用串 9677 枚（去重 9550）里合格 1829 枚。
+
+**v2 被否的那一枚证据**：再补 `:` 之后历轮会红从 3 变成 **4** —— 多出的两枚一枚是漂（证人抽到 `display` 这种谁都能撞上的样式词、17 枚候选）、一枚是没出处（本行只剩 1 枚候选），`no-witness` 29 → 27。板上那句「一枚都不许多」就是用来挡这一版的。v1 与 v3 数字上达标（会红 2），可 v3 比 v1 **少收 171 枚**而「v3 收而 v1 不收」是 0 枚（⇒ v3 严格更窄），少收的那一族正是档名与命令行碎片（`70-quiz-flow.js` 22 枚、`REVERSE-GREEN` 10 枚、`git log -1 --date=iso-local` 那一族 7 枚）。
+
+**落地的是 v4：松紧分成两维** —— `pickWitnesses`（喂 hit）走松、`pickWitness`（喂漂与没出处）走严，松的那一支只认「CSS 属性形」（小写连字符标识符、整枚 ≥10 字才数）。于是**严口径那一族的翻动是 0 枚**（合格仍 1829）⇒ 红那一维的规矩一个字没动、**新红在构造上不可能**；历轮会红 3 → 2，掉的那一枚正是台账钉「全仓真源只有某一行」那一句（本行 9 枚候选里第 2 枚）。这一手正是上面那条体例的执行件。
+
+**为什么否掉 v1／v3 而不只是看数字（这一条是量出来的）**：全仓已经有 `no-witness` 15 枚、`witness-absent` 12 枚、`self-cross` 14 枚、`history-mask` 16 枚 引用串 —— 全是这把尺自己印的桶名被台账散文引用；两维一起放宽会让它们**全部**翻成合格，而翻合格的就是红那一维 ⇒ 下一轮台账在同一行里既写桶名又写一枚号就可能造假红，而**最新面的假红直接挡 `npm test`**。v4 下这四族在严口径里仍是 0 枚。
+
+**自测 27 → 29 格**（格数以真源打印那一行为准，本页不抄死）：正控那格用一行夹具钉住两维不同（hit 落 1、没出处与没证人都是 0，同一枚词严口径不合格、松口径合格）；阴性对照那格量六枚 —— 正控之外，短于 10 字的碎片（`min-width`、`name-only`）、命令行那一族（`--history`、`git log -1 --date=iso-local`）、纯档名（`check.js`）两维都不许收。`check.js` 第 52 项的点名名单跟着加两枚 —— 名单枚数与打印格数当场对账。⚠️ 第一版把六枚期望值手抄成一串字面量、少抄一枚 ⇒ 自测当场红；改成按枚数断言（枚数进判据＋逐枚核形状），既不会被自己数错带偏、也不空心。
+
+**反向验证两发**（`.workbuddy/t419-revcheck-1fd1c8df.py` → `.txt`）：摘掉松那一手 ⇒ 自测退出 3、红 2 格且点名的是新格、`node tools/check.js` 退出 1 红在第 52 项；摘掉十字地板（≥10 字）⇒ 红 1 格、点名阴性对照而**正控仍绿**（两格各咬各的）。⛔ 注入生效单独量（被摘的那一手真不在盘上了），两发都只用同行替换，`finally` 无条件回备份，收尾 sha 与 CR／LF／NUL 都回起点。
+
+**批次 422／队列 #225 补的这一格叫 `dead-landing`（号落空＝塌门）** —— 立项前先量，不靠夹具才红：
+`.workbuddy/t422-ptrprobe-1fd1c8df.txt` 从盘上读回门面那 4 枚指台账的裸号今天的落点：钉向台账第 267 号那一枚落在
+一枚**空行**上、钉向第 774 号那一枚落在**别的批次的节标题行**上；而 `--json`（`.workbuddy/t422-recheck-json-1fd1c8df.json`）
+把它们分别记成 `history-mask`×2／`no-witness`／`no-assertion` —— **一格都不红**。判据由此定死：落点是空行或
+节标题行、且同行没有一枚出口句把手 ⇒ 红；指错节比指空行更坏（读者会以为那一节就是证人），所以标题行同判。
+只挂 live 面（名册现读 `grep -n "var LIVE_RED" tools/recheck-ledger-pointers.js`），历轮面仍旧只登记 ——
+与 ⑥ 的 `self-cross` 同一条口径：**不许为了绿去逼历轮改史**。尺上岗当天在真盘上咬下 3 枚
+（`.workbuddy/t422-ruler-run3-1fd1c8df.txt`）⇒ 不是 §5 那把永远绿的空尺。
+
+**本轮最贵的一条是「补把手这一手自己被尺咬到」**：门面按批次 421 的体例给裸号配好出口句把手之后，
+recheck 当场红 2 条 `witness-absent`（`.workbuddy/t422-doorfix-1fd1c8df.txt`）。根因不在散文在提取器：
+一行里「反引号指针 + 反引号把手」相邻时，取证窗口从指针末尾切开，把指针那枚**闭引号**与把手那枚**开引号**
+自配成一串，中间那段中文散文（「）才是真漂的读数，走掩码，见下；证人现读」）就被当成引文拿去台账撞 —— 而
+`witnessOk` 只问「含不含中文」，那枚真正的把手（带中文 needle 的 grep 出口句）也含中文，两头一起漏。修法是**按文件头
+本来就写着的那句话补闸**（命令形不当证人：`grep`／`node`／`npm`／`sed`／`git` 那一族打头的反引号片段不当证人），
+不靠改写散文绕开：尺给的药方不该自己造红。配套两格钉住两头 —— 正控「同行那枚出口句把手不当证人」、
+负控「普通反引号代码仍当证人」（豁免不许扩成瞎，`overflow-wrap: break-word` 那种形状照旧收）。
+
+**名册与存量（都从盘上读回，别抄本页）**：判定态名册 14 → **15** 格、live 红名册 5 → **6** 格、历轮红名册仍 **4** 格
+（`BUCKETS.length === 15 && SHARED_RED.length === 4 && LIVE_RED.length === 6` 由自测那一格钉住）；自测 29 → **35** 格
+（格数以真源打印那一行为准，本页不抄死）。门面裸号 **6 → 5 枚**：本轮把 `popup/pet.css` 第 2 号那一枚按体例改成了
+「`popup/pet.css` 开头那两行，号已随文件改写漂走；今天那一版现读 `grep -n "中性色不动" popup/pet.css`」—— 一枚**删号**，
+不是抹证据（那一句讲的是当时注释写过什么，号本身早已随源码改写失效）。其余 4 枚号留着当史实，各配一把能走到的门。
+
+**反向验证两发**（`.workbuddy/t422-witnessok-patch-1fd1c8df.py` 落闸、`.workbuddy/t422-ruler-selftest-patch-1fd1c8df.py` 落格）：
+先把 `witnessOk` 那把命令闸摘掉 ⇒ 门面立刻红 2 条且点名的正是本轮补的把手（证明这一手在真盘上有牙）；
+再把 `deadKind` 那一格短路 ⇒ 自测「空行控」「节标题控」两格当场点名。两发都只用同行替换、`finally` 回备份，
+收尾复量 sha 与 CR／LF 回起点（`.workbuddy/t422-selftest-witok-1fd1c8df.txt`：35 格全绿，真仓 0 红、`门已塌 0`）。
+
+**批次 423／队列 #226 补的这一格叫 `path-divergent`（同一枚把手，两条通路两个数）** —— 立项前先量存量，不靠夹具才红：
+`.workbuddy/t423-handprobe2-1fd1c8df.txt` 把五份文档里 37 枚带反斜杠的把手逐枚在两条通路各跑一遍，
+分家 **3 枚**（其余各占自己那格：shell 形 5 枚／目标缺 2 枚／没写目标 8 枚／读不出 2 枚／同义 16 枚）；
+`.workbuddy/t423-census-1fd1c8df.json` 再拿这把尺自己的解析器把**三页指令档**过一遍 —— 尺面上存量只有 **1 枚**，
+就是本页那一枚「键名冒号空格引号」的锚。判据由此定死：只看模式的**静态形状**（三种成因：花括号／单引号／
+反斜杠紧跟 `* ? [ { } ( )`），与目标读不读得到无关；**不吞原有判据**（同一枚照常落 hit，两本账各记各的）；
+分母单独印一句「进判据 N 枚」，一枚都没扫到时另印「没扫到不等于都同义」—— ⛔ 这一格不是 presence 尺（AGENTS §5）。
+
+**为什么必须量两条通路（机制本轮证到了）**：原生父进程把参数交给 `CreateProcess` 拼成一串命令行，MSYS 那层
+程序启动时又把自己那串**重新拆一遍** —— 花括号会被吃掉或把一枚参数裂成两枚，不含空格时的单引号会被删掉，
+紧跟 `* ? [ { } ( )` 的反斜杠会被丢掉（而紧跟 `. + | $ ^ ]` 的保留，所以「反斜杠点」从来不是问题）。
+**证人只能是 MSYS 那一层自己**：拿 Windows 原生 python 打印 `sys.argv` 只能证明原生侧收到什么，证明不了那次重建 ——
+本轮头两发探针就栽在这里；可用的证人是 `D:/Software/Git/usr/bin/printf.exe`（与 grep 同层），见
+`.workbuddy/t423-fixforms2-1fd1c8df.py`。
+
+**上一轮的药方有一味是错的（本轮实测翻掉）**：批次 421 让「点与括号一律交给字符组」，其中包花括号那一形
+（`[{]`）今天量回来是终端 2 枚、脚本直调退出 2 —— 字符组挡不住花括号。现行六枚文档把手全部换成两通路同义那一形：
+宽点、`[[]`、`[]]`、`[(]`，或直接改锚。写进文档的每一枚都按新口径在两通路各跑一遍才落盘
+（`.workbuddy/t423-handlecheck-1fd1c8df.py`，11 枚全一致）。
+
+**翻译层顺带修了一枚真 bug**：BRE 里以右方括号打头的字符组（`[]]` ＝「只含右方括号」）以前被翻成 JS 的同一串，
+JS 读成空字符组加一枚字面右括号 ⇒ **永远不命中**；新写法正依赖这一形，不修的话 `DIAG_ACTION_LABEL[[]f.action[]]`
+会在闸内被误判成 absent。判据现读 `grep -n "var head = cls.charAt" tools/audit-live-pointers.js`。
+
+**名册与存量（都现读，别抄本节）**：自测 35 → **38** 格（格数以真源打印那一行为准）；出口句两档的会红格名册 6 → 7 格，
+现读 `node tools/audit-live-pointers.js --exits` 自己那一行 —— 本轮收口那一次两档「不同义」各为 0 枚（修完的读数，
+⚠️ 别拿这句当判据在跑的证明，分母那句才是）。反向验证一发（`.workbuddy/t423-revprobe-1fd1c8df.log`）：
+把批次 421 那枚原始形状临时注入本页尾行 ⇒ 整页档立刻红 1 条并点名「反斜杠紧跟[」，且那一枚**同时落 hit**
+（证明新格不吞原有账），复量分母 22 → 23；跑完按字节还原并比 sha 回起点（`90588ccf23daf941`，CR／LF 两枚同复量）。
+
+**批次 427／队列 #230 补的这一格叫 `pathspec-filter`（把排除写法当文件目标，量回来一句假告警）** —— 立项前先拿盘上的东西把「那句话是假的」钉住，不靠夹具才红：`docs/AGENTS-why.md` 有四处教人**把排除写进命令**（现读 `grep -n "REV97" docs/AGENTS-why.md`），写的是 `git grep -l REV97 -- ':!CHANGELOG.md'`；`parseGrep` 收下 `:!CHANGELOG.md` 当目标、`expand()` 摊成空集、落进 `dead`，于是 `check.js` 六项告警里四项在说「目标 `:!CHANGELOG.md` 不在跟踪名单里（`.gitignore` 区）」—— 而 `git ls-files -- CHANGELOG.md` 回 `CHANGELOG.md`、`.gitignore` 里 `CHANGELOG` 命中 0 行（两枚读数与全族清单都在 `.workbuddy/t427-pathspec-probe-1fd1c8df.txt`、`.workbuddy/t427-magic-scan-1fd1c8df.txt`）。同族共 **11 处／2 形**，今天会告警的只有整页档那一面 4 枚，另 7 枚躺在 `CHANGELOG.md` 历轮段落里（append-only，不回改）⇒ 今天不响不等于不存在。判据由此定死：只认**落在 grep 命令目标位、且首字符是冒号**那一枚（Windows 文件名里冒号非法，所以这一判据不是猜）；⛔ 散文与正则里的冒号不算 —— `README.md` 与 `docs/DEVELOPER.md`各有一枚 `(?:^|\.)` 形状的 `:^`，那是正则的非捕获组，核过不同族。**不吞原有账**（同一枚混着真目标照常落 hit）、**不静默丢**（格数进 `--exits` 自己那一行）、⛔ **也不把这一族整个豁免**：真未跟踪目标照旧告警那一手是第 54 格的正控。五把反向验证（`.workbuddy/t427-knives-1fd1c8df.py`）各只让 1/44 格红：摘识别／让那一格静默／放宽成无条件豁免／把魔块从目标名单里摘掉／让那一格回头去告警，跑完按字节还原，sha 回起点 `dfde3ec101e09c96`（CR／LF 两枚同复量）。⚠️ 第四把顺手量了一发跨尺 A/B：把魔块从 `targets` 摘掉后 `node tools/recheck-ledger-pointers.js` 的输出**逐字没翻面** —— 它只在 `档:号` 落在空行／节标题行时才问「同行有没有出口句把手」，而 `docs/AGENTS-why.md` 压根不在它的射程里。所以「摘掉会翻那四行」这句**今天量不出来**，只能算射程内写得出来的一种形状 —— 板子初稿把它写成今天的读数，本轮按量回来的改口（`targets` 仍然照旧留着，理由不变）。
+
+## audit-ctrl-chars.js（第 53 项）
+
+**为什么要这一条**（2026-12-16，批次 412 / 队列 #215）：立项的两枚真件都在自己身上 —— 批次 408 落台账
+与门面那两发用**非 raw 的 Python 字符串**写反斜杠 b，转义被吃成 0x08；批次 407 同族是一枚裸回车。
+落盘之后：编辑器看不见、grep 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` 三道全绿，
+所以这一族的整个特征就是「现成的尺一把都读不到它」。
+
+**先量再裁**（⛔ 读数没到手之前不动尺）：`.workbuddy/t412-census-1fd1c8df.txt` 是本轮现读的普查（非抄
+批次 408 那一份旧数）。跟踪名单 259 份，含控制符（已排除 TAB/LF，CR 只算裸 CR）的 107 份**全部**落在
+`.png`(105)／`.bin`(1)／`.pdf`(1) 里，且这 107 份每一枚都含 NUL；文本面 152 份逐类全干净。于是队列
+登记时那个开放问题「接成硬闸还是并进 md 卫生尺只出声」被读数答掉了：**硬闸今天的代价是零条红**。
+md 卫生尺那一支也装不下 —— 它的射程按 markdown 限定，而文本面 152 份里 97 份是 .js（§2 #26
+「装在哪一格由现场读数选，不由方法名的直觉选」）。
+
+**第 53 项的五根柱子**（真源在 `tools/check.js`，本项不许退回「自测红 ⇒ 早退」那一形）：
+- a 逐格对照真跑：格数从尺自己打印那一行读回来，再与真源 `selftest()` 里的 `record('` 调用点数出来的
+  右值比对等式；点名名单逐枚在场 + 名单长度与格数**双向**比 —— 只「数得到一个数」就是 §5 那把空尺。
+- b 真仓当场复量：**名单份数的证人住在尺外**。本项自己 spawn `git ls-files` 把跟踪份数读回来，与尺报的
+  `files` 比；两枚数对不上说明有一边偷偷换了射程。这一手是批次 411 那把没红的刀换来的教训 ——
+  「两边从同一个对象读回来」的格子自证循环，尺自己绿而射程已经空掉。另有一枚文本面射程地板，
+  射程被收窄同样红，而不是安静地少扫。
+- c 判据真接在执行段：当场注入一枚 0x08 必须点名 backspace，反手一发 CRLF + TAB 必须一声不出 ——
+  前者证明接线没断，后者证明这把尺不会一夜之间点红全仓。红名册长度也钉（摘掉一格就有一类悄悄不判）。
+- d 登记面：就是本页 —— 文件名与「第 53 项」写在同一页、同一行（口径同第 41 项 e 格：只在表里露过脸不算登记）。
+- e 形状自证：`assertEarlyExitShape` 盯着本项自己，读不出的那一格不早退、b～d 照跑。
+
+**刻意不核什么**：非跟踪文件（`.workbuddy/`、`dist/`、`node_modules/` 全不在 `git ls-files` 名单里）；
+行尾符**该不该是** CRLF（那是 §7.12 与 `restore-hygiene.js` 的活，这里只问「这一行里有没有一枚不该有的控制符」）；
+0x7F DEL 与 U+0080–U+009F（Latin-1 控制字符以 UTF-8 是两字节序列，不是字节级 C0，另族）。
+
+## audit-build-claims.js（第 54 项）
+
+**先量再裁**（2026-12-16，批次 414 / 队列 #217）：队列登记时那句开放问题是「问题只在打印，还是过滤器
+也缺」。盘上证件 `.workbuddy/t414-mdsim-1fd1c8df.txt` 与 `t413-build-1fd1c8df.txt` 把读数答掉了：
+1.3.3 的包里躺着 4 枚 `README.md` 共 8828 字节（`libs`／`popup`／`resources`／`icons` 各一枚），
+运行时**没有任何一处读它们**（整包 grep 只找到注释里的 `notes/*.md`，而 `notes/` 不在白名单），
+而 `resources/README.md` 第一行表格点名的 `table.json` 恰好就是同一份脚本 `EXCLUDE` 剔掉的那一枚 ——
+用户解压出来的一份说明指着包里没有的文件。`build.js` 自己那句 `INCLUDE` 注释写的口径是
+「新增开发文件时不会被误打包」，所以**开发文档不随包**一直是这份脚本的立场，`.md` 只是随整目录
+拷贝漏进来的。结论：**补过滤器**（动产物，必须重出包并重算 sha），同时把那句打印改成实测同源。
+
+**两枚假账都量过才动手**：改前 `grep -c "\.md" tools/build.js` 恒为 **1**，那一枚命中就是那句打印本身
+（承诺比过滤器宽）；同一趟日志还印「文件数 135（解压目录共 **136** 个）」—— 136 是剔掉 `table.json`
+**之前**的累加器，而目录实测 135。两处都属于同一族：**收尾那句是手写的散文，不是从数据拼的**。
+
+**三面分开记账**（一面红不足以说明是哪一头分家）：
+- **面单** —— 那句「已排除」必须引用 `EXCLUDE_EXT`、且「文件数」那句的解压目录枚数必须来自
+  `stagedCount`（从盘上走回来的那一枚）。`handwritten-promise`／`promise-not-from-list`／
+  `no-print`／`no-count-print`／`count-not-from-disk`／`unreadable` 各占一格；手写承诺的扫描吃整份
+  源码与那一块的字符串字面量两处（改前那形是跨三条 `console.log` 链出去的，只盯第一句会漏）。
+- **面行** —— 直接 `require('./build.js')` 拿导出的 `isExcluded` 跑 13 例夹具（`libs/README.md`、
+  大写 `.MD`、带点的目录名 `a.md/x.js`、无扩展名的 `LICENSE` 各钉一格）。⛔ **不许在尺里再抄一份名单**：
+  抄的那一份迟早与真源分家（§2 #18），所以尺外必须有一个能调的判据。
+- **面物** —— 现读的 zip 条目与 `dist/omitone-<version>/` 走回来的清单对着名单量：`no-zip`／
+  `no-stage-dir`／`empty-artifact`／`no-spec`／`promise-not-kept`／`two-faces-differ` 各占一格，
+  「两处一致」不是一句口号，是把两枚数从盘上分别走回来再比。
+
+**剥注释只有一把尺**：面单的 `mask()` 薄委托 `strip-comments.js` 真源，不写第二把掩码尺（§5）。
+zip 解析同样薄委托 `audit-readme-size.js` 的 `readZipEntries()` —— 第三份 zip 解析器就是第三个真相。
+
+**第 54 项的五根柱子**（真源在 `tools/check.js`，本项不许退回「自测红 ⇒ 早退」那一形）：
+- a 逐格对照真跑：格数从尺自己打印那一行读回来，再与真源 `selftest()` 里的 `record('` 调用点数出来的
+  右值比对等式；点名名单逐枚在场 + 名单长度与格数**双向**比。
+- b 真跑三面，且**解压目录枚数由第 54 项自己走一遍**：证人在尺外。本项自己递归 `dist/omitone-<version>/`
+  数总枚数与 `.md` 枚数，与尺报的 `stageFiles`／`extHits` 比 —— 两枚数对不上说明有一边偷偷换了射程；
+  「目录里躺着 .md 而尺报 0 命中」正是 §5 那把空尺的形状。
+- c 判据真接：当场把改前那句手写承诺喂给 `scanPrint` 必须落 `handwritten-promise`，把"接在名单上"
+  那一形喂进去必须一声不出；把一枚 `.md` 塞进假产物必须落 `promise-not-kept`；当场问 `build.js` 的
+  `isExcluded('libs/README.md')` 必须为真，且 `a.md/x.js` 与 `LICENSE` 不许被误剔。
+- d 登记面：就是本页 —— 文件名与「第 54 项」写在同一页（口径同第 41 项 e 格）。
+- e 形状自证：`assertEarlyExitShape` 盯着本项自己，读不出的那一格不早退、b～d 照跑。
+
+**刻意不核什么**：`INCLUDE` 白名单该不该多一枚（那是打包口径，由人裁定，尺只保证「说的=做的」）；
+zip 的压缩率与体积数字（`audit-readme-size.js` 的活）；`dist/` 是不是最新一次构建（`github-release.js`
+的 `distFreshness` 在发版链上量）。⚠️ 缺 `dist/` 时本项**红而不是跳**：没有包就没有"用户下载到的字节"
+这份真源，与体积账本同一口径。
 
 ## fix-bom.js
 

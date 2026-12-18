@@ -581,6 +581,9 @@
         // 不是给最短）—— 两份公式各写一处，早晚会漂回「读 0 就 3 秒断定没活干」。
         var waitTimeout = this._taskDiscoveryWindowMs(attachments.length || 0);
         this._ocsSearchDeadline = now + waitTimeout;
+        // `waitedMs` 的起点与终点同一处记账 —— 只写终点，收尾那句就会拿
+        // `Date.now() - undefined` 冒充一个读数。
+        this._ocsSearchStartedAt = now;
         emitRuntimeLog('info', 'study begin', { attachments: attachments.length, runner: 'style' });
       }
 
@@ -663,7 +666,13 @@
       if (this._ocsSearchedJobs.length > 0) {
         if (!this._studyCompleteAt) {
           this._studyCompleteAt = now;
-          emitRuntimeLog('info', 'study finished on page', { searchedCount: this._ocsSearchedJobs.length });
+          emitRuntimeLog('info', 'study finished on page', {
+            searchedCount: this._ocsSearchedJobs.length,
+            // 与 `_ensureOcsStudyRunner` 那一支同一组字段：只报 `searchedCount` 那一句
+            // 没法回答「凭什么说做完了」，字段不齐时倍速问价对账在这一支根本看不见它。
+            attachments: attachments.length,
+            waitedMs: Date.now() - this._ocsSearchStartedAt
+          });
           return true;
         }
         if (now - this._studyCompleteAt >= 3000) {
@@ -723,7 +732,7 @@
       // 「study no runnable job」每 5 秒一条、连刷 14 分钟（见 _tryAdvanceIdleSection 的说明）。
       if (this._tryAdvanceIdleSection(attachments)) return true;
 
-      // 节流从 5 秒放宽到 20 秒：200 条环形缓冲经不起一条 warn 每 5 秒刷一次，
+      // 节流从 5 秒放宽到 20 秒：环形日志缓冲经不起一条 warn 每 5 秒刷一次，
       // 真错误会被冲走（这次日志里 40 条是同一句话）。
       if (!this._ocsLastNoJobLogAt || now - this._ocsLastNoJobLogAt > 20000) {
         this._ocsLastNoJobLogAt = now;
@@ -1240,7 +1249,7 @@
         this._closeVoteOverlay(voteDoc);
         var endedRec = this._noteVoteTry(job, 'ended', VOTE_ENDED_COOLDOWN_MS);
         // 数到第 4 发，把证据交给**已有的**持久放弃账（`localStorage['omitone_task_giveup']`，24 小时、
-        // 扛刷新，`xxtAI.clearTaskGiveUp()` 与弹窗「已完成任务重学」都能恢复）。
+        // 扛刷新，只有控制台 `xxtAI.clearTaskGiveUp()` 能立刻清掉；弹窗「已完成任务重学」管不到这本账）。
         // 为什么必须落盘：`_voteTryMap` 只在页面内存里，整页刷新即清零 —— 于是"4 发预算 + 冷却"
         // **结构上永远走不完一轮**（用完 → 刷新 → 归零 → 再用完），而投票交不出任何"放弃"证据，
         // 读取侧那道 `skip task point in give-up list` 对投票型形同不存在，
@@ -1263,7 +1272,7 @@
             jobid: job.jobid, key: parkedKey, tries: Number(endedRec.n || 0),
             hint: '这一份问卷已按平台的"已结束"判满 ' + VOTE_MAX_TRIES + ' 发，记入 24 小时跳过名单' +
               '（同一份卷子不再点开封面，这一节接着往下走）。老师中途重新开放时：' +
-              '弹窗「已完成任务重学」或控制台 xxtAI.clearTaskGiveUp() 立刻恢复。'
+              '只有控制台 xxtAI.clearTaskGiveUp() 立刻放出来（弹窗「已完成任务重学」管不到这本账），否则等它自己过期。'
           });
         }
         return true;

@@ -12,6 +12,19 @@ const file = path.join(__dirname, 'runtime-log-store.js');
 const source = fs.readFileSync(file, 'utf8');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+// The two ring bounds are read out of the module text, never re-typed here: a test that hardcodes
+// 1200 stays green after somebody halves the real one.
+const intConst = name => {
+  const match = new RegExp('var ' + name + ' = (\\d+)( \\* 1024)?;').exec(source);
+  assert.ok(match, 'Ring bound is no longer a plain numeric literal: ' + name);
+  return Number(match[1]) * (match[2] ? 1024 : 1);
+};
+const ringMax = intConst('RING_MAX');
+const ringByteBudget = intConst('RING_BYTE_BUDGET');
+const pendingMax = intConst('PENDING_MAX');
+// Matches the module's own entryBytes() for plain objects: its one-item array costs exactly the
+// two characters it subtracts.
+const bytesOf = entries => entries.reduce((sum, entry) => sum + JSON.stringify(entry).length, 0);
 const turn = () => new Promise(resolve => setImmediate(resolve));
 const append = (message, extra) => ({ type: 'runtime_log_append', payload: { message, ...extra } });
 const clear = () => ({ type: 'runtime_log_clear' });
@@ -144,19 +157,23 @@ test('M12', 'capabilities cannot be swapped after store creation', async api => 
   assert.equal((await f.store.handle(append('denied'))).code, 'forbidden_sender');
   assert.deepEqual(f.state.logs, []);
 });
-test('M13', 'capacity keeps last 200 entries', async api => {
+test('M13', 'entry cap keeps only the newest ring bound entries', async api => {
   const f = fixture(api);
-  f.state.logs = Array.from({ length: 200 }, (_, i) => ({ message: String(i) }));
+  f.state.logs = Array.from({ length: ringMax }, (_, i) => ({ message: String(i) }));
+  assert.ok(bytesOf(f.state.logs) < ringByteBudget, 'Fixture must exercise the entry cap, not the byte budget');
   await f.store.handle(append('new'));
-  assert.equal(f.state.logs.length, 200); assert.equal(f.state.logs[0].message, '1');
+  assert.equal(f.state.logs.length, ringMax); assert.equal(f.state.logs[0].message, '1');
   assert.equal(f.state.logs.at(-1).message, 'new');
 });
 test('M14', 'queue saturation is rejected and later recovers', async api => {
+  assert.ok(ringMax > pendingMax, 'Entry cap and queue cap are separate bounds, not one constant');
   const gate = deferred(); let first = true;
   const f = fixture(api, { authorize: () => { if (first) { first = false; return gate.promise; } return true; } });
-  const pending = Array.from({ length: 200 }, (_, i) => f.store.handle(append(String(i))));
-  try { assert.equal((await f.store.handle(append('overflow'))).code, 'log_queue_full'); }
-  finally { gate.resolve(true); await Promise.all(pending); }
+  const pending = Array.from({ length: pendingMax }, (_, i) => f.store.handle(append(String(i))));
+  try {
+    assert.equal((await f.store.handle(append('overflow'))).code, 'log_queue_full');
+    assert.equal(f.state.logs.length, 0, 'A rejected append must not reach storage at all');
+  } finally { gate.resolve(true); await Promise.all(pending); }
   assert.equal((await f.store.handle(append('later'))).success, true);
 });
 test('M15', 'expired queued request is not authorized or written', async api => {
@@ -209,6 +226,25 @@ test('M20', 'module normalizes unexpected stored data without mutating caller me
   await f.store.handle(append('one', { meta }));
   assert.equal(f.state.logs.length, 1); assert.equal(meta.token, 'fixture');
   assert.equal(f.state.logs[0].meta.token, '[redacted]');
+});
+test('M21', 'byte budget trims while the entry cap is still far away', async api => {
+  const f = fixture(api);
+  const unit = Math.ceil(ringByteBudget / 4);
+  f.state.logs = Array.from({ length: 4 }, (_, i) => ({ message: 'y'.repeat(unit) + i }));
+  assert.ok(f.state.logs.length < ringMax, 'Fixture must stay under the entry cap so only bytes can bind');
+  assert.ok(bytesOf(f.state.logs) > ringByteBudget, 'Fixture must exceed the byte budget');
+  await f.store.handle(append('new'));
+  assert.ok(bytesOf(f.state.logs) <= ringByteBudget, 'Stored ring stays inside the byte budget');
+  assert.ok(f.state.logs.length < 5, 'The byte bound alone must drop the oldest entries');
+  assert.equal(f.state.logs.at(-1).message, 'new');
+});
+test('M22', 'byte trimming never empties the ring or drops the newest entry', async api => {
+  const f = fixture(api);
+  const giant = 'g'.repeat(ringByteBudget + 16);
+  f.state.logs = [{ message: giant }, { message: giant }];
+  await f.store.handle(append('new'));
+  assert.ok(f.state.logs.length >= 1, 'One oversized entry must never empty the ring');
+  assert.equal(f.state.logs.at(-1).message, 'new');
 });
 
 function dependencyGuardTests() {
@@ -337,8 +373,10 @@ async function main() {
   const mutations = [
     ['M04', 'if (allowed !== true)', 'if (false)', 'forbidden_sender'],
     ['M07', 'var task = logQueue.then(function () {', 'var task = Promise.resolve().then(function () {', ['a', 'b', 'c']],
-    ['M13', 'var nextLogs = logs.slice(-MAX_LOGS);', 'var nextLogs = logs;', 200],
-    ['M15', 'if (now() > expiresAt)', 'if (false)', 'log_queue_expired']
+    ['M13', 'var nextLogs = trimRing(logs);', 'var nextLogs = logs;', ringMax],
+    ['M15', 'if (now() > expiresAt)', 'if (false)', 'log_queue_expired'],
+    ['M21', 'if (total > RING_BYTE_BUDGET)', 'if (false)', true],
+    ['M22', 'return kept.slice(Math.min(index + 1, kept.length - 1));', 'return [];', true]
   ];
   for (const [id, anchor, replacement, expected] of mutations) {
     assert.equal(source.split(anchor).length, 2, 'Mutation anchor must be unique');

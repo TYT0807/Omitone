@@ -18,9 +18,20 @@
  *   4. 中文散文格（`倒计时结束 / 视频或课件播完`）不参与核对，否则误报一片。
  *   5. 那张表**找不到**（表头/表体被人改形）→ 直接 FATAL，不许打印「0 条不对、全部通过」。
  *
+ * 判据还有**反方向那一半**（队列 #33，作者 2026-12-07 点单「立窄尺 + 补那 2 行」）：
+ *   6. **面板发的、名字里含中文**的真日志名，说明书 §7 必须教 —— 这一族用户在面板与弹窗日志里
+ *      直接看得见，不教就只能靠猜。尺是 `reverseAudit()`，**复用同一条 `matches()` 梯子**
+ *      （把被问的那条真名当唯一真源去问一格教没教），不另写第二份判据（AGENTS §2 #23 同一口径）。
+ *   7. 窄只窄在这一族：**纯英文**的面板真名与**只在 F12 控制台**那一面的字样都不在射程 ——
+ *      宽判据「每条真名都要教」按三档命中率实测会红 **355 / 400** 条，其中 338 条是英文内部句
+ *      （读数见 `notes/field-r51-manual-rows-and-concurrent-writer.md` §8），
+ *      会误报的守卫和没有守卫一样害人（AGENTS §5）。
+ *   8. 这一族**一条都没扫到**单独占一格并红 —— 面板中文真名突然变 0 条，多半是取名那一手坏了，
+ *      不是"现在没有中文日志了"（AGENTS §2 #21）。
+ *
  * 用法：
- *   node tools/audit-manual-log-names.js            // 核表；红了退出非 0
- *   node tools/audit-manual-log-names.js --selftest // 二十三格期望表；每格自己说走到没走到
+ *   node tools/audit-manual-log-names.js            // 正反两向都核；红了退出非 0
+ *   node tools/audit-manual-log-names.js --selftest // 二十八格期望表；每格自己说走到没走到
  */
 'use strict';
 
@@ -318,6 +329,9 @@ function dump() {
       (isName && !r.ok ? ' ← 建议:' + suggest(c.text, reg.names).join(' / ') : ''));
   });
   console.log('  —— 真名 ' + reg.names.length + ' 条 / 拼自变量 ' + reg.dynamic + ' 处');
+  var rev = reverseAudit(got.cells, reg.names);
+  console.log('  —— 反向射程（面板发的中文日志名）' + rev.scope + ' 条 / 教过 ' + rev.taught + ' 条');
+  rev.untaught.forEach(function (n) { console.log('  [没教] ' + n.name + '  ← 出处 ' + n.where); });
   return 0;
 }
 
@@ -336,6 +350,36 @@ function evaluate(cells, names) {
   return { checked: checked, skipped: skipped, bad: bad, total: (cells || []).length };
 }
 
+// 汉字那一档 —— 名字里出现它，就意味着那句日志是**给用户读**的（不是维护者内部句）
+var CJK = /[一-鿿]/;
+
+/** 反向那一族的射程：面板会发的（`via === 'panel'`）、名字里含中文的真日志名。 */
+function panelCjkNames(names) {
+  return (names || []).filter(function (n) { return n && n.via === 'panel' && CJK.test(n.name || ''); });
+}
+
+/**
+ * 反方向核对：面板发的中文真名，手册 §7 那张表有没有教。
+ * 「教了」= 手册某一格对着**这一条**真名走同一条 `matches()` 梯子过了（exact／composed／family／abbrev 任一）。
+ * ⚠️ 所以「头 … 尾」那一族缩写（`study idle declined: …不点前进`）算教过 ——
+ *   那是手册正当的写法，红在它上面等于把尺写成恒红（AGENTS §5「会误报的守卫和没有守卫一样害人」）。
+ * ⚠️ `skip` 那一族（第一个 td 里没有 `<code>` 的散文行）**不算教过**，与正向同一口径：
+ *   散文格长句容易靠 `abbrev` 那一档把任意真名"蒙"成命中，拿它当证据就是把尺写成恒绿。
+ * 返回 `{scope, taught, untaught, none}`；`none` 单独占一格，不许读成通过（AGENTS §2 #21）。
+ */
+function reverseAudit(cells, names) {
+  var scope = panelCjkNames(names);
+  var list = cells || [];
+  var untaught = scope.filter(function (n) {
+    return !list.some(function (c) {
+      if (c.skip) return false;
+      var r = matches(c.text, [n]);
+      return !!(r && r.ok);
+    });
+  });
+  return { scope: scope.length, taught: scope.length - untaught.length, untaught: untaught, none: scope.length === 0 };
+}
+
 function audit() {
   var reg = emittedNames();
   var got = manualCells();
@@ -345,16 +389,20 @@ function audit() {
   }
   var res = evaluate(got.cells, reg.names);
   var checked = res.checked, skipped = res.skipped, bad = res.bad;
+  // 反方向那一族（队列 #33）：代码真发过的中文日志名，手册有没有教
+  var rev = reverseAudit(got.cells, reg.names);
   var panel = reg.names.filter(function (n) { return n.via === 'panel'; }).length;
   var cons = reg.names.length - panel;
   console.log('[i] 日志名核对: 手册第 1 列取到 ' + got.cells.length + ' 格，核过 ' + checked +
     ' 条、按判据不核对 ' + skipped + ' 条（中文散文与短标签，见 --dump）；' +
     '代码里的真名 ' + reg.names.length + ' 条（面板 ' + panel + ' / 控制台 ' + cons +
     '，另有 ' + reg.dynamic + ' 处名字整个拼自变量，静态核不到）');
+  console.log('[i] 反向射程: 面板会发的中文日志名 ' + rev.scope + ' 条，说明书 §7 教过 ' + rev.taught + ' 条');
   if (!checked) {
     console.log('[X] 这一张格一条都没核对 —— 措辞被整体改写时扫描会静默变成 0 命中，那是最坏的一种绿（AGENTS §2 #21）。');
     return 1;
   }
+  var rc = 0;
   if (bad.length) {
     console.log('[X] 手册教了代码里从来不发的字样 ' + bad.length + ' 处：');
     bad.forEach(function (b) {
@@ -362,10 +410,25 @@ function audit() {
         (b.near.length ? ' —— 代码里同前缀的真名: ' + b.near.join(' / ') : ' —— 代码里连同前缀都没有'));
     });
     console.log('    要改的是手册那一行，不是这把尺（AGENTS §4「要改文档，不许改判据」）。');
+    rc = 1;
+  } else {
+    console.log('[ok] 手册教的 ' + checked + ' 条日志名都在代码里发得出来');
+  }
+  // 反向那一族三格，谁都不许塌进谁（AGENTS §2 #12）
+  if (rev.none) {
+    console.log('[X] 反向那一族一条都没扫到 —— 「面板发的中文日志名」这一族现在一个都不存在？多半是 `via` 那一格或汉字判据被改哑了（AGENTS §2 #21）。');
     return 1;
   }
-  console.log('[ok] 手册教的 ' + checked + ' 条日志名都在代码里发得出来');
-  return 0;
+  if (rev.untaught.length) {
+    console.log('[X] 面板会发的中文日志名，说明书 §7 没教 ' + rev.untaught.length + ' 处：');
+    rev.untaught.forEach(function (n) {
+      console.log('    ' + n.name + '  ← 出处 ' + n.where);
+    });
+    console.log('    要补的是手册那一行（改 `docs/manual.html` 后跑 `npm run manual` 重出 pdf，并看 README 那句页数要不要同步）。');
+    return 1;
+  }
+  console.log('[ok] 面板发的 ' + rev.scope + ' 条中文日志名，说明书 §7 都教了');
+  return rc;
 }
 
 // —— 自检：每格自己说走到没走到，红在预期之外也算失败 ——
@@ -431,6 +494,18 @@ function selftest() {
   var v4 = namesOfCall("emitRuntimeLog(level, msg, meta);");
   var v5 = namesOfCall("var auditLabel = pick ? 'media repair ok' : build(doc.querySelectorAll('.Cy_TITle'), ['.TiMu', 'div[class*=\"question\"]']);\n" +
     "      emitRuntimeLog('info', auditLabel, meta);");
+  // 反向那一族（队列 #33）各要一格：没教要红、缩写算教过、控制台那一面与纯英文都不进射程、
+  // 射程为空要单独说话、散文格不许冒充"教过"。
+  function revCase(names, cells) { return reverseAudit(cells, names); }
+  var pCJK = { name: 'study stuck: 下一节点了没反应，已停止空转', where: 'src/page/64-tasks-loop.js', via: 'panel' };
+  var pEll = { name: 'study idle declined: 这一页认不出课程结构，不点前进', where: 'src/page/62-tasks-run.js', via: 'panel' };
+  var pEng = { name: 'course finished, auto switch is off', where: 'src/page/64-tasks-loop.js', via: 'panel' };
+  var pCon = { name: 'quiz answers count: 这一屏只认到 0 道', where: 'src/page/75-quiz-dom.js', via: 'console' };
+  var r24 = revCase([pCJK], []);
+  var r25 = revCase([pEll], [{ row: 1, line: 9, text: 'study idle declined: …不点前进' }]);
+  var r26 = revCase([pEng], []);
+  var r27 = revCase([pCon], []);
+  var r28 = revCase([pCJK], [{ row: 1, line: 9, text: 'study stuck: 下一节点了没反应，已停止空转', skip: true }]);
   var extra = [
     ['⑮控制台那句收进真源', c1.length === 1 && c1[0].name === 'quiz answers count' && c1[0].via === 'console'],
     ['⑯不带 [Omitone] 的不收', c2.length === 0],
@@ -440,7 +515,12 @@ function selftest() {
     ['⑳名字整个来自 var 三元链也要认到', v2.length === 3 && v2.indexOf('quiz fill audit ok') >= 0 && v2.indexOf('quiz fill audit: text answer not in a visible box') >= 0],
     ['㉑平常那一发照旧认得到', v3.length === 1 && v3[0] === 'plain ok name'],
     ['㉒名字是变量时交回空、记成动态', v4.length === 0],
-    ['㉓赋值里的选择器不许混成名字', v5.length === 1 && v5[0] === 'media repair ok']
+    ['㉓赋值里的选择器不许混成名字', v5.length === 1 && v5[0] === 'media repair ok'],
+    ['㉔面板发的中文真名手册没教要红', r24.scope === 1 && r24.taught === 0 && r24.untaught.length === 1 && !r24.none],
+    ['㉕省略号那一格算教过', r25.scope === 1 && r25.taught === 1 && r25.untaught.length === 0],
+    ['㉖纯英文的面板真名不进射程', r26.scope === 0 && r26.none === true],
+    ['㉗只在 F12 控制台那一面的中文句不进射程', r27.scope === 0 && r27.none === true],
+    ['㉘散文格不许冒充"教过"', r28.untaught.length === 1 && r28.taught === 0]
   ];
   extra.forEach(function (p) {
     console.log((p[1] ? '  [ok] ' : '  [X]  ') + p[0]);
@@ -471,6 +551,9 @@ module.exports = {
   // 复用这一把而不是抄第二份 —— 两份扫描器必然分叉（AGENTS §2 #4 同一口径）。
   literalAt: literalAt,
   evaluate: evaluate,
+  // 反向那一族（队列 #33）：判据只许有一份，check.js 第 32 项复用这两个函数做阴性对照
+  panelCjkNames: panelCjkNames,
+  reverseAudit: reverseAudit,
   matches: matches,
   isCheckable: isCheckable,
   looksLikeLogName: looksLikeLogName,

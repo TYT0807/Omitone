@@ -28,8 +28,12 @@
 'use strict';
 
 var path = require('path');
+var fs = require('fs');
 var cp = require('child_process');
 var profiles = require('./clean-e2e-profiles.js');
+// 现场那台的目录只有一个真源（tools/field-browser.js 的 PROFILE / PORT）—— 这里抄第二份路径，
+// 漂移的方向是把带学习通登录态的那台读成"可以动"（AGENTS §7.8 表最贵的那一格）。
+var fieldBrowser = require('./field-browser.js');
 
 // ⚠️ 与 tools/browser-e2e.js:62-63 那两枚默认端口成对（第 33 项 e 格逐枚比字面值）。
 //    runner 调用时会把自己解析出来的端口传进来，这份默认只给独立命令用。
@@ -41,6 +45,16 @@ var BROWSER_NAMES = { 'msedge.exe': 1, 'chrome.exe': 1 };
 var NODE_NAMES = { 'node.exe': 1, 'node': 1 };
 var LISTEN_POLL_MS = 8000;
 var LISTEN_POLL_STEP = 400;
+// ⚠️ 读数那一族每一发都要带 maxBuffer —— Node 的 spawnSync 默认只留 1 MiB（1,048,576 字节），
+//    超了不是"截断"而是直接 ENOBUFS：stdout 交回空串、r.error 有值，整发读数作废。
+//    本机的量（现场那台 CDP 9334 起来之前 / 之后各一次，12-09 12:57 是后者）：
+//      netstat -ano            17,057 行 / 1,308,586 字节  →  46,506 行 / 3,580,676 字节
+//      list-port-candidates.ps1     1 行 /     25,694 字节（整份 JSON 一行）
+//    同一个口径能长 2.7 倍，所以按"表本身有多大"给余量、不留窄档。
+//    这一族的现场症状不是崩，是**静默失明**：工具打印「端口归属读不出（netstat 起不来
+//    （spawnSync netstat ENOBUFS））」并拒绝动手（安全），于是批次 273 那条端口自收在这台机器上
+//    从来没交出过一次真实名单，而一条测试都不红 —— 见 CHANGELOG 批次 334。
+var READ_BUF = 64 * 1024 * 1024;
 
 function numEnv(v, fallback) {
   var n = Number(v);
@@ -79,7 +93,7 @@ function parseListeners(text, ports) {
 }
 
 function readListeners(ports) {
-  var r = cp.spawnSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  var r = cp.spawnSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: READ_BUF });
   if (r.error) return { ok: false, reason: 'netstat 起不来（' + r.error.message + '）', map: null };
   if (r.status !== 0) return { ok: false, reason: 'netstat 退出码 ' + r.status, map: null };
   return { ok: true, reason: '', map: parseListeners(r.stdout, ports) };
@@ -89,7 +103,7 @@ function readListeners(ports) {
 function readCandidates() {
   var ps1 = path.join(__dirname, 'list-port-candidates.ps1');
   var r = cp.spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], {
-    encoding: 'utf8', timeout: 60000, windowsHide: true
+    encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: READ_BUF
   });
   if (r.error) return { ok: false, reason: 'PowerShell 起不来（' + r.error.message + '）', rows: [] };
   if (r.status === 2) return { ok: false, reason: '进程列表读不到（PowerShell 报错），「不知道谁在听」不等于「没人在听」', rows: [] };
@@ -101,16 +115,38 @@ function readCandidates() {
   return { ok: true, reason: '', rows: rows };
 }
 
-/** --user-data-dir 后面那串路径（带引号与不带引号两种写法现场都出现过） */
+/**
+ * --user-data-dir 后面那串路径。
+ * ⚠️ 与 tools/list-edge-user-data-dirs.ps1 里 Get-UserDirFromCmd **逐字同口径**（两侧各写一份必然漂移，
+ *    而这两份合起来就是「归属只从命令行判」那条生死线的唯一真源）。按**位置**切，不按正则切：
+ *    ① 开关**左边**那枚字符是引号 → Chromium 对含空格的参数写的是**整枚开关一起包引号**
+ *      （`"--user-data-dir=C:\Edge Runtime\User Data"`，形状 12-07 从现场进程名单逐字摘回、目录换成合成值），闭合引号前整段都是值；
+ *    ② 值开头是引号 → 只值带引号；
+ *    ③ 都不是 → 裸路径认到下一个空白或引号。
+ *    旧口径只有 ②③，于是 ① 在第一个空格处截断：带空格的 profile 目录认不回身份 ——
+ *    这一族错法在清理侧是**危险方向**（§7.8 闸 1 把「这台在跑」读成「没在跑」→ 删带登录态的那台），
+ *    在自收侧是安全方向但留死端口（认不出 ours → 拒杀）。引号没闭合一律交空串，不猜（§2 #18 同族）。
+ */
 function userDataDirFromCmd(cmd) {
   var s = String(cmd || '');
-  var m = s.match(/--user-data-dir=("([^"]*)"|'([^']*)'|(\S))/i);
-  if (!m) return '';
-  if (m[2]) return m[2];
-  if (m[3]) return m[3];
-  var rest = s.slice(m.index + m[0].length);
+  var needle = '--user-data-dir=';
+  // Windows 命令行不分大小写，漏认＝把在跑的那台读成没在跑 —— 与 ps1 一样走不分大小写
+  var ix = s.toLowerCase().indexOf(needle);
+  if (ix < 0) return '';
+  var valAt = ix + needle.length;
+  var prev = ix > 0 ? s.charAt(ix - 1) : '';
+  if (prev === '"' || prev === "'") {
+    var end = s.indexOf(prev, valAt);
+    return end < 0 ? '' : s.slice(valAt, end);
+  }
+  var head = valAt < s.length ? s.charAt(valAt) : '';
+  if (head === '"' || head === "'") {
+    var end2 = s.indexOf(head, valAt + 1);
+    return end2 < 0 ? '' : s.slice(valAt + 1, end2);
+  }
+  var rest = s.slice(valAt);
   var stop = rest.search(/["'\s]/);
-  return (m[4] || '') + (stop === -1 ? rest : rest.slice(0, stop));
+  return stop < 0 ? rest : rest.slice(0, stop);
 }
 
 /**
@@ -315,9 +351,179 @@ function printReadings(log, ports, free) {
   }
 }
 
+// —— 命名 profile 的只读点名（批次 334 / 队列 #68 剩下的那半件）——
+// 12-09 判断栏裁的是「**只加只读识别 + dry 名单**」：`.workbuddy/` 里那三台命名 profile
+// 同样会留下占端口的孤儿，而 §7.8 那张表写死「现场那台跑着的时候整个不许动」——
+// 所以这一支**一个进程都不碰**：没有 killTree、没有 taskkill、没有 waitPortsFree、没有 sweepProfiles。
+// 处置仍然走那张表（人或 --apply 那一族只对临时 profile 动手）。
+
+/** netstat 全文 → { pid: [端口...] }，不设端口白名单（点名要的是"这台占了几枚口"）。 */
+function parseAllListeners(text) {
+  var out = {};
+  var lines = String(text || '').split(/\r?\n/);
+  for (var j = 0; j < lines.length; j++) {
+    var m = lines[j].match(/^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
+    if (!m) continue;
+    var port = Number(m[2]);
+    var pid = Number(m[3]);
+    if (!Number.isFinite(port) || !Number.isFinite(pid)) continue;
+    var bucket = out[pid] || (out[pid] = []);
+    if (bucket.indexOf(port) < 0) bucket.push(port);
+  }
+  var keys = Object.keys(out);
+  for (var q = 0; q < keys.length; q++) out[keys[q]].sort(function (a, b) { return a - b; });
+  return out;
+}
+
+/**
+ * 目录当键比：折成绝对路径之后，归一只用 tools/field-browser.js 的 normDir 那一把尺。
+ * 不在这儿写第二份「分隔符 / 大小写 / 尾斜杠」的口径 —— 两份必然漂移，
+ * 而漂移的方向是把带学习通登录态的那台读成"别家的"，那一格代价是人工重登（AGENTS §7.8）。
+ */
+function normDirKey(p) {
+  return fieldBrowser.normDir(path.resolve(String(p || '').trim()));
+}
+
+/**
+ * 命名 profile 这一族的归属，七格各占一格（§2 #12，谁都不许塌进谁）：
+ *   self        自己这一枚（绝不自列）
+ *   no-cmd      命令行读不出 —— 不等于没在跑，更不等于可以动
+ *   no-dir      命令行读得出却没写 --user-data-dir（用户双击开的 Edge 常是这个形状）
+ *   field-live  目录逐字等于现场那台 → **永远不许动**（带学习通登录态）
+ *   named-idle  目录躺在我们仓库的 .workbuddy 下、但不是现场那一台 → 这一族才是"点名对象"
+ *   temp-e2e    目录属于临时 profile 那一族 → 归 --apply 那一路管，这里只登记不动手
+ *   not-ours    别人的浏览器（用户自己的 Edge / 别的仓库），一律不列进名单
+ */
+function classifyNamed(info, selfPid, ref) {
+  var name = String((info && info.name) || '').toLowerCase();
+  var cmd = String((info && info.cmd) || '').trim();
+  if (selfPid && Number(info && info.pid) === Number(selfPid)) return 'self';
+  if (!cmd) return 'no-cmd';
+  if (!BROWSER_NAMES[name]) return 'not-browser';
+  var dir = userDataDirFromCmd(cmd);
+  if (!dir) return 'no-dir';
+  var key = normDirKey(dir);
+  var field = normDirKey(ref && ref.fieldDir);
+  if (field && key === field) return 'field-live';
+  if (profiles.isOursPath(dir)) return 'temp-e2e';
+  var root = normDirKey(ref && ref.namedRoot);
+  // 必须带尾分隔符再比：只比 root 前缀会把 .workbuddyX\probe-profile 认成我们仓库里的东西
+  if (root && key.indexOf(root + '\\') === 0) return 'named-idle';
+  return 'not-ours';
+}
+
+/** 纯函数：把「谁在听哪些口」+「进程表」+「盘上的目录名单」折成一份只读点名。不碰任何进程。 */
+function planNamed(listenByPid, rows, selfPid, ref, disk) {
+  var out = { cells: {}, groups: [], diskRows: [], diskBlocked: '', killed: 0 };
+  var LISTED = { 'field-live': 1, 'named-idle': 1, 'temp-e2e': 1 };
+  function bump(cell) { out.cells[cell] = (out.cells[cell] || 0) + 1; }
+  var byDir = {};
+  for (var i = 0; i < (rows || []).length; i++) {
+    var info = rows[i] || {};
+    var cell = classifyNamed(info, selfPid, ref);
+    bump(cell);
+    if (!LISTED[cell]) continue;
+    var key = normDirKey(userDataDirFromCmd(info.cmd));
+    var g = byDir[key];
+    if (!g) { g = byDir[key] = { dir: key, cell: cell, pids: [], ports: [] }; out.groups.push(g); }
+    var pid = Number(info.pid);
+    if (g.pids.indexOf(pid) < 0) g.pids.push(pid);
+    var ports = (listenByPid && listenByPid[pid]) || [];
+    for (var k = 0; k < ports.length; k++) if (g.ports.indexOf(ports[k]) < 0) g.ports.push(ports[k]);
+  }
+  out.groups.sort(function (a, b) {
+    var rank = { 'named-idle': 0, 'field-live': 1, 'temp-e2e': 2 };
+    var d = (rank[a.cell] === undefined ? 9 : rank[a.cell]) - (rank[b.cell] === undefined ? 9 : rank[b.cell]);
+    return d !== 0 ? d : a.dir.localeCompare(b.dir);
+  });
+  for (var t = 0; t < out.groups.length; t++) out.groups[t].ports.sort(function (a, b) { return a - b; });
+  if (!disk || disk.ok === false) {
+    out.diskBlocked = (disk && disk.reason) || '盘上的目录名单没被问 —— 不等于没有目录';
+  } else {
+    var names = disk.names || [];
+    for (var d2 = 0; d2 < names.length; d2++) {
+      var full = normDirKey(path.join(ref.namedRoot, names[d2]));
+      var hit = byDir[full];
+      out.diskRows.push({
+        name: names[d2],
+        live: !!hit,
+        cell: hit ? hit.cell : 'disk-idle',
+        ports: hit ? hit.ports.slice() : [],
+        pids: hit ? hit.pids.length : 0
+      });
+    }
+  }
+  return out;
+}
+
+/** 盘上那几台命名 profile（按 -profile 后缀认）；读不出单独说话，不许交空名单当"没有"。 */
+function readNamedDirs(namedRoot) {
+  var names;
+  try { names = fs.readdirSync(namedRoot); }
+  catch (e) { return { ok: false, reason: '命名 profile 的目录名单读不出（' + e.message + '）', names: [] }; }
+  var out = [];
+  for (var i = 0; i < names.length; i++) {
+    if (!/-profile$/i.test(names[i])) continue;
+    var isDir = false;
+    try { isDir = fs.statSync(path.join(namedRoot, names[i])).isDirectory(); } catch (e2) { isDir = false; }
+    if (isDir) out.push(names[i]);
+  }
+  out.sort();
+  return { ok: true, reason: '', names: out };
+}
+
+/**
+ * 只读点名：现场那台在不在跑、还有哪台命名 profile 占着端口、盘上哪几台只剩体积。
+ * ⚠️ opts.fieldDir / opts.namedRoot 的真源是 tools/field-browser.js（profileDir / 它的父目录）——
+ *    这一族不在这儿抄第二份路径，抄了就会漂移，而漂移的方向是把带登录态的那台读成"可以动"。
+ * ⚠️ 现场那台的目录读不出时**整份名单不跑**并单独说一句话（§2 #12），不许塌进「没有遗留」。
+ */
+function namedCensus(opts) {
+  var log = (opts && opts.log) || function () {};
+  var ref = { fieldDir: String((opts && opts.fieldDir) || ''), namedRoot: String((opts && opts.namedRoot) || '') };
+  var out = { blocked: '', cells: {}, groups: [], diskRows: [], diskBlocked: '', killed: 0, applyIgnored: !!(opts && opts.apply) };
+  if (out.applyIgnored) log('  ⚠️ --named 是只读的那一路：--apply 在这里被忽略，一枚进程都不动');
+  if (!ref.fieldDir || !ref.namedRoot) {
+    out.blocked = '现场那台的目录读不出（tools/field-browser.js 没交出 profileDir）—— 名单不跑，别读成「没有遗留」';
+    log('  ' + out.blocked);
+    return out;
+  }
+  var ns = cp.spawnSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: READ_BUF });
+  if (ns.error) { out.blocked = 'netstat 起不来（' + ns.error.message + '）—— 「不知道谁在听」不等于「没人在听」'; log('  ' + out.blocked); return out; }
+  if (ns.status !== 0) { out.blocked = 'netstat 退出码 ' + ns.status + ' —— 名单不跑，别读成「没有遗留」'; log('  ' + out.blocked); return out; }
+  var cand = readCandidates();
+  if (!cand.ok) { out.blocked = '进程表读不出：' + cand.reason; log('  ' + out.blocked); return out; }
+  var plan = planNamed(parseAllListeners(ns.stdout), cand.rows, (opts && opts.selfPid) || process.pid, ref, readNamedDirs(ref.namedRoot));
+  out.cells = plan.cells; out.groups = plan.groups; out.diskRows = plan.diskRows; out.diskBlocked = plan.diskBlocked;
+  for (var i = 0; i < out.groups.length; i++) {
+    var g = out.groups[i];
+    var tag = g.cell === 'field-live' ? '⛔ 现场那台（永远不许动）' : g.cell === 'named-idle' ? '命名 profile 在跑' : '临时 profile（归 --apply 那一路）';
+    log('  ' + tag + '：' + g.dir + '  pid ' + g.pids.join(',') + '  端口 ' + (g.ports.length ? g.ports.join(',') : '（没占监听端口）'));
+  }
+  for (var j = 0; j < out.diskRows.length; j++) {
+    var r = out.diskRows[j];
+    if (r.live) continue;
+    log('  盘上有目录但没进程：' + r.name + ' —— 端口这一族没它的事，占的是磁盘（收体积走 AGENTS §7.8）');
+  }
+  if (out.diskBlocked) log('  ' + out.diskBlocked);
+  var c = out.cells;
+  log('  数不到名单里的：命令行读不出 ' + (c['no-cmd'] || 0) + ' 枚 / 没写 --user-data-dir ' + (c['no-dir'] || 0)
+    + ' 枚 / 别人的浏览器 ' + (c['not-ours'] || 0) + ' 枚 / 非浏览器 ' + (c['not-browser'] || 0) + ' 枚');
+  // ⚠️ 两种数一起交：`groups` 按**目录**归堆（一台浏览器 = 一枚），其余按**进程**计数
+  //    （现场那台 12 枚 msedge 进程只算 1 组）—— 只交后一种会被读成「12 台现场那台」。
+  log('NAMED-PORTS groups=' + out.groups.length + ' fieldLive=' + (c['field-live'] || 0) + ' namedIdle=' + (c['named-idle'] || 0)
+    + ' tempE2e=' + (c['temp-e2e'] || 0) + ' noCmd=' + (c['no-cmd'] || 0) + ' noDir=' + (c['no-dir'] || 0)
+    + ' notOurs=' + (c['not-ours'] || 0) + ' notBrowser=' + (c['not-browser'] || 0) + ' self=' + (c.self || 0)
+    + ' diskIdle=' + out.diskRows.filter(function (x) { return !x.live; }).length
+    + ' diskBlocked=' + (out.diskBlocked ? 1 : 0) + ' blocked=' + (out.blocked ? 1 : 0) + ' killed=' + out.killed);
+  return out;
+}
+
 /**
  * 逐格对照：每一格只破一个判据，缺任何一格就说不清是哪道在承重（AGENTS §5）。
- * ⚠️ 纯内存，一个进程都不碰：killTree / readListeners / readCandidates 一律不调。
+ * ⚠️ 纯内存，一个进程都不碰：killTree / readListeners 一律不调；readCandidates / netstat 也不调 ——
+ *    ㉟ 只问 namedCensus 的**第一道闸**（现场那台读不出），它在任何 spawn 之前就 return；
+ *    "闸问在动手之前"这一手由 tools/check.js 第 33 项按源码顺序静态钉（同 §42 项「问在联网之前」的写法）。
  */
 function selfTest() {
   var results = [];
@@ -339,7 +545,13 @@ function selfTest() {
     { pid: 105, ppid: 1, name: 'node.exe', created: '', cmd: '' },
     { pid: 106, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-sandbox-bb22\\profile' },
     { pid: 107, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\not-omitone-e2e-cc33\\profile' },
-    { pid: 108, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-dd44\\profile --remote-debugging-port=9222' }
+    { pid: 108, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-dd44\\profile --remote-debugging-port=9222' },
+    // ⑱–⑳ 用的现场形状：**整枚开关带引号** + 路径含空格。旧口径取回 `C:\Edge`，
+    //      isOursPath 认不出目录段 → 我们的台被读成 not-ours → 端口收不掉；同一把尺在清理侧更贵（§7.8 闸 1）。
+    //      目录是合成值：被验的是取径，不是本机账户名（公开面卫生闸拦的就是带用户名的用户目录）。
+    { pid: 109, ppid: 1, name: 'msedge.exe', cmd: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=crashpad-handler "--user-data-dir=C:\\Edge Runtime\\User Data" /prefetch:4 "--database=C:\\Edge Runtime\\User Data\\Crashpad" --annotation=ver=158.0.4370.61' },
+    { pid: 110, ppid: 1, name: 'msedge.exe', cmd: '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=renderer "--user-data-dir=D:\\Temp With Space\\omitone-e2e-ee55\\profile" --remote-debugging-port=9222' },
+    { pid: 111, ppid: 1, name: 'msedge.exe', cmd: 'msedge.exe "--user-data-dir=D:\\a b\\c --x=1' }
   ];
   var listeners = { ok: true, reason: '', map: { 9222: [101], 8899: [100] } };
 
@@ -442,8 +654,148 @@ function selfTest() {
       userDataDirFromCmd('msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-2 --no-first-run') === TMP + '\\omitone-e2e-2',
     '带引号=' + userDataDirFromCmd('msedge.exe --user-data-dir="D:\\a b\\omitone-e2e-1" --x=1') +
       ' 不带=' + userDataDirFromCmd('msedge.exe --user-data-dir=' + TMP + '\\omitone-e2e-2 --no-first-run'));
+  // ⑱ 现场逐字形状（整枚开关带引号）—— 这一格是本轮的成因格：旧两支尺都在这里截断，
+  //    而 ⑰ 那种「只值带引号」的夹具全绿，等于测的是"代码和自己一致"（§5「夹具要长得像现场」）。
+  expect('⑱现场逐字：整枚开关带引号且路径含空格 → 取回完整目录（旧口径截在 User 那一段）',
+    userDataDirFromCmd(rows[9].cmd) === 'C:\\Edge Runtime\\User Data',
+    '取回=' + JSON.stringify(userDataDirFromCmd(rows[9].cmd)));
+  // ⑲ 不只证字符串取回，要证**归属那一格真的翻对** —— 生死线是 ours/not-ours，不是路径漂亮。
+  expect('⑲带空格的我们的台（整枚引号形）→ classifyOwner 判 ours-browser（旧口径截在空格前会误判 not-ours）',
+    classifyOwner(rows[10], 999) === 'ours-browser',
+    'dir=' + JSON.stringify(userDataDirFromCmd(rows[10].cmd)) + ' classify=' + classifyOwner(rows[10], 999));
+  // 归属那一维照设计说话：`unknown` 只留给「命令行压根读不出」（空串），
+  //   已知浏览器名 + 路径认不出 = `not-ours`（拒杀）—— 这一格要钉的是**绝不成 ours**，
+  //   而不是替它新立第六格（五格归属是 planReap 与 AGENTS §7.9b 的口径，加格要有加格的理由）。
+  expect('⑳引号没闭合 → 交空串不猜路径，且绝不被认成 ours（已知浏览器名落 not-ours＝拒杀，安全方向）',
+    userDataDirFromCmd(rows[11].cmd) === '' && classifyOwner(rows[11], 999) === 'not-ours' &&
+      classifyOwner(rows[11], 999) !== 'ours-browser',
+    'dir=' + JSON.stringify(userDataDirFromCmd(rows[11].cmd)) + ' classify=' + classifyOwner(rows[11], 999));
+  expect('㉑开关写成大写也认（与 ps1 同口径；漏认＝把在跑的那台读成没在跑）',
+    userDataDirFromCmd('msedge.exe "--USER-DATA-DIR=D:\\a b\\omitone-e2e-9"') === 'D:\\a b\\omitone-e2e-9',
+    '取回=' + JSON.stringify(userDataDirFromCmd('msedge.exe "--USER-DATA-DIR=D:\\a b\\omitone-e2e-9"')));
 
-  console.log('自检：' + (results.length - bad) + ' / ' + results.length + ' 格通过（端口自收，五格归属各占一格，纯内存不碰进程）');
+  // —— ㉒ 起：命名 profile 的只读点名（批次 334 / 队列 #68 剩下的那半件）——
+  // 判断栏裁的是「只加只读识别 + dry 名单」，所以这一族每一格钉的都是**认得对不对**，
+  // 而最贵的一格是 ㉒／㉔：现场那台一旦被读成"别家"或"命名遗留"，下一轮就有人照名单动它。
+  var FIELD = 'D:\\Omite\\.workbuddy\\real-edge-profile';
+  var NROOT = 'D:\\Omite\\.workbuddy';
+  var REF = { fieldDir: FIELD, namedRoot: NROOT };
+  function namedRow(pid, dir, quoted) {
+    return { pid: pid, name: 'msedge.exe', cmd: 'msedge.exe ' + (quoted ? '"--user-data-dir=' + dir + '"' : '--user-data-dir=' + dir) + ' --remote-debugging-port=9334' };
+  }
+  expect('㉒现场那台的逐字形状（整枚开关带引号）→ field-live，且绝不被列进命名遗留那一格',
+    classifyNamed(namedRow(700, FIELD, true), 999, REF) === 'field-live' &&
+      classifyNamed(namedRow(700, FIELD, true), 999, REF) !== 'named-idle',
+    'classify=' + classifyNamed(namedRow(700, FIELD, true), 999, REF));
+  // ㉓ 大小写 + 两种分隔符都要对上 —— 命令行是外部输入，只比逐字面会漏，而漏的那一格是把现场当别家。
+  expect('㉓盘上同一路径写成 d:/omite/.workbuddy/REAL-EDGE-PROFILE → 仍认得是现场那台（大小写与斜杠不分）',
+    classifyNamed(namedRow(701, 'd:/omite/.workbuddy/REAL-EDGE-PROFILE', false), 999, REF) === 'field-live',
+    'classify=' + classifyNamed(namedRow(701, 'd:/omite/.workbuddy/REAL-EDGE-PROFILE', false), 999, REF));
+  // ㉔ 兄弟前缀碰撞：root 后面不是分隔符的那些目录**不是**我们的仓库内 profile。
+  //     只比 root 前缀（少了尾斜杠那一手）会把 .workbuddyX 认进来 —— 反向验证摘掉尾斜杠时这一格必须红。
+  expect('㉔同名兄弟前缀 .workbuddyX\\probe-profile → not-ours（只比 root 前缀就会把它认成仓库内的台）',
+    classifyNamed(namedRow(702, 'D:\\Omite\\.workbuddyX\\probe-profile', false), 999, REF) === 'not-ours',
+    'classify=' + classifyNamed(namedRow(702, 'D:\\Omite\\.workbuddyX\\probe-profile', false), 999, REF));
+  expect('㉕真兄弟 real-edge-profile-old → named-idle（既不当现场那台、也不当别家；这一族才是点名对象）',
+    classifyNamed(namedRow(703, 'D:\\Omite\\.workbuddy\\real-edge-profile-old', false), 999, REF) === 'named-idle',
+    'classify=' + classifyNamed(namedRow(703, 'D:\\Omite\\.workbuddy\\real-edge-profile-old', false), 999, REF));
+  // 夹具刻意不用 C:\Users\… 那种形状 —— 公开面卫生闸把「带用户名的用户目录路径」当私人信息拦（第 21 项）。
+  expect('㉖临时 profile 那一族 → temp-e2e（归 --apply 那一路，不混进命名遗留名单）',
+    classifyNamed(namedRow(704, 'D:\\tmp\\omitone-e2e-77\\Default', false), 999, REF) === 'temp-e2e',
+    'classify=' + classifyNamed(namedRow(704, 'D:\\tmp\\omitone-e2e-77\\Default', false), 999, REF));
+  // ㉗／㉘ 「读不出」各占一格（§2 #12）：no-dir 与 no-cmd 谁都不许塌进 not-ours ——
+  //     塌进去的话，那枚占着端口的孤儿就从名单上消失了，而报出来的句子听着像"没有遗留"。
+  expect('㉗已知浏览器名却没写 --user-data-dir → no-dir 单独一格（不许读成 not-ours 从而不出现在名单）',
+    classifyNamed({ pid: 705, name: 'msedge.exe', cmd: 'msedge.exe --no-first-run about:blank' }, 999, REF) === 'no-dir',
+    'classify=' + classifyNamed({ pid: 705, name: 'msedge.exe', cmd: 'msedge.exe --no-first-run' }, 999, REF));
+  expect('㉘命令行读不出（空串）→ no-cmd 单独一格，且不等于没在跑',
+    classifyNamed({ pid: 706, name: 'msedge.exe', cmd: '' }, 999, REF) === 'no-cmd' &&
+      classifyNamed({ pid: 706, name: 'msedge.exe' }, 999, REF) === 'no-cmd',
+    'cmd=空 →' + classifyNamed({ pid: 706, name: 'msedge.exe', cmd: '' }, 999, REF));
+  expect('㉙node.exe 不归命名点名（那是 --apply 那一族 classifyOwner 的活）→ not-browser',
+    classifyNamed({ pid: 707, name: 'node.exe', cmd: 'node.exe tools/browser-e2e.js' }, 999, REF) === 'not-browser',
+    'classify=' + classifyNamed({ pid: 707, name: 'node.exe', cmd: 'node.exe tools/browser-e2e.js' }, 999, REF));
+  expect('㉚自己这一枚排最前：现场形状的 pid 恰是本进程 → self（名单里绝不自列）',
+    classifyNamed(namedRow(708, FIELD, true), 708, REF) === 'self',
+    'classify=' + classifyNamed(namedRow(708, FIELD, true), 708, REF));
+  expect('㉛parseAllListeners 不设端口白名单：按 pid 归堆、只认 LISTENING、多端口排序去重',
+    (function () {
+      var m = parseAllListeners(
+        '  TCP    0.0.0.0:9334   0.0.0.0:0   LISTENING   700\r\n' +
+        '  TCP    127.0.0.1:9334 0.0.0.0:0   ESTABLISHED 4242\r\n' +
+        '  TCP    127.0.0.1:8899 0.0.0.0:0   LISTENING   700\r\n' +
+        '  TCP    [::1]:8899     [::]:0      LISTENING   700\r\n' +
+        '  UDP  0.0.0.0:5353  *:*  31337\r\n');
+      return m[700].join() === '8899,9334' && m[4242] === undefined && Object.keys(m).length === 1;
+    })(), '归堆=' + JSON.stringify(parseAllListeners('  TCP    0.0.0.0:9334   0.0.0.0:0   LISTENING   700\r\n  TCP    0.0.0.0:9334   0.0.0.0:0   ESTABLISHED 1\r\n')));
+  expect('㉜planNamed：同一目录多枚进程 → 端口取并集、pids 不重复、现场那台单独成组',
+    (function () {
+      var rows2 = [namedRow(710, FIELD, true), namedRow(711, FIELD, false), namedRow(712, NROOT + '\\probe-profile', true), namedRow(712, NROOT + '\\probe-profile', true)];
+      var listen = { 710: [9334], 711: [9335, 9334], 712: [] };
+      var plan = planNamed(listen, rows2, 999, REF, { ok: true, names: [] });
+      var f = plan.groups.filter(function (g) { return g.cell === 'field-live'; })[0];
+      var p = plan.groups.filter(function (g) { return g.cell === 'named-idle'; })[0];
+      return !!f && f.pids.length === 2 && f.ports.join() === '9334,9335' && !!p && p.pids.length === 1;
+    })(), '组=' + JSON.stringify(planNamed({ 710: [9334], 711: [9335] }, [namedRow(710, FIELD, true), namedRow(711, FIELD, false)], 999, REF, { ok: true, names: [] }).groups.map(function (g) { return g.cell + ':' + g.pids.join('/') + ':' + g.ports.join(','); })));
+  expect('㉝planNamed 盘上对账：有进程的标 live、没进程的进 diskRows（两类分开数，不合成一句"有 N 台"）',
+    (function () {
+      var rows2 = [namedRow(720, NROOT + '\\probe-profile', true)];
+      var plan = planNamed({ 720: [9400] }, rows2, 999, REF, { ok: true, names: ['miniwin-profile', 'probe-profile', 'real-edge-profile'] });
+      var live = plan.diskRows.filter(function (r) { return r.live; });
+      var idle = plan.diskRows.filter(function (r) { return !r.live; });
+      return live.length === 1 && live[0].name === 'probe-profile' && idle.length === 2 &&
+        idle.map(function (r) { return r.name; }).join() === 'miniwin-profile,real-edge-profile';
+    })(), '对账=' + JSON.stringify(planNamed({ 720: [9400] }, [namedRow(720, NROOT + '\\probe-profile', true)], 999, REF, { ok: true, names: ['probe-profile'] }).diskRows.map(function (r) { return r.name + '=' + (r.live ? 'live' : 'idle'); })));
+  expect('㉞盘上目录名单读不出 → diskBlocked 单独说话，端口那一族的读数照旧交（不许整份作废成"没有"）',
+    (function () {
+      var plan = planNamed({ 730: [9401] }, [namedRow(730, NROOT + '\\probe-profile', true)], 999, REF, { ok: false, reason: '读不出' });
+      return plan.diskBlocked === '读不出' && plan.groups.length === 1 && plan.diskRows.length === 0;
+    })(), 'blocked=' + JSON.stringify(planNamed({ 730: [9401] }, [namedRow(730, NROOT + '\\probe-profile', true)], 999, REF, { ok: false, reason: '读不出' }).diskBlocked));
+  // ㉟ namedCensus 的第一道闸：现场那台的目录读不出 → 名单**不跑**并说"别读成没有遗留"。
+  //     这一格是只读的，所以真调用它（在 spawn 之前就 return）；而"问在动手之前"这一手由
+  //     tools/check.js 第 33 项按源码顺序钉（同 §42 项「问在联网之前」那一族的写法）。
+  expect('㉟现场那台读不出 → blocked 单独一格、groups 交空、且承诺一枚进程都没动（killed=0）',
+    (function () {
+      var r1 = namedCensus({ fieldDir: '', namedRoot: NROOT, log: function () {} });
+      var r2 = namedCensus({ fieldDir: FIELD, namedRoot: '', apply: true, log: function () {} });
+      return !!r1.blocked && r1.groups.length === 0 && r1.killed === 0 && r1.applyIgnored === false &&
+        !!r2.blocked && r2.applyIgnored === true && /读不出/.test(r1.blocked) && /别读成/.test(r1.blocked);
+    })(), 'r1=' + JSON.stringify((function () { var x = namedCensus({ fieldDir: '', namedRoot: NROOT, log: function () {} }); return { b: x.blocked, k: x.killed }; })()));
+
+  // ㊱ 「表大到装不下」这一格：合成一张比 Node 默认读数预算（1 MiB = 1,048,576 字节）还宽的 netstat 表，
+  //     并把**我们的** LISTENING 行放在尾巴上。现场症状不是崩，是**静默失明** —— 超预算时 Node 交回的是
+  //     空 stdout 加一个 error（不是截断的半张表），工具于是打印「端口归属读不出」并拒绝动手（安全方向），
+  //     可批次 273 那条端口自收在这台机器上因此**一次真实名单都没交出过**，而一条测试都不红（见 CHANGELOG 批次 334）。
+  //     同格带"剪到预算"的对照：把同一张表按预算剪掉尾巴，我们的行就不在里面了 ——
+  //     两个读数分得开，才证明这一格真的在量"表有多大"，而不是在证明解析器认识自己的夹具（§5 同族）。
+  var selfTestBuf = {};
+  expect('㊱netstat 表宽过默认读数预算：完整表认得到尾巴上那两枚口，剪到预算内认不到 —— 大表这一格真承重',
+    (function () {
+      var DEFAULT_BUF = 1048576;
+      var pad = [];
+      for (var k = 0; k < 26000; k++) {
+        pad.push('  TCP    10.' + (k % 250) + '.' + ((k * 7) % 250) + '.' + ((k * 13) % 250) + ':' +
+          (20000 + (k % 25000)) + '    0.0.0.0:0    LISTENING    ' + (4000 + (k % 900)));
+      }
+      var full = pad.join('\r\n') + '\r\n  TCP    127.0.0.1:9222    0.0.0.0:0    LISTENING    7777\r\n  TCP    [::1]:8899    [::]:0    LISTENING    7778\r\n';
+      var cut = full.slice(0, DEFAULT_BUF);
+      var big = parseListeners(full, [9222, 8899]);
+      var small = parseListeners(cut, [9222, 8899]);
+      selfTestBuf = { full: Buffer.byteLength(full, 'utf8'), cut: Buffer.byteLength(cut, 'utf8'), big: big, small: small };
+      return Buffer.byteLength(full, 'utf8') > DEFAULT_BUF &&
+        Buffer.byteLength(cut, 'utf8') <= DEFAULT_BUF &&
+        big[9222].join() === '7777' && big[8899].join() === '7778' &&
+        small[9222].length === 0 && small[8899].length === 0;
+    })(), '全表=' + selfTestBuf.full + ' 预算=' + 1048576 + ' 剪后=' + selfTestBuf.cut +
+      ' 完整表=' + JSON.stringify(selfTestBuf.big) + ' 剪后=' + JSON.stringify(selfTestBuf.small));
+  // ㊲ 常数那一档不许是拍的：读数预算要比**本机实测**那发表宽得多（12-09 12:57 现场那台起来之后
+  //     netstat -ano = 46,506 行 / 3,580,676 字节；起来之前 17,057 行 / 1,308,586 字节 —— 同一口径能长 2.7 倍，
+  //     所以按"表会长多大"给余量，不留窄档）。这里只钉两件事：它是正整数、且比默认那一档宽出一个量级。
+  expect('㊲读数预算是正整数且比默认 1 MiB 宽出一个量级（本机实测 3,580,676 字节的表要装得下）',
+    Number.isInteger(READ_BUF) && READ_BUF > 0 && READ_BUF >= 32 * 1048576,
+    'READ_BUF=' + String(READ_BUF) + '（默认 1048576，本机实测表 3580676 字节）');
+
+  console.log('自检：' + (results.length - bad) + ' / ' + results.length + ' 格通过（端口自收 + 命名 profile 只读点名，归属各占一格，纯内存不碰进程）');
   if (bad) process.exit(1);
 }
 
@@ -451,6 +803,16 @@ function main() {
   var argv = process.argv.slice(2);
   if (argv.indexOf('--selftest') !== -1) return selfTest();
   var apply = argv.indexOf('--apply') !== -1;
+  // --named：命名 profile 的只读点名（批次 334 / 队列 #68 剩下的那半件，判断栏裁「只读识别 + dry 名单」）。
+  // 路径真源取自 tools/field-browser.js，不在这里抄第二份；--apply 在这一路被忽略并且说出来。
+  if (argv.indexOf('--named') !== -1) {
+    var fieldDir = String(fieldBrowser.profileDir || '');
+    console.log('命名 profile 端口点名（只读，一枚进程都不动）：现场那台 = ' + (fieldDir || '（读不出）'));
+    var named = namedCensus({ fieldDir: fieldDir, namedRoot: fieldDir ? path.dirname(fieldDir) : '', apply: apply, log: function (t) { console.log(t); } });
+    // 名单本身跑成 / 没跑成都是一句话，退出码只认「读不出」那一族 —— 有遗留不是失败，是点名成功。
+    if (named.blocked) process.exitCode = 1;
+    return;
+  }
   var portsArg = argv.filter(function (a) { return a.indexOf('--ports=') === 0; })[0];
   var ports = portsArg
     ? portsArg.slice('--ports='.length).split(/[,;]/).map(Number).filter(function (n) { return Number.isFinite(n) && n > 0; })
@@ -469,6 +831,12 @@ module.exports = {
   classifyOwner: classifyOwner,
   parseListeners: parseListeners,
   userDataDirFromCmd: userDataDirFromCmd,
+  namedCensus: namedCensus,
+  planNamed: planNamed,
+  classifyNamed: classifyNamed,
+  parseAllListeners: parseAllListeners,
+  normDirKey: normDirKey,
+  readNamedDirs: readNamedDirs,
   DEFAULT_CDP_PORT: DEFAULT_CDP_PORT,
   DEFAULT_MOCK_PORT: DEFAULT_MOCK_PORT
 };

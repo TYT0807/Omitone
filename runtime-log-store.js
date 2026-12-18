@@ -2,6 +2,9 @@
  * Worker-only log store; no chrome, DOM, network or storage globals.
  * create({ read, write, authorize, now }) -> { handle(message, sender) }.
  * read/write/authorize must settle within the host's deadline (background chromeCall: 5s).
+ * That deadline is not what bounds the ring: a full read+write of a 1 MB ring measured
+ * 180.1 ms median / 193.7 ms max (Edge 158, own temp profile, 2026-12-08), so the byte
+ * budget below is the real ceiling and the storage quota above it is not the bottleneck.
  * Every instance owns its queue. Production creates exactly one instance per worker.
  */
 (function (root, factory) {
@@ -10,7 +13,12 @@
   else root.OmitoneRuntimeLogStore = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  var MAX_LOGS = 200;
+  // Two bounds, never one: how many entries the ring keeps, versus how many requests may
+  // wait for the queue. A single constant carried both, so a bigger ring also meant a
+  // bigger pile of in-flight closures.
+  var RING_MAX = 1200;
+  var RING_BYTE_BUDGET = 320 * 1024;
+  var PENDING_MAX = 200;
   var QUEUE_WAIT_MS = 15000;
 
   function failure(code) { return { success: false, code: code, error: code }; }
@@ -28,6 +36,25 @@
         ? '[redacted]' : cleanLogMeta(value[key], depth + 1);
     });
     return result;
+  }
+
+  // Serialized bytes of one ring entry, minus the brackets of the one-item array used to
+  // stringify it. Entry separators in the real payload are not counted — 1200 of them is 1 KB.
+  function entryBytes(entry) {
+    var text;
+    try { text = JSON.stringify([entry]); } catch (e) { return 1; }
+    return typeof text === 'string' ? Math.max(text.length - 2, 1) : 1;
+  }
+
+  function trimRing(logs) {
+    var kept = logs.length > RING_MAX ? logs.slice(-RING_MAX) : logs;
+    var total = 0;
+    for (var index = kept.length - 1; index >= 0; index--) {
+      total += entryBytes(kept[index]);
+      // Never empty the ring for one oversized entry: the newest log is the evidence.
+      if (total > RING_BYTE_BUDGET) return kept.slice(Math.min(index + 1, kept.length - 1));
+    }
+    return kept;
   }
 
   function normalizeLogEntry(payload, now) {
@@ -61,7 +88,7 @@
       var clear = message.type === 'runtime_log_clear';
       var item = clear ? null : normalizeLogEntry(message.payload, now);
       if ((!clear && !item) || (clear && message.payload != null)) return Promise.resolve(failure('invalid_log'));
-      if (logPending >= MAX_LOGS) return Promise.resolve(failure('log_queue_full'));
+      if (logPending >= PENDING_MAX) return Promise.resolve(failure('log_queue_full'));
       logPending++;
       var expiresAt = now() + QUEUE_WAIT_MS;
       var task = logQueue.then(function () {
@@ -72,7 +99,7 @@
           return Promise.resolve(read()).then(function (stored) {
             var logs = Array.isArray(stored) ? stored : [];
             logs.push(item);
-            var nextLogs = logs.slice(-MAX_LOGS);
+            var nextLogs = trimRing(logs);
             return Promise.resolve(write(nextLogs)).then(function () { return { success: true }; });
           });
         });

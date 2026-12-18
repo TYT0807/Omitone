@@ -18,6 +18,10 @@ var execFileSync = require('child_process').execFileSync;
 
 var ROOT = path.join(__dirname, '..');
 var DIST = path.join(ROOT, 'dist');
+// 这一枚在**装载时**算一次：对账尺 `require('./build.js')` 只为调 `isExcluded`，那时它是 false。
+// `typeof` 那一层是给 `omitone-log-store-test.cjs` 的 vm 切片留的：那份沙箱只交 require/__dirname/Buffer/console，
+// 直接写 `module` 会在 `Script.runInContext` 里 ReferenceError。
+var IS_DIRECT_RUN = typeof module !== 'undefined' && require.main === module;
 
 /** 打进扩展包的路径（白名单，而不是黑名单 —— 新增开发文件时不会被误打包）。 */
 var INCLUDE = [
@@ -42,6 +46,37 @@ var INCLUDE = [
  * 两个都塞进去等于白白多背 347KB —— 源文件留在仓库里就够维护用了。
  */
 var EXCLUDE = ['resources/table.json'];
+
+/**
+ * 按扩展名整族剔除的件。
+ *
+ * 这一族以前**只活在那句打印里**（「以及全部 .md」），代码一条都没实现 ——
+ * 实测 1.3.3 的包里躺着 4 枚 `README.md` 共 8828 字节（`libs`／`popup`／`resources`／`icons` 各一枚）。
+ * 它们不该随包：运行时没有任何一处读它们（`grep` 整包只找到注释里的 `notes/*.md`，而 `notes/` 不在白名单），
+ * 而且 `resources/README.md` 第一行表格点名的 `table.json` 恰好就是上面 `EXCLUDE` 剔掉的那一枚 ——
+ * 用户解压出来的一份说明，指着包里没有的文件。根目录那批开发文档（`README.md`／`HANDOVER.md`／`AGENTS.md`）
+ * 本来就不在 `INCLUDE` 里，所以"开发文档不随包"是这份脚本一直的口径，`.md` 只是随整目录拷贝漏进来的。
+ */
+var EXCLUDE_EXT = ['.md'];
+
+/** 两条打包路（zip 收集 / 解压目录）共用这一张嘴，否则会出现「zip 里没有、目录里躺着」。 */
+function isExcluded(rel) {
+  if (EXCLUDE.indexOf(rel) !== -1) return true;
+  var slash = rel.lastIndexOf('/');
+  var dot = rel.lastIndexOf('.');
+  if (dot <= slash) return false;                     // 没有扩展名（LICENSE）
+  return EXCLUDE_EXT.indexOf(rel.slice(dot).toLowerCase()) !== -1;
+}
+
+function listFiles(dir, base) {
+  var out = [];
+  fs.readdirSync(dir, { withFileTypes: true }).forEach(function (entry) {
+    var full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out = out.concat(listFiles(full, base));
+    else out.push(path.relative(base, full).replace(/\\/g, '/'));
+  });
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // crc32（ZIP 每个条目都要带）
@@ -164,20 +199,19 @@ function copyRecursive(from, to) {
   if (stat.isFile()) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
-    return 1;
+    return;
   }
-  var count = 0;
   fs.mkdirSync(to, { recursive: true });
   fs.readdirSync(from, { withFileTypes: true }).forEach(function (entry) {
-    count += copyRecursive(path.join(from, entry.name), path.join(to, entry.name));
+    copyRecursive(path.join(from, entry.name), path.join(to, entry.name));
   });
-  return count;
 }
 
 // ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
 function main() {
+  if (!IS_DIRECT_RUN) return;   // 被 require 时只交函数不干活：这一发会重写 dist 与 table.bin
   var manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8').replace(/^\uFEFF/, ''));
   var version = manifest.version;
   var stageName = 'omitone-' + version;
@@ -213,7 +247,13 @@ function main() {
   INCLUDE.forEach(function (target) {
     collect(target, target).forEach(function (file) { entries.push(file); });
   });
-  entries = entries.filter(function (file) { return EXCLUDE.indexOf(file.name) === -1; });
+  var collected = entries.length;
+  var dropped = [];
+  entries = entries.filter(function (file) {
+    if (!isExcluded(file.name)) return true;
+    dropped.push(file);
+    return false;
+  });
 
   if (!entries.length) {
     console.error('没有收集到任何文件，检查 INCLUDE 列表');
@@ -222,16 +262,18 @@ function main() {
   }
 
   // 2) 展开到 dist/<name>/ 供"加载已解压的扩展程序"使用
-  var copied = 0;
+  //    这里不再累加"拷了几枚"：那枚数在剔完之后就是错的，最终只认从目录走回来的那一枚。
   INCLUDE.forEach(function (target) {
     var from = path.join(ROOT, target);
     if (!fs.existsSync(from)) return;
-    copied += copyRecursive(from, path.join(stageDir, target));
+    copyRecursive(from, path.join(stageDir, target));
   });
 
-  // 展开目录也要剔掉 EXCLUDE（zip 那一边在收集时已经滤掉了，两边必须一致）
-  EXCLUDE.forEach(function (rel) {
-    fs.rmSync(path.join(stageDir, rel), { force: true });
+  // 展开目录也要剔掉同一张嘴（zip 那一边在收集时已经滤掉了，两边必须一致）
+  var removedFromStage = 0;
+  dropped.forEach(function (file) {
+    if (fs.existsSync(path.join(stageDir, file.name))) removedFromStage++;
+    fs.rmSync(path.join(stageDir, file.name), { force: true });
   });
 
   // 2.5) 给本次构建盖一个**可追溯的戳**（只写进产物，源码的 manifest 一个字不动）
@@ -283,10 +325,26 @@ function main() {
   fs.writeFileSync(zipPath, zipBuffer);
 
   var rawSize = entries.reduce(function (sum, f) { return sum + fs.statSync(f.abs).size; }, 0);
+  // 解压目录那枚数**从产物走回来**，不拿拷贝过程中的累加：以前这里印的是「共 136 个」，
+  // 而目录实测 135 —— `copied` 数的是"剔掉之前"，被剔的件已经从盘上没了，那个数没人再核对过。
+  var stagedFiles = listFiles(stageDir, stageDir);
+  var stagedCount = stagedFiles.length;
 
   console.log('\nOmitone 打包完成\n');
   console.log('  版本       ' + version);
-  console.log('  文件数     ' + entries.length + '（解压目录共 ' + copied + ' 个）');
+  console.log('  文件数     ' + entries.length + '（解压目录实测 ' + stagedCount + ' 个）');
+  if (stagedCount !== entries.length) {
+    var onlyStage = stagedFiles.filter(function (n) {
+      return entries.every(function (f) { return f.name !== n; });
+    });
+    var onlyZip = entries.filter(function (f) {
+      return stagedFiles.indexOf(f.name) === -1;
+    }).map(function (f) { return f.name; });
+    console.log('  ⚠️ 两处不一致：只在解压目录 ' + onlyStage.length + ' 枚' +
+      (onlyStage.length ? '（' + onlyStage.slice(0, 5).join(', ') + '）' : '') +
+      '，只在 zip ' + onlyZip.length + ' 枚' + (onlyZip.length ? '（' + onlyZip.slice(0, 5).join(', ') + '）' : '') +
+      ' —— zip 与"加载已解压的扩展程序"会拿到两个不同的东西');
+  }
   console.log('  原始大小   ' + (rawSize / 1024).toFixed(1) + ' KB');
   console.log('  zip 大小   ' + (zipBuffer.length / 1024).toFixed(1) + ' KB'
     + (rawSize ? '（压缩率 ' + (100 - (zipBuffer.length / rawSize) * 100).toFixed(0) + '%）' : ''));
@@ -294,8 +352,34 @@ function main() {
   console.log('  解压目录   ' + path.relative(ROOT, stageDir).replace(/\\/g, '/'));
   console.log('  zip 包     ' + path.relative(ROOT, zipPath).replace(/\\/g, '/'));
   console.log('');
-  console.log('已排除: tools/ legacy/ .workbuddy/ dist/ node_modules/ 以及全部 .md 与工程配置文件');
+  // 剔除面全部从上面量回来的数生成 —— 这句以前是手写散文（「以及全部 .md」），
+  // 而代码一条都没实现：承诺比过滤器宽，是这一族唯一的失败形状。
+  var byExt = dropped.filter(function (f) { return EXCLUDE.indexOf(f.name) === -1; });
+  var byName = dropped.filter(function (f) { return EXCLUDE.indexOf(f.name) !== -1; });
+  var extBytes = byExt.reduce(function (s, f) { return s + fs.statSync(f.abs).size; }, 0);
+  console.log('已排除: tools/ legacy/ .workbuddy/ dist/ node_modules/ 与工程配置文件（白名单 INCLUDE 未列它们）');
+  console.log('        按扩展名 ' + EXCLUDE_EXT.join('/') + ' 剔下 ' + byExt.length + ' 枚' +
+    (byExt.length
+      ? '，共 ' + extBytes + ' 字节：' + byExt.map(function (f) { return f.name; }).join(', ')
+      : ' 枚 —— 本轮收集面里一枚都没命中（不是"没有这一族"，是这一趟没扫到）'));
+  console.log('        按名字点名剔下 ' + byName.length + ' 枚：' +
+    (byName.length ? byName.map(function (f) { return f.name; }).join(', ') : '无（EXCLUDE 名单 ' + EXCLUDE.length + ' 枚都没命中）'));
+  console.log('        收集面 ' + collected + ' 枚 → 进包 ' + entries.length + ' 枚');
   console.log('');
 }
 
+// 让对账尺能把这一张嘴**当函数调**（而不是正则抄一份名单，§2 #18/#23）。
+// ⚠️ 那一枚裸 `main();` 必须是**单独一行、全文只出现一次**，且 `module.exports` 要写在**它之后**：
+//    `omitone-log-store-test.cjs` 拿 `indexOf('\nmain();') === lastIndexOf('\nmain();')` 定「定义段 /
+//    执行段」这条边界，再把**它之前**那一段塞进 vm（沙箱只交 require/__dirname/Buffer/console）。
+//    所以尾行写成 `if (require.main === module) main();` 会让切片切不到执行段，而 exports 写在那一行
+//    之前会在沙箱里 `ReferenceError: module is not defined`。require 时不干活由 `IS_DIRECT_RUN`
+//    在 `main()` 顶上挡（见文件头），不靠这一行。
 main();
+
+module.exports = {
+  INCLUDE: INCLUDE,
+  EXCLUDE: EXCLUDE,
+  EXCLUDE_EXT: EXCLUDE_EXT,
+  isExcluded: isExcluded
+};

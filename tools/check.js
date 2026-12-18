@@ -28,15 +28,43 @@ function rel(p) {
   return path.relative(ROOT, p).replace(/\\/g, '/');
 }
 
+// 运行时「出过声的项」账：每一发 pass/fail/warn 顺着调用栈取**最外面**那一枚 `checkXxx` 帧记在谁名下，
+// 供第 49 项与执行段的调用点对账。取最外层而不是最近一层：段里的项才叫"一项"，而它内部那些同样叫
+// `checkXxx` 的助手（第 15 项里的 `checkMaskShape`、第 14 项里的 `checkBridgeStamp`）不许把声抢到自己名下。
+// 认不到帧的单独计数，不许悄悄并进某一名下。
+var spokenItems = {};
+var spokenVoices = 0;
+var spokenAnon = 0;
+
+function _spokenBy() {
+  var frames = String((new Error().stack) || '').split('\n');
+  var found = '';
+  for (var i = 0; i < frames.length; i++) {
+    var m = /\bat (check[A-Z][A-Za-z0-9]*)\s*\(/.exec(frames[i]);
+    if (m) found = m[1];
+  }
+  return found;
+}
+
+function _bookkeep() {
+  var n = _spokenBy();
+  spokenVoices++;
+  if (n) spokenItems[n] = (spokenItems[n] || 0) + 1;
+  else spokenAnon++;
+}
+
 function fail(msg) {
+  _bookkeep();
   problems.push(msg);
 }
 
 function warn(msg) {
+  _bookkeep();
   warnings.push(msg);
 }
 
 function pass(msg) {
+  _bookkeep();
   passed.push(msg);
 }
 
@@ -768,6 +796,7 @@ function checkUserEntryPoints() {
     var stRes = spawnSync(process.execPath, [sizePath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
     var stTxt = String(stRes.stdout || '') + String(stRes.stderr || '');
     var stM = stTxt.match(/自检\s*(\d+)\s*\/\s*(\d+)\s*格通过/);
+    var SIZE_LEDGER_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
     if (stRes.error) {
       problemsHere.push('体积账本的逐格对照没跑成：' + String(stRes.error.code || stRes.error.message));
     } else if (!stM) {
@@ -783,8 +812,8 @@ function checkUserEntryPoints() {
           '它量出来的「对」没有内容（摘掉任意一格，红就点那一格的名）' :
         '体积账本的逐格对照退出码 ' + stRes.status + ' 却没交回任何格子名（末行=' +
           JSON.stringify(stTxt.trim().split(/\r?\n/).pop()) + '）—— 读不出当失败，不许当通过');
-    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) < 18) {
-      problemsHere.push('体积账本的逐格对照只绿 ' + stM[1] + ' / ' + stM[2] + ' 格（下限 18）—— ' +
+    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) < SIZE_LEDGER_SELF_MIN_CELLS) {
+      problemsHere.push('体积账本的逐格对照只绿 ' + stM[1] + ' / ' + stM[2] + ' 格（下限 ' + SIZE_LEDGER_SELF_MIN_CELLS + '）—— ' +
         '有格被跳过或被删时，"全绿"这两个字就没有内容');
     } else {
       var sizeAudit = require('./audit-readme-size.js');
@@ -822,8 +851,100 @@ function checkUserEntryPoints() {
     problemsHere.push('体积账本这一格跑挂了：' + String((sizeErr && sizeErr.message) || sizeErr));
   }
 
+  // 9) 说明书 PDF 必须**印自当前这一份** HTML —— 只认打印那一刻写下的记录（队列 #192）
+  //
+  // 真出过的事：批次 381 修了手册里两枚被界面截掉的按钮名，HTML 进了仓库，PDF 却停在五天前 ——
+  // 上面第 6 条核的是**源文件**的版本号，第 6/7 条那两枚核的是 README 抄过去的页数，
+  // `npm run release` 只比 PDF 自己的 sha。三道尺全绿，而**用户实际下载的那份 PDF 里名字照旧错着**。
+  //
+  // ⛔ 为什么不做「抽文本比对」—— 本轮实测的假红面（`.workbuddy/t386-pdfprobe-1fd1c8df.js`）：
+  //   pdftotext 抽出的文本（41 枚换页符＝41 页，与记录里的 pages 对上），逐字含口径 **545/2164 段漏 = 25.2%**；
+  //   把两边空白全删掉仍有 **6/2164 = 0.3%** 漏。那 6 段逐枚定性，定论那一发是 `.workbuddy/t386-qual3-1fd1c8df.js`
+  //   （前两发 qual1／qual2 的方法错了、已被取代），分成两族、**没有一枚是真丢了字**：
+  //   ① **四枚是折行吃掉了连字符** —— 版面口径里上一行以 `no-` / `server-says-` / `kimi-` / `compatible-` 收尾、
+  //      下一行以断开的后半起头，抽取器按「行尾连字符＝断词」那条通行启发式把连字符吃了；
+  //   ② **两枚是邻列表格列串进来** —— `自动识别验证码（和答题开关各自独立）` 中间插进了左邻那一列的「开」。
+  //   ⇒ 当聚合尺要么恒红（25.2% 那一档根本没法用），要么挂一张逐串白名单（0.3% 那一档每一枚都是抽取器的锅）——
+  //   §5「会误报的守卫和没有守卫一样害人」，所以这条**不比对 PDF 里的字**，只比对印刷记录的身份。
+  //
+  // ⛔ 为什么也不能只比时间：PDF 自己带着明文 `/CreationDate`（零依赖读得到），但
+  //   「先改 HTML 后印 PDF」（AGENTS §4 checklist 那个顺序）与「先印 PDF 后改 HTML」（#192 那次）
+  //   在时间轴上是**同一个形状**，拿 CreationDate 比提交时刻或比 mtime 都必然一头误报。
+  //   ⇒ 唯一站得住的判据是 `npm run manual` 在打印那一刻自己写下的摘要记录。
+  var printReadout = '';
+  try {
+    var mpdf = require('./manual-pdf.js');
+    var REC_FILE = 'docs/manual-print.json';
+    if (!exists(MANUAL_FILE)) {
+      // 缺 PDF 上面第 1 条已经报过，这里只闭嘴，不再给同一个故障补第二条（§2 同一故障一条信息）
+    } else if (!exists(REC_FILE)) {
+      problemsHere.push(REC_FILE + ' 不存在 —— 盘上没有"这一份 PDF 印自哪一份 HTML"的凭据，' +
+        '手册的新鲜度就没人量过（队列 #192 那一族）。跑一次 `npm run manual` 生成');
+    } else {
+      var rec = null, recBad = null;
+      try { rec = JSON.parse(read(REC_FILE).replace(/^\uFEFF/, '')); } catch (recErr) { recBad = String((recErr && recErr.message) || recErr); }
+      var NEED = ['at', 'version', 'pages', 'srcSha256', 'stampedSha256', 'pdfSha256', 'pdfCreated', 'stamps'];
+      var lack = rec && typeof rec === 'object'
+        ? NEED.filter(function (k) { return rec[k] === undefined || rec[k] === null || rec[k] === ''; })
+        : NEED.slice();
+      if (!rec || typeof rec !== 'object') {
+        problemsHere.push(REC_FILE + ' 读不出 JSON（' + (recBad || '不是对象') + '）—— ' +
+          '这条尺没法判，重跑 `npm run manual`');
+      } else if (lack.length) {
+        problemsHere.push(REC_FILE + ' 缺字段：' + lack.join('、') + ' —— 记录不完整时不许当成"已对账"，' +
+          '重跑 `npm run manual`');
+      } else {
+        // 摘要口径必须与打印那一发**同一个真源**，两侧各写一份会算出两个 sha（§2 #18）
+        var nowSrc = mpdf.textSha(manualHtml);
+        var nowStamp = mpdf.stamp(manualHtml, manualVer);
+        var nowStamped = mpdf.textSha(nowStamp.html);
+        var nowPdfSha = mpdf.sha256(fs.readFileSync(path.join(ROOT, MANUAL_FILE)));
+        var nowCreated = mpdf.readPdfCreated(fs.readFileSync(path.join(ROOT, MANUAL_FILE)).toString('latin1'));
+
+        if (nowPdfSha !== rec.pdfSha256) {
+          problemsHere.push(MANUAL_FILE + ' 的摘要与 ' + REC_FILE + ' 对不上（盘上 ' +
+            nowPdfSha.slice(0, 12) + ' ≠ 记录 ' + String(rec.pdfSha256).slice(0, 12) + '）—— ' +
+            'PDF 被换过而记录没跟上，或记录是手改的。跑 `npm run manual` 重出成对的一份');
+        }
+        if (!nowCreated) {
+          problemsHere.push(MANUAL_FILE + ' 里读不出 `/CreationDate` —— 没法证明这条记录描述的就是' +
+            '这一次打印（**读不出单独占一格，不许读成"已核对"**）。换一份能读出打印时刻的 PDF 或重跑 `npm run manual`');
+        } else if (nowCreated !== rec.pdfCreated) {
+          problemsHere.push(REC_FILE + ' 说的打印时刻（' + rec.pdfCreated + '）与 PDF 自己带的（' +
+            nowCreated + '）不是同一次 —— 记录和产物串了，重跑 `npm run manual`');
+        }
+        if (nowStamped !== rec.stampedSha256) {
+          // 盖完版本那一份对不上。两种成因方向不同，必须分开说（§2 #12）：
+          nowSrc === rec.srcSha256
+            ? problemsHere.push('docs/manual.html 一个字没改，但 `manifest.json` 升到 ' + manualVer +
+              ' 而 ' + MANUAL_FILE + ' 还是按 ' + rec.version + ' 印的 —— 说明书里的版本号是旧的那一枚，跑 `npm run manual`')
+            : problemsHere.push(MANUAL_FILE + ' 印的是 ' + (rec.at || '时刻读不出') + ' 那一份 HTML，' +
+              '而 docs/manual.html 已经变了（盖完版本后的摘要 ' + String(rec.stampedSha256).slice(0, 12) +
+              ' ≠ 现在 ' + nowStamped.slice(0, 12) + '）—— 改过手册没重印，' +
+              '用户下载的那份 PDF 里还是旧内容（队列 #192 那一族），跑 `npm run manual` 并把 README 那句页数跟着核一遍');
+        } else if (JSON.stringify(nowStamp.counts) !== JSON.stringify(rec.stamps || {})) {
+          // 只有两侧内容都对得上时才比这三枚计数：那时唯一的变量就是 `stamp()` 本身。
+          // 这才是"钉住那三枚盖入计数"的正确形状 —— 钉**两侧算得一样**，不钉 4/2/0 那三个字面数
+          // （字面数是实现细节，手册加一行版本提及就会红，§5 自指空尺那一族）。
+          problemsHere.push('`tools/manual-pdf.js` 的盖入计数与记录对不上：现算 ' +
+            JSON.stringify(nowStamp.counts) + ' ≠ ' + REC_FILE + ' 里的 ' + JSON.stringify(rec.stamps) +
+            ' —— 记录是旧口径 stamp() 写的，重跑 `npm run manual` 让两侧同基准');
+        } else {
+          printReadout = '，说明书印自 src ' + nowSrc.slice(0, 12) + '（' + rec.pages +
+            ' 页 · 印于 ' + rec.at + ' · 盖入 ' + Object.keys(rec.stamps).map(function (k) {
+              return k + ' ' + rec.stamps[k];
+            }).join('/') + '）';
+        }
+      }
+    }
+  } catch (printErr) {
+    // 尺自己跑挂 ≠ 手册没问题（§2 #12：拿不到就是拿不到，单独一格）
+    problemsHere.push('说明书印刷对账这一格跑挂了：' + String((printErr && printErr.message) || printErr) +
+      ' —— 这一格没量到，不许读成通过');
+  }
+
   if (problemsHere.length) fail('用户入口检查未通过:\n      ' + problemsHere.join('\n      '));
-  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + '）');
+  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + '）');
 }
 
 // ---------------------------------------------------------------------------
@@ -892,7 +1013,7 @@ function collectHtmlScriptRefs() {
 // ---------------------------------------------------------------------------
 // 13. 测试数字守卫：文档里写的场景数必须等于代码里真实的场景数
 //
-// 这个数字散在五份文档里，全靠手工同步 —— 历史上已经漂过三轮（14 → 18 → 19），
+// 这个数字散在六份文档里（含 docs/DEVELOPER.md，批次 376 接进来），全靠手工同步 —— 历史上已经漂过三轮（14 → 18 → 19），
 // 每次都要人工找出"哪几份忘了改"。
 //
 // 场景数是**静态可数**的（browser-e2e.js 里几个 `SCENARIOS.push` 就是几个场景），
@@ -911,6 +1032,9 @@ function checkTestCounts() {
   var ledgerAt = '', e2eFpNote = '';      // 批次 274（队列 #75）：账本「跑的是哪一份源码」那一格的措辞
   var itestChecked = false, itestFpNote = '';
   var itestPairHits = 0;
+  // 批次 354（队列 #153）：worker 那一族的同一条教训 —— 声明必须在校验块之前。
+  var workerChecked = false, workerFpNote = '';
+  var workerPairHits = 0;
   var selfCheckChecked = false;
   // ⚠️ 同上一条教训：这两格也必须声明在所有用到它的代码块之前（下面「N 场景 / M 项」那一段才置位）。
   var scenePairChecked = false;
@@ -988,6 +1112,9 @@ function checkTestCounts() {
     ['README.md', null],
     ['tools/README.md', null],
     ['HANDOVER.md', null],
+    // 批次 376（队列 #181）：这一页是「怎么跑测试」的门面，此前全仓没有一把尺扫过它
+    // （`grep -rn "DEVELOPER" tools/*.js` 曾量回 0 命中），三处手抄计数漂了多久都不响。
+    ['docs/DEVELOPER.md', null],
     ['CHANGELOG.md', latest]
   ].map(function (t) {
     var text = t[1];
@@ -1054,6 +1181,43 @@ function checkTestCounts() {
     } catch (e) {}
   }
 
+
+  // ---- worker 单测条数：同样由测试自己落盘（`.workbuddy/bg-counts.json`）----
+  // 批次 354（队列 #153）：AGENTS §1 那一行里，「集成 N 项」有上面那族盯着、「N 场景 / M 项」有 e2e
+  // 那族盯着，**只有 worker 那一枚全仓没有任何尺比过盘** —— 手抄的数漂了不会响，而读它的人拿假基线
+  // 判断「这一轮 worker 是不是少跑了」。判据形状逐字照上面「集成」那族，同一件事只许有一种写法（§2 #18）。
+  //
+  // ⚠️ 关键词 `worker`，间隔封顶 6 字符且中间不许出现数字：整行扫会把同行的「集成 1242 项」读成 worker
+  //   条数（§2 #21 同一族）。这一族也是「一处都没扫到就单独说话」那格的下场，见块尾那条红名。
+  var bgFile = path.join(ROOT, '.workbuddy', 'bg-counts.json');
+  if (fs.existsSync(bgFile)) {
+    try {
+      var bgCounts = JSON.parse(fs.readFileSync(bgFile, 'utf8'));
+      var actualWorker = Number(bgCounts.assertions);
+      if (actualWorker > 0) {
+        workerChecked = true;
+        targets.forEach(function (t) {
+          var wfile = t[0], wtext = t[1];
+          if (wtext === null) { try { wtext = read(wfile); } catch (e) { return; } }
+          if (!wtext) return;
+          wtext.split(/\r?\n/).forEach(function (line) {
+            var mw = line.match(/worker[^。\n\d]{0,6}(\d+)\**\s*项/i);
+            if (!mw) return;
+            workerPairHits++;
+            var nw = Number(mw[1]);
+            if (nw !== actualWorker) {
+              problems.push(wfile + ' 写的是「worker ' + nw + ' 项」，worker 单测实测是 ' + actualWorker + ' 项');
+            }
+          });
+        });
+        if (workerPairHits === 0) {
+          problems.push('「worker N 项」这一族一条都没扫到（当前 ' + actualWorker + ' 项）—— ' +
+            '要么那一族的写法被整体改写、这条尺已等于不存在，要么数字与「worker」被拆到两句说话；' +
+            '请把它俩写回同一处且间隔不超过 6 字符（AGENTS §2 #21：会误报的守卫和没有守卫一样害人）');
+        }
+      }
+    } catch (e) {}
+  }
 
   // ---- 自检项数：直接数 check.js **执行段**里的 checkXxx() 调用 ----
   //
@@ -1178,7 +1342,7 @@ function checkTestCounts() {
     } catch (e) {}
   }
 
-  // ---- 批次 274（队列 #75）：这两本账各自「跑的是哪一份源码」----
+  // ---- 批次 274（队列 #75）：这三本账各自「跑的是哪一份源码」（批次 354 起了 worker 那本）----
   // 要拦的是现场那类**假过期**：跑完测试之后又改了 `src/page/` 或文档，本项还在拿上一趟的
   // 读数核文档 —— 于是「文档写 1016、账本写 1016」这句绿证明的是**那份旧源码**，而红出来的
   // 那句听起来像"文档写错了"，真相是账本旧。原先没有任何一格能把这两件事分开。
@@ -1205,7 +1369,12 @@ function checkTestCounts() {
       anchor: "fs.writeFileSync(path.join(ROOT, '.workbuddy', 'e2e-counts.json')",
       claims: '「N 场景 / M 项」并排承诺与 e2e 实测项数', rerun: 'npm run e2e',
       get: function () { return typeof counts === 'undefined' ? null : counts; },
-      note: function (n) { e2eFpNote = n; } }
+      note: function (n) { e2eFpNote = n; } },
+    { label: 'worker', file: '.workbuddy/bg-counts.json', runner: 'tools/background-test.js',
+      anchor: "fs.writeFileSync(path.join(root, '.workbuddy', 'bg-counts.json')",
+      claims: '「worker N 项」', rerun: 'node tools/background-test.js',
+      get: function () { return typeof bgCounts === 'undefined' ? null : bgCounts; },
+      note: function (n) { workerFpNote = n; } },
   ];
   fpBooks.forEach(function (book) {
     var c = null;
@@ -1237,6 +1406,8 @@ function checkTestCounts() {
                       : '（并排的场景数未校验：还没跑过 e2e 交账）') +
     (itestChecked ? '；集成条数与实测一致（在检 ' + itestPairHits + ' 处' + itestFpNote + '）'
                       : '（集成条数未校验：还没跑过 itest，跑一次即可）') +
+    (workerChecked ? '；worker 条数与实测一致（在检 ' + workerPairHits + ' 处' + workerFpNote + '）'
+                      : '（worker 条数未校验：还没跑过 background-test，跑一次即可）') +
     (selfCheckChecked ? '；自检项数与实际一致' : '（自检项数未校验：守卫失效）') +
     '（CHANGELOG 只查最新一段，历史记录不查）';
 
@@ -1300,6 +1471,23 @@ function ledgerFpVerdict(book, c) {
   };
 }
 
+// markdown 节标题的**行锚点**：标题必须落在行首才算命中（批次 299 第二张脸，本轮自己撞上的）：
+// 台账笔记里原样抄了一遍 `### 0.45 起手工序`，`indexOf` 的首次命中就从 91746 跳到 10264，
+// 取证窗切到 48848 字符外的那一大段，真的那一节一个字没被读到 —— 而窗口"取到了内容"，所以话还说得出。
+//
+// 另一半：节号**后面不许再跟数字** —— `### 1.0` 否则会命中 `### 1.05` 那一行（同族第三张脸，
+// 今天靠 §1.0 排在前面才没出事）。命中点是行首、且下一字符不是数字，才算这枚标题。
+function mdHeadingAt(text, title) {
+  if (!text || !title) return -1;
+  var at = text.indexOf(title);
+  while (at !== -1) {
+    var atLineStart = at === 0 || text.charAt(at - 1) === '\n';
+    if (atLineStart && !/\d/.test(text.charAt(at + title.length))) return at;
+    at = text.indexOf(title, at + 1);
+  }
+  return -1;
+}
+
 // 从 from 往后找 needle，返回它后面第一个花括号块的**内容**；取不出交 null
 // （交空串会被「空 catch」那一格当成真凶，两种成因必须分开）。
 function braceBlockAfter(code, from, needle) {
@@ -1320,7 +1508,7 @@ function braceBlockAfter(code, from, needle) {
 }
 
 // 记账块得是「失败会出声」的形状（批次 267），且写账那一发要带上源码身份（批次 274）。
-// 钉行为不钉实现；两本账各走一次，读不到目标单独说话，不许当通过。
+// 钉行为不钉实现；三本账各走一次，读不到目标单独说话，不许当通过。
 function ledgerBookGuard(book, probs) {
   var code = '';
   try { code = stripComments(read(book.runner)); } catch (e) {
@@ -1380,13 +1568,14 @@ function ledgerFpRuler(probs) {
   } catch (e) { spawnErr = String((e && e.message) || e); }
   var out = String((run && run.stdout) || '');
   var m = out.match(/自证：(\d+)\s*\/\s*(\d+)\s*格通过/);
+  var FP_MODULE_SELF_MIN_CELLS = 6;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
   if (spawnErr || !run || run.error) {
     probs.push('指纹模块自证跑不动：' + (spawnErr || (run && run.error && run.error.message) || '子进程一个字都没交回来') +
       ' —— 读不出当失败，不许当通过');
   } else if (!m) {
     probs.push('指纹模块自证读不出总账行（退出码 ' + (run && run.status) + '）—— 拿「没扫到」当「通过」是最坏的一种绿，请同步这句 needle');
-  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < 6) {
-    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 6）');
+  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < FP_MODULE_SELF_MIN_CELLS) {
+    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 ' + FP_MODULE_SELF_MIN_CELLS + '）');
   }
   // 名单只许有一份：**定义**在别的 tools/*.js 里才算第二份（提到这些名字的注释与句子不算 —— 本函数自己就写着）。
   var dup = [];
@@ -1838,9 +2027,17 @@ function checkEncodingDamage(jsFiles) {
  *
  * 必要：注释里天然会提到方法名（比如"这里原本调用 _foo()"），
  * 不剥注释就会把这些说明当成真实调用，产生误报。
- * 行注释那一步要求 `//` 前面不是冒号，避免把 `https://…` 截断。
+ *
+ * 真源是 `tools/strip-comments.js`（批次 332 / 队列 #134）—— 本仓库原先有 9 份互不相同的实现，
+ * 这一把是最松的那份：`[^:]` 守卫只挡得住网址，挡不住正则字面量里的 `\/` 紧挨 `/`，
+ * `page.js` 有四行**真代码**被它抹平（取证 `.workbuddy/pagejs332-1fd1c8df.log`）。
+ * 真源取不到时退回旧口径**并把这一格说出去**（第 45 项拿它判红，不许静默脱检）。
  */
+var commentStrip = (function () { try { return require('./strip-comments.js'); } catch (e) { return null; } })();
+var commentStripFallback = false;
 function stripComments(source) {
+  if (commentStrip) return commentStrip.strip(source);
+  commentStripFallback = true;
   var out = String(source).replace(/\/\*[\s\S]*?\*\//g, function (m) {
     return m.replace(/[^\n]/g, ' ');
   });
@@ -1906,7 +2103,11 @@ function checkDeadMethods(jsFiles) {
     _handleDocumentTask: true, _runPptAudioJob: true, _runChaoxingReadJob: true,
     _playChaoxingMediaJob: true, _runChaoxingJob: true, _runOcsStyleStudy: true,
     _ensureOcsStudyRunner: true, _searchChaoxingJob: true, _searchChaoxingJobOcs: true,
-    _searchIFramesOcs: true, _collectVisibleTaskFrames: true, _classifyTaskFrame: true
+    _searchIFramesOcs: true, _collectVisibleTaskFrames: true, _classifyTaskFrame: true,
+    // 批次 342：布尔判据抽成 `_courseEndBlock` 后，生产侧只调那一枚，这一枚只剩 e2e 在按名字调
+    // （号现读 `grep -n "_isCourseAtEnd(" tools/browser-e2e.js`）。上面 `all` 名单排掉 tools/，
+    // 所以这一族对尺天生隐形 —— 而集成层有两格正钉着它的委托体在，删了它们一起红。
+    _isCourseAtEnd: true
   };
 
   var all = jsFiles
@@ -2583,7 +2784,9 @@ function checkPublicHygiene() {
   // ② 内容闸。两份文件天生带着这些字面量，属于"检测器自己的样例"，排除掉：
   //    publish-audit.js 的注释里写着 `C:/Users/<用户名>`，本文件写着这些正则。
   var SELF_EXPLAIN = ['tools/publish-audit.js', 'tools/check.js'];
-  var TEXT_EXT = /\.(js|cjs|mjs|json|md|html|css|txt|xml|yml|yaml|expr|gitignore|editorconfig|svg)$/i;
+  // 批次 325 起带上 `ps1`：`tools/list-edge-user-data-dirs.ps1` 是「命令行 → 身份」的名单真源，
+  // 上一轮它悄悄带着本机账户名活了一整轮 —— 不是漏改，是这一支尺**结构上看不到它**（§7.8 闸 1）。
+  var TEXT_EXT = /\.(js|cjs|mjs|json|md|html|css|txt|xml|yml|yaml|expr|ps1|gitignore|editorconfig|svg)$/i;
   var home = (os.homedir() || '').replace(/\\/g, '/');
   function esc(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
   // 本仓库的**夹具号一律 9 开头**（章节 9000049xxx、课程 900000001、任务 9000000000000001）。
@@ -2948,10 +3151,18 @@ function checkSafedocGuard() {
 // 2026-11-14 抓到 4 行（README §6 #52、HANDOVER §9 三行），其中一行还是**两条被并成一条**
 // —— 竖线计数顺带能抓到这种损坏。
 //
+// 批次 296 / 队列 #105 起，这一项**还核围栏配对**：一发没关的 ``` 把后面到文末整篇变成代码
+// （`tools/README.md` 现场躺着那样一发，54 行不再渲染）。这一族**同一条尺**（`audit-md-tables.js`
+// 里那台跳表格用的围栏状态机），不新开自检项 —— 口径同批次 148 / 151 / 157 / 168 / 184 / 191。
+//
 // ⚠️ 期望数字在**这里**各写一份，不照抄 `audit.SELF_TEST[].want`（同第 24 项的规矩：
-// 照抄的话，把 want 改成实际值就能让自检永远绿）。三格"要报" + 三格"不报" ——
-// **会误报的守卫和没有守卫一样害人**，负向那三格（转义写法、围栏代码块、
-// 以竖线开头但没有分隔行的正文）少一格都不行，README 里大量 ASCII 图就靠它们不炸。
+// 照抄的话，把 want 改成实际值就能让自检永远绿）。而**要报与不报各几格**不在这里手抄 ——
+// 由审计自己的 `cellCensus()` 现场读回，并且「期望表的名单」与「审计的格子」**逐名对账**，
+// 多一格少一格都红：这样"往审计里加格子却忘了在这边登记期望"就没有出路（批次 142 那一族）。
+// **会误报的守卫和没有守卫一样害人**：负向那几格（转义写法、围栏代码块里的表样行、
+// 以竖线开头但没有分隔行的正文、合法省略行尾竖线、散文里提到的竖线、
+// 孤行格数对得上但表没接着写、围栏成对且末行就是闭合）少一格都不行，
+// README 里大量 ASCII 图就靠它们不炸。
 function checkMarkdownTables() {
   var audit;
   try {
@@ -2975,7 +3186,11 @@ function checkMarkdownTables() {
     '没写行尾竖线但格数正好 → 不报': 0,
     '缺行首竖线把表截断 → 要报': 1,
     '表后一句散文提到竖线 → 不报': 0,
-    '孤行格数对得上但表没接着写 → 不报': 0
+    '孤行格数对得上但表没接着写 → 不报': 0,
+    // 围栏配对那一族（批次 296 / 队列 #105）：两格各钉一半 —— 摘掉"文末还开着就报"红前一格，
+    // 摘掉"同种符才算闭合"（闭合那一支）红后一格。
+    '围栏开了到文末没关 → 要报': 1,
+    '围栏成对且末行就是闭合 → 不报': 0
   };
 
   var cells = audit.SELF_TEST || [];
@@ -2997,11 +3212,32 @@ function checkMarkdownTables() {
       bad.push(name + '：应报 ' + WANT[name] + ' 条，审计给出 ' + got + ' 条');
     }
   });
+  // ---- 格数对账：审计的格子与这份期望表**逐名相等**，且不许有重名 ----
+  // 「往审计里加一格、忘了在这边登记期望」与「把期望表里某格删掉」都会让这条闸静默缩范围
+  // （§2 #18「声明覆盖的范围与实际走的分支之间的差，不会自己喊出来」）。
+  var cen = typeof audit.cellCensus === 'function' ? audit.cellCensus() : null;
+  if (!cen) {
+    fail('文档表格审计读不出 cellCensus() —— 第 25 项的格数对账与文档手抄数核都失去真源，' +
+      '不许当成"没有格子要核"');
+    return;
+  }
+  var wantNames = Object.keys(WANT);
+  var cellNames = cells.map(function (c) { return c.name; });
+  var onlyInTool = cellNames.filter(function (n) { return wantNames.indexOf(n) < 0; });
+  var onlyInCheck = wantNames.filter(function (n) { return cellNames.indexOf(n) < 0; });
+  var dupCells = cellNames.filter(function (n, k) { return cellNames.indexOf(n) !== k; });
+  if (onlyInTool.length || onlyInCheck.length || dupCells.length) {
+    fail('文档表格审计的对照格与第 25 项的期望表对不上（' + cen.total + ' 格 / 期望 ' + wantNames.length + ' 格）：' +
+      (onlyInTool.length ? ' 审计里有、期望表没登记 [' + onlyInTool.join('、') + ']' : '') +
+      (onlyInCheck.length ? ' 期望表里有、审计交不出 [' + onlyInCheck.join('、') + ']' : '') +
+      (dupCells.length ? ' 重名格 [' + dupCells.join('、') + ']' : ''));
+    return;
+  }
   if (audit.selfCheck().length) {
-    bad.push('审计自带的十二格对照没过：' + audit.selfCheck().join('；'));
+    bad.push('审计自带的 ' + cen.total + ' 格对照没过：' + audit.selfCheck().join('；'));
   }
   if (bad.length) {
-    fail('文档表格审计的十二格阴性对照不成立（会误报的守卫比没有守卫更害人）：\n      ' +
+    fail('文档表格审计的 ' + cen.total + ' 格阴性对照不成立（会误报的守卫比没有守卫更害人）：\n      ' +
       bad.join('\n      '));
     return;
   }
@@ -3036,8 +3272,8 @@ function checkMarkdownTables() {
   // 报出来的是「反向验证没过」，人得自己反推到底哪儿坏了。
   if (res.problems.length) {
     fail('公开文档里有 ' + res.problems.length +
-      ' 行的列数和表头不一致（GitHub 会把整行渲染成溢出的多列；把那一格里的竖线写成 ' +
-      '`\\|`，若是两条被并成一条就补回换行）：\n      ' +
+      ' 处表格列数与表头不一致，或有围栏到文末没闭合（GitHub 把前者渲染成溢出的多列、把后者后面的整篇渲染成代码；' +
+      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、多余的围栏删掉）：\n      ' +
       audit.summarize(res).join('\n      '));
     return;
   }
@@ -3125,9 +3361,65 @@ function checkMarkdownTables() {
     return;
   }
 
-  pass('公开文档表格列数一致（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；十二格阴性对照按名字逐格复算' +
-    ' + 拿 README 正文真表三刀各恰好多报 1 条：第一/二刀（多加一格、行尾竖线外续句子）落在 README.md:' +
-    (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' + (twoRow + 3) + '）');
+  // 第四刀：**文末留下一发没关的围栏**（批次 296 / 队列 #105 —— `tools/README.md` 现场就有那样一发，
+  // 它把后面 54 行变成一坨代码）。要"恰好多报 1 条"且**点名 kind=fence 落在那一行**，
+  // 否则"扫到了别处"与"根本没扫"同形。
+  var fenceRows = rlines.concat(['```']);
+  var fenceRes = audit.scanText(fenceRows.join('\n'));
+  var fenceLine = fenceRows.length;
+  var fenceOnLine = fenceRes.filter(function (p) { return p.kind === 'fence' && p.line === fenceLine; }).length;
+  if (fenceRes.length !== before + 1 || fenceOnLine !== 1) {
+    fail('文档表格审计对「围栏到文末都没闭合」这一族没抓到：在 README 正文末尾追加一发 ``` ，' +
+      '应恰好在原本 ' + before + ' 条之上多报 1 条并点名那一行（第 ' + fenceLine + ' 行），' +
+      '实际共报 ' + fenceRes.length + ' 条、落在该行 ' + fenceOnLine + ' 条 —— ' +
+      '这一族以前一条尺都没有：断表那一闸要求孤行**后面还接着写表**，而孤围栏后面根本没有表');
+    return;
+  }
+
+  // ---- 文档里那句手抄的格数要对着 cellCensus() 比 ----
+  // 这一族的历史形状是「文档写 11 格、审计实际 12 格」活了很久（批次 142 同族：
+  // 数格子的尺只比代码里的下限，量不到散文里手抄的那个数）。真源由 `cellCensus()` 交出，
+  // 两处措辞（工具表那一行 + 第 25 项那一行）各占一格；**一处都扫不到也报红** ——
+  // 整句改写会让扫描静默变 0 命中，那是最坏的一种绿（§2 #21）。
+  var toolsDoc;
+  try {
+    toolsDoc = fs.readFileSync(path.join(audit.ROOT, 'tools', 'README.md'), 'utf8');
+  } catch (e5) {
+    fail('文档表格审计读不到 tools/README.md，无法核对那句手抄的格数：' + String((e5 && e5.message) || e5));
+    return;
+  }
+  var claimRe = /(\d+) 格对照（(\d+) 格要报、(\d+) 格不报/g;
+  var claims = [];
+  var m;
+  toolsDoc.split(/\r?\n/).forEach(function (ln, idx) {
+    if (ln.indexOf('audit-md-tables.js') < 0 || ln.indexOf('格对照') < 0) return;
+    claimRe.lastIndex = 0;
+    while ((m = claimRe.exec(ln))) {
+      claims.push({ line: idx + 1, total: Number(m[1]), red: Number(m[2]), green: Number(m[3]) });
+    }
+  });
+  if (!claims.length) {
+    fail('tools/README.md 里扫不到任何一句「audit-md-tables.js … N 格对照（M 格要报、K 格不报」 —— ' +
+      '那句手抄的格数被整句改写掉了，这把尺从此对 0 处说话（真源现在 ' + cen.total + ' 格 / ' +
+      cen.red + ' 要报 / ' + cen.green + ' 不报）');
+    return;
+  }
+  var stale = claims.filter(function (c) {
+    return c.total !== cen.total || c.red !== cen.red || c.green !== cen.green;
+  });
+  if (stale.length) {
+    fail('tools/README.md 里那句手抄的对照格数与审计真源不符（' + stale.map(function (c) {
+      return '第 ' + c.line + ' 行写 ' + c.total + '/' + c.red + '/' + c.green;
+    }).join('，') + '，真源是 ' + cen.total + ' 格 / ' + cen.red + ' 要报 / ' + cen.green + ' 不报）—— ' +
+      '改文档，别改 cellCensus()');
+    return;
+  }
+
+  pass('公开文档表格列数一致、围栏成对（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；' +
+    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文真表下四刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
+    '行尾竖线外续句子）落在 README.md:' + (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' +
+    (twoRow + 3) + '，第四刀（文末孤围栏）报在第 ' + fenceLine + ' 行；' +
+    'tools/README.md 那 ' + claims.length + ' 处手抄格数与 cellCensus 逐字对上）');
 }
 
 // ---------------------------------------------------------------------------
@@ -3286,7 +3578,7 @@ function checkSliceStatsDoc() {
 // 界面照常工作，只有新手照说明书去认界面时被引到错方向。
 //
 // ⚠️ 期望在**这里**各写一份，不照抄 `audit.selfTestCases()` 的 want（同第 24 / 25 / 26 项的规矩：
-// 照抄的话，把 want 改成实际值就能让这条闸永远绿）。十七格里「要报」占十四格，因为本项最危险的
+// 照抄的话，把 want 改成实际值就能让这条闸永远绿）。二十五格里「要报」占十八格，因为本项最危险的
 // 坏法是**读不出来却装作核过了**：锚点失效 → 0 个取值 → "全部命中"。
 // 三格「不报」是防误报的对照（干净正文、被 `<b>` 加粗切开的字样）——
 // 会误报的守卫和没有守卫一样害人。
@@ -3294,8 +3586,18 @@ function checkSliceStatsDoc() {
 // 批次 129 接进第四份真源（弹窗里 20 枚开关的名字）时，同批加了两格：
 // 「开关名漏教一枚」抓文档漂移，「开关配对只读出几枚」抓**口径失效后静默缩范围**
 // —— 后者是这一族唯一会"读成核过了"的坏法（配对口径一坏，20 枚变 3 枚，文档照样一条不红）。
-function checkManualUiLabels() {
-  var audit;
+// 近失维要扫的其余门面文档（真源 tools/audit-manual-ui-labels.js 的 DOC_PAGES）。
+// 读不到就当场点名 —— 静默少扫一份门面，等于那一族的错名字再漂一轮。
+function readDocPages(audit) {
+  var docs = [];
+  (audit.DOC_PAGES || []).forEach(function (f) {
+    try { docs.push({ name: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8') }); }
+    catch (e) { fail('界面字样审计读不到门面文档 ' + f + '：' + String((e && e.message) || e)); }
+  });
+  return docs;
+}
+
+function checkManualUiLabels() {  var audit;
   try {
     audit = require('./audit-manual-ui-labels.js');
   } catch (e) {
@@ -3320,6 +3622,14 @@ function checkManualUiLabels() {
     '按钮名漏教一枚': { want: 1, needle: '拿一份型号清单' },
     '按钮字样只活在 script 里': { want: 1, needle: '拿一份型号清单' },
     '白名单里的按钮读不出': { want: 1, needle: '取值真源读不出来' },
+    '医生按钮名漏教一枚': { want: 1, needle: '去设置里补' },
+    '医生按钮字样表整块读不出': { want: 1, needle: '取值真源读不出来' },
+    '近失少写几个字 → 点名真名': { want: 1, needle: '检测 API 连接' },
+    '近失逐字写对真名 → 不报': { want: 0, needle: '' },
+    '近失真名套引号 → 不误报': { want: 0, needle: '' },
+    '近失短句低于地板 → 不报': { want: 0, needle: '' },
+    '近失候选一份都没扫到 → 单独说话': { want: 1, needle: '一个候选都没扫到' },
+    '真门面文档扫近失（现场这一格）': { want: 0, needle: '' },
     '真说明书对真代码': { want: 0, needle: '' }
   };
 
@@ -3347,16 +3657,39 @@ function checkManualUiLabels() {
   // 白名单过期时那一格会安静地交出 0 条要求，看起来像"全核过了"（口径同开关那一段）。
   var fromButton = info.labels.filter(function (l) { return !!l.buttonKey; }).length;
   var wantButtons = (audit.TAUGHT_BUTTON_IDS || []).length;
-  if (info.labels.length && (!fromContent || !fromPopup || !fromKind || !fromSwitch)) {
+  // 医生按钮那一族（批次 375）：真源是 popup/pet.js 的 DIAG_ACTION_LABEL，表里每一行都得进 labels。
+  var fromDiag = info.labels.filter(function (l) { return !!l.diagKey; }).length;
+  var diagReal = audit.readDiagActions(ROOT).items;
+  if (info.labels.length && (!fromContent || !fromPopup || !fromKind || !fromSwitch || !fromDiag)) {
     fail('界面字样审计只读出 徽标 ' + fromContent + ' 个 / popup 顶部 ' + fromPopup +
       ' 个 / 任务种类 ' + fromKind + ' 个 / 弹窗开关 ' + fromSwitch +
-      ' 个取值 —— 四份真源必须各出一半，否则「核过了」是假的');
+      ' 个 / 医生按钮 ' + fromDiag + ' 个取值 —— 五份真源必须各出一半，否则「核过了」是假的');
+    return;
+  }
+  if (diagReal.length < (audit.DIAG_ACTION_FLOOR || 2)) {
+    fail('医生按钮字样表只读出 ' + diagReal.length + ' 行（地板 ' + (audit.DIAG_ACTION_FLOOR || 2) +
+      ' 行，真源 ' + audit.PET_JS + ' 的 DIAG_ACTION_LABEL）—— 表的形状一坏，这一族就再也不要求进说明书，' +
+      '而沙盒实测过的正是「手册教一枚盘上没有的名字」这一族漂移');
     return;
   }
   if (wantButtons && fromButton !== wantButtons) {
     fail('界面字样审计：按钮那一族白名单有 ' + wantButtons + ' 枚，却读出 ' + fromButton +
       ' 个界面字样（真源 popup/popup.html 的 TAUGHT_BUTTON_IDS 那一族）—— ' +
       '少读出的那几枚从来没被要求进说明书，白名单过期或按钮改了形状都要当场响，不许静默缩清单');
+    return;
+  }
+  // 近失维的池子（批次 381）：弹窗里**全部**按钮字样都要读得出来 —— 只读出一小截的话，
+  // 「错名字」那一族的候选池就缩了，漂着的错名再也没人点名（口径同开关那一族的"一枚都没漏"）。
+  var allBtnReal = audit.readPopupAllButtons(ROOT);
+  if (allBtnReal.errors.length) {
+    fail('界面字样审计的按钮字样池读不出：' + allBtnReal.errors.join('；') +
+      ' —— 近失维全靠这一池真字样，池子空了那一族等于没在核东西');
+    return;
+  }
+  if ((info.allButtons || []).length !== allBtnReal.items.length) {
+    fail('界面字样审计的按钮字样池对不上：审计交出 ' + (info.allButtons || []).length +
+      ' 枚，现读 ' + allBtnReal.items.length +
+      ' 枚 —— 近失维全靠这一池真字样，两把尺读的必须是同一份盘');
     return;
   }
   if (!info.kinds || info.kinds.length < 2) {
@@ -3402,7 +3735,7 @@ function checkManualUiLabels() {
     return;
   }
 
-  // ---- 真文档先点名（放在十七格之前）----
+  // ---- 真文档先点名（放在二十五格之前）----
   // 文档漂移是这一项最常见的坏法，人看到的应当是「哪个字样在说明书里不见了」，
   // 而不是「第几格期望数字不符」—— 后者把真正的原因塞在括号里第三句。
   var manualTxt;
@@ -3412,14 +3745,14 @@ function checkManualUiLabels() {
     fail('界面字样审计读不到 docs/manual.html：' + String((e4 && e4.message) || e4));
     return;
   }
-  var realIssues = audit.audit(info, manualTxt);
+  var realIssues = audit.audit(info, manualTxt, readDocPages(audit));
   if (realIssues.length) {
-    fail('docs/manual.html 教的界面字样和真实界面不一致（' + realIssues.length +
+    fail('门面文档教的界面字样和真实界面不一致（' + realIssues.length +
       ' 处，改文档别改判据）：\n      ' + realIssues.join('\n      '));
     return;
   }
 
-  // ---- 十七格期望：按 pin 逐格复算，格数本身也要恰好一一对应 ----
+  // ---- 二十五格期望：按 pin 逐格复算，格数本身也要恰好一一对应 ----
   var names = Object.keys(WANT);
   cases.forEach(function (c) {
     if (names.indexOf(c.pin) < 0) bad.push('多出一格没登记在 check.js 的期望表里：' + c.pin);
@@ -3432,7 +3765,7 @@ function checkManualUiLabels() {
     }
     var got;
     try {
-      got = audit.audit(hit[0].labelInfo, hit[0].txt);
+      got = audit.audit(hit[0].labelInfo, hit[0].txt, hit[0].docs);
     } catch (e3) {
       bad.push(name + '：复算时审计抛了 ' + String((e3 && e3.message) || e3));
       return;
@@ -3448,24 +3781,27 @@ function checkManualUiLabels() {
     }
   });
   if (bad.length) {
-    fail('界面字样审计的十七格阴性对照不成立（会误报或抓不住的守卫比没有守卫更害人）：\n      ' +
+    fail('界面字样审计的二十五格阴性对照不成立（会误报或抓不住的守卫比没有守卫更害人）：\n      ' +
       bad.join('\n      '));
     return;
   }
 
-  // ---- 反向验证打在**整份真说明书**上、判据用**增量**，且**四份取值表各摘一次** ----
+  // ---- 反向验证打在**整份真说明书**上、判据用**增量**，且**五份取值表各摘一次** ----
   // 只测合成夹具的话，"审计只对短夹具有效、对几千行的真说明书失效"照样报 0 条。
   // 只摘徽标那一份的话，"任务种类词这一族对真说明书失效"又没人看得见（批次 57 新接的就是这一族）；
-  // 批次 129 接的弹窗开关这一族同理 —— 四族各自承重，少一族就少一条路（#211 接的是按钮那一族）。
+  // 批次 129 接的弹窗开关这一族同理 —— 五族各自承重，少一族就少一条路（#211 接的是按钮那一族，批次 375 接的是医生那一族）。
   var vtext = audit.visibleText(manualTxt);
   var before = audit.audit(info, manualTxt).length;
   var AXES = [
-    { name: '状态徽标 / 弹窗顶部字样', pool: info.labels.filter(function (l) { return !l.kindKey && !l.switchKey && !l.buttonKey; }) },
+    { name: '状态徽标 / 弹窗顶部字样', pool: info.labels.filter(function (l) { return !l.kindKey && !l.switchKey && !l.buttonKey && !l.diagKey; }) },
     { name: '面板第二行任务种类词', pool: info.labels.filter(function (l) { return !!l.kindKey; }) },
     { name: '弹窗里每一枚开关的名字', pool: info.labels.filter(function (l) { return !!l.switchKey; }) },
     // 按钮那一族必须单独占一个轴：并徽标那一轴的话，摘的是徽标字样，
     // 「按钮那一族对真说明书失效」这一格就没有证人（口径同上那句"少一族就少一条路"）。
-    { name: '白名单里那枚按钮的名字', pool: info.labels.filter(function (l) { return !!l.buttonKey; }) }
+    { name: '白名单里那枚按钮的名字', pool: info.labels.filter(function (l) { return !!l.buttonKey; }) },
+    // 医生按钮那一族同理（批次 375）：并到弹窗按钮那一轴的话，摘的是 listModels 的字样，
+    // 「DIAG_ACTION_LABEL 这一族对真说明书失效」就没人看得见 —— 而那正是本轮沙盒量到的漂移。
+    { name: '医生卡片上那几枚按钮的名字', pool: info.labels.filter(function (l) { return !!l.diagKey; }) }
   ];
   var poisonedNames = [];
   for (var ai = 0; ai < AXES.length; ai++) {
@@ -3505,13 +3841,57 @@ function checkManualUiLabels() {
     }
     poisonedNames.push('「' + hit.text + '」');
   }
+  // ---- 近失维自己的反向验证（批次 381）：把真说明书里逐字引着的一枚真字样削掉尾字 ----
+  // 合成夹具绿只说明"这条尺对短文本有效"。这一发打在**整份真说明书**上：
+  // 削掉尾字后既不再是真名（近失该响），又因为只剩差一子（近失该认得出来）——
+  // 报不出来的话就是阈值或池子对真文件的形状失效，而那种坏法前面 25 格一个都看不见。
+  var nearDocs = readDocPages(audit);
+  var nearProof = '';
+  var nearPool = audit.uiPool(info);
+  var nearQuoted = audit.quoteCandidates(audit.maskNonVisible(manualTxt));
+  for (var qi = 0; qi < nearQuoted.length && !nearProof; qi++) {
+    var q = nearQuoted[qi];
+    if (nearPool.pool.indexOf(audit.normUi(q.text)) < 0) continue;      // 只挑逐字写对真名的那一枚
+    if (q.text.length < (audit.NEAR_MIN_LEN || 4) + 1) continue;        // 削完还要够得着地板
+    var trunc = q.text.slice(0, -1);
+    if (audit.normUi(trunc).length < (audit.NEAR_MIN_LEN || 4)) continue;
+    if (nearPool.pool.indexOf(audit.normUi(trunc)) >= 0) continue;      // 削完撞上别的真名 = 换一枚
+    var needlePair = '「' + q.text + '」';
+    if (manualTxt.split(needlePair).length - 1 !== 1) continue;         // 多处出现削不干净 = 换一枚
+    var poisonedNear = manualTxt.replace(needlePair, '「' + trunc + '」');
+    var nearIssues = audit.audit(info, poisonedNear, nearDocs).filter(function (x) {
+      return x.indexOf('界面名字近失') === 0 && x.indexOf('「' + q.text + '」') !== -1;
+    });
+    if (!nearIssues.length) {
+      fail('界面字样审计的近失维反向验证没过：把真说明书里的「' + q.text + '」削成「' + trunc +
+        '」之后，' + (audit.NEAR_MIN_LEN || 4) + ' 字地板 / ' + (audit.NEAR_RATIO || 0.5) +
+        ' 比例这套阈值没报出来 —— 阈值对真文件的字样形状失效，这一族从此永远绿');
+      return;
+    }
+    nearProof = '「' + q.text + '」';
+  }
+  if (!nearProof) {
+    fail('界面字样审计的近失维没法反向验证：真说明书里找不到一枚"逐字写对、削掉尾字仍够地板、' +
+      '且只出现一次"的真字样（候选 ' + nearQuoted.length + ' 枚 / 池 ' + nearPool.pool.length +
+      ' 枚）—— 扫不动就等于这一族从来没跑过，不许报通过');
+    return;
+  }
+  if (!nearQuoted.length) {
+    fail('真说明书里一处「」都没扫到 —— 近失维的抽候选口径（引号写法）和文档脱节了，' +
+      '这一族红的不会是文档，只会是它自己静默');
+    return;
+  }
+
   pass('docs/manual.html 教的界面字样与代码一致（' + info.labels.length + ' 个真实取值：' +
     'content.js 徽标 ' + fromContent + ' 个 + popup 顶部 ' + fromPopup + ' 个 + 任务种类 ' + fromKind +
     ' 个 + 弹窗开关 ' + fromSwitch + ' 个（与 role="switch" 计数逐枚对上）+ 按钮 ' + fromButton +
-    ' 个（真源 popup/popup.html 的白名单 ' + wantButtons + ' 枚）；' +
+    ' 个（真源 popup/popup.html 的白名单 ' + wantButtons + ' 枚）+ 医生按钮 ' + fromDiag +
+    ' 个（真源 ' + audit.PET_JS + ' 的 DIAG_ACTION_LABEL）；' +
     '键对账覆盖 src/page/60-tasks-detect.js 读出的 ' + info.kinds.length + ' 种；' +
-    '十七格阴性对照按 pin 逐格复算 + 拿真说明书把' + poisonedNames.join(' / ') +
-    ' 全部摘掉各恰好多报 1 条）');
+    '二十五格阴性对照按 pin 逐格复算 + 拿真说明书把' + poisonedNames.join(' / ') +
+    ' 全部摘掉各恰好多报 1 条；近失维池 ' + audit.uiPool(info).pool.length + ' 枚真字样（含弹窗全部按钮 ' +
+    (info.allButtons || []).length + ' 枚）扫 ' + nearQuoted.length +
+    ' 枚「」候选，拿 ' + nearProof + ' 削尾字验过它认得出来）');
 }
 
 // ---------------------------------------------------------------------------
@@ -3615,8 +3995,17 @@ function checkE2eExprParsable() {
       }).join('\n      '));
     return;
   }
+  // 「含 5 格阴性对照」原先手抄在文案里，而且口径也不对：5 是**夹具总枚数**，含那一格「全对所以不许误报」的阳性对照
+  // （两份数各说各的，谁也没被钉住）。现在都从表里算回来，且少任何一枚都当场红——一枚空表不许打印成通过。
+  var mustReport = CASES.filter(function (t) { return t.problems > 0; }).length;
+  if (mustReport < 1 || CASES.length - mustReport < 1) {
+    fail('页面脚本串守卫的夹具表空了：' + CASES.length + ' 枚里要报 ' + mustReport + ' 格、不许误报 '
+      + (CASES.length - mustReport) + ' 格 —— 任一为零，这套对照就没有内容');
+    return;
+  }
   pass('e2e 页面脚本串可解析（' + FILES.join(' + ') + '：' + total + ' 处入口，折叠解析 ' + checked +
-    ' 条纯字面串，' + skipped + ' 条含变量/模板串由真函数 toString() 保证；含 5 格阴性对照）');
+    ' 条纯字面串，' + skipped + ' 条含变量/模板串由真函数 toString() 保证；含 ' + CASES.length + ' 格对照（' +
+    mustReport + ' 格要报、' + (CASES.length - mustReport) + ' 格不许误报））');
 }
 
 // ---------------------------------------------------------------------------
@@ -3680,6 +4069,15 @@ function checkBrowserOnlyClaim() {
 
   var bad = [];
   var N = audit.LOCATIONS.length;
+  // 夹具清点**参与红绿**，不是印着好看：一格"不报"都没有 ⇒ 误报那一维没人盯着；
+  // 一格"要报"都没有 ⇒ 这一族根本没在核东西，全绿是空转（AGENTS §5「判据自指 = 永远绿的空尺」）。
+  var mustCells = CASES.filter(function (t) { return t.problems !== 0; }).length;
+  var quietCells = CASES.filter(function (t) { return t.problems === 0; }).length;
+  if (!mustCells || !quietCells) {
+    fail('装机口径这一族的夹具数不齐：' + CASES.length + ' 枚里要报的 ' + mustCells + ' 枚、不报的 ' +
+      quietCells + ' 枚 —— 少一类就说明有一维没人盯着，这一项正在空转');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try { res = audit.audit(t.files); }
@@ -3711,7 +4109,8 @@ function checkBrowserOnlyClaim() {
     return;
   }
   pass('装机口径四处一致（' + N + ' 处位置逐处点名 × ' + real.families + ' 族字样，' +
-    '说明书封面 / §7 / §9.2 / README 门面全部传达；含 5 格阴性对照）');
+    '说明书封面 / §7 / §9.2 / README 门面全部传达；含 ' + CASES.length + ' 格对照（' + mustCells +
+    ' 格要报、' + quietCells + ' 格不报））');
 }
 
 // 30. 换课上限那个数字：文档写的必须就是代码里的那一个
@@ -3759,10 +4158,20 @@ function checkSwitchBudgetClaim() {
       files: Object.assign({}, clean, {
         'README.md': '- 一轮连续刷课**最多换 30 门**；换课前那一读一轮最多问 40 门。\n'
       }),
-      problems: 0, claims: 4, needle: ''
+      problems: 0, claims: 4, needle: '', xfamily: true
     }
   ];
   var bad = [];
+  // 同第 29 项那一族：三样清点都从 CASES 现读、都参与红绿 —— 一句「含 N 格」手抄在文案里，
+  // 谁删了一格都不会响（批次 352 量到第 29 项那句写 5 而夹具是 6 枚，正是这一族）。
+  var mustCells = CASES.filter(function (t) { return t.problems !== 0; }).length;
+  var quietCells = CASES.filter(function (t) { return t.problems === 0; }).length;
+  var xCells = CASES.filter(function (t) { return t.xfamily; }).length;
+  if (!mustCells || !quietCells || !xCells) {
+    fail('换课上限这一族的夹具数不齐：' + CASES.length + ' 枚里要报的 ' + mustCells + ' 枚、不报的 ' +
+      quietCells + ' 枚、跨族不许误报的 ' + xCells + ' 枚 —— 少一类就说明有一维没人盯着，这一项正在空转');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try {
@@ -3784,7 +4193,19 @@ function checkSwitchBudgetClaim() {
   });
   // 掩码不许是空操作，也不许改变行数／列宽：围栏与 HTML 注释里的错数必须真被挖掉，
   // 而报出来的行号与原文对得上（否则夹具第一条就是假绿）
+  // 「N 格掩码形状自证」原先手抄在每一族的 pass 文案里：那几格住在**调用点**上、不住在任何夹具表里，
+  // 枚数既不在数组也不在工具自报里。所以给它装一枚计数，每一族打印前把「这一族真调了几次」数回来
+  //（maskCells 顺手挪指针，五族共用）。⚠️ 一枚都没扫到 ⇒ 单独说话，不许塌进「0 格也算对上」（AGENTS §2 #12）。
+  var maskShapeCalls = 0;
+  var maskShapeMark = 0;
+  function maskCells(label) {
+    var n = maskShapeCalls - maskShapeMark;
+    maskShapeMark = maskShapeCalls;
+    if (n < 1) fail(label + '那一族的「掩码形状自证」一枚都没扫到 —— 掩码夹具被删时这一项正在"少查一处还打印全绿"');
+    return n;
+  }
   function checkMaskShape(label, raw, isHtml, visibleLine, sink) {
+    maskShapeCalls++;
     var bad2 = sink || bad;
     var masked = audit.maskInvisible(raw, isHtml);
     var a = raw.split('\n');
@@ -3804,32 +4225,37 @@ function checkSwitchBudgetClaim() {
   checkMaskShape('围栏代码块', '```\n最多 8 门\n```\n', false, 3);
   checkMaskShape('HTML 注释与 script',
     '<p>最少 30 门</p>\n<!-- 最少 8 门 -->\n<script>a="最少 5 门";</script>\n', true, 0);
+  // 阴控失效时不判本族真页，但不遮住后面的独立尺。
   if (bad.length) {
     fail('换课上限对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
-    return;
+    maskCells('换课上限');
+  } else {
+    var docs = {};
+    var missing = [];
+    audit.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) docs[f] = fs.readFileSync(p, 'utf8');
+      else missing.push(f);
+    });
+    var real = audit.audit({ docs: docs, limit: limit });
+    if (missing.length) {
+      fail('换课上限对账有 ' + missing.length + ' 份文档没读进来：' + missing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
+    }
+    if (real.problems.length) {
+      fail('换课上限对账有 ' + real.problems.length + ' 条要说：\n      ' + real.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 `_COURSE_SWITCH_LIMIT` 现在写的数（' + limit + '），别改判据迁就现状；' +
+        '\n      CHANGELOG 里的历史条目**按史实不扫**，也不要顺手回改');
+      return;
+    }
+    var mkSwitch = maskCells('换课上限');
+    if (!mkSwitch) return;
+    pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
+      '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length +
+      ' 格对照（' + mustCells + ' 格要报、' + quietCells + ' 格不报：其中 ' + xCells +
+      ' 格是跨族不许误报）+ ' + mkSwitch + ' 格掩码形状自证）');
   }
-
-  var docs = {};
-  var missing = [];
-  audit.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) docs[f] = fs.readFileSync(p, 'utf8');
-    else missing.push(f);
-  });
-  var real = audit.audit({ docs: docs, limit: limit });
-  if (missing.length) {
-    fail('换课上限对账有 ' + missing.length + ' 份文档没读进来：' + missing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (real.problems.length) {
-    fail('换课上限对账有 ' + real.problems.length + ' 条要说：\n      ' + real.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 `_COURSE_SWITCH_LIMIT` 现在写的数（' + limit + '），别改判据迁就现状；' +
-      '\n      CHANGELOG 里的历史条目**按史实不扫**，也不要顺手回改');
-    return;
-  }
-  pass('换课上限文档对账（代码 ' + limit + ' 门；文档 ' + real.claims.length + ' 处逐个相等，' +
-    '分布在 ' + new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 6 格阴性对照（其中一格是跨族不许误报）+ 2 格掩码形状自证）');
 
   // ---- 第 30 项的**第二把尺**：倍速问价「一支最多问三发」（会话任务 #209 / 批次 151）----
   //   同一族漂移的形状在 2026-11-21 实测到"文档 7 处、代码 1 处、**尺 0 条**"：批次 146 改了那一族的行为、
@@ -3890,7 +4316,7 @@ function checkSwitchBudgetClaim() {
         'README.md': '- 同一道最多问 9 发（= 3×「最多问几次」，弹题的账）。\n- 一支最多问三发。\n',
         'HANDOVER.md': '弹题那一族：同一节里同一道最多问 9 发，到顶就本地选。\n倍速问不到连问三发才收手。\n'
       },
-      problems: 0, claims: 2, needle: ''
+      problems: 0, claims: 2, needle: '', xfamily: true
     },
     {
       name: '探针那一族「一轮最多问 40 门」不许被抓（与第 31 项互不越界）',
@@ -3898,7 +4324,7 @@ function checkSwitchBudgetClaim() {
         'README.md': '- 换课前那一读一轮最多问 40 门；一支最多问三发。\n',
         'HANDOVER.md': '那一读最多问 40 门；倍速问不到连问三发才收手。\n'
       },
-      problems: 0, claims: 2, needle: ''
+      problems: 0, claims: 2, needle: '', xfamily: true
     }
   ];
   var rbad = [];
@@ -3925,65 +4351,77 @@ function checkSwitchBudgetClaim() {
     '<p>一支最多问三发</p>\n<!-- 一支最多问八发 -->\n<script>a="连问 5 发";</script>\n', true, 0, rbad);
   if (rbad.length) {
     fail('倍速问价对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + rbad.join('\n      '));
-    return;
-  }
-  var rdocs = {};
-  var rmissing = [];
-  rate.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) rdocs[f] = fs.readFileSync(p, 'utf8');
-    else rmissing.push(f);
-  });
-  var rreal = rate.audit({ docs: rdocs, budget: rateLimit });
-  if (rmissing.length) {
-    fail('倍速问价对账有 ' + rmissing.length + ' 份文档没读进来：' + rmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (rreal.problems.length) {
-    fail('倍速问价对账有 ' + rreal.problems.length + ' 条要说：\n      ' + rreal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 `_rateUnknownTries <` 现在写的数（' + rateLimit + '），别改判据迁就现状；' +
-      '\n      弹题那一族「同一道最多问 N 发」是**另一把尺**（真源不同），别把它塞进这一族');
-    return;
-  }
-  // 工具自带的那批逐格对照**在这里真跑一次**，不当"另由人手跑"的承诺：
-  // 那批格子改坏了、被删了，只靠"`node tools/xxx.js --selftest` 记得跑"就等于没有（口径同第 33 / 34 项）。
-  // 格数从它自己打印的那一行读回来 —— 不许在 check.js 或文档里手抄一个数当判据（批次 142 那一族）。
-  var rateSelfCells = null;
-  var rateSelfErr = null;
-  for (var rattempt = 0; rattempt < 2; rattempt++) {
-    var rr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-rate-ask-claims.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    rateSelfErr = rr.error || null;
-    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (rr.status !== 0) {
-        rateSelfErr = new Error('退出码 ' + rr.status + '，末行=' +
-          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var rmc = String(rr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!rmc) {
-          rateSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else rateSelfCells = Number(rmc[1]);
-      }
-      break;
+    maskCells('倍速问价');
+  } else {
+    var rdocs = {};
+    var rmissing = [];
+    rate.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) rdocs[f] = fs.readFileSync(p, 'utf8');
+      else rmissing.push(f);
+    });
+    var rreal = rate.audit({ docs: rdocs, budget: rateLimit });
+    if (rmissing.length) {
+      fail('倍速问价对账有 ' + rmissing.length + ' 份文档没读进来：' + rmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
     }
+    if (rreal.problems.length) {
+      fail('倍速问价对账有 ' + rreal.problems.length + ' 条要说：\n      ' + rreal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 `_rateUnknownTries <` 现在写的数（' + rateLimit + '），别改判据迁就现状；' +
+        '\n      弹题那一族「同一道最多问 N 发」是**另一把尺**（真源不同），别把它塞进这一族');
+      return;
+    }
+    // 工具自带的那批逐格对照**在这里真跑一次**，不当"另由人手跑"的承诺：
+    // 那批格子改坏了、被删了，只靠"`node tools/xxx.js --selftest` 记得跑"就等于没有（口径同第 33 / 34 项）。
+    // 格数从它自己打印的那一行读回来 —— 不许在 check.js 或文档里手抄一个数当判据（批次 142 那一族）。
+    // ⚠️ **地板写在常数里，红名那句「下限 N」也从同一个常数读**（口径同下面夹具那一族，队列 #158）：
+    //    以前比较裸写一枚、红名再手写一枚、`tools/README.md` 又抄一枚 —— 抬地板时漏改哪一处都得到一句自相矛盾的红话。
+    var RATE_SELF_MIN_CELLS = 13;
+    var rateSelfCells = null;
+    var rateSelfErr = null;
+    for (var rattempt = 0; rattempt < 2; rattempt++) {
+      var rr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-rate-ask-claims.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      rateSelfErr = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (rr.status !== 0) {
+          rateSelfErr = new Error('退出码 ' + rr.status + '，末行=' +
+            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var rmc = String(rr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!rmc) {
+            rateSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else rateSelfCells = Number(rmc[1]);
+        }
+        break;
+      }
+    }
+    if (rateSelfErr) {
+      fail('倍速问价的逐格对照没跑成或本身是红的：' + String(rateSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
+      return;
+    }
+    if (rateSelfCells < RATE_SELF_MIN_CELLS) {
+      fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
+      return;
+    }
+    var mkRate = maskCells('倍速问价');
+    if (!mkRate) return;
+    // 跨族那两格原先靠文案写「其中两格」；现在拿 `xfamily` 旗标现数 —— 旗标掉一枚当场红（不许误报的证人少了没人说）。
+    var rXfam = RCASES.filter(function (t) { return t.xfamily; }).length;
+    if (rXfam < 2) {
+      fail('倍速问价的跨族阴性对照只剩 ' + rXfam + ' 格（要 ≥2：弹题的「道…发」与探针的「问…门」）—— 少一枚就是没人盯误报');
+      return;
+    }
+    pass('倍速问价发数文档对账（代码 ' + rateLimit + ' 发；文档 ' + rreal.claims.length + ' 处逐个相等，' +
+      '分布在 ' + new Set(rreal.claims.map(function (c) { return c.file; })).size + ' 份；' +
+      '含 ' + RCASES.length + ' 格夹具对照（其中 ' + rXfam + ' 格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ ' + mkRate + ' 格掩码形状自证；' +
+      '工具自带 ' + rateSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (rateSelfErr) {
-    fail('倍速问价的逐格对照没跑成或本身是红的：' + String(rateSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
-    return;
-  }
-  if (rateSelfCells < 13) {
-    fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 13）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
-    return;
-  }
-  pass('倍速问价发数文档对账（代码 ' + rateLimit + ' 发；文档 ' + rreal.claims.length + ' 处逐个相等，' +
-    '分布在 ' + new Set(rreal.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    '含 7 格夹具对照（其中两格是跨族不许误报：弹题的「道…发」与探针的「问…门」）+ 1 格掩码形状自证；' +
-    '工具自带 ' + rateSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第三把尺**：弹题问价「放手 3 次 / 预算 6 发」（会话任务 #205 剩下的那半 / 批次 157）----
   //   第二把尺的头注里欠着这一句：「⚠️ 弹题那一族到现在也还没有尺……要立就走第 30/31 项那一套"两把尺各自排除对头"」——
@@ -4123,65 +4561,69 @@ function checkSwitchBudgetClaim() {
     + '<script>a="这一道最多问 7 次，就放手";</script>\n', true, 0, qbad);
   if (qbad.length) {
     fail('弹题问价对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + qbad.join('\n      '));
-    return;
-  }
-  var qdocs = {};
-  var qmissing = [];
-  quiz.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) qdocs[f] = fs.readFileSync(p, 'utf8');
-    else qmissing.push(f);
-  });
-  var qreal = quiz.audit({ docs: qdocs, giveup: quizA, multiplier: quizMult });
-  if (qmissing.length) {
-    fail('弹题问价对账有 ' + qmissing.length + ' 份文档没读进来：' + qmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  if (qreal.problems.length) {
-    fail('弹题问价对账有 ' + qreal.problems.length + ' 条要说：\n      ' + qreal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成代码现在的数（放手 ' + quizA + ' 次、预算 ' + quizA * quizMult
-      + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
-    return;
-  }
-  var quizSelfCells = null;
-  var quizSelfErr = null;
-  for (var qattempt = 0; qattempt < 2; qattempt++) {
-    var qr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-quiz-ask-claims.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    quizSelfErr = qr.error || null;
-    if (!qr.error || qr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (qr.status !== 0) {
-        quizSelfErr = new Error('退出码 ' + qr.status + '，末行=' +
-          JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var qmc = String(qr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!qmc) {
-          quizSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else quizSelfCells = Number(qmc[1]);
-      }
-      break;
+    maskCells('弹题问价');
+  } else {
+    var qdocs = {};
+    var qmissing = [];
+    quiz.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) qdocs[f] = fs.readFileSync(p, 'utf8');
+      else qmissing.push(f);
+    });
+    var qreal = quiz.audit({ docs: qdocs, giveup: quizA, multiplier: quizMult });
+    if (qmissing.length) {
+      fail('弹题问价对账有 ' + qmissing.length + ' 份文档没读进来：' + qmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
     }
+    if (qreal.problems.length) {
+      fail('弹题问价对账有 ' + qreal.problems.length + ' 条要说：\n      ' + qreal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成代码现在的数（放手 ' + quizA + ' 次、预算 ' + quizA * quizMult
+        + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
+      return;
+    }
+    var QUIZ_SELF_MIN_CELLS = 14;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）
+    var quizSelfCells = null;
+    var quizSelfErr = null;
+    for (var qattempt = 0; qattempt < 2; qattempt++) {
+      var qr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-quiz-ask-claims.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      quizSelfErr = qr.error || null;
+      if (!qr.error || qr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (qr.status !== 0) {
+          quizSelfErr = new Error('退出码 ' + qr.status + '，末行=' +
+            JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var qmc = String(qr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!qmc) {
+            quizSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(qr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else quizSelfCells = Number(qmc[1]);
+        }
+        break;
+      }
+    }
+    if (quizSelfErr) {
+      fail('弹题问价的逐格对照没跑成或本身是红的：' + String(quizSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
+      return;
+    }
+    if (quizSelfCells < QUIZ_SELF_MIN_CELLS) {
+      fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；三格跨族阴性对照（倍速的「支…发」、探针的「问…门」、量词的「一次／两次」）' +
+        '与两格"真源各读不出"尤其承重');
+      return;
+    }
+    var mkQuiz = maskCells('弹题问价');
+    if (!mkQuiz) return;
+    pass('弹题问价发数文档对账（代码放手 ' + quizA + ' 次 × 倍率 ' + quizMult + ' = 预算 ' + quizA * quizMult +
+      ' 发；文档 ' + qreal.claims.length + ' 处逐个对上，分布在 ' +
+      new Set(qreal.claims.map(function (c) { return c.file; })).size + ' 份，其中分不出档的 ' + qreal.unclassified +
+      ' 处按两档之一核；含 ' + QCASES.length + ' 格夹具对照（其中 '
+      + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkQuiz + ' 格掩码形状自证；' +
+      '工具自带 ' + quizSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (quizSelfErr) {
-    fail('弹题问价的逐格对照没跑成或本身是红的：' + String(quizSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
-    return;
-  }
-  if (quizSelfCells < 14) {
-    fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 14）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；三格跨族阴性对照（倍速的「支…发」、探针的「问…门」、量词的「一次／两次」）' +
-      '与两格"真源各读不出"尤其承重');
-    return;
-  }
-  pass('弹题问价发数文档对账（代码放手 ' + quizA + ' 次 × 倍率 ' + quizMult + ' = 预算 ' + quizA * quizMult +
-    ' 发；文档 ' + qreal.claims.length + ' 处逐个对上，分布在 ' +
-    new Set(qreal.claims.map(function (c) { return c.file; })).size + ' 份，其中分不出档的 ' + qreal.unclassified +
-    ' 处按两档之一核；含 ' + QCASES.length + ' 格夹具对照（其中 '
-    + QCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ 1 格掩码形状自证；' +
-    '工具自带 ' + quizSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第四把尺**：夹具表那句「全表 N 页」（会话任务 #187）----
   //   同一族漂移第四次：批次 85/86 换课上限、批次 146/150 倍速问价、批次 157 弹题问价、这一族。
@@ -4276,72 +4718,75 @@ function checkSwitchBudgetClaim() {
     '正文一句都不提。\n```\n全表 99 页\n99 页夹具\n```\n', false, -1, fbad);
   if (fbad.length) {
     fail('夹具页数对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + fbad.join('\n      '));
-    return;
-  }
-  if (fxSrc.dups.length) {
-    fail('夹具表里有被静默覆盖的重复键：\n      ' + fxSrc.dups.map(function (d) {
-      return '「' + d.key + '」写了 ' + d.lines.length + ' 次（第 ' + d.lines.join(' / ') + ' 行）';
-    }).join('\n      ') + '\n      文本键数 ' + fxSrc.textual + '、运行时只有 ' + fxSrc.pages +
-      ' 页 —— 后一份盖掉前一份，改前一份的人会得到一句"夹具改了"而盘上一个字没变；' +
-      '\n      两份形状都要能端上来时**给其中一份换一个路径名**（`_isStudyCourseHref` 认的是前缀，尾巴可以加），别共键');
-    return;
-  }
-  var fdocs = {};
-  var fmissing = [];
-  fx.DOCS.forEach(function (f) {
-    var p = path.join(ROOT, f);
-    if (fs.existsSync(p)) fdocs[f] = fs.readFileSync(p, 'utf8');
-    else fmissing.push(f);
-  });
-  if (fmissing.length) {
-    fail('夹具页数对账有 ' + fmissing.length + ' 份文档没读进来：' + fmissing.join(' / ') +
-      '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
-    return;
-  }
-  var freal = fx.audit({ docs: fdocs, pages: fxSrc.pages });
-  if (freal.problems.length) {
-    fail('夹具页数对账有 ' + freal.problems.length + ' 条要说：\n      ' + freal.problems.join('\n      ') +
-      '\n      改法：把文档那一处改成 MOCK_PAGES 现在的去重键数（' + fxSrc.pages + ' 页），别改判据迁就现状；' +
-      '\n      历史那句要留就照「现数 + 当时是几页」写，引述旧数不带「页夹具／全表 N 页」的形状才出得了界');
-    return;
-  }
-  var fxSelfCells = null;
-  var fxSelfErr = null;
-  for (var fattempt = 0; fattempt < 2; fattempt++) {
-    var fr = spawnSync(process.execPath,
-      [path.join(__dirname, 'audit-fixture-pages.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    fxSelfErr = fr.error || null;
-    if (!fr.error || fr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
-      if (fr.status !== 0) {
-        fxSelfErr = new Error('退出码 ' + fr.status + '，末行=' +
-          JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
-      } else {
-        var fmc = String(fr.stdout || '').match(/自证通过（共 (\d+) 格）/);
-        if (!fmc) {
-          fxSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
-            JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
-        } else fxSelfCells = Number(fmc[1]);
-      }
-      break;
+    maskCells('夹具页数');
+  } else {
+    if (fxSrc.dups.length) {
+      fail('夹具表里有被静默覆盖的重复键：\n      ' + fxSrc.dups.map(function (d) {
+        return '「' + d.key + '」写了 ' + d.lines.length + ' 次（第 ' + d.lines.join(' / ') + ' 行）';
+      }).join('\n      ') + '\n      文本键数 ' + fxSrc.textual + '、运行时只有 ' + fxSrc.pages +
+        ' 页 —— 后一份盖掉前一份，改前一份的人会得到一句"夹具改了"而盘上一个字没变；' +
+        '\n      两份形状都要能端上来时**给其中一份换一个路径名**（`_isStudyCourseHref` 认的是前缀，尾巴可以加），别共键');
+      return;
     }
+    var fdocs = {};
+    var fmissing = [];
+    fx.DOCS.forEach(function (f) {
+      var p = path.join(ROOT, f);
+      if (fs.existsSync(p)) fdocs[f] = fs.readFileSync(p, 'utf8');
+      else fmissing.push(f);
+    });
+    if (fmissing.length) {
+      fail('夹具页数对账有 ' + fmissing.length + ' 份文档没读进来：' + fmissing.join(' / ') +
+        '\n      文件被改名或删除时，这条闸正在"少查一处还打印全绿"');
+      return;
+    }
+    var freal = fx.audit({ docs: fdocs, pages: fxSrc.pages });
+    if (freal.problems.length) {
+      fail('夹具页数对账有 ' + freal.problems.length + ' 条要说：\n      ' + freal.problems.join('\n      ') +
+        '\n      改法：把文档那一处改成 MOCK_PAGES 现在的去重键数（' + fxSrc.pages + ' 页），别改判据迁就现状；' +
+        '\n      历史那句要留就照「现数 + 当时是几页」写，引述旧数不带「页夹具／全表 N 页」的形状才出得了界');
+      return;
+    }
+    var fxSelfCells = null;
+    var fxSelfErr = null;
+    for (var fattempt = 0; fattempt < 2; fattempt++) {
+      var fr = spawnSync(process.execPath,
+        [path.join(__dirname, 'audit-fixture-pages.js'), '--selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      fxSelfErr = fr.error || null;
+      if (!fr.error || fr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (fr.status !== 0) {
+          fxSelfErr = new Error('退出码 ' + fr.status + '，末行=' +
+            JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var fmc = String(fr.stdout || '').match(/自证通过（共 (\d+) 格）/);
+          if (!fmc) {
+            fxSelfErr = new Error('没打印那句「自证通过（共 N 格）」，末行=' +
+              JSON.stringify(String(fr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else fxSelfCells = Number(fmc[1]);
+        }
+        break;
+      }
+    }
+    if (fxSelfErr) {
+      fail('夹具页数的逐格对照没跑成或本身是红的：' + String(fxSelfErr) +
+        '\n      读不出当失败，不许因为"文档那 4 处都对上了"就打印通过');
+      return;
+    }
+    if (fxSelfCells < FX_SELF_MIN_CELLS) {
+      fail('夹具页数的逐格对照只报了 ' + fxSelfCells + ' 格（下限 ' + FX_SELF_MIN_CELLS + '）—— ' +
+        '有格被跳过或删掉时，"全绿"这两个字就没有内容；四格里"解析器契约"（重复键点名、块读不到要抛、' +
+        '自报接线断了两格）尤其承重 —— 真源读错时整套对账都是空的');
+      return;
+    }
+    var mkFix = maskCells('夹具页数');
+    if (!mkFix) return;
+    pass('夹具页数文档对账（代码 MOCK_PAGES 去重 ' + fxSrc.pages + ' 页、文本键数 ' + fxSrc.textual +
+      ' 无重复；文档 ' + freal.claims.length + ' 处逐个对上，分布在 ' +
+      new Set(freal.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + FCASES.length +
+      ' 格夹具对照（其中 ' + FCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）' +
+      ' + ' + mkFix + ' 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
   }
-  if (fxSelfErr) {
-    fail('夹具页数的逐格对照没跑成或本身是红的：' + String(fxSelfErr) +
-      '\n      读不出当失败，不许因为"文档那 4 处都对上了"就打印通过');
-    return;
-  }
-  if (fxSelfCells < FX_SELF_MIN_CELLS) {
-    fail('夹具页数的逐格对照只报了 ' + fxSelfCells + ' 格（下限 ' + FX_SELF_MIN_CELLS + '）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；四格里"解析器契约"（重复键点名、块读不到要抛、' +
-      '自报接线断了两格）尤其承重 —— 真源读错时整套对账都是空的');
-    return;
-  }
-  pass('夹具页数文档对账（代码 MOCK_PAGES 去重 ' + fxSrc.pages + ' 页、文本键数 ' + fxSrc.textual +
-    ' 无重复；文档 ' + freal.claims.length + ' 处逐个对上，分布在 ' +
-    new Set(freal.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + FCASES.length +
-    ' 格夹具对照（其中 ' + FCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）' +
-    ' + 1 格掩码形状自证；工具自带 ' + fxSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 
   // ---- 第 30 项的**第五把尺**：换课起账窗口那句「六小时重新起账」（会话任务 #226 / 队列 #65）----
   //   同一族漂移第五次：批次 85/86 换课上限、批次 146/150 倍速问价、批次 157 弹题问价、批次 168 夹具页数、这一族。
@@ -4472,6 +4917,14 @@ function checkSwitchBudgetClaim() {
       wbad.push(t.name + '：报了 ' + t.r.problems.length + ' 条，但没有一条含「' + t.needle + '」');
     }
   });
+  var switchShapeSource = '';
+  try { switchShapeSource = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { switchShapeSource = ''; }
+  var switchShapeBad = [];
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(bad\.length\) \{([\s\S]*?)^  \}/m, '换课阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(rbad\.length\) \{([\s\S]*?)^  \}/m, '倍速阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(qbad\.length\) \{([\s\S]*?)^  \}/m, '弹题阴控', false);
+  assertEarlyExitShape(switchShapeBad, switchShapeSource, 'checkSwitchBudgetClaim', /^  if \(fbad\.length\) \{([\s\S]*?)^  \}/m, '夹具阴控', false);
+  if (switchShapeBad.length) fail(switchShapeBad.join('\n      '));
   if (wbad.length) {
     fail('起账窗口对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + wbad.join('\n      '));
     return;
@@ -4527,11 +4980,13 @@ function checkSwitchBudgetClaim() {
       '多处窗口要抛、那句原话与常数不同档要抛）尤其承重 —— 真源读错时整套对账都是空的');
     return;
   }
+  var mkWin = maskCells('起账窗口');
+  if (!mkWin) return;
   pass('换课起账窗口文档对账（代码 ' + wa.SOURCE + ':' + waSrc.line + ' = ' + waSrc.hours +
     ' 小时，运行时原话「' + waSrc.sentence + '」同数；文档 ' + wreal.claims.length + ' 处逐个对上，分布在 ' +
     new Set(wreal.claims.map(function (c) { return c.file; })).size + ' 份、认不出 ' + wreal.unknown.length +
     ' 处；含 ' + WCASES.length + ' 格夹具对照（其中 ' +
-    WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ 2 格掩码形状自证 + ' +
+    WCASES.filter(function (t) { return t.xfamily; }).length + ' 格是跨族不许误报）+ ' + mkWin + ' 格掩码形状自证 + ' +
     wFence.length + ' 格围栏／注释对照（其中两格是"摘掉掩码这一手当场就会红"的反面证人）；' +
     '工具自带 ' + wSelfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来）');
 }
@@ -4565,7 +5020,7 @@ function checkCourseProbeClaims() {
     bad.push('探针对账自己另写了一份掩码 —— 第 30 项的掩码形状自证就此盖不住这一族，改一处另一处会静默过期');
   }
 
-  // 下面这几格的期望条数**写在 check.js 里**，不吃审计自带的十三格自证：
+  // 下面这几格的期望条数**写在 check.js 里**，不吃审计自带的逐格自证（格数由审计自己打印那一行读回来）：
   // 只改审计里的 `expect` 不能把这道闸蒙过去（口径同第 24 项自带九格期望表）。
   // ⚠️ 夹具与锚点的数字**一律从真源算**（`cleanFixture(consts)` + `rightValues(consts)`）——
   //    原先这里写死 24 / 34 / 40，于是批次 97 反向验证 E2 把代码里的 `COURSE_PROBE_ASK_MS`
@@ -4575,6 +5030,11 @@ function checkCourseProbeClaims() {
   var R = audit.rightValues(consts);
   var W = { defer: audit.wrongValue('defer', R), bridge: audit.wrongValue('bridge', R), limit: audit.wrongValue('limit', R) };
   var clean = audit.cleanFixture(consts);
+  // 第六格原先住在 CASES **之外**（一段 inline 的 `halfConsts` 对照），所以文案那句「含 6 格」谁也没数到它 ——
+  // 数不到任何单一数组的枚数就是手抄。收进表里之后枚数才算得回来；期望条数与点名串是**实测**回来的
+  // （抽掉 `fresh` → 报 1 条、点到「代码侧的探针常量有读不齐的」）。
+  var halfConsts = {};
+  Object.keys(consts).forEach(function (k) { if (k !== 'fresh') halfConsts[k] = consts[k]; });
   var CASES = [
     { name: '干净夹具（数字全对 + 围栏/注释/script 里的错数不算）', docs: clean, problems: 0, coverMin: 7 },
     {
@@ -4596,12 +5056,22 @@ function checkCourseProbeClaims() {
       name: '句式被整体改写（把「最多问 ' + R.limit + ' 门」换成「最少 30 门」）要点名那句消失了',
       docs: audit.mutate(clean, '最多问 ' + R.limit + ' 门', '最少 30 门'),
       problems: 1, needle: '一句都没有'
+    },
+    {
+      name: '把 fresh 那一格从真源里抽掉（代码侧少读一个常量不许降级成"那就不用核这一格"）',
+      docs: clean, consts: halfConsts, problems: 1, needle: '代码侧的探针常量有读不齐的'
     }
   ];
+  var pMust = CASES.filter(function (t) { return t.problems > 0; }).length;
+  if (pMust < 1 || CASES.length - pMust < 1) {
+    fail('探针数字对账的夹具表空了：' + CASES.length + ' 枚里要报 ' + pMust + ' 格、不报 ' + (CASES.length - pMust) +
+      ' 格 —— 任一为零，这套对照就没有内容');
+    return;
+  }
   CASES.forEach(function (t) {
     var res;
     try {
-      res = audit.audit({ docs: t.docs, consts: consts });
+      res = audit.audit({ docs: t.docs, consts: t.consts || consts });
     } catch (e3) {
       bad.push(t.name + '：审计本身抛了 ' + String((e3 && e3.message) || e3));
       return;
@@ -4616,22 +5086,16 @@ function checkCourseProbeClaims() {
         '）—— "0 问题"可能是空扫');
     }
   });
-  // 代码侧少读一个常量不许降级成"那就不用核这一格"
-  var halfConsts = {};
-  Object.keys(consts).forEach(function (k) { if (k !== 'fresh') halfConsts[k] = consts[k]; });
-  var halfRes = audit.audit({ docs: clean, consts: halfConsts });
-  if (!halfRes.problems.some(function (p) { return p.indexOf('代码侧的探针常量有读不齐的') >= 0; })) {
-    bad.push('把 fresh 那一格从真源里抽掉，审计没点名「常量有读不齐的」—— 读不出会被当成通过');
-  }
-  // 审计自带的十三格自证照跑（判据在审计里，期望另有一份在上面）；
-  // ⚠️ 还要求**格数没被人删**：自证掉格只少打几行，谁都不会发现（AGENTS §5「名字里的清单要和谓词对应」）
+  // 审计自带的逐格自证照跑。这里**原来写死 `Number(sc.total) !== 13`** —— 那一枚是判据不是文案，
+  // 专门盯「自证被人删格」，所以不许一删了之：它现在由审计里的**序号台账**代证（尾部圈号登记在
+  // `TAIL_IDS`，少跑一枚、重号、跳号都会让 `sc.ok` 当场红，上面那一格把它传到这条闸）。
+  // 这里只补原来缺的那一格：格数读不出时不许塌进"跑过了"（AGENTS §2 #12）。
   var sc = audit.selfCheck();
   if (!sc.ok) {
     bad.push('审计自带的自证有 ' + sc.bad.length + ' 格红：' + sc.bad.join('；').slice(0, 400));
   }
-  if (Number(sc.total) !== 13) {
-    bad.push('审计自带的自证是 ' + sc.total + ' 格，而文档（HANDOVER 批次 97 那一行 / 本件那句 [ok]）' +
-      '承诺的是 13 格 —— 自证格子被删了要连文档一起改');
+  if (!(Number(sc.total) >= 1)) {
+    bad.push('审计自带的自证格数读不出（total=' + JSON.stringify(sc.total) + '）—— 读不出不是"没有格"，也不能当"跑过了"');
   }
   if (bad.length) {
     fail('探针数字对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
@@ -4662,14 +5126,18 @@ function checkCourseProbeClaims() {
   pass('探针数字文档对账（代码 ' + Object.keys(audit.CONSTANT_SPECS).length + ' 个常量：一轮 ' + consts.limit +
     ' 门 / 整轮 ' + consts.budget + ' 秒 / 桥 ' + consts.bridge + ' 秒 / 页面 ' + consts.ask + ' 秒 / 为它等 ' +
     consts.defer + ' 秒；文档 ' + real.claims.length + ' 处逐个相等，分布在 ' +
-    new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 6 格阴性对照 + 审计自带 ' +
-    sc.total + ' 格自证）');
+    new Set(real.claims.map(function (c) { return c.file; })).size + ' 份；含 ' + CASES.length + ' 格对照（' + pMust + ' 格要报、' + (CASES.length - pMust) + ' 格不报）+ 审计自带 ' +
+    sc.total + ' 格自证（序号台账闭合）');
 }
 
-// 32. 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句
+// 32. 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句（正反两向）
 //     第 27 项只管**界面字样**（面板徽标 / 弹窗顶部 / 任务种类词），那张日志名表以前没有任何东西对着。
 //     批次 117 实测抓到 3 处过期，其中 `quiz skipped: text stays garbled` 正是用户照着根本找不到的那种
 //     （代码发的是 `quiz paused: …`，而 `quiz skipped:` 这个前缀下面另有真句子 —— 按前缀比会绿，所以比整句）。
+//     队列 #33（作者 2026-12-07 点单「立窄尺 + 补那 2 行」）补上**反方向**那一半：
+//     正向只能证「手册教的字样代码里发得出来」，**证不了「代码发过的手册教没教」** ——
+//     删掉一整行手册，正向的 50 格照样全绿（批次 r51 反向验证刀 D 实测）。
+//     窄只窄在这一族：**面板会发的、名字里含中文**的真日志名（纯英文与只在 F12 那一面都不在射程）。
 function checkManualLogNames() {
   var audit;
   try {
@@ -4681,7 +5149,7 @@ function checkManualLogNames() {
   }
   var bad = [];
 
-  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 23 格 selftest（口径同第 24 / 31 项）：
+  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 28 格 selftest（口径同第 24 / 31 项）：
   //    只把审计里的期望改掉不能把这道闸蒙过去。
   var NAMES = [
     { name: 'quiz paused: text stays garbled', where: 'x', via: 'panel' },
@@ -4729,6 +5197,56 @@ function checkManualLogNames() {
     }
   });
 
+  // ---- 反方向那一族（队列 #33）：代码真发过的中文日志名，手册有没有教 ----
+  // 六格各承重，摘掉任意一格都会把「删一整行手册」那一族放过去：
+  //   a 教过 → scope 1 / untaught 0        b 没教 → untaught 1（红就红在这里）
+  //   c 只在 F12 那一面 → 射程外            d 纯英文面板名 → 射程外（尺不许放宽成"每条真名都要教"）
+  //   e 散文格冒充"教过" → 仍然算没教       f 「头 … 尾」缩写 → 算教过（红在它上面就是恒红）
+  var RNAMES = [
+    { name: 'study stuck: 下一节点了没反应，已停止空转', where: 'x', via: 'panel' },
+    { name: 'study idle declined: 这一页认不出课程结构，不点前进', where: 'x', via: 'panel' },
+    { name: 'course finished, auto switch is off', where: 'x', via: 'panel' },
+    { name: 'quiz answers count: 这一屏只认到 0 道', where: 'x', via: 'console' }
+  ];
+  function rcell(t, skip) { var c = cell(t); if (skip) c.skip = true; return c; }
+  var REVCASES = [
+    { name: '反向 a：手册有那一格 → 教过',
+      cells: [rcell('study stuck: 下一节点了没反应，已停止空转')], only: RNAMES.slice(0, 1), scope: 1, untaught: 0, none: false },
+    { name: '反向 b：手册删了那一行 → 必须红',
+      cells: [rcell('course finished, auto switch is off')], only: RNAMES.slice(0, 1),
+      scope: 1, untaught: 1, none: false, needle: 'study stuck' },
+    { name: '反向 c：只在 F12 那一面的中文句不进射程',
+      cells: [], only: RNAMES.slice(3), scope: 0, untaught: 0, none: true },
+    { name: '反向 d：纯英文的面板真名不进射程（窄尺就窄在这一格）',
+      cells: [], only: RNAMES.slice(2, 3), scope: 0, untaught: 0, none: true },
+    { name: '反向 e：散文格（无 code）不许冒充"教过"',
+      cells: [rcell('study stuck: 下一节点了没反应，已停止空转', true)], only: RNAMES.slice(0, 1),
+      scope: 1, untaught: 1, none: false, needle: 'study stuck' },
+    { name: '反向 f：「头 … 尾」那一族缩写算教过',
+      cells: [rcell('study idle declined: …不点前进')], only: RNAMES.slice(1, 2), scope: 1, untaught: 0, none: false }
+  ];
+  REVCASES.forEach(function (t) {
+    var r;
+    try {
+      r = audit.reverseAudit(t.cells, t.only);
+    } catch (e9) {
+      bad.push(t.name + '：反向核对本身抛了 ' + String((e9 && e9.message) || e9));
+      return;
+    }
+    if (r.scope !== t.scope) {
+      bad.push(t.name + '：射程 ' + r.scope + ' 条，期望 ' + t.scope + ' 条（射程判据被改宽/改窄了）');
+    }
+    if (r.untaught.length !== t.untaught) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，期望 ' + t.untaught + ' 条 ' +
+        JSON.stringify(r.untaught.map(function (n) { return n.name; })));
+    } else if (t.needle && !r.untaught.some(function (n) { return n.name.indexOf(t.needle) >= 0; })) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，但没有一条点到「' + t.needle + '」');
+    }
+    if (r.none !== t.none) {
+      bad.push(t.name + '：射程为空那一格读成 ' + r.none + '，期望 ' + t.none + '（"一个都没扫到"不许塌进通过，也不许塌进红）');
+    }
+  });
+
   // 表形那一族：找不到表 / 只圈出三格，都必须交回 error，**不许读成"0 条 = 通过"**
   function tableHtml(rows, headerInTh) {
     return '<table><tr><th>字样</th><th>' + (headerInTh ? '日志里的字样' : '什么意思') + '</th></tr>' +
@@ -4760,8 +5278,8 @@ function checkManualLogNames() {
     }
   });
 
-  // 审计自带的那 23 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
-  var SELFTEST_LINES = 23;
+  // 审计自带的那 28 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
+  var SELFTEST_LINES = 28;
   var stOut = '';
   var stStatus = null;
   var stErr = null;
@@ -4793,6 +5311,7 @@ function checkManualLogNames() {
     return;
   }
   var res = audit.evaluate(got.cells, reg.names);
+  var rev = audit.reverseAudit(got.cells, reg.names);
   if (bad.length) {
     fail('手册日志名对账的阴性对照不成立（守卫失效比没有守卫更糟）：\n      ' + bad.join('\n      '));
     return;
@@ -4802,8 +5321,9 @@ function checkManualLogNames() {
     return;
   }
   // 表被整族删格时 checked 会掉，但"掉到多少"是浮动的：这里只钉一个明显低于现状的下限，实际数照印
-  if (res.checked < 20) {
-    fail('手册日志名对账只核到 ' + res.checked + ' 条（下限 20）—— 那张表被整族删格或改形时，' +
+  var MANUAL_LOG_MIN_CHECKED = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (res.checked < MANUAL_LOG_MIN_CHECKED) {
+    fail('手册日志名对账只核到 ' + res.checked + ' 条（下限 ' + MANUAL_LOG_MIN_CHECKED + '）—— 那张表被整族删格或改形时，' +
       '这一族用户照着找不到的字样就没人管了。要改的是手册，不是这把尺');
     return;
   }
@@ -4816,11 +5336,25 @@ function checkManualLogNames() {
       '\n      要改的是手册那一行，不是这把尺（AGENTS §4「要改文档，不许改判据」）');
     return;
   }
+  // 反向那一族三格各说一句（AGENTS §2 #12）：射程为空 / 有没教的 / 全教了
+  if (rev.none) {
+    fail('手册日志名对账的反向射程一条都没扫到 —— 现在「面板发的、名字里含中文」的真日志名一个都不存在？' +
+      '多半是 `via` 那一格或汉字判据被改哑了，那是最坏的一种绿（AGENTS §2 #21）。要改的是判据的成因，不是这里的下限');
+    return;
+  }
+  if (rev.untaught.length) {
+    fail('面板真会发的中文日志名，说明书 §7 没教 ' + rev.untaught.length + ' 处：\n      ' +
+      rev.untaught.map(function (n) { return n.name + '  ← 出处 ' + n.where; }).join('\n      ') +
+      '\n      要补的是手册那一行（改 docs/manual.html 后跑 npm run manual 重出 pdf，并看 README 那句页数要不要同步）');
+    return;
+  }
   pass('说明书日志名对账（表内 ' + res.checked + ' 条逐个对着代码里真发过的那一句；' +
+    '反向：面板发的 ' + rev.scope + ' 条中文日志名说明书都教了；' +
     '真源 ' + reg.names.length + ' 条 = 面板 ' +
     reg.names.filter(function (n) { return n.via === 'panel'; }).length + ' / 控制台 ' +
     reg.names.filter(function (n) { return n.via === 'console'; }).length +
     '，另有 ' + reg.dynamic + ' 处名字整个拼自变量静态核不到；含 ' + CASES.length + ' 格合成表 + ' +
+    REVCASES.length + ' 格反向对照 + ' +
     shape.length + ' 格表形 FATAL + 审计自带 ' + SELFTEST_LINES + ' 格自证）');
 }
 
@@ -4848,8 +5382,17 @@ function checkProfileSweep() {
   // 批次 273（队列 #68）把「开局端口自收」并进这一项而不新开项号（口径同批次 148/151/157/168/184）：
   //   项数是 tools/README.md 与台账里手抄的数，多一项要动一串文档。两把尺共用的还是同一条纪律 ——
   //   **认人靠命令行，不靠端口**（AGENTS §7.8 表：现场那台 CDP 9334 带学习通登录态，杀不起）。
-  var PORT_CELLS_MIN = 17;   // 实测 17 格，钉到实际值：删任何一格对照都当场红
+  // 批次 334（队列 #68 剩下的那半件）把「命名 profile 只读点名」并进这一项，同一轮又并「机器级读数的预算」
+  // （netstat 表 3,580,676 字节 vs 取子进程默认 1 MiB），都仍不新开项号（同一口径）。
+  // 21 → 35 → 37 这些数是**从工具自己打印那一行读回来的**（`node tools/clear-e2e-ports.js --selftest` 交
+  // 「自检：N / N 格通过」），不是手抄（手抄格数正是批次 142 那一族）。
+  var PORT_CELLS_MIN = 37;   // 实测 37 格，钉到实际值：删任何一格对照都当场红
   var portCells = null;
+  // 名单真源（tools/list-edge-user-data-dirs.ps1）的对照格下限（批次 325 / 队列 #126 起有尺）。
+  // 为什么这一族以前一条尺都没有：**没有任何东西跑过那份自证** —— 16 格对照只活在人想起来手跑的那一次，
+  // 与 §7.9 那句「可手动删除」是同一族（写在日志里、从来没人执行的承诺）。
+  var PS1_CELLS_MIN = 16;
+  var ps1Cells = null;
 
   // ---- a. 逐闸自证 ----
   // 本轮实测 8 格（闸 1 的两半各一格），只钉下限：有人删对照格就红，加格不会碍事
@@ -4992,6 +5535,102 @@ function checkProfileSweep() {
         bad.push('tools/list-port-candidates.ps1 没把 CommandLine 交回来 —— 归属无从判起，只能退回按进程名乱杀');
       }
     }
+
+    // ---- e2. 名单真源那份取径的自证要**真跑**（批次 325 / 队列 #126）----
+    //   现场量到的那一形：Chromium 对**含空格的参数**写的是整枚开关一起包进引号
+    //     "--user-data-dir=C:\Edge Runtime\User Data"
+    //   而两份取径原先都只认「值带引号」→ 路径截在第一个空格上（读出 `…\Edge\User`）。
+    //   后果不是"名单少一行"：§7.8 闸 1 靠这份名单认「这台在跑」，截断后带空格目录的 profile 认不回身份，
+    //   「这台在跑」被读成「一枚没人用的路径在跑」→ 可能把带学习通登录态的那台当没在跑而删（只能人肉重登）。
+    //   为什么这一格必须真 spawn 而不是只 grep 源码：红 0 条的第一嫌疑人是根本没跑到 ——
+    //   一份语法坏掉的 ps1 在纯静态 needle 眼里长得和好的那份一模一样，而那 16 格本来就没人执行过。
+    var rosterPs1 = path.join(__dirname, 'list-edge-user-data-dirs.ps1');
+    if (!exists('tools/list-edge-user-data-dirs.ps1')) {
+      bad.push('命令行→身份的名单真源不存在：tools/list-edge-user-data-dirs.ps1 —— §7.8 闸 1 与 §7.9b 一起失去唯一尺');
+    } else {
+      var rsOut = '';
+      var rsStatus = null;
+      var rsErr = null;
+      for (var rs = 0; rs < 2; rs++) {
+        var rr = spawnSync('powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', rosterPs1, '-SelfTest'],
+          { encoding: 'utf8', timeout: 60000 });
+        rsErr = rr.error || null;
+        rsOut = String(rr.stdout || '') + String(rr.stderr || '');
+        rsStatus = rr.status;
+        if (!rr.error || rr.error.code === 'ETIMEDOUT') break;   // 只有"起不来"值得重试
+      }
+      if (rsErr && rsErr.code === 'ENOENT') {
+        // 本机没有 powershell：这一格**没跑**，不等于"跑过且没问题"（红与告警不许压成两态，口径同源码身份那格）
+        warn('名单取径自证在本机没能跑（找不到 powershell.exe）—— ' + PS1_CELLS_MIN + ' 格对照这一轮一次都没执行，别读成通过');
+      } else if (rsErr) {
+        bad.push('名单取径自证没跑成（' + String(rsErr.code || rsErr.message) + '）—— 读不出当失败，不当通过');
+      } else {
+        // 只认那枚 ASCII 机器可读行：936 代码页下中文那句「自检：N / M 格通过」node 按 utf8 读不回来，
+        // 于是"尺坏了"与"屏上全是乱码"两种读法同形 —— 这一行故意一个汉字都不含。
+        var psm = rsOut.match(/PS1-SELFTEST\s+pass=(\d+)\s+total=(\d+)/);
+        // 下面每一支各占一格，**格数不在注释里手抄**（K1 反向验证量到的：原先「退出码非 0」排在最前，把「有红格」那一格**结构性吃掉**了 ——
+        // ps1 自证红了就是退 1，于是坏名单与问不到名单读出的是同一句话，而处置不同：
+        // 前者要改取径，后者是这台机器问不出（§2 #12「读不出」单独占一格））。
+        if (!psm) {
+          bad.push('名单取径自证那句机器可读行 `PS1-SELFTEST pass=N total=M` 没打印（退出码 ' + rsStatus + '，末行=' +
+            JSON.stringify(rsOut.trim().split(/\r?\n/).pop()) + '）—— 问不到就是问不到，读不出当失败，不当通过');
+        } else if (Number(psm[1]) !== Number(psm[2])) {
+          bad.push('名单取径自证红 ' + (Number(psm[2]) - Number(psm[1])) + ' / ' + psm[2] + ' 格（退出码 ' + rsStatus +
+            '）：\n      ' + rsOut.trim().replace(/\r?\n/g, '\n      '));
+        } else if (rsStatus !== 0) {
+          bad.push('名单取径自证全绿却退出码 ' + rsStatus + ' —— 读数与退出码反着说，这一格不许读成通过（末行=' +
+            JSON.stringify(rsOut.trim().split(/\r?\n/).pop()) + '）');
+        } else if (Number(psm[2]) < PS1_CELLS_MIN) {
+          bad.push('名单取径的对照格数从下限 ' + PS1_CELLS_MIN + ' 掉到 ' + psm[2] +
+            ' —— 删掉的那格不会自己喊（现场逐字那一形正躺在里面）');
+        } else {
+          ps1Cells = Number(psm[2]);
+        }
+      }
+
+      // ---- e3. 同一批形状喂给 node 那一份取径，行为必须对上（批次 325 / 队列 #126）----
+      //   为什么两份都要钉：名单只有 ps1 那一份是权威，可**端口自收在 node 里另写了一份**
+      //   （§7.9b 那句"只切一次"管不到它 —— 它拿的是 list-port-candidates.ps1 交回的原始 CommandLine，
+      //    而那份 ps1 不认路径）。两把尺对同一件事两种写法 = 修一边忘一边，
+      //   而症状（名单少一行 / 端口收不掉）与改之前逐字相同，一条测试都不会红。
+      //   判据写成**行为**（这串喂进去要出什么），不写成正则或花括号形状 —— 实现换了，尺不用跟着换。
+      var CUT_CASES = [
+        ['现场逐字：整枚开关带引号且路径含空格（旧那一支截在第一个空格）',
+          '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --type=crashpad-handler "--user-data-dir=C:\\Edge Runtime\\User Data" /prefetch:4 --annotation=plat=Win64',
+          'C:\\Edge Runtime\\User Data'],
+        ['整枚引号形 + 路径本身带空格 + 后面紧跟另一枚带引号旗标（闭合处必须停）',
+          'msedge.exe "--user-data-dir=D:\\Temp With Space\\omitone-e2e-A1\\profile" "--database=D:\\Temp With Space\\Crashpad" /prefetch:4',
+          'D:\\Temp With Space\\omitone-e2e-A1\\profile'],
+        ['只值带引号且路径含空格（旧那一支唯一认得的形，不能因为支持了新形就丢掉它）',
+          'msedge.exe --user-data-dir="C:\\Edge Runtime\\User Data" --x=1',
+          'C:\\Edge Runtime\\User Data'],
+        ['裸路径不含空格（我们自己那台现场启动器的写法）',
+          'msedge.exe --user-data-dir=D:\\Omite\\.workbuddy\\real-edge-profile --no-first-run',
+          'D:\\Omite\\.workbuddy\\real-edge-profile'],
+        ['引号没闭合 → 交空串，绝不猜一段出来（AGENTS §2 #18：认不出就交空串）',
+          'msedge.exe "--user-data-dir=D:\\a b\\c --x=1',
+          '']
+      ];
+      var cut = null;
+      try { cut = require(portTool).userDataDirFromCmd; }
+      catch (e) { bad.push('读不出 tools/clear-e2e-ports.js 的取径函数（require 抛了：' + e.message + '）—— 这一族没有可对账的出口'); }
+      if (cut && typeof cut !== 'function') {
+        bad.push('tools/clear-e2e-ports.js 导出的 userDataDirFromCmd 不是函数 —— 取径对账无从问起');
+      }
+      if (typeof cut === 'function') {
+        CUT_CASES.forEach(function (cs) {
+          var got = '';
+          try { got = String(cut(cs[1])); } catch (e2) { got = '（抛出：' + e2.message + '）'; }
+          if (got !== cs[2]) {
+            bad.push('node 那份取径在「' + cs[0] + '」上对不上：取回 ' + JSON.stringify(got) +
+              '，应为 ' + JSON.stringify(cs[2]) + ' —— 名单真源（ps1）认得这一形而这份不认，' +
+              '端口自收就会把带空格的 profile 落进 not-ours（拒杀）而名单侧把它读成另一台机器');
+          }
+        });
+      }
+    }
+
     // 默认端口必须与 runner 同源同数：runner 改默认而这里没改 = 自收去收一枚没人用的端口
     var cdpLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_CDP_PORT\s*=\s*(\d+)/);
     var mockLine = read('tools/clear-e2e-ports.js').match(/DEFAULT_MOCK_PORT\s*=\s*(\d+)/);
@@ -5093,13 +5732,198 @@ function checkProfileSweep() {
     bad.push('AGENTS.md 没写手工入口 npm run e2e:unblock —— 规矩要能一条命令执行，不然还是没人跑');
   }
 
+  // ---- j. 命名 profile 的只读点名（批次 334 / 队列 #68 剩下的那半件）----
+  // 判断栏裁的是「只加只读识别 + dry 名单」，所以这一支的尺**不数得准，只钉它伸不伸手**：
+  // 现场那台（CDP 9334，带学习通登录态）杀不起 —— 误判一格的代价是人肉重登（§7.8 表最贵的那一格）。
+  // 三条纪律各占一格，都不许塌进"看着没问题"：① 那四个函数体里不许有杀进程的形状；
+  // ② 闸问在 spawn 之前（同第 42 项「问在联网之前」的写法：按源码顺序静态钉，不靠 monkeypatch ——
+  //    selfTest 函数体里出现 spawnSync 会被 e 格那条纯内存判据当场逮住，注入式验法在这族走不通）；
+  // ③ 现场那台的路径只有一个真源（tools/field-browser.js 的 PROFILE），抄第二份必然漂移。
+  var namedSrc = stripComments(read('tools/clear-e2e-ports.js'));
+  var KILL_SHAPE = /\b(killTree|waitPortsFree|sweepProfiles|process\.kill|execSync|execFile)\s*\(|['"]taskkill['"]/;
+  var SPAWN_SHAPE = /\bspawn(Sync)?\s*\(/;
+  // namedCensus 真读 netstat 与进程表，所以只禁"伸手的形状"；另外三个必须纯（连 spawn 都不许有）。
+  [['namedCensus', false], ['planNamed', true], ['classifyNamed', true], ['readNamedDirs', true]]
+    .forEach(function (pair) {
+      var body = fnBodyAt(namedSrc, pair[0]);
+      if (!body) {
+        bad.push(pair[0] + ' 的函数体从 tools/clear-e2e-ports.js 里取不出来（锚点被整段改写或名字换了）—— ' +
+          '这一格是"没能问"，不是"那一支已经收口"');
+        return;
+      }
+      var hit = body.match(KILL_SHAPE);
+      if (hit) {
+        bad.push(pair[0] + ' 的函数体里出现了伸手的形状 ' + JSON.stringify(hit[0]) +
+          ' —— 命名 profile 这一路判断栏裁的是「永不杀」，只读点名不能变成第二把刀');
+      }
+      if (pair[1]) {
+        var sp = body.match(SPAWN_SHAPE);
+        if (sp) {
+          bad.push(pair[0] + ' 里出现了 ' + JSON.stringify(sp[0]) + ' —— 这一支该是纯函数（进程表由调用方喂进来），' +
+            '自己 spawn 等于把只读点名接回真世界，e 格那条纯内存自证也就守不住了');
+        }
+      }
+    });
+  // 只读承诺要在**纯函数**里钉住，不许只是打印那一句好看
+  var planNamedBody = fnBodyAt(namedSrc, 'planNamed');
+  if (planNamedBody && !/killed:\s*0/.test(planNamedBody)) {
+    bad.push('planNamed 不再把 killed 写成常数 0 —— 机器可读那行的 killed= 就成了自由变量，' +
+      '"一枚进程都没动"这句话没有内容');
+  }
+  var namedLineAt = namedSrc.indexOf("'NAMED-PORTS");
+  if (namedLineAt === -1) {
+    bad.push('tools/clear-e2e-ports.js 里没有那行机器可读的 NAMED-PORTS —— 台账只能抄散文（§2 #12 的机器可读出口）');
+  } else {
+    // 那一发是真机读回来的**一条语句**（跨五行拼接），所以按语句切，不按行切 ——
+    // 按行切的话 killed= 躺在续行上，这一格会在好代码上恒红（口径同 §5「needle 只落在断言名那一截」）。
+    var namedTail = namedSrc.slice(namedLineAt, namedSrc.indexOf(');', namedLineAt) + 1);
+    if (namedTail.indexOf('killed=') === -1) {
+      bad.push('NAMED-PORTS 那一行不带 killed= —— 读数里读不出"动没动进程"，只读那一半就只剩人信');
+    }
+    if (namedTail.indexOf('groups=') === -1) {
+      bad.push('NAMED-PORTS 那一行不带 groups= —— 现场那台有 12 枚进程却只有 1 组目录，' +
+        '只交按进程数的那几格会被读成「12 台现场那台」（两种口径必须一起说话）');
+    }
+  }
+  // ② 闸问在动手之前（顺序判据，两个位置各要能读回来，读不出单独说话）
+  var censusBody = fnBodyAt(namedSrc, 'namedCensus');
+  if (censusBody) {
+    var guardAt = censusBody.search(/if\s*\(\s*!\s*ref\.fieldDir\s*\|\|\s*!\s*ref\.namedRoot\s*\)/);
+    var spawnAt = censusBody.search(/cp\.spawnSync\s*\(/);
+    if (guardAt === -1) {
+      bad.push('namedCensus 里那道「现场那台读不出就不跑」的闸形状读不出来（被改写或删掉了）—— ' +
+        '顺序没法判，这一格不等于"闸还在前面"');
+    } else if (spawnAt === -1) {
+      bad.push('namedCensus 里找不到 netstat 那一发 spawn —— 名单压根没问端口，那行 NAMED-PORTS 是凭空产的');
+    } else if (guardAt > spawnAt) {
+      bad.push('namedCensus 的闸挪到了 spawn **之后**（闸在第 ' + guardAt + ' 字符、spawn 在第 ' + spawnAt +
+        ' 字符）—— 现场那台读不出时仍会去问端口，把"不知道路径"混进"数到的名单"');
+    }
+  }
+  // ③ 路径真源只有一份
+  if (!/require\(['"]\.\/field-browser\.js['"]\)/.test(namedSrc)) {
+    bad.push('tools/clear-e2e-ports.js 没引 tools/field-browser.js —— 现场那台的路径八成被抄了第二份，' +
+      '漂移的方向是把带登录态的那台读成"可以动"');
+  }
+  if (namedSrc.indexOf('fieldBrowser.profileDir') === -1) {
+    bad.push('tools/clear-e2e-ports.js 没从 fieldBrowser.profileDir 读现场那台 —— 同上，路径真源必须只有一份');
+  }
+  ['main', 'namedCensus'].forEach(function (fn) {
+    var body = fnBodyAt(namedSrc, fn);
+    if (!body) { bad.push(fn + ' 的函数体取不出来 —— 这一格没能问路径有没有被抄进真源'); return; }
+    if (body.indexOf('real-edge-profile') !== -1) {
+      bad.push(fn + ' 里出现了 real-edge-profile 字面 —— 那是抄第二份路径（真源是 field-browser.js 的 PROFILE）。' +
+        'selfTest 的夹具是假路径，合法留在那儿');
+    }
+  });
+  var fbSrc = read('tools/field-browser.js');
+  if (!/module\.exports\s*=[^;]*profileDir:\s*PROFILE/.test(fbSrc)) {
+    bad.push('tools/field-browser.js 不再导出 profileDir —— 清端口那一支只能回去抄路径，' +
+      '「现场那台是哪一枚」就又是两份口径（§2 #23）');
+  }
+  if (!/module\.exports\s*=[^;]*fieldPort:\s*PORT/.test(fbSrc)) {
+    bad.push('tools/field-browser.js 不再导出 fieldPort —— 9334 那一枚口没人交出来，点名行里的端口归属会漂');
+  }
+  // ④ 入口：npm run e2e:unblock:named 必须存在、指向真源、带 --named，且**不带 --apply**
+  var namedScript = String(sc['e2e:unblock:named'] || '');
+  if (!namedScript) {
+    bad.push('package.json 少了脚本 e2e:unblock:named —— 判断栏裁的"只读识别 + dry 名单"没有可执行入口，' +
+      '下一轮又会退回手敲 netstat');
+  } else {
+    if (namedScript.indexOf('clear-e2e-ports.js') === -1) {
+      bad.push('e2e:unblock:named 没指向真源 tools/clear-e2e-ports.js（写的是 ' + namedScript + '）');
+    }
+    if (namedScript.indexOf('--named') === -1) {
+      bad.push('e2e:unblock:named 不带 --named —— 名字说"点名"，跑的是那一族真收端口的默认路径');
+    }
+    if (namedScript.indexOf('--apply') !== -1) {
+      bad.push('e2e:unblock:named 带着 --apply —— 这一路裁的是永不杀，名字与行为错边就是把现场端掉');
+    }
+  }
+  // --named 那一支必须在 main 里早退，走不到真收端口的那一发
+  var mainBody = fnBodyAt(namedSrc, 'main');
+  if (!mainBody) {
+    bad.push('main 的函数体取不出来 —— --named 早退这一格没能问');
+  } else {
+    var namedAt = mainBody.indexOf("'--named'");
+    var reapAt = mainBody.indexOf('clearE2ePorts(');
+    if (namedAt === -1) {
+      bad.push('main 里没有 --named 这一支 —— 工具自己答不出"命名 profile 的遗留归谁点名"');
+    } else if (reapAt === -1) {
+      bad.push('main 里找不到 clearE2ePorts 那一发 —— 顺序没法判，这一格不等于"只读那支已经早退"');
+    } else if (namedAt > reapAt) {
+      bad.push('main 里 --named 排在了真收端口那一发**之后** —— 带 --named 的命令行会先把进程杀了再点名');
+    }
+  }
+  // ⑤ 登记面：工具表那一行与 AGENTS 的手工入口（文件名在别处出现过不算登记，口径同 i 格）
+  var treadmeRow = treadmePort.match(/^\|\s*`?clear-e2e-ports\.js`?\s*\|[^\n]*/m);
+  if (!treadmeRow) {
+    bad.push('tools/README.md 里那行 `clear-e2e-ports.js` 的行形状变了 —— --named 这一格没法对它比');
+  } else if (treadmeRow[0].indexOf('--named') === -1) {
+    bad.push('tools/README.md 那一行没登记 --named —— 只读点名这一支在工具索引里不存在，下一轮只会照旧句子手敲 netstat');
+  }
+  if (agents.indexOf('e2e:unblock:named') === -1) {
+    bad.push('AGENTS.md 没写 npm run e2e:unblock:named —— 命名 profile 的只读点名没有规矩落点，' +
+      'HANDOVER §0.85 那句「仍欠一件」就还欠着');
+  }
+
+  // ⑥（批次 334 现场补）机器级读数的预算：`netstat -ano` 与那份进程名单交回的是**整台机器**的表
+  //    （本机实测 46,506 行 / 3,580,676 字节），而取子进程默认只留 1 MiB。超预算**不是截断半张表**，
+  //    是「error=ENOBUFS + stdout 交回空串」，工具于是打印「端口归属读不出」并拒绝动手（方向安全）——
+  //    可批次 273 那条端口自收在这台机器上**一次真名单都没交出过**，而一条测试都不红（见 CHANGELOG 批次 334）。
+  //    射程只圈「输出是机器级大表」那三发：killTree / sweepProfiles 交回的是几行短句，
+  //    把它们一起圈进来就是一条会误报的尺（AGENTS §5「会误报的守卫和没有守卫一样害人」）。
+  if (portCode) {
+    var readBuf = portCode.match(/var READ_BUF\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024\s*;/);
+    if (!readBuf) {
+      bad.push('tools/clear-e2e-ports.js 里那枚读数预算读不出形状（要找 `var READ_BUF = N * 1024 * 1024;`）—— ' +
+        '这不等于「预算够宽」，只等于「这一格没量到」（§2 #12）');
+    } else if (Number(readBuf[1]) < 32) {
+      bad.push('读数预算只有 ' + readBuf[1] + ' MiB —— 本机实测那张 netstat 表 3,580,676 字节，窄一档' +
+        '端口自收就在这台机器上静默失明（表现不是崩，是"读不出"还被当成没遗留）');
+    }
+    var bigReads = 0;
+    var scanAt = 0;
+    for (;;) {
+      var spawnAt = portCode.indexOf('cp.spawnSync(', scanAt);
+      if (spawnAt === -1) break;
+      // 窗按**语句边界**切，不按定长字符切：下一行那句 `reason: 'netstat 起不来（'` 在 300 字符窗里，
+      // 定长窗会把「已经改用变量发命令」的那一发也算成机器级读数（AGENTS §5「取证窗按边界切」同族）。
+      var stmtEnd = portCode.indexOf('});', spawnAt);
+      var win = (stmtEnd === -1 || stmtEnd - spawnAt > 400)
+        ? portCode.slice(spawnAt, spawnAt + 400)
+        : portCode.slice(spawnAt, stmtEnd + 3);
+      if (/'netstat'/.test(win) || /'powershell\.exe'/.test(win)) {
+        bigReads++;
+        if (win.indexOf('maxBuffer: READ_BUF') === -1) {
+          bad.push('机器级读数那一发没带 maxBuffer: READ_BUF（' + win.split(/\r?\n/)[0].trim().slice(0, 56) +
+            '…）—— 超预算时交回的是空表，工具只会说「读不出」，而那句听起来像「没人在听」');
+        }
+      }
+      scanAt = spawnAt + 13;
+    }
+    if (bigReads < 3) {
+      bad.push('机器级读数只数到 ' + bigReads + ' 发（要 ≥3：readListeners / readCandidates / namedCensus 各一发）—— ' +
+        '少一发就是有人在别处另起了一份 netstat／名单调用，预算没跟着带过去');
+    }
+    // 两格自证的针各钉一枚：格数下限会拦"整格删掉"，这里拦"格子还在但量的不再是表有多大"
+    if (stBody && stBody.indexOf('DEFAULT_BUF') === -1) {
+      bad.push('selfTest 里那格「表宽过读数预算」的针（DEFAULT_BUF）不见了 —— 大表这一格没有证人，' +
+        '只剩"解析器认识自己的夹具"那种自证式假绿');
+    }
+    if (stBody && stBody.indexOf('Number.isInteger(READ_BUF)') === -1) {
+      bad.push('selfTest 里没有对着 READ_BUF 的那一格 —— 预算被改窄时只剩静态那把尺，运行时那一格不会响');
+    }
+  }
+
   if (bad.length) {
     fail('临时 profile 自动清理没接牢（这族 bug 的表现是"C 盘又被堆满"或"e2e 开局说端口被占"，而一条测试都不会红）：\n      ' +
       bad.join('\n      '));
     return;
   }
   pass('临时 profile 跑完即清 + e2e 开局端口自收（逐闸自证 ' + cells + ' 格、端口自收 ' + portCells +
-    ' 格全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
+    ' 格、名单取径 ' + (ps1Cells === null ? '本机没能跑' : ps1Cells + ' 格') +
+    ' 全对；runner 收尾带 --apply、开局带 apply:true 且两枚端口都覆盖，npm 入口与 AGENTS §7.9 规矩同真源）');
 }
 
 // ---------------------------------------------------------------------------
@@ -5148,9 +5972,23 @@ function checkProfileSweep() {
 //         判据落在每一轮往 CHANGELOG 自己那一节写下的 `**门面**：` 那一行，两种形状缺一不可：
 //         引片段的（片段要能在用户看得见的那几页里取到）／写明「不用补（理由）」的；
 //         一节都扫不到单独报红，口径同 h —— 那句要求被整段删掉时不许静默变成通过
+//       i2 批次号断档（批次 310 补）：**别的页**写了这一轮而 CHANGELOG 没有 `### 批次 N` 那一节就红 ——
+//         真源只有两枚盘上读数（板「## … 批次 N … 收口」、HANDOVER「> **批次 N（」）。
+//         为什么不是 git log：795 条提交主题只数到 9 枚批次号且 9 枚全有节，而 305 那一轮压根没提交
+//         （只读取证轮）—— 那句是**空守卫**，看不见它自己该拦的那件事（AGENTS §5「空守卫比没有守卫更贵」）。
+//         ⛔ 不拿连续整数硬推：批次号本来就允许跳（294 从未有过）。不写批次号的那 5 枚板收口标题**只数不判**
+//         （判了就是当场 5 条假红）；反方向实测 13 / 122 处命中，是恒红守卫，不做；
+//         board 在 gitignore 区，读不到走**告警**不进 bad（§2 #12）；两维全 0 命中单独红，口径同 h
 //       j verify 的期望表**按通道**取（#203）：期望自测要跑绿且格数不掉，且 cmdVerify 的函数体
 //         真的用那张表（名字那一族写死回 ASSETS 也单独红）—— 否则 `verify preview` 恒红三条
 //         结构上不可能成立的断言，而每轮收口第 ⑥ 件都要跑它
+//       k 预览通道的口径全场只能有一份（#97）：stance 从 AGENTS §1.1 那一格读回来，读不出单独红；
+//         与真源反着说的那一族句子在任何一页命中都点名到文件:行号（并存三个批次、一条尺没有）
+//       l 印刷记录闸（批次 431，队列 #192-A）：三条上传路径（release / replace-asset / preview）都必须
+//         问 printGateBlockReason、问在第一次联网之前、挡下后非零退出（exitCode 行从闸那问起找 ——
+//         通道闸在前，取第一发会把通道闸当成印刷闸）；cmdVerify 不许被挡（只读核验挡死＝恒红发版流程）；
+//         真跑 print-gate-selftest，格数从工具自己打印那行读回，地板 14（读不出当失败）；
+//         tools/README.md 登记这一子命令（toolsReadme 不在本函数作用域，就地读一份）
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -5194,6 +6032,31 @@ function checkChannelGate() {
 
   // ---- b + c + d. 发版工具那几半（先剥注释：头部大段散文写着 release / replace-asset，拿原文数就是把散文当调用） ----
   var relCode = stripComments(read('tools/github-release.js'));
+  // ---- 进包脏闸那份名单必须纯 ASCII（队列 #201 裁下的第二把尺）----
+  //
+  // 那道「进包的那批文件不许有未提交改动」的闸**故意不带** quote-off（理由写在它自己那一页），
+  // 而这份安全完全建立在「名单按构造是纯 ASCII」上。名单一旦被塞进一枚中文／带空格的名，
+  // git 会把它打成八进制转义，于是那枚文件真被改脏时闸看不见 —— 而且照样全绿。
+  // 所以钉的是**前提**：名单非空、每一枚纯 ASCII。读不出单独占一格（§2 #12）。
+  var packBlock = relCode.match(/var PACKAGED_FOR_DIRTY_CHECK = \[[\s\S]*?\];/);
+  if (!packBlock) {
+    bad.push('tools/github-release.js 里找不到 PACKAGED_FOR_DIRTY_CHECK 声明 —— 那道脏闸的名单读不出来，' +
+      '「它故意不带 quote-off 所以安全」这条前提就没有基准可比，单独红（读不出 ≠ 没问题）');
+  } else {
+    var packNames = packBlock[0].match(/'([^']*)'/g) || [];
+    if (!packNames.length) {
+      bad.push('PACKAGED_FOR_DIRTY_CHECK 一枚名字都没读出来 —— 空名单等于那道脏闸永远看不见任何改动，单独红');
+    }
+    var packBad = [];
+    packNames.forEach(function (q) {
+      var n = q.slice(1, -1);
+      if (/[^\x20-\x7e]/.test(n)) packBad.push(n);
+    });
+    if (packBad.length) {
+      bad.push('PACKAGED_FOR_DIRTY_CHECK 里有 ' + packBad.length + ' 枚不是纯 ASCII（' + packBad.join(' / ') + '）—— ' +
+        '那道脏闸不带 quote-off，git 会把这一枚打成八进制转义，于是它真被改脏时闸看不见（漏报 + 假话）');
+    }
+  }
   if (relCode.indexOf("require('./channel-gate.js')") === -1) {
     bad.push("tools/github-release.js 没有 require 通道闸 —— 闸写着却没人问，等于还是那句「别跑这条命令」");
   }
@@ -5213,12 +6076,74 @@ function checkChannelGate() {
       }
     }
   });
+  // 批次 431（队列 #192-A）：印刷记录闸同样接线三条上传路径 —— 形状与通道闸同款：
+  // 问在第一次联网之前、挡下之后非零退出；cmdVerify 同样不许被挡（只读核验）。
+  if (relCode.indexOf("require('./manual-pdf.js')") === -1) {
+    bad.push("tools/github-release.js 没有 require manual-pdf.js —— 印刷记录闸拿不到写下记录的那份摘要口径（§2 #18）");
+  }
+  [['cmdRelease', 'release'], ['cmdReplaceAsset', 'replace-asset'], ['cmdPreview', 'preview']].forEach(function (pair) {
+    var body = fnBodyAt(relCode, pair[0]);
+    if (!body) return; // 函数体缺失上面通道闸那圈已经报过红，同一故障不叠第二条
+    var pgAsk = body.indexOf('printGateBlockReason()');
+    if (pgAsk === -1) {
+      bad.push(pair[0] + ' 没问印刷记录闸 —— PDF 与印刷记录不配对时照样上传（队列 #192 那一族）');
+    } else {
+      var pgNet = body.indexOf('await api(');
+      if (pgNet !== -1 && pgNet < pgAsk) {
+        bad.push(pair[0] + ' 的印刷记录闸问在**第一次联网之后** —— 挡要挡在最前面');
+      }
+      // ⚠️ 必须从 pgAsk 起找：那函数体里通道闸先有一发 exitCode 行，取第一发会把
+      //    通道闸当成印刷闸（§2 #22：日志名对上 ≠ 成因对上）
+      if (body.indexOf('process.exitCode = 1', pgAsk) === -1) {
+        bad.push(pair[0] + ' 的印刷记录闸挡下之后没有非零退出 —— 打印红字却回 0，链式命令会当成成功继续跑');
+      }
+    }
+  });
   var verifyBody = fnBodyAt(relCode, 'cmdVerify');
   if (!verifyBody) {
     bad.push('发版工具里找不到 cmdVerify 的函数体 —— 「只读核验不许被挡」那一格没处可查');
   } else if (verifyBody.indexOf('blockReasonForRepo') !== -1) {
     bad.push('cmdVerify 被接进了通道闸 —— verify 是 §3.7 要求**发版必跑**的只读核验，' +
       '把它挡死就得到一条恒红的发版流程（会误报的守卫和没有守卫一样害人）');
+  }
+  // 批次 431：印刷记录闸也不许挡 verify —— 同一条理由（只读核验挡死＝恒红发版流程）
+  if (verifyBody && verifyBody.indexOf('printGateBlockReason') !== -1) {
+    bad.push('cmdVerify 被接进了印刷记录闸 —— verify 是只读核验，挡死它就得到一条恒红的发版流程');
+  }
+  // 批次 431：真跑 print-gate-selftest（不联网、不读令牌），格数从工具自己打印那行读回
+  var pgCells = null;
+  var pgRunErr = null;
+  for (var pgAttempt = 0; pgAttempt < 2; pgAttempt++) {
+    var pgr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'print-gate-selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    pgRunErr = pgr.error || null;
+    if (!pgr.error || pgr.error.code === 'ETIMEDOUT') {
+      if (pgr.status !== 0) {
+        pgRunErr = new Error('退出码 ' + pgr.status + '，末行=' +
+          JSON.stringify(String(pgr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        var pgm = String(pgr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+        if (!pgm) pgRunErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+          JSON.stringify(String(pgr.stdout || '').trim().split(/\r?\n/).pop()));
+        else pgCells = Number(pgm[1]);
+      }
+      break;
+    }
+  }
+  var PRINT_GATE_SELF_MIN_CELLS = 14;   // 比较与红名那句同读这一枚（地板不许散在字符串里）
+  if (pgRunErr) {
+    bad.push('印刷记录闸的逐格自测没跑成或本身是红的：' + String(pgRunErr) +
+      '\n      读不出当失败 —— 「九格不联网即可核对」这句话不能靠上一轮的绿灯续着');
+  } else if (pgCells < PRINT_GATE_SELF_MIN_CELLS) {
+    bad.push('印刷记录闸只报了 ' + pgCells + ' 格（下限 ' + PRINT_GATE_SELF_MIN_CELLS + '）—— 有格被删时"全绿"就没有内容；' +
+      '「读不出永不绿」「两成因不并格」「多处不一致不并格」三族尤其承重');
+  }
+  // 登记面：toolsReadme 不在本函数作用域里，就地读一份（口径同第 41 项 retry-selftest 那格）
+  var pgReadme = exists('tools/README.md') ? read('tools/README.md') : '';
+  if (!pgReadme) {
+    bad.push('tools/README.md 读不出来 —— 印刷记录闸自测的登记面读不出单独红（§2 #12）');
+  } else if (pgReadme.indexOf('print-gate-selftest') < 0) {
+    bad.push('tools/README.md 没登记 `print-gate-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比日志');
   }
   // d. 预览那一发的三条命门（名字、prerelease、发完回读）—— 任何一条漏了，线上都不会红
   var prevBody = fnBodyAt(relCode, 'cmdPreview');
@@ -5458,6 +6383,245 @@ function checkChannelGate() {
     }
   }
 
+  // ---- i2. 批次号断档：别的页写了这一轮，CHANGELOG 却没有那一节（批次 310 补）----
+  //     为什么要有：批次 305 整轮只读取证，板上有「## 2026-12-06 批次 305 收口」那一节，
+  //     CHANGELOG 里却一个字没有；批次 302 的**节标题**被 52ca917 顶成了 303，正文还留在原地 ——
+  //     而 i 格扫的是 `^### 批次 N`：标题没了连「缺标记」都不会报，两种断档**一条测试都不红**，
+  //     表现是下一轮接手的人照 CHANGELOG 数轮次，数出「305 没做过、302 不存在」。
+  //     判据只认盘上真写了这一轮的那两页，⛔ **不拿连续整数硬推** —— 批次号本来就允许跳（294 从未有过）。
+  //     ⛔ 对端 brief 给的那句「从 git log 读到批次号而 CHANGELOG 没有节」按实测是**空守卫**：
+  //     795 条提交主题里只数到 9 枚批次号（112/116/121/157/246/250/253/255/256）且 9 枚全有节，
+  //     而 305 那一轮压根没有提交 —— git log 那一族结构上看不见它要拦的那件事。
+  //     换成下面两维后各抓到一条真断档（A=305、B=302），补完台账才回到 0。
+  //     ⚠️ A 维只认**带批次号**的那些收口标题：盘上有 5 枚「主会话收口」不写批次号（早于批次编号那批），
+  //     把它们算进判据就是当场 5 条假红（§5「会误报的守卫和没有守卫一样害人」）—— 只数不判。
+  //     ⚠️ 反方向（CHANGELOG 有节而那一页没写行）实测板→HANDOVER 13 处、CHANGELOG→HANDOVER 122 处命中，
+  //     是恒红守卫，不做。
+  //     ⚠️ board.md 在 gitignore 区，读不到只出一句告警、不进 bad —— 那是"没跑"，不是"没有断档"（§2 #12）。
+  var gapHave = {};
+  sections.forEach(function (s) { gapHave[s.no] = true; });
+  var gap = { board: 0, hand: 0, missBoard: [], missHand: [], boardOff: 0, boardRead: true };
+  var boardText = null;
+  try {
+    boardText = fs.readFileSync(path.join(ROOT, '.workbuddy', 'partners', 'board.md'), 'utf8');
+  } catch (eBoard) {
+    boardText = null;
+  }
+  if (boardText === null) {
+    gap.boardRead = false;
+    warn('批次号断档那一格少跑了一维：.workbuddy/partners/board.md 读不出（它在 gitignore 区，换机器就没有）—— ' +
+      '板上那些「收口」标题本轮一个字都没被看过。这是"没跑"，不是"板上没有断档"（AGENTS §2 #12）');
+  } else {
+    String(boardText).split(/\r?\n/).forEach(function (ln) {
+      if (!/^##\s/.test(ln) || ln.indexOf('收口') < 0) return;
+      var mb = ln.match(/批次\s*(\d+)/);
+      if (!mb) { gap.boardOff++; return; }
+      var nb = Number(mb[1]);
+      if (nb < FACADE_FROM) return;
+      gap.board++;
+      if (!gapHave[nb] && gap.missBoard.indexOf(nb) < 0) gap.missBoard.push(nb);
+    });
+  }
+  var handText = '';
+  try { handText = exists('HANDOVER.md') ? String(read('HANDOVER.md') || '') : ''; } catch (eHand) { handText = ''; }
+  if (!handText) {
+    warn('批次号断档那一格少跑了一维：HANDOVER.md 读不出 —— 每轮那一行（`> **批次 N（`）本轮没被看过，' +
+      '这是"没跑"，不是"没有断档"（AGENTS §2 #12）');
+  } else {
+    handText.split(/\r?\n/).forEach(function (ln) {
+      var mh = ln.match(/^>\s*\*\*批次\s*(\d+)\s*（/);
+      if (!mh) return;
+      var nh = Number(mh[1]);
+      if (nh < FACADE_FROM) return;
+      gap.hand++;
+      if (!gapHave[nh] && gap.missHand.indexOf(nh) < 0) gap.missHand.push(nh);
+    });
+  }
+  var missAll = gap.missBoard.concat(gap.missHand).filter(function (n, i, a) { return a.indexOf(n) === i; });
+  if (missAll.length) {
+    bad.push('批次号断档：' + missAll.join('、') + ' 在别的页上写了收口，CHANGELOG 里却没有 `### 批次 N` 那一节 —— ' +
+      (gap.missBoard.length ? '板上「## … 批次 ' + gap.missBoard.join(' / ') + ' … 收口」写着这一轮；' : '') +
+      (gap.missHand.length ? 'HANDOVER 每轮那一行写着「> **批次 ' + gap.missHand.join(' / ') + '（」；' : '') +
+      '出处点名到文件，别只说"没记录"。这一格以前**一条尺都没有**（批次 310 补）：302 的节标题被上一轮的' +
+      '整行替换顶掉、正文留下当孤儿，305 整轮做完连节都没有，两族现场都活了至少一整轮、`npm test` 全绿。' +
+      '补节按史实补（含 `- **门面**：` 那一行），**不许为把这一格读绿去改判据**');
+  } else if (gap.boardRead && handText && gap.board + gap.hand === 0) {
+    // ⚠️ 前提是两个来源**都真读得到**：读不到只出上面那两句告警，不许再红这一格 ——
+    //     否则"两份都拿不到"会被写成一句"行形状被整体改写"，那是把读不出当结论用（AGENTS §2 #12）。
+    bad.push('批次号断档那一格一格都没扫到（板收口 0 枚、HANDOVER 每轮 0 行，而 CHANGELOG 有 ' + sections.length +
+      ' 节）—— 0 命中不是通过：是那一页的行形状被整体改写，这把尺从此扫不到任何东西（口径同 h）');
+  }
+
+  // ---- i3. 条目归属表那一行不许同时读出两种意思（批次 340 / 队列 #132）----
+  //     为什么要有：#132 在批次 330 就修完推上去了，可盘上那一行的「一句话」仍以
+  //     「owner 那一格写着这一家的会话号 …… 新排（队尾）：」开头，收口事实只躺在行尾括号里 ——
+  //     下一轮起手读板会把它当成"新排的、还没做"再领一次。这一族不是"读不懂"，是**同一行读得出两种
+  //     相反的意思，而没有任何东西钉住**（`npm test` 全绿，代价是重复劳动与「这条到底修没修」各说一遍）。
+  //     更贵的第二张脸本轮现场撞上：`node tools/check-concurrency.js --task=#132` 把 #132 读成
+  //     「钉住了 2 个不同 owner（none / 1fd1c8df）」→ conflict → 挡线，而成因是我自己在**收口段落里
+  //     抄了一遍旧行的 `owner=` 字面**。`ownerCensus` 扫的是整份 board.md，不只扫那张表
+  //     （AGENTS §1.06 那句「归属只认「条目归属」那张表」按实测比尺窄），所以散文行只要同时带着
+  //     单枚条目号与 `owner=`，就能给一枚已经交回的条目凭空钉上第二个主人。
+  //     判据因此走**同一把尺**：D0 不问"散文里有没有 owner="，而是拿表里那些号逐枚去问 `ownerCensus`
+  //     「门读出来几个主人」—— 门与表对不上就是被别的行劫持了（词表不抄第二份，口径同 §4 第 30 项
+  //     「掩码只许有一份」）；D2／D6 同样**只问门，不问格子里那串字**，理由本轮现场量到（13 条假红）：
+  //     第一版 D2 拿 `cleanOwner(格子)` 去比 `TASK_RELEASED`，而盘上那一格写的是字面 `owner=none` ——
+  //     `cleanOwner` 只剥 markdown 强调符、**不剥 `owner=` 这枚标签**，于是 13 行已交回的正常条目
+  //     全被读成"还钉着主人"。把它改成"把那一行整行喂给 `ownerCensus`"之后，标签怎么剥、哪些值算交回、
+  //     一行点几枚号算钉不住，全部只有一把尺在回答（**而不是在闸门里抄第二份解析**）。
+  //     D6 是同一发探针顺手量到的真缺陷：`ownerCensus` 遇到「一行点了多枚号」时把 owner **整个丢掉**
+  //     （只数 `ambiguous`，不进 `owners`），所以那样的一行**归属读不出来** —— 下一轮拿 `--task=` 起手
+  //     会读到 ambiguous 而不是 mine／other，别人照样能领走。板头那句
+  //     「一句话（这一格不许再写别的条目号）」以前只是一句提醒，现在有格子了。
+  //     ⚠️ 立尺前量过的假红面（只读探针 `.workbuddy/probe132g-1fd1c8df.js` + `probe132e-1fd1c8df.js`，
+  //     表 28 行 / 13 枚已收口，12-09 18:5x 量）：修板之前 D2 假红 **13** 条（就是上面那处标签错）、
+  //     `rows-multiset=2`（#138 引了 #139；#139 引了 #138 与 §2 的 `#12`/`#22` —— 门分不清"条目号"与
+  //     "AGENTS 条款号"，这一族**只能靠板侧不写**，不改门的词表）、`gate-unfilled=0`、`held=0`、
+  //     `FILE-vs-ROW extra=0`、D5 曾 1 枚真阳性（#138 那句裸竖线，按 §2 #9 已补转义）。
+  //     板按 §1.06 改成「一行一号」之后六维全部归零（`rows-multiset=0 / gate-ambiguous=0 /
+  //     gate-unfilled=0 / held=0 / no-owner-token=0 / D5=0`）才上线，**不许先上线再拿红名改判据**。
+  //     ⛔ D4（"未领"与"已收口"并存）不做：#132 那句「新排（队尾）：」躺在**故意保留的历史**里，量出来全是假红。
+  //     ⛔ board.md 读不出时 i2 已经warn过一维，这一格跟着不跑、不许再红一遍（§2 #12：那是"没跑"）。
+  var ccGate = null;
+  try { ccGate = require('./check-concurrency.js'); } catch (eGate) { ccGate = null; }
+  var ownRow = { rows: 0, closed: 0, head: 0, d0: [], d1: [], d2: [], d3: [], d5: [], d6: [] };
+  if (!ccGate && boardText !== null) {
+    warn('条目归属那一格少跑了三维：`tools/check-concurrency.js` 取不到 —— D0「门与表对不上」、 ' +
+      'D2「已收口却还钉着主人」与 D6「一行点了多枚号，归属读不出」本轮一个字没问（D1／D3／D5 照跑）。这是"没跑"，不是"板上没有归属问题"（§2 #12）');
+  }
+  if (boardText !== null) {
+    var ovLines = String(boardText).split(/\r?\n/);
+    var ovHead = -1;
+    for (var ovk = 0; ovk < ovLines.length; ovk++) {
+      if (/^\|\s*条目\s*\|/.test(ovLines[ovk])) { ovHead = ovk; break; }
+    }
+    var ovLast = ovHead;
+    if (ovHead >= 0) {
+      for (var ovz = ovHead + 1; ovz < ovLines.length && /^\s*\|/.test(ovLines[ovz]); ovz++) ovLast = ovz;
+    }
+    // 转义竖线不算分格 —— 与第 25 项（tools/audit-md-tables.js）同一口径：格子里的 `||` 必须写成 `\|\|`
+    function ownCells(line) {
+      var s = String(line).trim();
+      var out = [];
+      var buf = '';
+      for (var ci = 0; ci < s.length; ci++) {
+        if (s.charAt(ci) === '\\' && s.charAt(ci + 1) === '|') { buf += '|'; ci++; continue; }
+        if (s.charAt(ci) === '|') { out.push(buf); buf = ''; continue; }
+        buf += s.charAt(ci);
+      }
+      out.push(buf);
+      if (out.length && out[0].trim() === '') out.shift();
+      if (out.length && out[out.length - 1].trim() === '') out.pop();
+      return out;
+    }
+    function ownClean(v) { return ccGate && ccGate.cleanOwner ? ccGate.cleanOwner(v) : String(v == null ? '' : v).trim(); }
+    var ovNums = [];
+    for (var ovi = ovHead + 1; ovi <= ovLast; ovi++) {
+      var ovl = ovLines[ovi];
+      if (/^\s*\|[\s:|-]*\|\s*$/.test(ovl)) continue;      // 分隔行不算条目
+      var ovc = ownCells(ovl);
+      if (ovc.length !== 3) {
+        ownRow.d5.push('行 ' + (ovi + 1) + '：读出 ' + ovc.length + ' 格（应 3 格），首格「' +
+          String(ovc[0] || '').trim().slice(0, 16) + '」');
+        continue;                                          // 格子都数错了，别的维度在这行没有意义
+      }
+      ownRow.rows++;
+      var ovn = (String(ovc[0]).match(/#(\d{1,4})(?!\d)/) || [])[1];
+      if (ovn) ovNums.push({ n: Number(ovn), owner: ownClean(ovc[1]), line: ovi + 1 });
+      // D6：一行点了别枚条目号 → 门把 owner 整枚丢掉，归属从此读不出来（未收口的行同样要问）
+      if (ovn && ccGate && typeof ccGate.ownerCensus === 'function') {
+        var csRow = ccGate.ownerCensus(ovl, Number(ovn));
+        if (csRow.ambiguous) {
+          var alsoIds = {}, extra = [];
+          String(ovl).replace(/#(\d+)/g, function (all, d) {
+            var k = String(Number(d));
+            if (k !== String(Number(ovn)) && !alsoIds[k]) { alsoIds[k] = 1; extra.push('#' + k); }
+            return all;
+          });
+          ownRow.d6.push('#' + ovn + '（行 ' + (ovi + 1) + '）：这一行还点了 ' + extra.join(' / ') +
+            ' —— 门遇到「一行几枚号」会把 owner 整枚丢掉（只数 ambiguous），于是 `--task=#' + ovn +
+            '` 读出来是 ambiguous 而不是 mine／other，别人照样能领走这一枚');
+        }
+      }
+      var ovt = String(ovc[2]).trim();
+      var ovclo = /收口成批次\s*(\d+)/.exec(ovt);
+      if (!ovclo) continue;
+      ownRow.closed++;
+      if (!/^[*_~`\s]*已?收口成批次\s*\d/.test(ovt)) {
+        ownRow.d1.push('#' + (ovn || '?') + '（行 ' + (ovi + 1) + '）：那句写成了「' + ovt.slice(0, 20) +
+          '……」，收口不在行首');
+        continue;
+      }
+      ownRow.head++;
+      // D2 只问门，不问格子里那串字（见本节头：`cleanOwner` 不剥 `owner=` 标签，比字面会造 13 条假红）
+      if (ovn && ccGate && typeof ccGate.ownerCensus === 'function') {
+        var csSelf = ccGate.ownerCensus(ovl, Number(ovn));
+        var heldOwn = (csSelf.owners || []).filter(function (o) { return !ccGate.TASK_RELEASED[o]; });
+        if (heldOwn.length) {
+          ownRow.d2.push('#' + ovn + '（行 ' + (ovi + 1) + '）：一句话已写「已收口成批次 ' + ovclo[1] +
+            '」，门却从这一行读出主人「' + heldOwn.join(' / ') + '」—— 收口了没交回，下一轮起手仍归这一家');
+        } else if (csSelf.unfilled) {
+          ownRow.d2.push('#' + ovn + '（行 ' + (ovi + 1) + '）：一句话已写「已收口成批次 ' + ovclo[1] +
+            '」，owner 那一格却写了 `owner=` 没填值 —— 「写了没填」不等于无主可领（§1.06），交回要写 `owner=none`');
+        }
+      }
+      var ovb = Number(ovclo[1]);
+      if (ovb >= FACADE_FROM && !gapHave[ovb]) {
+        ownRow.d3.push('#' + (ovn || '?') + '（行 ' + (ovi + 1) + '）：行首那句指着批次 ' + ovb +
+          '，CHANGELOG 里没有 `### 批次 ' + ovb + '` 那一节');
+      }
+    }
+    if (ccGate && typeof ccGate.ownerCensus === 'function') {
+      ovNums.forEach(function (r) {
+        var csRead = ccGate.ownerCensus(boardText, r.n);
+        if (csRead && csRead.owners && csRead.owners.length > 1) {
+          ownRow.d0.push('#' + r.n + '（表在行 ' + r.line + ' 写 ' + r.owner + '）：门把整份 board.md 读成 ' +
+            csRead.owners.length + ' 个主人（' + csRead.owners.join(' / ') + '）');
+        }
+      });
+    }
+    if (!ownRow.rows) {
+      bad.push('条目归属表一行都没扫到（表头' + (ovHead >= 0 ? '在第 ' + (ovHead + 1) + ' 行、往下到第 ' + (ovLast + 1) +
+        ' 行' : '本身没找到"｜ 条目 ｜"那一行') + '）—— 0 命中不是通过：那张表的行形状被整体改写，这把尺扫不到东西（口径同 i2）');
+    } else if (ownRow.closed === 0) {
+      bad.push('条目归属表里「已收口」那一族一枚都没扫到（表有 ' + ownRow.rows + ' 行）—— 0 命中不是通过：' +
+        '那句「已收口成批次 N」被整体改写成了别的说法，这把尺从此看不见收口（口径同 i2／h）');
+    }
+    if (ownRow.d5.length) {
+      bad.push('条目归属表有 ' + ownRow.d5.length + ' 行的格子数不是 3：' + ownRow.d5.join('；') + ' —— ' +
+        '按 §2 #9，格子里那枚竖线必须写成转义那一族，否则 GitHub 把这一行向右溢成多余的列，而这张表正是' +
+        '`--task=#NN` 读归属的地方。第 25 项管不到 board.md（它在 gitignore 区），只有这一格管（批次 340 现场补）');
+    }
+    if (ownRow.d1.length) {
+      bad.push('条目归属表有 ' + ownRow.d1.length + ' 行把「已收口」写在句子中间而不是行首：' + ownRow.d1.join('；') +
+        ' —— 同族规矩见「一句话」那一格：收口要写成 `已收口成批次 N（…证据…）` 开头。写成行中一句，' +
+        '下一轮起手扫表会把它读成"还没做"再领一次（批次 340 的 #132 就是这个形状，它在 330 早修完了）');
+    }
+    if (ownRow.d2.length) {
+      bad.push('条目归属表有 ' + ownRow.d2.length + ' 行已经收口却还钉着主人：' + ownRow.d2.join('；') +
+        ' —— 收口那一行要把 owner 交回无主那一族（`none` 等，取值由 `tools/check-concurrency.js` 的 ' +
+        'TASK_RELEASED 读回来，不在这里抄第二份），否则「领条目先问归属」那一手永远读到别家在做');
+    }
+    if (ownRow.d3.length) {
+      bad.push('条目归属表有 ' + ownRow.d3.length + ' 行指向 CHANGELOG 里不存在的批次：' + ownRow.d3.join('；') +
+        ' —— 那是台账断档的另一张脸（i2 只扫板上的 `## … 收口` 标题，扫不到表格行里的引用）：' +
+        '补节按史实补，**不许把板上那句改成别的批次号来读绿这一格**');
+    }
+    if (ownRow.d0.length) {
+      bad.push('条目归属与门读出的主人对不上，共 ' + ownRow.d0.length + ' 枚：' + ownRow.d0.join('；') +
+        ' —— 成因是 board.md 里**别的行**（多半是收口段落抄了一遍旧行的 `owner=` 字面）把同一枚条目号钉了第二个主人：' +
+        '`ownerCensus` 扫整份文件，那种行读出来是 conflict，`--task=#NN` 当场挡线（AGENTS §1.06 那句「归属只认那张表」' +
+        '按实测比尺窄）。**改的是那句散文，别改表、更别放宽门**（§1.05「要修的永远是尺的落点，不是把门拆了」）');
+    }
+    if (ownRow.d6.length) {
+      bad.push('条目归属表有 ' + ownRow.d6.length + ' 行在一行里点了多枚条目号：' + ownRow.d6.join('；') +
+        ' —— 板头那句「一句话（这一格不许再写别的条目号）」以前只是提醒，现在这一格是尺：门遇到「一行几枚号」' +
+        '把 owner **整枚丢掉**（`ownerCensus` 只数 `ambiguous`、不进 `owners`），于是那一枚的归属**读不出来**，' +
+        '别人起手 `--task=#NN` 拿到 ambiguous 照样能领走。要提别的条目就写它的中文名（别写 `#数字`）—— ' +
+        'AGENTS §1.06 那句「一行只写一枚条目号」在批次 340 现场量到 2 行真踩中（#138／#139）');
+    }
+  }
+
   // ---- j. verify 的期望必须**按通道**取（#203）----
   //     这一族的形状与 c 格刚好配对：c 管"不许把只读核验挡死"，j 管"核验问的话得问在对的通道上"。
   //     批次 149–153 实测：`verify preview` 拿**正式通道**的期望问预览那一发
@@ -5514,6 +6678,75 @@ function checkChannelGate() {
     }
   }
 
+  // ---- k. 预览通道的口径全场只能有一份（队列 #97）----
+  //     实测（2026-12-03/04）：AGENTS §3.8 那一行写着通道停了、下一行写「仍不发」，而同一个文件
+  //     §1.1 的收口六件套 ⑥ 与 §3.8 后段「发预览包 = 每轮收口的固定动作」、HANDOVER 页首、
+  //     门面 README 第 22 行都在说"每轮都在发"—— 两族话同时躺在跟踪文档里三个批次，一条尺没有。
+  //     表现不是报错，是下一轮照着 §3.8 那句**不发预览包**，于是 #200「预览包附件已过期」那一族回来。
+  //     判据：**口径由真源读回来，不在这格里再写一遍布尔**（§2 #18「不许把结论写死进尺」同一族）——
+  //       · §1.1 那一格读得出「把预览包发出去」→ 正在发 → 任何一页再写"通道停了"那一族句子都点名红；
+  //       · 那一格读得出的是"不发"那一族 → 已停 → 反过来「已恢复发／每轮收口发一发」红；
+  //       · 那一格两样都读不出 → **单独红**（§2 #12：真源断了不许塌进"没问题"）；
+  //       · 文件本身读不出 → 单独说一句，不许当成"没有命中"。
+  //     两族各 0 命中不算红：停了而没人提是合法状态，这一格拦的是**并存**与**真源被改走**。
+  //     ⚠️ 这句说明与被扫的每一页都**不许照抄那两族原句**（§5「一句说明自己就在被扫的文档里」）——
+  //       所以这里只描述形状，真句子在 AGENTS §1.1 与 §3.8 里各留一处。
+  var STANCE_ANCHOR = '收口六件套';
+  var agentsText = exists('AGENTS.md') ? read('AGENTS.md') : '';
+  var agentsLines = agentsText.split(/\r?\n/);
+  var stance = 'unreadable';
+  for (var ai = 0; ai < agentsLines.length; ai++) {
+    if (agentsLines[ai].indexOf(STANCE_ANCHOR) === -1) continue;
+    var stanceWin = agentsLines.slice(ai, ai + 5).join('\n');
+    if (stanceWin.indexOf('把预览包发出去') >= 0) { stance = 'publishing'; break; }
+    if (/预览包[^。\n]{0,8}不发|预览[^\n]{0,12}暂停/.test(stanceWin)) { stance = 'paused'; break; }
+  }
+  //   ⚠️ 第二族是批次 289 收尾补的：说明书里那句「本实验版冻结，不提供下载渠道」当时**尺读不到**
+  //     （第一族只认「暂停 / 仍不发 / 再放出」三个动词），于是"扫 6 页 0 处反着说"打印的是绿，
+  //     而盘上真有第 6 处 —— 覆盖不全的尺比没有尺更贵，因为它会产出一句自洽的"已经对过账"（§2 #12）。
+  //     这一族只认**主语是实验版/预览**的那一族冻结句：`稳定版已冻结`（§3.8 与门面的现行口径）
+  //     必须 0 命中，否则尺会误报（§5「会误报的守卫和没有守卫一样害人」）。
+  var STOP_SHAPE = /(预览[^\n]{0,12}暂停|预览包仍[^\n]{0,8}不发|恢复预览时再放出|(实验版|预览包|预览版)[^。\n]{0,12}冻结|(实验版|预览[^\n]{0,8})[^。\n]{0,14}不提供下载|冻结[^。\n]{0,12}不提供下载)/g;
+  var GO_SHAPE = /(预览通道已恢复发|每轮收口发一发|每轮收口都发|预览包每轮收口都在发|跟着实验支线每轮都在更新)/g;
+  if (stance === 'unreadable') {
+    bad.push('读不出 AGENTS §1.1「' + STANCE_ANCHOR + '」里预览包那一格（正说反说两种形状都扫不到）—— ' +
+      'k 格没有基准可对，不许当成通过：要么把真源那一句写回来，要么把这条口径挪去别处并同步改这一格');
+  } else {
+    // 批次 290 加宽：这两页也直接对用户说「预览版／实验版」，而口径相反的那句话当时正躺在
+    // release-notes-1.3.3.md 里（把实验版写成正式版）。版本号从 manifest 读回来，不抄文档（§2 #21）。
+    var rnVer = '';
+    try { rnVer = gate.readChannelNames().version || ''; } catch (e9) { rnVer = ''; }
+    var rnPage = 'release-notes-' + (rnVer || '版本号读不出') + '.md';
+    var stanceDocs = [['README.md', readme], ['AGENTS.md', agentsText],
+      ['HANDOVER.md', exists('HANDOVER.md') ? read('HANDOVER.md') : ''],
+      ['tools/README.md', exists('tools/README.md') ? read('tools/README.md') : ''],
+      ['docs/manual.html', manual],
+      ['release-notes-preview.md', exists('release-notes-preview.md') ? read('release-notes-preview.md') : ''],
+      [rnPage, exists(rnPage) ? read(rnPage) : '']];
+    if (isExp && facade) stanceDocs.push(['main:README.md', facade]);
+    var stanceClash = [];
+    var stanceUnread = [];
+    stanceDocs.forEach(function (d) {
+      if (!d[1]) { stanceUnread.push(d[0]); return; }
+      var dl = d[1].split(/\r?\n/);
+      var shape = stance === 'publishing' ? STOP_SHAPE : GO_SHAPE;
+      for (var li = 0; li < dl.length; li++) {
+        shape.lastIndex = 0;
+        var hit = shape.exec(dl[li]);
+        if (hit) stanceClash.push(d[0] + ':' + (li + 1) + ' 「' + hit[0] + '」');
+      }
+    });
+    if (stanceClash.length) {
+      bad.push('预览通道口径与真源（AGENTS §1.1 = **' + stance + '**）相反的还有 ' + stanceClash.length +
+        ' 处：' + stanceClash.join('、') + ' —— 两族话并存时下一轮照着另一族做事，' +
+        '而这一族不报错、只表现为"预览包没人发"或"说明书教人别下"');
+    }
+    if (stanceUnread.length) {
+      bad.push('k 格有几页读不出（缺文件或空）：' + stanceUnread.join('、') +
+        ' —— 读不出单独说话，不许并进"0 处相反"（§2 #12）');
+    }
+  }
+
   if (bad.length) {
     fail('实验支线发布闸没接牢（这族事故的表现是「下载的人装到了实验版」，而每条命令都打印成功）：\n      ' +
       bad.join('\n      '));
@@ -5524,8 +6757,13 @@ function checkChannelGate() {
     (veGrid ? veGrid[1] : '?') + ' 格全绿，' +
     '文档手抄 ' + docHits.length + ' 处逐处同闸的 ' + cells + ' 格（' + docHits.join('、') + '），' +
     '预览附件名与 prerelease 与发布后回读三格齐，' +
+    '预览通道口径：真源读回 **' + stance + '**，扫 ' + stanceDocs.length + ' 页、与它反着说 0 处' +
+    (stanceUnread.length ? '（读不出 ' + stanceUnread.length + ' 页）' : '') + '，' +
     '门面逐轮登记：批次 ≥' + FACADE_FROM + ' 共 ' + ledger.total + ' 节，引门面 ' + ledger.cited +
     ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），' +
+    '批次号断档：板收口 ' + gap.board + ' 枚' + (gap.boardRead ? '' : '（板读不出，只跑了 HANDOVER 那一维）') +
+    ' + HANDOVER 每轮 ' + gap.hand + ' 行 → CHANGELOG 缺节 ' + missAll.length + ' 处' +
+    '（板上另有 ' + gap.boardOff + ' 枚不写批次号的收口标题，只数不判），' +
     '门面按通道分边：工作树=' + (isExp ? '工作笔记（指针已带，未抄门面）' : '门面') +
     '、门面那一份（' + facadeFrom + '，' + facade.length + ' 字）带实验版入口且不撞稳定名字）');
 }
@@ -5549,6 +6787,36 @@ function checkChannelGate() {
 //         否则这条闸在 node 里 `require` 不动，而 `selfCheck()` 也再没人跑得起来
 //       f 「本地自愈」这句用户看得见的提示在 README 与说明书可见正文里都还在（#163 硬要求），
 //         且两份工具索引指得到真源（找不到就会有人重写第二份，AGENTS §2 #4）
+//     批次 343 在这一项里加**判据 10**（放弃／媒体隔离一族逐条要有针），不新开项号：
+//       同一份文件、同一把尺、同一个证人 —— 另开一项会把「规则表对不上代码」拆成两处各说一半。
+//       名单真源是 `libs/diagnose.js` 的 `GIVEUP_FAMILY`，门槛从 `content.js` 读回来，
+//       这把尺里不抄第二份（AGENTS §2 #23）；说话门槛那一格还顺手逮了 `null >= 0` 的强转（§2 #12 族）。
+//     批次 375 在这一项里加**判据 11**（按钮那三样接线），同样不新开项号：加 V/W/X 三格对照。
+//       沙盒局 B 量的三件都在界面上，判断层的 `selfCheck()` 全绿一格也管不到 ——
+//       字样表（`pet.js` 的 `DIAG_ACTION_LABEL`）与规则表 action 双向相等、学习页正则两处逐字同图案；
+//       两处都读不出／只读到一处各占一格，别把「没验到」打印成「都对得上」（AGENTS §5 那条自指空尺）。
+//     批次 379 在这一项里加**判据 13**（落点维：按钮够不够得着它抱怨的那份账），同样不新开项号：加 AG–AM 七格。
+//       现场形状不是报错而是**按完还是同一条**：`media-giveup` 与 `task-giveup` 挂同一枚「重载这一页」，
+//       可这两份名单一份在 `WeakMap`（吃 F5）一份在 `localStorage`（扛 24 小时），同一枚按钮不可能两边都治。
+//       落点种类抄在 `tools/audit-diagnose-needles.js` 的 `GIVEUP_STORE_PROOF` 里，每行带一枚盘上探针，
+//       探针扫不到就是 `unreadable` 单独一格（抄的表会烂，不许按旧表判成通过）；换动作让某一型退出射程时
+//       印 `none` 而不许悄悄变绿（§5 批次 315 同族：判据自指 = 永远绿的空尺）。
+//     批次 380 在这一项里加**判据 14**（页面维：话里指的那一页是不是账真正住的那一页），同样不新开项号：加 AN–AU 八格（AT 与 AU 把探针失灵的两因分开钉，省一格就等于少钉一支）。
+//       与 13 的分工：13 量**按钮的作用域**够不够得着那份账，14 量**这句话指的页面**对不对 —— `course-home-unreadable`
+//       那一条 `action` 是空的，13 那一维射程里根本没有它，旧句子「刷新课程首页再看一次」因此一直绿着过了两轮尺。
+//       盘上证据：首页进度是后台自己拼地址 fetch 的（`background.js` 的 `COURSE_HOME_BASE`），答案记在学习页内存
+//       那份 `_courseProbeCache` 里，只有重载学习页才会重新问一次 —— 刷新用户开着的那一枚首页一个字都改变不了。
+//     批次 381 在这一项里加**判据 15**（散文数维：规则表上方那行注释数的动作个数 == 表里真读到的型数），同样不新开项号：加 AV–AZ 五格。
+//       现场形状不是逻辑错而是**注释从写下那天就没对过**：`git show aeca5ed:libs/diagnose.js` 量回来那一发的 action
+//       同样是 `reload` + `open-settings` 两型，注释却写「其余三个」—— 它不是被后来的改动甩下的，是照直觉写的。
+//       一型动作都没挂时印 `n/a` 而不是"通过"（那一族由判据 5 的「白挂的按钮」说话）；AM 格自己把注释口径带上，
+//       否则散文维会在别人的格子里顺手多报一句（AGENTS §5「一条注入只破一层」）。
+//     批次 382 在这一项里加**判据 16**（页面承载维：学习页那一发气泡印了什么、挂没挂落点），同样不新开项号：加 BA–BF 六格。
+//       为什么这一维非单列不可：判据 5／11／12／13／14 量的全是弹窗「本地体检」那张卡片，而页面那一侧
+//       从 content.js 量回来的是 `doctorDeliver`／`pagePetSayFrom`／`pagePetSay` 三段函数体**零枚建议、零个落点**
+//       （CSS 还是 `pointer-events:none`，气泡 4600ms 自己消失）——「卡片都对得上」会被读成「医生说的那句都对得上」，
+//       这正是 #188 说的半截账。建议与落点是**从函数体里数出来的**、不是写死 0：有人把裁决落地就先红并点名。
+//       整份读不到／探针扫不到／函数体取不出／表被清空各占一格（BD／BE／BF），都不许塌进「页面侧本来没话说」。
 // ---------------------------------------------------------------------------
 function checkDiagnoseRuleTable(manifest) {
   var audit;
@@ -5580,12 +6848,110 @@ function checkDiagnoseRuleTable(manifest) {
     'M 弹窗白挂一枚没人发的动作 → 点名',
     'N selfCheck 没通过 → 转述它自己的话',
     'O 阴性对照：注释与真代码混在一处，真代码那一发必须算发过',
-    'P 整句中文的日志名必须收进真源（承重：不许退回第 32 项那条 `[a-z]` 形状筛）'
+    'P 整句中文的日志名必须收进真源（承重：不许退回第 32 项那条 `[a-z]` 形状筛）',
+    'Q 一族名单读不出 → 单独说话（不许塌进「都覆盖了」）',
+    'R 一族里的名字代码里没发过 → 点名那一条（承重：#139 摘掉名字要响）',
+    'S 名字真发得出来却没有针命中 → 点名补规则（承重：摘掉规则 needles 就是这个形状）',
+    'T 有针但那条规则低于说话门槛 → 点名「她也一个字都不会说」',
+    'U 说话门槛读不出 → 单独占一格（不许按"门槛 0"放行）',
+    'V 字样表与动作集合两个方向都不对 → 各点名（少一型画不出按钮 / 白登记一行）',
+    'W 字样表整块读不出 → 单独说话（不许打印「按钮都对得上」）',
+    'X 学习页正则两处漂了 → 点名两边；只读到一处也算没验到',
+    'Y advice 承诺按钮做不到的那一步 → 点名那条规则（#182 裁①口径）',
+    'Z 同句写明那一发是手动做的 → 不报（绿控：不许一刀切禁掉"扩展"两个字）',
+    'AA advice 引的界面字样盘上扫不到 → 点名那枚字样与引用它的规则',
+    'AB 界面字样三份都读不出 → 单独说话（不许打印「都对得上」）',
+    'AC 三支一条都没扫到 → 各自打印 none（绿控：没扫到不许塌成通过）',
+    'AD 卡片 note 引的界面字样盘上扫不到 → 点名那枚字样并写明是 note 在引它',
+    'AE note 整发取不出（petDiagAction 改名或删了）→ 单独说话（不许打印「都对得上」）',
+    'AF note 与 advice 引同一枚假字样 → 只报一次而两个出处都点名（绿控：不许按来源数两遍）',
+    'AG 落盘那一型却说"重载就清掉" → 点名假出路',
+    'AH 落盘那一型挂着按钮却只字未提"重载不清它" → 点名（#184 现场形状）',
+    'AI 内存那一型说"重载清不掉" → 点名低估出路（同族反方向）',
+    'AJ 落盘那一型写明"重载不清这份名单" → 不报（绿控：只许讲清，不许一刀切禁掉"重载"）',
+    'AK 落点表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    'AL 抄的表对不上盘（名单落点被搬走或改名）→ 单独说话并给出处',
+    'AM 那一型换了动作（不再挂重载按钮）→ 不报，但射程要印成 none（绿控：缩了要看得见）',
+    'AN 后台自抓那一型让用户刷新首页却不讲清 → 点名假落点（#186 现场形状）',
+    'AO 否了旧落点又点出真正会重新触发的那一发 → 不报（绿控：只许讲清，不许一刀切禁掉"首页"两个字）',
+    'AP 只否了旧落点、没给真正会重新触发的那一发 → 点名（同一族的第二张脸）',
+    'AQ 就在这一页那一型却说"重载这一页没用" → 点名低估出路（反方向）',
+    'AR 「回课程首页看未完成的任务点」不是刷新指认 → 不报且射程印 none（绿控：防误报去补作业那句）',
+    'AS 页面维那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    'AT 页面维的探针扫不到盘上的字（落点被搬走或改名）→ 单独说话并给出处',
+    'AU 页面维的出处整份读不到（文件被删或改名）→ 单独说话并点名是哪一份',
+    'AV 注释数的动作个数 == 表里读到的型数 → 不报（绿控：对上时不许顺手多报一句）',
+    'AW 注释写"其余三个"而表里只有两型 → 点名两边（#187 现场形状）',
+    'AX 锚句改了措辞或整行删掉 → 单独说话（不许把"扫不到"塌成通过）',
+    'AY 锚句在但数词读不出（写成「其余几个」）→ 单独说话（不许猜一个数）',
+    'AZ 注释源码整份读不到（文件被删或改名）→ 单独说话并点名是哪一份',
+    'BA 页面承载维探针全中、函数体里零枚建议零个落点 → 不报（绿控：这一维对上时不许顺手多报一句）',
+    'BB 气泡开始把建议印进去 → 点名哪一段（#188 落地了要先搬台账）',
+    'BC 页面那一发开始挂落点 → 点名是哪一段的哪一种',
+    'BD 承载探针扫不到（那一发改了措辞或搬走了）→ 单独说话并给原文',
+    'BD-2 问模型的 280 封顶挪走（换成读自环境）→ ask-cap 单独红并点名，不许整维照旧绿',
+    // BD-3／BD-4 是批次 396（队列 #193 裁「气泡单独分档」）新加的两格：档位常量与档位取证格各占一格。
+    'BD-3 医生档那枚常量挪走（换成读自环境）→ doctor-cap 单独红，不许整维照旧绿（#193 落地）',
+    'BD-4 生效档位不再覆写进取证格（只写 sayLine）→ say-cap 单独红（档位读不回等于没分档）',
+    'BE content.js 整份读不到 → 单独说话（不许读成「页面侧本来就没话说」）',
+    'BF 承载那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    'BG 出路覆盖维正控：表里两枚出路在手册与 advice 两边都逐字扫到 → 不报（批次 383）',
+    'BH advice 漏掉手册教的那条出路 → 点名漏了哪一条（#189 的形状）',
+    'BI 手册那一句被改写 → 单独说话（不许读成「advice 写了就行」）',
+    'BJ 表里点名的那一型在规则表里没了（改名/删除）→ 单独说话（不许读成通过）',
+    'BK 出路那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    'BL 手册整份读不到 → 单独说话（不许读成「手册没教，所以 advice 不用写」）',
+    'BM hint 出路维正控：一行不点名开关、一行点名且出路真读它 → 不报，射程印 1（批次 384）',
+    'BN hint 点名那枚开关而出路一个字都不读它 → 点名假出路（#190 现场形状）',
+    'BO hint 那句被改写或搬走（needle 逐字扫不到）→ 单独说话（不许读成「这条提示不存在，所以没假话」）',
+    'BP 出路那一头的函数体取不出（方法改名或整发删了）→ 单独说话（不许拿整份文件顶班）',
+    'BQ hint 那张表被清空 → 单独说话（不许把"没行可判"读成通过）',
+    'BR 取证面缺一份（剥注释与未剥两份只交回一份）→ 单独说话（不许拿在手的那一份冒充核过）',
+    'BS 注释里那句假话只有未剥面扫得到：raw 行走未剥面→点名，关掉 raw→当场报"扫不到"（两格各占各的）',
+    'BT 点名开关却同句否认它管用 → 不报并数进 hintDeny；把否认挪到下一句 → 照样红（绿控：不许一刀切禁掉开关名）',
+    'BU 第三支正控：散文把否认写在开关名**前面**（不用开 X）且那条路确实不读 → 不报，数进 hintDenyOk 而不是射程（批次 404 / #207）',
+    'BV 第三支反脸：散文说不用开，出路那条路却在读这枚开关 → 当场红并印出命中数（话与代码分家）（批次 404 / #207）',
+    'BW 第三支不是免死金牌：同一行把「不用开 X」改成「要开 X」（推荐）→ 掉进推荐支、reads=0 照样红（两向都分辨）（批次 404 / #207）',
+    'BX 头部否认要**紧贴**开关名：「不必着急，开 X 就能补回来」是推荐，不许被半句外的裸「不必」读成否认（批次 404 / #207）',
+    'BY 两族同时在场各说各的：一行把不需要说成出路、一行把出路说成不需要 → 判定单占一格，谁都不顶掉谁（批次 404 / #207）',
+    // ⚠️ 下面四枚都是**补抄**，不是新格：`BC-2` 是批次 389 加进 CELLS 却没抄进这份名单的（当时只核
+    //    「PINS 有而 CELLS 没有」那一向，反向零尺，所以它连着批次 390 那一整轮 check 都没吭声）；BL-2／BL-3／BL-4 是批次 391 新加的。
+    'BC-2 上限那一发搬走了、调用点自己抄一份 → cap-wired 单独红（不许只钉 cap 就当对上）',
+    'BL-2 手册短语还在、整句被改写 → 单独说话（`manualLine` 是第二把钉子，不许被 `doc-moved` 顶掉）（批次 391）',
+    'BL-3 表里那一行没写手册原句 → 单独说话并点名（抹掉锚栏比改写手册更安静，不许读成「锚过了」）（批次 391）',
+    'BL-4 手册整份读不到时射程分母照印（读不出≠没覆盖：这一格钉的是数与判定各自说话）（批次 391）',
+    // 批次 407（队列 #210，判断栏裁 C）新增五格：剥注释那一面自本批起按文件后缀分派，
+    //    `.html`/`.htm` 多认 `<!-- … -->`；抄名单这一发本身也被第 35 项双向核着（批次 391 立的反向那一向）。
+    'BZ html 那一面认 `<!-- -->`：被注释包住的 needle 在剥注释取证面上读不回，raw 那一面照旧留着它（#210 的假在场形状）',
+    'CA 分派不是全局：同一串写成 `.js` 时 `<!--` 照旧是普通字符，而引号（属性值）里的那一枚两边都不开注释（批次 407 / #210）',
+    'CB 没闭合的 `<!--` 一路遮到文件尾（宁可多遮，少遮等于把注释读成在场）；同一路仍认 `/* */`（`<style>` 那一块）（批次 407 / #210）',
+    'CC 另两路取证面（giveup／landing）也吃同一枚分派：写在 `.html` 注释里的旧说法不许再被读成在场，而 `.js` 那一路一字不动（批次 407 / #210）',
+    'CD 发日志名那一面同样吃分派：`.html` 里被 `<!-- -->` 包住的 `emitRuntimeLog` 不算发过，`.js` 里同一串仍按 JS 口径算发过（批次 407 / #210）',
+    'CE 判据 12 的字样面吃剥注释：`.html` 里被 `<!-- -->` 包住的按钮字样必须算扫不到，同一份里注释外的活字样不许被吞（批次 409 / #212 的假在场那一形）',
+    'CF html 那一路不认 `//`：正文里 `edge://…` 后面那枚可见字样必须留在面上、也不许一路遮到文件尾；同一串写成 `.js` 时行注释照旧（批次 409 / #212 判据 A）',
+    'CG 真仓三面：剥注释之后被引的界面字样仍全部扫得到，手册 `edge://settings` 那一行的「效率模式」还在面上，且字样面真剥掉 3000 字以上（证人脸：接了掩码不等于掩码在空转）（批次 409 / #212）',
+    // 批次 413（队列 #216）新增四格：判据 17 的手册对照面从此吃剥注释那一份，
+    //    假在场／整页被盖／接线断在原文面／掩码空转 各占一格，抄名单这一发本身也被双向核着。
+    'CH 判据 17 的对照面吃剥注释：出路那句被 `<!-- -->` 包住必须红 `doc-commented`，同一份里注释外的活句不许被吞（批次 413 / #216 的假在场那一形）',
+    'CI 剥面为空而原文非空 → 红 `doc-invisible`（整页出路都在注释里，不许塌进 `no-doc`：那格的处置是去找文件）（批次 413 / #216）',
+    'CJ 只交剥面不交原文 → 红 `no-raw-face`（接线断在注释维这一手，不许照旧读成 covered；带原文那一发必须照旧 covered）（批次 413 / #216）',
+    'CK 真仓判据 17 那一面：对照面真剥掉 900 字以上、表里每枚出路在剥面仍逐字扫得到，且原文面由盘上独立复量（证人住在尺外）（批次 413 / #216）'
+
   ];
+
   var gotPins = (audit.CELLS || []).map(function (c) { return c.pin; });
   PINS.forEach(function (p) {
     if (gotPins.indexOf(p) < 0) bad.push('审计里少了这一格：「' + p + '」—— 删掉的那格不会自己喊');
   });
+  // ⚠️ 反向也核（批次 391 / 队列 #196 顺手量到的漏）：原来只有上面这一向，于是"往 CELLS 加一格却不抄进
+  //    这份名单"一个字都不红 —— 盘上实测 `BC-2` 从批次 389 一路漏到本轮（批次 390 那一份：CELLS 73 枚而名单 72 枚）。
+  //    这份名单是"这把尺钉了哪些格"的**人读目录**，落后于真源就等于给下一轮一份缺页的目录。
+  var unlisted = gotPins.filter(function (p) { return PINS.indexOf(p) < 0; });
+  if (unlisted.length) {
+    bad.push('审计里有 ' + unlisted.length + ' 格没抄进 check.js 那份名字清单（' +
+      unlisted.map(function (p) { return '「' + p.slice(0, 26) + '」'; }).join(' ／ ') +
+      '）—— 格是真在跑的，红得了；但这份目录会少页，下一轮照着名单数尺就数不到它');
+  }
 
   // ---- b. 审计自带的逐格对照真跑一遍（含真仓库那一格）----
   var CELLS_MIN = 16;
@@ -5640,7 +7006,7 @@ function checkDiagnoseRuleTable(manifest) {
   var impure = ['chrome.', 'document.', 'window.'].filter(function (k) { return diagCode.indexOf(k) >= 0; });
   if (impure.length) {
     bad.push('libs/diagnose.js 的代码里出现了 ' + impure.join(' / ') +
-      ' —— 判断层一旦依赖宿主环境，这条闸（和 selfCheck 那 25 格）在 node 里就跑不起来了');
+      ' —— 判断层一旦依赖宿主环境，这条闸（和它自己那套假日志自证）在 node 里就跑不起来了');
   }
 
   // ---- f. 用户看得见的提示 + 工具索引指得到真源 ----
@@ -5821,8 +7187,8 @@ function checkWebSearchGate(manifest) {
       原话: facadeRes.text === null ? facadeRes.why : '' }
   ];
   // ⚠️ **「说默认关着」「说会花钱」两格落在「联网搜索」那句话自己的邻接窗里，不许整页扫。**
-  //    说明书整页有 5 处「默认关着」，其中三处说的**是别的开关**（docs/manual.html:753 聊天回复、
-  //    :769 医生主动提醒、:1022 那枚按需的）—— 原先按整页 `indexOf` 扫时，P6 那一刀把讲这枚开关的
+  //    说明书整页有 5 处「默认关着」，其中三处说的**是别的开关**（聊天回复、医生主动提醒、
+  //    `它会消耗你的余额` 那枚按需的；号现读 `grep -n 默认关着 docs/manual.html`）—— 原先按整页 `indexOf` 扫时，P6 那一刀把讲这枚开关的
   //    两句摘干净，尺照样绿（实测「红 0 条」），因为别的开关那句话替它兜着。那就是
   //    「一条不会失败的检查」（AGENTS §5）。反误报那一族现在共用同一个窗与同一个半径，不写第二把尺。
   var WIN = 160;
@@ -5905,6 +7271,12 @@ function checkWebSearchGate(manifest) {
 //       ③ 现场那三份读数不再各占一格（桥断 / MV3 正常回收 / 来错页）；
 //       ④ 默认路径开始动现场（createTarget 跑出 --open-popup 那一支）；
 //       ⑤ 出口码、npm 入口、AGENTS §3.3 与 tools/README.md 那几句登记断了。
+//     批次 322（队列 #122）把**现场启动器**并到同一项，不新开项号（口径同批次 148/151/157/168/184）：
+//     `tools/field-browser.js` 那句「CDP 没起来」现场量到**四种成因**（handed-off / silent /
+//     not-started / unreadable），症状逐字相同而处置完全不同（关窗口 / 等 / 查可执行文件 / 先问名单），
+//     与上面 ③ 那一族是同一件事 —— 都是"读不出被压成一句听起来像结论的话"（AGENTS §2 #12）。
+//     ⚠️ 本项从此会 spawn 它，所以另钉一条**顺序**判据：`--selftest` 那一支必须排在 `cp.spawn(` 之前，
+//     否则 `npm run check` 每次提交都在起真浏览器 + 抢现场档案（AGENTS §7.8：那里有登录态）。
 // ---------------------------------------------------------------------------
 function checkBridgeVerdictGrids() {
   var bad = [];
@@ -5912,8 +7284,41 @@ function checkBridgeVerdictGrids() {
   var fieldCells = 0;   // 现场读数那一栏实际有几格（pass 那句不许手抄）
 
   // ---- a. 两份逐格对照都真跑（只钉下限：加格不碍事，删格要响） ----
-  var MIN = { bridge: 30, logs: 23 };
-  [['bridge', 'tools/field-bridge.js'], ['logs', 'tools/field-logs.js']].forEach(function (pair) {
+  // logs 那一档从 23 提到 **54**（队列 #109 现场量回来的读数，不是拍的）：
+  // 那一轮给命中数加了 20 格（两个出口同源 / -1 与 null 各占一格 / needle 不进 JSON）。
+  // 下限写死是故意的 —— 删一格当场红，而"格数只比代码里的下限"量不到散文里手抄的那个数（AGENTS §3.8 同一族）。
+  // ---- a0. 启动器的顺序闸 —— 排在 spawn 之前，因为本项自己就要 spawn 它 ----
+  // 反直觉的那半：加了第三档之后，`npm run check` 每次提交都会跑 `field-browser.js --selftest`。
+  // 若那一支被挪到读参数之后（改名、换行、整段重排都会），本项拿到的不是「这一栏没格可数」，
+  // 而是一句离家很远的读数 —— 现场量回来的（刀 A）：退出码 **2**、末行
+  // 「不接受的那一发: "--selftest"（判读=flag）—— 没有启动任何浏览器」，因为 argv[0] 正是 `--selftest`，
+  // 被起始网址那一格判成了旗标。红是红了，报的却是「工具坏了」，不是「顺序反了」。
+  // ⚠️ 旧那句「顺序反了等于 npm run check 每提交起一次真浏览器抢现场档案」**按实测不成立**，已改掉：
+  // check.js 传的就是 `--selftest`，那一发在旗标分支就退 2 了，**走不到 cp.spawn**。
+  // 顺序闸真正买到的两件事：红名直接指到成因（顺序），以及顺序不对时**连那一发 spawn 都不做**（下面的过滤）。
+  var browserCode = exists('tools/field-browser.js') ? stripComments(read('tools/field-browser.js')) : '';
+  if (!browserCode) {
+    bad.push('现场启动器的真源读不出（tools/field-browser.js 没了或剥注释后为空）—— 这一栏是读不出，不等于通过（AGENTS §2 #12）');
+  }
+  var bSelftest = browserCode.indexOf("'--selftest'");
+  var bSpawn = browserCode.indexOf('cp.spawn(');
+  var browserSafe = bSelftest >= 0 && bSpawn >= 0 && bSelftest < bSpawn;
+  if (!browserSafe) {
+    bad.push('tools/field-browser.js 的 --selftest 那一支没有排在 cp.spawn( 之前（读到 selftest@' + bSelftest +
+      ' spawn@' + bSpawn + '）—— 本项每轮都要 spawn 它做逐格对照；顺序反了那一发会在起始网址那一格退 2，' +
+      '报出来像"工具坏了"而不是"顺序反了"，所以这一栏先点名成因、并且连那一发 spawn 都不做');
+  }
+
+  var MIN = { bridge: 39, logs: 54, browser: 24 };
+  // 每一档的"掉了格会怎样"各写一份 —— 旧那句「桥判定少一格」硬编在循环体里，
+  // 加第三档时它会把现场启动器的掉格说成桥的事（同一句话指两个真源，AGENTS §2 #18 同一族）。
+  var PAIRS =
+  [['bridge', 'tools/field-bridge.js', '桥判定少一格对照就回到"三种形状压成一句"'],
+   ['logs', 'tools/field-logs.js', '读环少一格对照就回到"命中数与打印数挑一个数"'],
+   ['browser', 'tools/field-browser.js', '启动器少一格对照就回到"CDP 没起来只有一句话"']];
+  // 顺序闸没过时**连这一档的 spawn 都不做**：红已经推上去了，不必再拿一次真浏览器换一句读数。
+  if (!browserSafe) PAIRS = PAIRS.filter(function (p) { return p[0] !== 'browser'; });
+  PAIRS.forEach(function (pair) {
     var name = pair[0], file = pair[1];
     if (!exists(file)) { bad.push('判定层的真源不存在：' + file); return; }
     var r = spawnSync(process.execPath, [path.join(__dirname, path.basename(file)), '--selftest'],
@@ -5931,11 +7336,47 @@ function checkBridgeVerdictGrids() {
       bad.push(file + ' 自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
     } else if (Number(m[2]) < MIN[name]) {
       bad.push(file + ' 的对照格数从下限 ' + MIN[name] + ' 掉到 ' + m[2] +
-        ' —— 删掉的那一格不会自己喊，桥判定少一格对照就回到"三种形状压成一句"');
+        ' —— 删掉的那一格不会自己喊，' + pair[2]);
     } else {
       cells[name] = Number(m[2]);
     }
   });
+
+  // ---- a2. 启动器：四格判读不许塌回一句话，起始网址不许裸接命令行 ----
+  // 现场起因（批次 322 / 队列 #122）：那句「CDP 没起来（端口 9334）」下面同时躺着四种成因，
+  // 而现场那一次是 handed-off（profile 被一台**没带调试端口**的 Edge 占着，Chromium 单例把网址
+  // 交给它就自己退了）。压成一句话时，下一轮接手的人去查"为什么没起来"，其实该查"谁占着档案"。
+  if (browserCode) {
+    ['handed-off', 'silent', 'not-started', 'unreadable'].forEach(function (v) {
+      if (browserCode.indexOf("'" + v + "'") < 0) {
+        bad.push('tools/field-browser.js 的代码里不再有 ' + v + ' 这一格 —— 四格塌回一格，' +
+          '而每一格的处置完全不同（关窗口 / 等 / 查可执行文件 / 先问名单）');
+      }
+    });
+    // ⚠️ 这一格**不许只问 `判读=` 在不在**：旗标那一发（`不接受的那一发 …（判读=flag）`）也带着这四个字，
+    // 于是把 CDP 那一发改成「原因=」时旧口径照旧绿 —— 反向验证刀 B 实测红 0 条才露出来的（批次 322）。
+    // 合同收紧成**同一句里**同时出现「CDP 没起来」与「判读=」；真要把这句话拆成两行重写，改的是这一针，别放宽成只问四字。
+    if (!/CDP 没起来[^\n]*判读=/.test(browserCode)) {
+      bad.push('tools/field-browser.js 那句「CDP 没起来」不再同句打印判读 —— 四种成因又只能靠人猜（AGENTS §2 #12）');
+    }
+    // 名单只许有一份：切 --user-data-dir 的正则躺在那份 ps1 里，启动器只拆字段（口径同 §7.9b「不另写第二份名单」）
+    if (browserCode.indexOf('list-edge-user-data-dirs.ps1') < 0 || browserCode.indexOf("'-Full'") < 0) {
+      bad.push('tools/field-browser.js 不再经 tools/list-edge-user-data-dirs.ps1 的 -Full 读名单 —— ' +
+        '要么它开始自己正则命令行（两份口径必然各自漂移），要么它已经不问了');
+    }
+    if (browserCode.indexOf('CommandLine') >= 0) {
+      bad.push('tools/field-browser.js 里出现了 CommandLine —— 进程命令行只在一份 ps1 里切过一次，' +
+        '这里再切一遍就是第二份名单（AGENTS §7.9b 同一族）');
+    }
+    if (/process\.argv\[2\]\s*\|\|/.test(browserCode)) {
+      bad.push('tools/field-browser.js 又把 process.argv[2] 直接当起始网址 —— 于是 `--help` 会把浏览器' +
+        '开在字面量 "--help" 上（批次 322 量到的第二格粗糙）');
+    }
+    if (browserCode.indexOf('pickStartUrl(') < 0 || browserCode.indexOf('pick.url') < 0) {
+      bad.push('tools/field-browser.js 的起始网址不再走 pickStartUrl()/pick.url —— 网址那一格没有出口分家，' +
+        '旗标与伪协议又能被送进浏览器');
+    }
+  }
 
   // ---- b. 判定层只有一份，读取层不许再猜、也不许自己写处置句 ----
   var logsCode = stripComments(read('tools/field-logs.js'));
@@ -5958,6 +7399,28 @@ function checkBridgeVerdictGrids() {
     bad.push('tools/field-logs.js 里也写了一份「重载扩展之后必须 F5」—— 处置那句话只许由判定层交出去');
   }
 
+  // ---- b2. 桥戳那一维（批次 345 / 队列 #143）：现场跑的是哪一份 content.js，要有尺、要与桥分家 ----
+  // 现场起因（12-10 23:1x 一次性探针 `.workbuddy/revprobe-344.js`）：被动复账连写七趟「整环 0 发 ⇒ 读不出」，
+  // 而世界枚举本来就在逐枚问上下文，只少问一枚全局量 —— 现场当场读回 `84018400c4` ≠ 磁盘 `02ceaee046`。
+  if (bridgeCode.indexOf('OMITONE_CODE_REV_BRIDGE') < 0) {
+    bad.push('tools/field-bridge.js 的只读那一发不再问桥戳了 —— 「现场跑的 `content.js` 是哪一份」又回到' +
+      '每轮手搓一次性探针那一族（`.workbuddy/` 里那份不会自己活到下一轮）');
+  }
+  if (bridgeCode.indexOf("require('./concat-page.js')") < 0 || bridgeCode.indexOf('BRIDGE_STAMP_RE') < 0) {
+    bad.push('tools/field-bridge.js 不再借 tools/concat-page.js 的 `BRIDGE_STAMP_RE` / `CONTENT_FILE` —— ' +
+      '戳的形状变成第二份名单，必然各自漂移（AGENTS §5「名单只许有一份」同一族）');
+  }
+  // ⚠️ 针要指到**落格那一发**：`readDiskStamp()` 里也有一句 `out.rev = m[1]`（那是磁盘那枚戳的返回值，
+  //    不是判定层落格），只写 `/out\.rev = /` 会数到 2 处并把自己这条判据报成红（12-10 实测）。
+  var revOwn = (bridgeCode.match(/out\.rev = rev\.rev/g) || []).length;
+  if (revOwn !== 1) {
+    bad.push('桥戳那一格在判定层里数到 ' + revOwn + ' 处赋值（要恰好 1 处）—— 0 处＝那一维没人落格，' +
+      '2 处＝同一格两份真源');
+  }
+  if (bridgeCode.indexOf("v.rev !== 'not-asked'") < 0) {
+    bad.push('CLI 不再按「问没问这一维」决定打不打桥戳那一行 —— 没问也印一行，读起来像"现场没戳"');
+  }
+
   // ---- c. 三份现场读数各占一格（拿 notes/field-159 记回来的读数喂真判定层） ----
   // ⚠️ 判据不许 import 判定层的 CELLS 表来比它自己：那是一次自证。
   //     下面三份读数的出处写在每一格的 why 里，全部来自盘上台账。
@@ -5965,6 +7428,16 @@ function checkBridgeVerdictGrids() {
   try { bridgeMod = require('./field-bridge.js'); }
   catch (e) { bad.push('判定层 require 不进来：' + e.message); }
   if (bridgeMod && typeof bridgeMod.classify === 'function') {
+    // 旧调用方（`tools/field-logs.js` 那几处 probe）不带这一维的读数 —— 必须落 `not-asked`，
+    // 落进 `no-rev` 就等于把"没问"说成"现场那份没戳"（AGENTS §2 #12）
+    var legacy = bridgeMod.classify({ portOk: true, pageFound: true, worldCount: 2, worldsHaveFn: 2,
+      worldsHaveId: 2, wakeAllowed: false });
+    if (legacy.rev !== 'not-asked') {
+      bad.push('不带这一维读数的旧调用方被判成 ' + legacy.rev + '（要 not-asked）—— "没问"与"现场没带戳"又压成一格');
+    }
+    if (typeof legacy.exit !== 'number') {
+      bad.push('旧调用方读数交回来的出口码读不出（' + JSON.stringify(legacy.exit) + '）—— 分家不许把 C 那一维弄丢');
+    }
     var FIELD = [
       { why: '159 那一夜（notes/field-159-orphaned-bridge.md 第 8 条：8 枚世界、ping 当场抛）',
         raw: { portOk: 1, pageFound: 1, workerListed: 0, extensionPageListed: 0, worldCount: 8,
@@ -6072,6 +7545,38 @@ function checkBridgeVerdictGrids() {
       ' 处（要恰好 1 处）—— 第二处一定没带那道守卫');
   }
 
+  // ---- d2. 读环之前先认牌：每道身份闸都得真接在读取路径上（批次 330 / 队列 #132） ----
+  // 工具自带的逐格对照只证 pickOurs 自己算得对；把调用点摘掉它照旧全绿 —— 同 b 段
+  // 「判定层挂着不叫，等于还是那句猜话」那一族。现场有两枚 SW 目标时读回来的可能是别家的环。
+  var IDCALLS = [
+    ['pickOurs(scan.sws)', 'SW 那一路上根本没问过身份'],
+    ['pickOurs(extensionPageTargets(await listAll()))', '扩展页面那一路上根本没问过身份'],
+    ['pickOurs(mine ? [mine] : [], { id: id })', '自己开的那一枚 popup 根本没问过身份'],
+    ['if (!hit) return null;', '没认到牌子还照样往下读环']
+  ];
+  IDCALLS.forEach(function (c) {
+    if (logsCode.indexOf(c[0]) < 0) {
+      bad.push('tools/field-logs.js 的读取路径里找不到 ' + c[0] + ' —— ' + c[1] +
+        '（名单第 1 枚不是身份：现场 Omitone 排第 4，前三枚是别家的 background.js）');
+    }
+  });
+  // 两条读取路各自都要把"是谁自报的"带回来；只数下限不数上限 —— 第三条路带同一个字段是好事，不是越界
+  var nameCarry = (logsCode.match(/swName: idpick\.hitName/g) || []).length;
+  if (nameCarry < 2) {
+    bad.push('swName: idpick.hitName 只数到 ' + nameCarry + ' 处（SW 路与扩展页面路各要 1 处）—— ' +
+      '读回来的那一轮没带"是谁自报的"，日志与 --json 里就分不开这一发连的是哪一枚');
+  }
+  if (logsCode.indexOf('sws[0]') >= 0) {
+    bad.push('tools/field-logs.js 里又直接取用 sws[0] —— 那是"连之前先认牌"这一族被改回去的标准形状（注释里提不算，logsCode 已剥注释）');
+  }
+  var swAskAt = logsCode.indexOf('pickOurs(scan.sws)');
+  var swDeclineAt = logsCode.indexOf('不去连第 1 枚');
+  if (!(swAskAt >= 0 && swDeclineAt > swAskAt)) {
+    bad.push('「没有一枚自报 Omitone，本次**不去连第 1 枚**」那句拒绝话没排在 pickOurs(scan.sws) 之后' +
+      '（问牌 @' + swAskAt + '，拒绝话 @' + swDeclineAt + '）—— 这句话现在可能只是装饰，' +
+      '下一次把它挪到别的路径上，SW 那一格就又变成静默连第 1 枚');
+  }
+
   // ---- e. 环像冻住那一格：阈值与"空环"各说各话 ----
   var logsMod = null;
   try { logsMod = require('./field-logs.js'); }
@@ -6101,7 +7606,10 @@ function checkBridgeVerdictGrids() {
   var ENTRIES = [
     ['field-bridge', 'tools/field-bridge.js', { ban: ['--wake', '--selftest'] }],
     ['field-bridge:selftest', 'tools/field-bridge.js', { need: ['--selftest'], ban: ['--wake'] }],
-    ['field-logs:selftest', 'tools/field-logs.js', { need: ['--selftest'], ban: ['--wake'] }]
+    ['field-logs:selftest', 'tools/field-logs.js', { need: ['--selftest'], ban: ['--wake'] }],
+    // 批次 323 / 队列 #123：现场那份后台的尺也要有入口（dry 与 selftest 分开，别让人拿自证去连现场）
+    ['sw-rev', 'tools/sw-loaded-rev.js', { ban: ['--selftest'] }],
+    ['sw-rev:selftest', 'tools/sw-loaded-rev.js', { need: ['--selftest'] }]
   ];
   ENTRIES.forEach(function (e) {
     var key = e[0], src = e[1], rule = e[2] || {};
@@ -6149,13 +7657,193 @@ function checkBridgeVerdictGrids() {
     bad.push('tools/README.md 里没说清"桥断那一格要 F5"—— 现场看到 verdict=invalidated 的人会去重装扩展');
   }
 
+  // ---- h. 命中数有机器可读出口，且那一行不自带 needle（队列 #109） ----
+  // 现场起因（批次 300 的读数，本轮在现场复量到同一形状）：`--grep=tick` 那一发，
+  // 拿 `grep -c tick` 数**工具自己的输出**读出 **41** 而真命中 **54**、屏幕只有 **40** 行 ——
+  // 回显那句「筛选「tick」：命中 …」自己就带着 needle（恒多 1），`--tail` 又把命中截断（印出 ≠ 命中）。
+  // 这一栏钉的是**接线**：出口存在、只有一行、那一行不含 needle、"读不出"落成 -1/null 而不是 0。
+  if (!/process\.argv\.indexOf\(['"]--json['"]\)/.test(logsCode)) {
+    bad.push('tools/field-logs.js 没有 `--json` 这一枚开关 —— 命中数只剩散文一个出口，' +
+      '于是"数几条"永远靠 grep 工具自己的回显（批次 300 实测恒多 1）');
+  }
+  // 「打印 E/H 条」必须**永远**在句子里（原来只在截断时才说），两个出口由同一份 census 渲染
+  if (logsCode.indexOf('console.log(censusProseLine(c))') < 0) {
+    bad.push('tools/field-logs.js 的散文那句不再由 `censusProseLine()` 渲染 —— 两个出口各算各的数，' +
+      '正是这一族要杀的死法（屏幕上 40 行 vs 自报 72 条，两句都是"真话"）');
+  }
+  // ⚠️ 那一格要**圈在 reportFilter 体内**扫，不能扫整个文件：反向验证 F 刀实测 ——
+  //    把生产那句改成 `），tail='` 之后，文件里 `打印 0/0 条（--tail=` 仍数到 **2 处**（第 711 行
+  //    自证那句自己就带着它），整文件扫描当场变**半空守卫**：真句没了它照样绿。口径同上面圈
+  //    `censusJson` 函数体那一手，也同批次 299「取证窗要按节/行切，不按全文第一次命中」。
+  var rfAt = logsCode.indexOf('function reportFilter(');
+  var rfEnd = logsCode.indexOf('\n}', rfAt);
+  if (rfAt < 0 || rfEnd < 0) {
+    bad.push('tools/field-logs.js 里圈不出 `reportFilter` 的函数体（改名或换行了）—— 同上：圈不出是**读不出**，单独占一格');
+  } else if (logsCode.slice(rfAt, rfEnd).indexOf('打印 0/0 条') < 0) {
+    bad.push('tools/field-logs.js 的「命中 0 条」那一格不再报比值 —— 0 也是一格读数，' +
+      '要连着把"打印了几条"说出来，否则读不出与真 0 条分不开（AGENTS §2 #12）');
+  }
+  // censusJson 的函数体不许摸 needle：一旦把 `--grep` 的字面值塞回那一行，回显自计数就复活
+  var cjAt = logsCode.indexOf('function censusJson(');
+  var cjEnd = logsCode.indexOf('\n}', cjAt);
+  if (cjAt < 0 || cjEnd < 0) {
+    bad.push('tools/field-logs.js 里圈不出 `censusJson` 的函数体（改名或换行了）—— ' +
+      '这一栏的判据建在"能圈出那一族"上，圈不出就是**读不出**，不许塌进通过（AGENTS §2 #12）');
+  } else {
+    var cjBody = logsCode.slice(cjAt, cjEnd);
+    if (cjBody.indexOf('GREP') >= 0 || cjBody.indexOf('LEVEL') >= 0) {
+      bad.push('`censusJson` 的函数体里出现了 needle 本身（GREP / LEVEL）—— ' +
+        '那一行从此自己带着筛选词，`grep -c <needle>` 又会恒多 1（批次 300 那一族复活）');
+    }
+    if (!/ringTotal/.test(cjBody) || !/echoed/.test(cjBody) || !/truncated/.test(cjBody)) {
+      bad.push('`censusJson` 交回的字段少了 ringTotal / echoed / truncated —— ' +
+        '#109 要的正是"总数、打印数、是否截断"三格同时在，缺一格就回到两个数挑一个错的');
+    }
+  }
+  // 掩码只许有一份（AGENTS §4 第 30 项同规矩）：闸门要自己再解析一遍 JSON，就是两份口径
+  if (logsCode.indexOf('censusOf: censusOf, censusJson: censusJson') < 0) {
+    bad.push('`censusOf` / `censusJson` 没导出 —— 现场脚本要拿命中数只能重抄一份口径，' +
+      '两份必然各自漂移（这一族的正解是复用真源）');
+  }
+  // 工具自己的逐格对照里那一格要在（名字出现在**代码**里，注释不算：logsCode 已剥注释）
+  if (logsCode.indexOf('那一行不含 needle') < 0) {
+    bad.push('tools/field-logs.js 的 --selftest 不再钉「--json 那一行不含 needle」—— ' +
+      '这一格是"回显自计数被杀掉"的唯一证人，删掉它 MIN.logs 那把尺量不到（格数掉了才响，改名字不响）');
+  }
+  // 真跑一遍出口（不碰现场浏览器：显式指向一枚死端口，走"连不上"那一支）。
+  // ⚠️ 断言只钉**两种环境都成立**的那几格：只有一行、parse 得出来、读不出落 -1/null。
+  //    不许钉"这一发一定连不上所以 ok:false 之外没别的"以外的现场数（装了现场浏览器时会误报）。
+  var deadPort = '1';
+  var jsonNeedle = 'zz-census-7788';
+  var jr = spawnSync(process.execPath, [path.join(__dirname, 'field-logs.js'),
+    '--json', '--port=' + deadPort, '--grep=' + jsonNeedle], { encoding: 'utf8', timeout: 20000 });
+  if (jr.error) {
+    bad.push('--json 那一发没跑成：' + String(jr.error.code || jr.error) + ' —— 读不出当失败，不许当通过');
+  } else {
+    var jLines = String(jr.stdout || '').split(/\r?\n/).filter(function (x) { return x.trim() !== ''; });
+    if (jLines.length !== 1) {
+      bad.push('--json 交了 ' + jLines.length + ' 行（应为 1）—— 多一行日志头，脚本自己 JSON.parse 就死，' +
+        '而死的不是被测那一层（AGENTS §5「取最后一行再 parse 抓到的是收尾那个 }」同族）');
+    } else {
+      var jObj = null;
+      try { jObj = JSON.parse(jLines[0]); } catch (eJ) { jObj = null; }
+      if (!jObj) {
+        bad.push('--json 那一行 parse 不出来（' + JSON.stringify(jLines[0].slice(0, 80)) + '）');
+      } else {
+        if (jObj.ok !== false || jObj.ringTotal !== -1 || jObj.hits !== -1 || jObj.truncated !== null) {
+          bad.push('连不上时 --json 没把"读不出"各占一格：' + JSON.stringify(
+            { ok: jObj.ok, ringTotal: jObj.ringTotal, hits: jObj.hits, truncated: jObj.truncated }) +
+            ' —— -1 与 null 是"不知道"，写成 0 / false 就是凭空多出一条"确认没有"的断言（AGENTS §2 #2／#12）');
+        }
+        if (String(jLines[0]).indexOf(jsonNeedle) >= 0) {
+          bad.push('--json 那一行带着 needle（`' + jsonNeedle + '`）出场 —— 回显自计数那一族没被杀掉');
+        }
+        if (jr.status === 0) {
+          bad.push('--json 连不上却退出 0 —— 读不出被当成成功，脚本层看不出这一发其实什么都没量到');
+        }
+      }
+    }
+    var jErr = String(jr.stderr || '');
+    if (jErr.trim() !== '' && jErr.indexOf(jsonNeedle) >= 0) {
+      bad.push('stderr 里也回显了 needle —— 调用方按 2>&1 合并读日志时会重新数进去');
+    }
+  }
+  // ⚠️ 同样要**圈在 field-logs 那一行**里扫：`--json` 在 tools/README.md 里数到 **12 处**
+  //    （H 刀实测：整行摘掉之后整文件扫描照样绿）。点名行 = 表格里以 `` `field-logs.js` `` 开头那一格。
+  var flRow = (treadme.match(/^\|[ \t]*`field-logs\.js`[^\n]*/m) || [''])[0];
+  if (!flRow) {
+    bad.push('tools/README.md 的表里找不到 `field-logs.js` 那一行 —— 读不出单独占一格，不许塌进「登记过了」');
+  } else if (flRow.indexOf('--json') < 0) {
+    bad.push('tools/README.md 的 field-logs 那一行没登记 `--json` —— 现场的人不知道有机器可读出口，' +
+      '就继续拿 `grep -c` 数散文（这一族的表现形式是"命中数差 1"，不是报错）');
+  }
+
+  // ---- i. 现场那份后台到底是哪一份，有一把尺且真挂在链上（批次 323 / 队列 #123） ----
+  // 现场起因：AGENTS §7.7 旧那句「MV3 的 SW 每次唤醒都从注册目录重读字节」按现场实测作废 ——
+  // 那两发读数（sha 对上 + startedAt >= mtime）当时**都成立**，跑着的仍是缺 42 行考试族的旧那份。
+  // 新尺落进 tools/ 之后若没有任何东西跑它的 --selftest，就是批次 46 那一族：留在链外的套件无声腐烂。
+  var SWREV = 'tools/sw-loaded-rev.js';
+  var SWREV_FLOOR = 12;   // 只钉下限：加格不碍事，删格要响（口径同第 38 项 a 格）
+  if (!exists(SWREV)) {
+    bad.push('现场 SW 运行身份的真源不存在：' + SWREV + ' —— 读不出当失败，不许当通过');
+  } else {
+    var swr = spawnSync(process.execPath, [path.join(__dirname, path.basename(SWREV)), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    var swrOut = String(swr.stdout || '') + String(swr.stderr || '');
+    var swrM = swrOut.match(/自检：(\d+)\s*\/\s*(\d+)\s*格通过/);
+    if (swr.error) {
+      bad.push(SWREV + ' 的逐格对照没跑成：' + String(swr.error.code || swr.error) + ' —— 读不出当失败，不许当通过');
+    } else if (swr.status !== 0 || !swrM) {
+      bad.push(SWREV + ' --selftest 退出码 ' + swr.status + '，或那句「自检：N / M 格通过」根本没打印（末行=' +
+        JSON.stringify(swrOut.trim().split(/\r?\n/).pop()) + '）');
+    } else if (Number(swrM[1]) !== Number(swrM[2])) {
+      bad.push(SWREV + ' 自己报了 ' + swrM[1] + ' / ' + swrM[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(swrM[2]) < SWREV_FLOOR) {
+      bad.push(SWREV + ' 的对照格数从下限 ' + SWREV_FLOOR + ' 掉到 ' + swrM[2] +
+        ' —— 被删掉的那一格不会自己喊，"读不出"与"这份过期了"就是这样被压成一格的');
+    }
+    // §2 #23：「SW 目标进没进列表」那一手只许有一份定义。新尺自己再写一遍 dual-URL 探测，
+    // 两边迟早各自漂移 —— 一边说"目标在"、一边说"问不到"，而那正是这一族最难查的形状。
+    var swrCode = stripComments(read(SWREV));
+    if (swrCode.indexOf("require('./field-logs.js')") < 0 || swrCode.indexOf('scanSwTargets(') < 0) {
+      bad.push(SWREV + ' 不再复用 `field-logs.js` 的 `scanSwTargets()` —— 「SW 目标进没进列表」出现第二份口径，' +
+        '两份必然各自漂移（正解是复用真源，`--port=` 显式传）');
+    }
+    if (swrCode.indexOf('includeServiceWorkers') >= 0) {
+      bad.push(SWREV + ' 里自己写了 `includeServiceWorkers` —— 那是把 field-logs 那把探测又抄了一遍，' +
+        '上面那条复用判据被绕过去的形状');
+    }
+    if (logsCode.indexOf('scanSwTargets: scanSwTargets') < 0) {
+      bad.push('tools/field-logs.js 不再导出 `scanSwTargets` —— 复用那一支断了，第二个调用方只能重抄口径');
+    }
+    if (logsCode.indexOf('pickOurs: pickOurs') < 0) {
+      bad.push('tools/field-logs.js 不再导出 `pickOurs` —— 「这枚 SW 是不是我们的」出现第二份口径，' +
+        '而文件名那一份（`background.js`）在微软自带扩展上是成立的（批次 331 / 队列 #133）');
+    }
+    // 批次 331 / 队列 #133：身份必须问，不许拿文件名当身份。上面三条只证"复用了扫描"，
+    // 完全放得过"扫到 SW 就逐个试、挑到同名脚本就比字节"那一版 —— 那正是这一轮的成因。
+    if (swrCode.indexOf('pickOurs(') < 0) {
+      bad.push(SWREV + ' 不再复用 `field-logs.js` 的 `pickOurs()` —— 于是它只能按文件名 `background.js` 认目标，' +
+        '而现场那台一次量到 4 枚扩展 SW、别家的后台文件也叫这个名字：挑到别家那份会打印成一句自洽的 stale／match');
+    }
+    if (swrCode.indexOf('sws.forEach') >= 0) {
+      bad.push(SWREV + ' 里又出现了「逐个试每一枚 SW」—— 那一族的结构是"第一个交出正文的就拿去比"，' +
+        '认家整一手白做（正解：只附着 pickOurs 认到的那一枚，认不到就不比，`not-ours` 单独占一格）');
+    }
+    if (swrCode.indexOf('logs.BRAND') < 0 || /["']omitone/i.test(swrCode)) {
+      bad.push(SWREV + ' 自己抄了一份品牌串 —— 「叫什么算我们家的」出现两种口径（正解：只用 logs.BRAND 拼那句话，' +
+        '认牌的规则留在 field-logs.js 的 identityCell 里）');
+    }
+    // 登记面：规矩与尺脱钩时，下一轮只会照旧那句猜话（口径同第 41／42／43 项 e 格）
+    var swrLines = agents.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('sw-loaded-rev.js') >= 0 && l.indexOf('sw-rev') >= 0;
+    });
+    if (swrLines.length === 0) {
+      bad.push('AGENTS.md 没有一处把「npm run sw-rev」与真源 `sw-loaded-rev.js` 写在一起 —— ' +
+        '只讲"读不出不许当过期"却不指尺，等于那条规矩没有出口');
+    }
+    var swrRow = (treadme.match(/^\|[ \t]*`sw-loaded-rev\.js`[^\n]*/m) || [''])[0];
+    if (!swrRow) {
+      bad.push('tools/README.md 的表里找不到 `sw-loaded-rev.js` 那一行 —— 下一轮接手的人找不到入口');
+    } else if (swrRow.indexOf('--selftest') < 0 || swrRow.indexOf('--json') < 0) {
+      bad.push('tools/README.md 的 sw-loaded-rev 那一行没登记 `--selftest` / `--json` —— ' +
+        '出口写在专节里而表上没有，现场的人只找得到散文那一个读数');
+    }
+    if (treadme.indexOf('真源 `tools/sw-loaded-rev.js`') < 0) {
+      bad.push('tools/README.md 的专节没把真源点名叫到 tools/sw-loaded-rev.js —— 文件名在别处出现过不算登记');
+    }
+  }
+
   if (bad.length) {
     fail('现场桥的判定没分成格（这族 bug 的表现是"整夜把没 F5 读成扩展坏了，日志环看着像死"）：\n      ' +
       bad.join('\n      '));
     return;
   }
   pass('现场"问不到后台"分成五格（桥判定 ' + cells.bridge + ' 格 + 读环 ' + cells.logs +
-    ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
+    ' 格 + 启动器 ' + cells.browser + ' 格逐格对照全对；' + fieldCells + ' 份现场读数各占一格、出口码 0/1/2 分家；console 取证独立且默认零等待、URL 掩码；' +
+    '命中数有机器可读出口（--json 只交一行、不含 needle、读不出落 -1/null）；' +
+    '现场那份后台是哪一份有尺（sw-loaded-rev 逐格对照 + 目标探测只许一份定义）；' +
+    '读环前先认牌三处接线都有钉（没一枚自报 Omitone 就不连名单第 1 枚）；' +
     '处置那句 F5 只有一份真源，AGENTS §3.3 第 3 步与 npm 入口同真源；默认路径仍只读）');
 }
 
@@ -6168,12 +7856,24 @@ function checkBridgeVerdictGrids() {
 // 就把别人的半成品烘进 `page.js`。**条子只能证明写过它的人在，不能证明没写过它的人不在。**
 // 判据落成 `tools/check-concurrency.js` 之后，这一族必须有人守着：谁挡下的、
 // 读不出算哪一格、格数有没有被人删掉一格 —— 缺一样，下一次就是"闸门在、但恒绿"。
+//
+// 批次 297（队列 #100）在同一项里补了 f／g 两格，**不新开项号**（口径同批次 148／151／157／168／184）：
+// f 钉命令行那两个窗口口子真接进 probe()（AGENTS 与 tools/README 都承诺 `--window-min=`，
+// 而尺只认 `--window=<秒>` —— 文档写了、盘上没有），g 钉默认／封顶分钟数在四页文档与代码同源。
 // ---------------------------------------------------------------------------
 function checkConcurrencyGate() {
   var bad = [];
   var SRC = 'tools/check-concurrency.js';
   var CELL_FLOOR = 20;   // 只钉下限：加格不碍事，删格要响（同第 37 项那一族）
   var mod = null;
+
+  // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。
+  //
+  // ⚠️ 锚点为什么必须收到节标题（批次 298 的 #107）：`indexOf('起手工序')` 取的是**全文第一次命中**，
+  //    而页首台账只要提到那四个字，命中就落在页首 —— 后面那截按字符长度切的取证窗再也盖不到 §0.45。
+  //    更贵的是**反方向**：HANDOVER 第 133 行那句页首台账里本来就写着 `check-concurrency.js:405`，
+  //    于是"这一节里有没有点名工具"会被页首那句话当成证据 —— 尺照样绿，§0.45 里一个字没写也没人响。
+  var HANDOVER_START_TITLE = '### 0.45 起手工序';
 
   // ---- a. 逐格对照真跑，且打印的格数与代码里 CELLS 的真长度相等 ----
   //
@@ -6214,7 +7914,7 @@ function checkConcurrencyGate() {
     }
   }
 
-  // ---- b. 那张表必须覆盖六种 verdict 与三个出口码（新增一型忘了同步进来 = 那一型一步都走不到） ----
+  // ---- b. 那张表必须覆盖七种 verdict 与三个出口码（新增一型忘了同步进来 = 那一型一步都走不到） ----
   //
   // AGENTS §2 #18 同族：声明覆盖的范围与实际走的分支之间的差，不会自己喊出来。
   if (mod && (mod.CELLS || []).length) {
@@ -6224,17 +7924,28 @@ function checkConcurrencyGate() {
       verdicts[c.verdict] = (verdicts[c.verdict] || 0) + 1;
       if (typeof c.exit === 'number') exits[c.exit] = (exits[c.exit] || 0) + 1;
     });
-    ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading'].forEach(function (v) {
+    ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'].forEach(function (v) {
       if (!verdicts[v]) {
         bad.push('对照表里没有 verdict=' + v + ' 那一格 —— 这一型现在没有任何东西守着，改坏了不会红');
       }
     });
+    // 工具里那份名单与闸自己那份字面清单要逐名相等：改名（而不只是删格）只有这一格抓得住
+    var toolVerdicts = mod && Object.prototype.toString.call(mod.VERDICTS) === '[object Array]' ? mod.VERDICTS : null;
+    if (toolVerdicts) {
+      var wantNames = ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'];
+      var lost = wantNames.filter(function (v) { return toolVerdicts.indexOf(v) < 0; });
+      var extra = toolVerdicts.filter(function (v) { return wantNames.indexOf(v) < 0; });
+      if (lost.length || extra.length) {
+        bad.push(SRC + ' 的 VERDICTS 与闸那份清单对不上（少了 ' + (lost.join('/') || '无') +
+          '，多了 ' + (extra.join('/') || '无') + '）—— 改判据的名字要连文档一起改，别让 h 格比着一份改过的名单自证');
+      }
+    }
     [0, 1, 2].forEach(function (e) {
       if (!exits[e]) {
         bad.push('对照表里没有要求出口码 ' + e + ' 的格子 —— 三种码一旦压成两种，"读不出"就混进放行那一支');
       }
     });
-    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read'];
+    var viaWant = ['stamp-fresh', 'dirty-fresh-build', 'mtime-fresh-clean', 'dirty-stale', 'git-status', 'clean', 'stamp-fresh-read', 'mine-declared', 'mine-declared-preclaim'];
     var haveVia = {};
     (mod.CELLS || []).forEach(function (c) { if (c.via) haveVia[c.via] = 1; });
     var viaMissing = viaWant.filter(function (w) { return !haveVia[w]; });
@@ -6269,6 +7980,153 @@ function checkConcurrencyGate() {
       bad.push('EXIT 不再是 0/1/2 分家（实读 ' + JSON.stringify(mod.EXIT) +
         '）—— 上一轮把放行／阻塞／读不出压成两种码，就是这么静默掉的');
     }
+    // ---- c 格补刀（批次 301 / 队列 #108）：自认领那一格**唯一危险的方向** ----
+    //
+    // 加出口容易，加"只对本会话成立"的出口才难：把别人窗口内刚改的那几份报成自己刚改的，
+    // 等于把腿 2 整条拆掉 —— 而这条性质不写进闸门时，改坏 selftest 那张表里的任何一格都不会响
+    // （表是那只尺的**输出**，不是它的**约束**）。所以这里直接从判定层问四发，不经过对照表。
+    if (typeof mod.classify === 'function' && typeof mod.mineCensus === 'function') {
+      var claimBase = {
+        windowMs: 720000, stampState: 'fresh', stampAgeMs: 60000,
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 30000 }]
+      };
+      var ask = function (over) {
+        return mod.classify(Object.assign({}, claimBase, over || {}));
+      };
+      var own = ask({ stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'] });
+      if (own.verdict !== 'self-claimed' || own.blocked) {
+        bad.push('条子归本会话 + 名单覆盖全部窗口内新脏文件，却没走 self-claimed（实读 ' + own.verdict +
+          ' blocked=' + own.blocked + '）—— #108 那个出口没接上，每轮起手还得手工对账一遍');
+      }
+      var steal = ask({ stampSession: 'other-9', selfSession: 'me-1', mine: ['CHANGELOG.md'] });
+      if (steal.verdict === 'self-claimed' || !steal.blocked) {
+        bad.push('条子登记的是**别的会话**，`--mine` 却把它放行成 self-claimed（实读 ' + steal.verdict +
+          '）—— 腿 2 对别人那些脏文件的拦截被自认领顶掉了，这一族最贵的错就是这个');
+      }
+      var leak = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 30000 }, { path: 'page.js', isBuild: true, ageMs: 20000 }]
+      });
+      if (leak.verdict === 'self-claimed' || !leak.blocked) {
+        bad.push('名单**漏了一份**窗口内新且脏的文件却仍放行（实读 ' + leak.verdict +
+          '）—— "一份都不许漏"那一手没生效，报一个真名字就能连带提交别人的半成品');
+      }
+      var stale = ask({ stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'], stampState: 'stale', stampAgeMs: 30 * 60000 });
+      if (stale.verdict === 'self-claimed' || !stale.blocked) {
+        bad.push('条子陈旧（30 分钟）时 `--mine` 仍放行（实读 ' + stale.verdict +
+          '）—— 陈旧条子证明不了"这一轮真认领过"，那一格必须照旧当有人在写');
+      }
+      // 「早于认领」这一格现在**不关出口**（批次 306 / 队列 #111）：AGENTS §1.05 承诺的
+      // 「mtime 晚于认领」现场**永远读不出** —— 行首那枚是**最后一次 touch**（每完成一步就重刷），
+      // 于是「先把台账改完、收尾才认领」这一族正常工序结构性被读成别人在写。
+      // 政策反过来之后，这一格钉的是**反向**那半截：早于认领的必须**逐份点名到文件**，
+      // 不点名等于把别人正在改的那一份静默算进本轮（把 `preN` 那句整段摘掉，这里当场红）。
+      // 单件脏文件量不到这一手（只有一份时打印不出"份数"这个维度），所以这里给两份、一新一旧。
+      var mixold = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md', 'HANDOVER.md'], stampAgeMs: 3 * 60000,
+        dirty: [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 60000 }, { path: 'HANDOVER.md', isDoc: true, ageMs: 10 * 60000 }]
+      });
+      if (mixold.verdict !== 'self-claimed' || mixold.blocked) {
+        bad.push('两份都声明、其中一份 mtime 早于**最后一次 touch** 时不再放行（实读 ' + mixold.verdict +
+          ' blocked=' + mixold.blocked + '）—— 行首那枚不是"第一次认领"，"先改台账、收尾才认领"这一族就又被读成别人在写（#111）');
+      }
+      if (mixold.via !== 'mine-declared-preclaim') {
+        bad.push('早于认领那一族没走 `mine-declared-preclaim` 那一格（实读 via=' + mixold.via +
+          '）—— 出口与"全部晚于认领"共用同一句话时，盘上就再也分不出这一轮到底有没有旧账');
+      }
+      if (String(mixold.note || '').indexOf('早于认领（HANDOVER.md）') < 0) {
+        bad.push('放行那句话没把"早于认领"点名到文件（实读 note=' + String(mixold.note || '').slice(0, 120) +
+          '）—— 只说"有 1 份早于认领"等于没证据：下一轮无法判断那一份是不是本轮该提交的');
+      }
+      // 基准真的会换：同一份脏文件（1 分钟前改的），拿**最后一次 touch**（10 秒前）比是"认领前就脏着"，
+      // 拿条子里 `claimedAt=`（5 分钟前认领）比是"本轮改的"。这一格是 #111 的全部意义，
+      // 只钉上面那格的话，把 `refAge` 写死成 `g.stampAgeMs` 照样全绿。
+      var oneDirty = [{ path: 'CHANGELOG.md', isDoc: true, ageMs: 60000 }];
+      var claimLead = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        stampAgeMs: 10000, dirty: oneDirty
+      });
+      var claimReal = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['CHANGELOG.md'],
+        stampAgeMs: 10000, stampClaimMs: 5 * 60000, dirty: oneDirty
+      });
+      if (claimLead.via !== 'mine-declared-preclaim' || claimReal.via !== 'mine-declared') {
+        bad.push('条子里那句 `claimedAt=` 没参与基准（lead 读 ' + claimLead.via + ' / claim 读 ' + claimReal.via +
+          '）—— 基准还停在最后一次 touch，#111 修的是标签而不是判据，现场照旧读不出');
+      }
+      if (String(claimReal.note || '').indexOf('条子里 claimedAt=') < 0 ||
+        String(claimLead.note || '').indexOf('条子没写 claimedAt=') < 0) {
+        bad.push('基准出处没印进那句话（claim note=' + String(claimReal.note || '').slice(0, 110) +
+          ' / lead note=' + String(claimLead.note || '').slice(0, 110) +
+          '）—— 判"晚于认领"要有出处，否则下一轮只能拿散文猜是哪枚时刻在比');
+      }
+      // 反斜杠那一族必须真接上：命令行上敲 `src\page\xx.js` 是最自然的写法，对不上就成了**静默空操作**
+      // 两发都拿**同一份脏名单**（ageMs 30000 = 30 秒前刚改），只挪认领条子的年龄，才分得出"先后"量的是谁。
+      var censAfter = mod.mineCensus({ mine: ['CHANGELOG.md'], stampAgeMs: 60000 }, claimBase.dirty);   // 条子 1 分钟前 → 文件改在它**之后**
+      var censBefore = mod.mineCensus({ mine: ['CHANGELOG.md'], stampAgeMs: 1000 }, claimBase.dirty);    // 条子 1 秒前 → 文件改在它**之前**
+      var backslash = ask({
+        stampSession: 'me-1', selfSession: 'me-1', mine: ['tools\\check.js'],
+        dirty: [{ path: 'tools/check.js', ageMs: 30000 }]
+      });
+      if (backslash.verdict !== 'self-claimed') {
+        bad.push('名单敲成反斜杠（`tools\\check.js`）就不认了（实读 ' + backslash.verdict +
+          '）—— 路径归一没接上，自认领对最自然的写法是空操作');
+      }
+      if (censBefore.covered.length !== 0 || censBefore.before.length !== 1) {
+        bad.push('mtime **早于**认领条子的那一份没被认成"认领前就脏着"（covered=' + censBefore.covered.length +
+          ' before=' + censBefore.before.length + '）—— 让尺有牙的那一手是盘上读数，缺了它名单就是随便敲');
+      }
+      if (censAfter.covered.length !== 1 || censAfter.before.length !== 0) {
+        bad.push('mtime **晚于**认领条子的那一份被误判成旧账（covered=' + censAfter.covered.length +
+          ' before=' + censAfter.before.length + '）—— 反过来会把本轮自己的改动说成别人在写，#108 白修');
+      }
+      // ---- 基准那五格（批次 306 / 队列 #111）：只有「写得对」那一枚用自报值，其余四张脸一律退回盘上读数 ----
+      //
+      // 这一族的危险方向是**让自报字段说话**：`claimedAt=` 是可以随便敲的，若"读不出"被实现成
+      // "拿自报那枚减去点什么"，下一轮就能凭一句假话把认领前躺着的旧账洗成本轮改动（或直接反过来卡死）。
+      // 判据：**四种拿不到基准的脸，`ageMs` 必须逐字等于行首那次 touch**，且各自还要留下一句不同的话 ——
+      // 压成一句"退回行首"就读不出是哪一枚敲错了（AGENTS §2 #12）。
+      if (typeof mod.claimBase === 'function') {
+        var NOW = 1700000000000, TOUCH = 60000;   // 行首那次 touch = 1 分钟前
+        var faceOf = function (s) { return mod.claimBase(s, NOW, TOUCH); };
+        var bLead = faceOf({ claimRaw: null });
+        var bBad = faceOf({ claimRaw: '昨天下午', claimAtMs: NaN });
+        var bFuture = faceOf({ claimRaw: '2026-11-22T17:30:00.000Z', claimAtMs: NOW + 120000 });
+        var bNewer = faceOf({ claimRaw: '2026-11-22T16:39:30.000Z', claimAtMs: NOW - 30000 });
+        var bGood = faceOf({ claimRaw: '2026-11-22T16:32:00.000Z', claimAtMs: NOW - 300000 });
+        var bases = { '(没写)': bLead, '(读不出)': bBad, '(在未来)': bFuture, '(比 touch 还新)': bNewer };
+        Object.keys(bases).forEach(function (k) {
+          var r = bases[k];
+          if (r.ageMs !== TOUCH) {
+            bad.push('基准那格 ' + k + ' 交回的 ageMs 不是行首那次 touch（实读 ' + r.ageMs + '）—— ' +
+              '四种拿不到基准的脸必须**拿盘上读数**，退回任何自报值都等于让条子里那句话决定本轮动了哪几份');
+          }
+        });
+        if (bGood.base !== 'claimedAt' || bGood.ageMs !== 300000) {
+          bad.push('写得对的那枚 `claimedAt=` 反而没被采用（base=' + bGood.base + ' ageMs=' + bGood.ageMs +
+            '）—— #111 要修的就是这一格，全退回行首等于改动没落地');
+        }
+        var baseNames = [bLead.base, bBad.base, bFuture.base, bNewer.base, bGood.base];
+        var dup = {}; var collide = [];
+        baseNames.forEach(function (n) { if (dup[n]) collide.push(n); dup[n] = 1; });
+        if (collide.length) {
+          bad.push('基准那五格塌成了同一名（重复：' + collide.join('/') + ' 实读 ' + baseNames.join(' / ') +
+            '）—— 四张"拿不到"的脸各自要单独说话，压成一句就看不出条子里那枚到底错在哪');
+        }
+        if (bBad.note.indexOf('昨天下午') < 0) {
+          bad.push('读不出那一格没把条子里的**原值**印出来（实读 note=' + String(bBad.note).slice(0, 80) +
+            '）—— 只说"对不上日期"，下一轮还得重开条子才知道是谁敲错的');
+        }
+        if (bNewer.note.indexOf('还新') < 0) {
+          bad.push('「比行首那次 touch 还新」那一格没说话（实读 note=' + String(bNewer.note).slice(0, 80) +
+            '）—— 认领之后没再 touch 是条子自己前后矛盾，不点名就等于允许它把旧账洗白');
+        }
+      } else if (mod) {
+        bad.push(SRC + ' 没导出 claimBase —— 基准那五格只能靠对照表里那句话自证，闸门问不到判定层');
+      }
+    } else if (mod) {
+      bad.push(SRC + ' 没导出 mineCensus（或 classify）—— 自认领那一族的性质在闸门里问不到，只能读那张会被人改坏的表');
+    }
   } else if (mod) {
     bad.push(SRC + ' 没有导出 classify（只导出了那张表）—— 第 38 项只能读文本，判定层不能被人复用');
   }
@@ -6277,9 +8135,11 @@ function checkConcurrencyGate() {
   //
   // ⚠️ 判据**分两半各承重**（第 37 项 K11 那条教训就在上面几十行）：
   //    表行那一格与「真源」那一句是两件事，工具名在别处出现过不算登记。
+  // ⚠️ 取证窗**四处**共用同一枚行锚点尺 `mdHeadingAt`（批次 299 / 队列 #107）：抄在正文里的
+  //    节标题不算命中，只认顶格那一行 —— 否则台账笔记引一次标题，窗就切到别处。
   var agents = read('AGENTS.md');
-  var s10 = agents.indexOf('### 1.0');
-  var s11 = agents.indexOf('### 1.1');
+  var s10 = mdHeadingAt(agents, '### 1.0');
+  var s11 = mdHeadingAt(agents, '### 1.1');
   if (s10 < 0 || s11 < 0 || s11 <= s10) {
     bad.push('AGENTS.md 里取不到 §1.0~§1.1 那一段（读到 ' + s10 + '/' + s11 +
       '）—— 读不出单独占一格，不许因为扫不到就当这条规矩没事');
@@ -6297,10 +8157,16 @@ function checkConcurrencyGate() {
   }
 
   var hand = read('HANDOVER.md');
-  var hAt = hand.indexOf('起手工序');
-  if (hAt < 0) {
-    bad.push('HANDOVER.md 里没有「起手工序」那节 —— 接手的人只会在 AGENTS 里读到规矩、不知道命令怎么敲');
-  } else if (hand.slice(hAt, hAt + 4000).indexOf('check-concurrency') < 0) {
+  // 取证窗 = 从 §0.45 那行**顶格**标题起，到下一枚顶格 `### ` 标题为止（最后一节则到文末）。
+  // 取不到节标题交空串，由下面单独占一格（§2 #12：读不出不许塌进任何一格）。
+  var hAt = mdHeadingAt(hand, HANDOVER_START_TITLE);
+  var hNext = hAt >= 0 ? hand.indexOf('\n### ', hAt + HANDOVER_START_TITLE.length) : -1;
+  var handStart = hAt < 0 ? '' : (hNext > 0 ? hand.slice(hAt, hNext) : hand.slice(hAt));
+  if (!handStart) {
+    bad.push('HANDOVER.md 里取不到行首写着「' + HANDOVER_START_TITLE + '」的那一节 —— 取证窗按**行首的节标题**切，' +
+      '既不按「起手工序」那四个字（全文第一次命中可能落在页首台账），也不按抄在正文里的整枚标题（同一族第二张脸）。' +
+      '节没了，接手的人只会在 AGENTS 里读到规矩、不知道命令怎么敲');
+  } else if (handStart.indexOf('check-concurrency') < 0) {
     bad.push('HANDOVER.md 的「起手工序」那一节里没写 `tools/check-concurrency.js` —— 节在了但没说用哪件');
   }
 
@@ -6336,15 +8202,488 @@ function checkConcurrencyGate() {
     });
   }
 
+  // ---- f. 命令行那两个窗口口子必须真接进 probe()（批次 297 / 队列 #100）----
+  //
+  // 这一格治的不是"少一个语法糖"：AGENTS §1.05 与 tools/README.md 那张表**都写着** `--window-min=`，
+  // 而尺只认 `--window=<秒>` —— 于是「我以为窗口放到 40 分钟」与「12 分钟就放行」同时成立，
+  // 一次都不报错（§3.4「工具都报成功、只有最后一个生效」同族；对端三轮只读实测见
+  // `.workbuddy/partners/status-9b9cc386.md` 的 r68 / r70 / r114）。
+  // **行为那半截不在这里**：条子 raw 串整条过 `parseStamp → applyWindow → applyStamp` 由对照表
+  // 第 41~49 格钉（含"放宽只改打印、不改 verdict"那一格），这里只钉接线与可复用性。
+  var srcTxt = exists(SRC) ? read(SRC) : '';
+  if (!srcTxt) {
+    bad.push(SRC + ' 那份源码读不出（空）—— 窗口接线没有可比的东西，单独占一格，不许当通过（§2 #12）');
+  } else {
+    var wireHits = srcTxt.split("windowMin: argStr('window-min', null)").length - 1;
+    if (wireHits !== 2) {
+      bad.push('窗口口子的接线只数到 ' + wireHits + " 处（该是 2 处：起手与收尾交回 `--done` 两条 CLI 路径）—— " +
+        '少一处就是那条路上 `--window-min=` 静默无效，而 `--selftest` 照样整表全绿');
+    }
+    if (srcTxt.indexOf('cliWindow(opts.windowSec, opts.windowMin)') < 0) {
+      bad.push('probe() 没把两个口子交给 cliWindow —— 参数收下了却没人换算，等于口子只对打印开着');
+    }
+    // 反向验证 K5 量出来的那一格：把 probe() 里 `applyWindow(g, s, cw);` 整行摘掉，**自证表照样 50/50 全绿**
+    // （第 41~49 格是直接调那三个纯函数的，不经过 probe），而真跑那一条路上条子里的 window= 就读不回来了。
+    // 这就是 §5「摘掉某道闸、没有任何一格会红，那一格就是要补的对照」现场撞上的形状。
+    var probeAt = srcTxt.indexOf('function probe(');
+    if (probeAt < 0) {
+      bad.push('源码里读不出 `function probe(` —— 接线判据没有可比的东西，单独占一格，不许塌进"接线没问题"');
+    } else {
+      var probeBody = srcTxt.slice(probeAt, srcTxt.indexOf('\n}', probeAt) > 0 ? srcTxt.indexOf('\n}', probeAt) : srcTxt.length);
+      var awAt = probeBody.indexOf('applyWindow(g, s, cw);');
+      var asAt = probeBody.indexOf('applyStamp(g, s, now);');
+      if (awAt < 0) {
+        bad.push('probe() 里没有人调 applyWindow —— 窗口换算只活在对照表里，真跑那一条路上条子的 window= 读不回来（自证整表照旧全绿）');
+      } else if (asAt >= 0 && awAt > asAt) {
+        bad.push('probe() 里 applyWindow 排在 applyStamp **之后** —— 窗口先定，applyStamp 才拿它对「新鲜」判定；顺序倒了放宽就不进判据');
+      }
+    }
+    var mw = mod || {};
+    if (typeof mw.applyWindow !== 'function' || typeof mw.cliWindow !== 'function') {
+      bad.push('窗口那两个纯函数没导出（applyWindow=' + typeof mw.applyWindow +
+        ' / cliWindow=' + typeof mw.cliWindow + '）—— 对照表只能重抄一份换算口径，两处必然各自漂移');
+    }
+  }
+
+  // ---- g. 窗口承诺的三页文档要与代码同源（同一批次的另一半）----
+  //
+  // 反方向也要响：文档把 180 分钟改成别的数、或整段措辞改写掉，都是"接手的人照那一页等一个不存在的口径"。
+  var capMin = mod && Number(mod.WINDOW_CAP_MS) > 0 ? Math.round(Number(mod.WINDOW_CAP_MS) / 60000) : 0;
+  var defMin = mod && Number(mod.DEFAULT_WINDOW_MS) > 0 ? Math.round(Number(mod.DEFAULT_WINDOW_MS) / 60000) : 0;
+  if (!capMin || !defMin) {
+    bad.push(SRC + ' 读不出封顶／默认窗口（capMin=' + capMin + ' defMin=' + defMin +
+      '）—— 没有基准就没法比文档，这一格单独红，不许读成"文档与代码一致"');
+  } else {
+    var agAt = mdHeadingAt(agents, '### 1.05');
+    var agTo = mdHeadingAt(agents, '### 1.06');
+    var tAt = mdHeadingAt(treadme, '#### 起手先问两道');
+    var tNext = tAt >= 0 ? treadme.indexOf('\n#### ', tAt + 6) : -1;
+    var winPages = [
+      { name: 'AGENTS.md §1.05', body: agAt >= 0 && agTo > agAt ? agents.slice(agAt, agTo) : '', defRe: /默认 \*?\*?(\d+) 分钟/ },
+      { name: 'tools/README.md 的工具表那一行', body: (treadme.match(/^\|\s*`check-concurrency\.js`\s*\|.*$/m) || [''])[0] },
+      { name: 'tools/README.md 的专节', body: tAt >= 0 && tNext > tAt ? treadme.slice(tAt, tNext) : '' },
+      { name: 'HANDOVER.md 的起手工序', body: handStart, defRe: /≤ ?\*?\*?(\d+) 分钟/ }
+    ];
+    winPages.forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 那一页的窗口口径量不到，单独占一格（不许塌进"文档没提窗口所以没事"）');
+        return;
+      }
+      if (p.body.indexOf('--window-min=<分>') < 0) {
+        bad.push(p.name + ' 里没有 `--window-min=<分>` 这个口子名 —— 承诺被整段改写时扫描会静默变成 0 命中（§2 #21 同一族）');
+      }
+      if (!/只(能)?放宽/.test(p.body)) {
+        bad.push(p.name + ' 没说窗口「只放宽不收窄」—— 收窄等于认领的人自己把门拆了，这一条不能只活在代码里');
+      }
+      var cm = p.body.match(/封顶 \*?\*?(\d+) 分钟/);
+      if (!cm) {
+        bad.push(p.name + ' 没写出放宽的封顶分钟数 —— 没有数就没有对账，读者只会以为能无限放宽');
+      } else if (Number(cm[1]) !== capMin) {
+        bad.push(p.name + ' 写「封顶 ' + cm[1] + ' 分钟」，而代码里 WINDOW_CAP_MS 是 ' + capMin +
+          ' 分钟 —— 要改文档，不许改判据');
+      }
+      if (p.defRe) {
+        var dm = p.body.match(p.defRe);
+        if (!dm) {
+          bad.push(p.name + ' 里找不到"默认窗口 N 分钟"那句 —— 措辞改写掉了，这一页就不再对任何人承诺默认窗口');
+        } else if (Number(dm[1]) !== defMin) {
+          bad.push(p.name + ' 写默认 ' + dm[1] + ' 分钟，而 DEFAULT_WINDOW_MS 是 ' + defMin + ' 分钟 —— 同上，改文档不改尺');
+        }
+      }
+    });
+  }
+
+  // ---- h. 自认领那一出口要真接线，且「分 N 格」那个数在四页文档里与代码同源（批次 301 / 队列 #108）----
+  //
+  // 这一格治两种"改完等于没改"：
+  //  ① `--mine=` 只在起手探针那一支 CLI 里读，另一支（`--done` 那一路）拿到 undefined ——
+  //    selftest 问的是 `classify()`，天生量不到 CLI 接线（与 f 格同一族，那一格治的是窗口口子）。
+  //  ② verdict 新增一型，代码改了而文档还写着旧的数。接手的人照那一页找"第六格"找不到，
+  //    报出来的是一句听起来像"这型没实现"的话（批次 142 那一族：手抄的数没有尺对着）。
+  var CN_NUM = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+  var verList = mod && Object.prototype.toString.call(mod.VERDICTS) === '[object Array]' ? mod.VERDICTS : null;
+  if (!verList || !verList.length) {
+    bad.push(SRC + ' 里没有 VERDICTS 那份名单 —— 文档里那句"分 N 格"没有基准可比，这一格单独红，不许读成"文档没问题"');
+  } else {
+    var hAgents = read('AGENTS.md');
+    var hTreadme = read('tools/README.md');
+    var hHand = read('HANDOVER.md');
+    var hAgAt = mdHeadingAt(hAgents, '### 1.05');
+    var hAgTo = mdHeadingAt(hAgents, '### 1.06');
+    var hTAt = mdHeadingAt(hTreadme, '#### 起手先问两道');
+    var hTNext = hTAt >= 0 ? hTreadme.indexOf('\n#### ', hTAt + 6) : -1;
+    var hHandBody = (function () {
+      if (!hHand) return '';
+      var a = mdHeadingAt(hHand, HANDOVER_START_TITLE);
+      if (a < 0) return '';
+      var n = hHand.indexOf('\n### ', a + 1);
+      return n > a ? hHand.slice(a, n) : hHand.slice(a);
+    })();
+    var hVerdictPages = [
+      { name: 'AGENTS.md §1.05', body: hAgAt >= 0 && hAgTo > hAgAt ? hAgents.slice(hAgAt, hAgTo) : '', re: /判定分\*{1,2}([一二两三四五六七八九十\d]+)格/ },
+      { name: 'tools/README.md 的工具表那一行', body: (hTreadme.match(/^\|\s*`check-concurrency\.js`\s*\|.*$/m) || [''])[0], re: /([一二两三四五六七八九十\d]+)种 verdict/ },
+      { name: 'tools/README.md 的专节', body: hTAt >= 0 && hTNext > hTAt ? hTreadme.slice(hTAt, hTNext) : '', re: /用法与([一二两三四五六七八九十\d]+)格口径/ },
+      { name: 'HANDOVER.md 的起手工序', body: hHandBody, re: /([一二两三四五六七八九十\d]+)种 `verdict`/ }
+    ];
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 那一页的 verdict 口径量不到，单独占一格（不许塌进"文档没提就当一致"）');
+        return;
+      }
+      var m = p.body.match(p.re);
+      if (!m) {
+        bad.push(p.name + ' 里找不到"N 格 / N 种 verdict"那句 —— 措辞被整段改写时扫描静默变成 0 命中，那是最坏的一种绿（§2 #21）');
+      } else {
+        var num = /^\d+$/.test(m[1]) ? Number(m[1]) : CN_NUM[m[1]];
+        if (!num) {
+          bad.push(p.name + ' 那句里的数量词「' + m[1] + '」读不出数 —— 不许猜，单独占一格');
+        } else if (num !== verList.length) {
+          bad.push(p.name + ' 写「' + m[1] + '」格，而 ' + SRC + ' 的 VERDICTS 有 ' + verList.length +
+            ' 型（' + verList.join(' / ') + '）—— 要改文档，不许改判据');
+        }
+      }
+      if (p.body.indexOf('--mine') < 0) {
+        bad.push(p.name + ' 没提 `--mine=` 这个出口 —— 自认领那一手只活在代码里，下一轮照样每轮手工对账');
+      }
+      if (p.body.indexOf('self-claimed') < 0) {
+        bad.push(p.name + ' 没写 `self-claimed` 那一型 —— 读者拿旧的名单去核判定，会把放行读成"闸坏了"');
+      }
+      if (p.body.indexOf('claimedAt=') < 0) {
+        bad.push(p.name + ' 没提条子里那句 `claimedAt=` —— 认领时刻与"最后一次 touch"现在分开了，那一页还只教行首那枚，"先改台账、收尾才认领"这一族就照旧被读成别人在写');
+      }
+    });
+    if (!srcTxt) {
+      bad.push(SRC + ' 读不回源码 —— `--mine` 接线与用法头这一族量不到，单独红');
+    } else {
+      var mineHits = srcTxt.split("mine: argStr('mine', '')").length - 1;
+      if (mineHits !== 2) {
+        bad.push('`mine: argStr(...)` 在 ' + SRC + ' 里命中 ' + mineHits +
+          ' 处，应为 2 处（起手探针 + `--done` 那一路各一发）—— 少接一支，同一条命令换个入口 `--mine=` 就是不生效，而 selftest 全绿');
+      }
+      var hHeaderEnd = srcTxt.indexOf('\n */');
+      var hHeader = hHeaderEnd > 0 ? srcTxt.slice(0, hHeaderEnd) : '';
+      if (!hHeader) {
+        bad.push(SRC + ' 顶部的用法块取不到 —— 那一块是人手敲命令时唯一会读的东西，读不出不许当"写法没问题"');
+      } else if (hHeader.indexOf('--mine=') < 0) {
+        bad.push(SRC + ' 顶部的用法块里没写 `--mine=` —— 照着那一行敲命令的人不知道有这个出口，等于没有这个出口');
+      }
+      var claimAt = srcTxt.indexOf('if (stampSelf && !mc.missed.length)');
+      if (claimAt < 0) {
+        bad.push(SRC + ' 里找不到自认领那一判据（锚点 `if (stampSelf && !mc.missed.length)`）—— 出口被整句改写掉时这一格静默失守，不许读成"逻辑还在"');
+      } else {
+        var claimBody = srcTxt.slice(claimAt, claimAt + 900);
+        if (claimBody.indexOf('mc.before.length') < 0 || claimBody.indexOf('mine-declared-preclaim') < 0) {
+          bad.push('自认领那一判据丢了「哪几份早于认领」那一格 —— 早于认领现在不关出口，但必须点名到文件；不点名等于把别人正在改的那一份静默算进本轮');
+        }
+        if (claimBody.indexOf('REF_SRC_TXT[') < 0) {
+          bad.push('自认领那句话没印「基准取哪一枚时刻」—— 判"晚于认领"要有出处（比的是行首那次 touch 还是条子里 `claimedAt=`），否则下一轮只能拿散文猜');
+        }
+      }
+      // 新鲜度只许读盘上那次 touch：自报的 `claimedAt=` 一接管，条子就变成谁都能发的永久门卡。
+      //
+      // ⚠️ 拿 `match(/g\.stampState = [^\n]*/)` 的**第一发**当那一行是一把空守卫：真源里前面
+      // 先有三处 `g.stampState = 'absent' / s.state / 'blank'`，第一发永远落在那一族字面量赋值上，
+      // 于是把"按窗口算新鲜度"那一行改成读 `stampClaimMs` 也**一条都不红**（批次 306 反向验证撞出来的）。
+      // 认那一行的维度是**它比的是窗口**，不是它长得像赋值。
+      var stLines = srcTxt.match(/g\.stampState = [^\n]*/g) || [];
+      var freshCands = stLines.filter(function (l) { return l.indexOf('windowMs') >= 0; });
+      if (!freshCands.length) {
+        bad.push(SRC + ' 里找不到"按窗口算新鲜度"那一行 `stampState` 赋值（全文 ' + stLines.length +
+          ' 处赋值里没有一处比 `windowMs`）—— "自报值不许接管新鲜度"这一手量不到了，单独红');
+      } else if (freshCands.length > 1) {
+        bad.push(SRC + ' 有 ' + freshCands.length + ' 处按窗口算的 `stampState` 赋值 —— 尺只认一行的话另一行就是没人看的后门，先说清哪一行才算数');
+      } else if (freshCands[0].indexOf('stampClaimMs') >= 0) {
+        bad.push('stampState 那一行读的是自报的 `claimedAt=` —— 把认领时刻往前写就能让一条没人碰的旧条子永远读成新鲜，这一族的门卡不许这么发');
+      }
+    }
+  }
+
+  // ---- i. 条目归属那一维要真接线（批次 319 / 队列 #121）----
+  //
+  // 这一格治五族"改完等于没改"：
+  //  ① `--task=` 只在 selftest 的内存读数里成立，CLI 没接 —— 现场起手照旧读不到归属，
+  //    而整套对照全绿（selftest 问的是纯函数，天生量不到命令行接线，与 f / h 格同一族）。
+  //  ② 有人把 `--task=` 也接进 `--done` 那一路 —— 那张条子的语义是「我要写」，交回只看条子。
+  //    让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的路。
+  //  ③ 两维被压成一维（`blockedFiles` 那一枚丢了）—— 于是「文件可以动、这一枚别领」读成「停工」，
+  //    而这是本队列立这一维唯一要买的东西。
+  //  ④ state 名单加了一型而对照表没同步 —— 那一型坏了没人知道（与 b 格同一族）。
+  //  ⑤ 锚点写在**全文**而不是写在**该在的那个函数**里 —— `applyTask(v, taskReadout({` 在 selftest
+  //    的合成读数里也有一发（`grep -n` 数到 2 处）。拿全文 indexOf 当判据，把 probe() 里那一发删掉
+  //    尺照样绿，正是要拦的那件"现场读不到"（§5「取证用的那个字符串不许同时是被比对的那个字符串」同族）。
+  function iBody(name) {
+    var a = srcTxt.indexOf('function ' + name + '(');
+    if (a < 0) return null;
+    var b = srcTxt.indexOf('\nfunction ', a);
+    return b < 0 ? srcTxt.slice(a) : srcTxt.slice(a, b);
+  }
+  var iStates = mod && Object.prototype.toString.call(mod.TASK_STATES) === '[object Array]' ? mod.TASK_STATES : null;
+  var iMissing = [];
+  ['taskReadout', 'ownerCensus', 'applyTask', 'readBoard', 'TASK_STATES', 'TASK_RELEASED', 'BOARD'].forEach(function (k) {
+    if (!mod || mod[k] === undefined) iMissing.push(k);
+  });
+  if (iMissing.length) {
+    bad.push(SRC + ' 少了条目那一维的出口：' + iMissing.join(' / ') +
+      ' —— 判定层不能被复用时，这一维只能靠散文核（与「没导出 classify」同一族）');
+  }
+  if (!iStates || !iStates.length) {
+    bad.push(SRC + ' 读不回 TASK_STATES 那份名单 —— 文档里那句"state N 种"没有基准可比，单独红，不许读成"归属口径没问题"');
+  }
+  if (!srcTxt) {
+    bad.push(SRC + ' 读不回源码 —— 条目归属那一维的接线量不到，单独红');
+  } else {
+    var taskHits = srcTxt.split("task: argStr('task', '')").length - 1;
+    if (taskHits !== 1) {
+      bad.push('`task: argStr(...)` 在 ' + SRC + ' 里命中 ' + taskHits + ' 处，应为 **1** 处 —— ' +
+        '这一枚与 `--mine=` 不同，只许接在起手读取那一发；0 处则是 CLI 根本没接，selftest 全绿而现场读不到归属');
+    }
+    var doneAt = srcTxt.indexOf('hasFlag(\'done\')');
+    var doneHits = srcTxt.split("hasFlag('done')").length - 1;
+    var doneWin = '';
+    if (doneAt >= 0) {
+      // 取的是那一发 probe 的**实参对象**，不是"往后数若干字符"—— 定长窗会越过 `} else {`
+      // 一直吃到起手那一支里的 `task:`，于是干净树上恒红（§5「取证窗要按节切，不按定长字符窗」同族）。
+      var dpAt = srcTxt.indexOf('probe({', doneAt);
+      var dpEnd = dpAt < 0 ? -1 : srcTxt.indexOf('});', dpAt);
+      if (dpAt >= 0 && dpEnd > dpAt) doneWin = srcTxt.slice(dpAt, dpEnd);
+    }
+    if (doneHits !== 1 || doneAt < 0) {
+      bad.push(SRC + ' 里 `hasFlag(\'done\')` 命中 ' + doneHits + ' 处（应为 1）—— 交回那一支读不出来，' +
+        '「`--done` 不许板块上的 owner」这一格就没有证人，单独红，不许塌进通过');
+    } else if (!doneWin) {
+      bad.push(SRC + ' 的 `--done` 那一路读不出它传给 probe() 的实参 —— 同上，读不出单独占一格');
+    } else if (doneWin.indexOf('task:') >= 0) {
+      bad.push(SRC + ' 的 `--done` 那一路接了 `task:` —— 条子的语义是「我要写」，交回只看条子归谁；' +
+        '让板上的 owner 参与交回判定，等于给「替别人删条子」那一族多开一条把板读成许可的路（AGENTS §1.05）');
+    }
+    var probeBody = iBody('probe');
+    if (probeBody === null) {
+      bad.push(SRC + ' 里找不到 `function probe(` —— 条目那一维接到哪儿了量不到，不许因"全文有锚点"就算通过');
+    } else if (probeBody.indexOf('applyTask(v, taskReadout({') < 0) {
+      bad.push('probe() 自己没把条目那一维并进总判定（probe 体内找不到 `applyTask(v, taskReadout({`）—— ' +
+        '两维各说各话时，起手那句 exit 码永远只反映文件那一维');
+    }
+    // argv 那一发（队列 #201）：判据是**调用点普查**，不是「那枚字面量命中几处」。
+    // 两种数法都会读成假话：字面量在形状判据与反面证人里本来就要各出现一次（数命中处数会把它们
+    // 报成「手敲了第二份」），而 `gitJsonish` 还兼着发另一发 `git log -1`（数调用点时那一发是合法的）。
+    // 所以只问一件事：凡是发 status 的调用点，必须消费那份常数；摘掉 quote-off 由形状那一维管。
+    var argvNoDef = srcTxt.replace(/function gitJsonish\(/g, 'function ARGV_DEF(');
+    var argvCalls = argvNoDef.match(/gitJsonish\(([^)]*)\)/g) || [];
+    if (!argvCalls.length) {
+      bad.push(SRC + ' 里一处 `gitJsonish(` 调用点都没有 —— 那一发 git status 没人发，读不出单独红（§2 #12）');
+    }
+    var argvConsuming = 0, argvStray = [];
+    argvCalls.forEach(function (call) {
+      var arg = call.slice('gitJsonish('.length, -1);
+      if (arg === 'GIT_STATUS_ARGV') { argvConsuming++; return; }
+      if (arg.indexOf("'status'") >= 0 || arg.indexOf("'--porcelain'") >= 0) argvStray.push(arg);
+    });
+    if (!argvConsuming) {
+      bad.push(SRC + ' 没有一个调用点消费 GIT_STATUS_ARGV —— 常数写着却没人发它，等于又回到手敲那一版');
+    }
+    if (argvStray.length) {
+      bad.push(SRC + ' 里有 ' + argvStray.length + ' 处手敲的 status argv（' + argvStray.join(' / ') + '）—— ' +
+        '两处必然各自漂移，摘掉其中一处照样全绿');
+    }
+    if (!mod || mod.GIT_STATUS_ARGV === undefined) {
+      bad.push(SRC + " 没导出 GIT_STATUS_ARGV —— 形状只能靠对照表里那句话自证，闸门问不到常数本体");
+    } else if (typeof mod.argvShapeProblems !== 'function') {
+      bad.push(SRC + " 没导出 argvShapeProblems —— 形状判据被抄第二份就是两处各自漂移（口径同『掩码只许有一份』）");
+    } else {
+      var shapeBad = mod.argvShapeProblems(mod.GIT_STATUS_ARGV);
+      if (shapeBad.length) bad.push(SRC + " 那份常数的形状不对：" + shapeBad.join('；'));
+      var witnessArgv = ['-c', 'core.quotePath=false', 'status', '--porcelain'];
+      witnessArgv.splice(1, 1);
+      if (!mod.argvShapeProblems(witnessArgv).length) {
+        bad.push(SRC + " 的反面证人失效：摘掉 quote-off 的那一份没被判红 —— 这一维是永远绿的空尺（AGENTS §5）");
+      }
+    }
+    var prBody2 = iBody('probe');
+    if (prBody2 === null) {
+      bad.push(SRC + " 里找不到 `function probe(` —— 调用点有没有消费那份常数量不到，单独红，不许因『全文有锚点』就算通过");
+    } else if (prBody2.indexOf('gitJsonish(GIT_STATUS_ARGV)') < 0) {
+      bad.push(SRC + " 的 probe() 里没有 `gitJsonish(GIT_STATUS_ARGV)` —— 常数写着却没人消费，等于又回到手敲那一版");
+    }
+    var apBody = iBody('applyTask');
+    if (apBody === null) {
+      bad.push(SRC + ' 里找不到合并函数 `function applyTask(` —— 两维不许压成一维，压了就没有证人');
+    } else {
+      if (apBody.indexOf('v.blockedFiles = !!v.blocked') < 0) {
+        bad.push('applyTask 丢了「文件那一维单独留一格」—— 首句「可以动 / 本轮收窄」一旦跟着条目走，' +
+          '「文件可以动，条目归别家」就退化成停工（§2 #12 同一族）');
+      }
+      if (apBody.indexOf('Math.max(v.exit, t.exit)') < 0) {
+        bad.push('applyTask 没取更严那一头的出口码 —— 文件已被人占住(1) 时会因"问法坏了"降级成读不出(2)，那是一次把阻塞读成"只是看不清"');
+      }
+    }
+    var repBody = iBody('reportLines');
+    if (repBody === null) {
+      bad.push(SRC + ' 里找不到 `function reportLines(` —— 起手打印那一面量不到，两维是否被压成一维无人知道');
+    } else {
+      if (repBody.indexOf('blockedFiles: typeof v.blockedFiles') < 0) {
+        bad.push('reportLines 的 --json 那一行没交 `blockedFiles` —— 机器读的那一面只剩压完的总判定，两维在证据里就并成一根了');
+      }
+      if (repBody.indexOf('（文件可以动，条目归别家）') < 0 || repBody.indexOf('（文件可以动，条目归属读不出）') < 0) {
+        bad.push('reportLines 里那句"文件可以动"的分格说法不见了 —— 归因通道一断，"换一条领"与"停工"就读成一个了' +
+          '（AGENTS §5「让为什么没做变成读得回来的值」同族）');
+      }
+    }
+    var iPrint = String(typeof out === 'string' ? out : '').match(/state\s+(\d+)\s+种/);
+    if (!iPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「state N 种」—— 条目那一维的覆盖格数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (iStates && Number(iPrint[1]) !== iStates.length) {
+      bad.push(SRC + ' 打印 state ' + iPrint[1] + ' 种，而 TASK_STATES 有 ' + iStates.length +
+        ' 型 —— 新加那一型没进对照表就是"那一型坏了没人知道"（与 b 格同一族）');
+    }
+  }
+  var iTasks = [];
+  if (mod && hVerdictPages && hVerdictPages.length) {
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) return;
+      if (p.body.indexOf('--task=') < 0) {
+        bad.push(p.name + ' 没提 `--task=#NN` 这一问 —— 归属这一维只活在代码里，下一轮照旧靠散文猜谁领了哪条');
+      } else {
+        iTasks.push(p.name);
+      }
+    });
+    if (!iTasks.length) {
+      bad.push('四页登记里没有一处提到 `--task=` —— 一把只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中，那是最坏的一种绿（§2 #21 同一族）');
+    }
+  }
+
+  // ---- j. 盘证与复跑那两维要真接线（批次 406 / 队列 #209）----
+  //
+  // 现场那一族的形状：同一发 `node tools/check-concurrency.js` 两分钟给出两种判定，而印出来的
+  // 「条子距今 14 分钟」与按 OS 时钟独立算那枚 mtime（651 分钟）对不上 —— 因为**门从来没问过盘**：
+  // 全文 `grep -n "STAMP" | grep statSync` 命中 0 发，腿 1 的新鲜度 100% 建立在手敲的文本上。
+  // 这一格治四族"改完等于没改"：
+  //  ① 对撞函数写了、probe() 却没去 stat 那枚文件 —— selftest 全在合成读数上跑，真盘那一条永远量不到（与 f / i 格同一族）。
+  //  ② 函数在、判据没接到拦线上 —— 门照样按文本放行，盘证只活在 `--json` 的字段里给人看。
+  //  ③ 符号写反（把"文本比盘新"当成保守方向）—— 现场那一族被读成 disk-newer，那一维永不响。
+  //  ④ `--recheck` 只打印不复跑（或只 probe 一发再和自己对撞）—— 恒绿的自指，正是 §5 那句「判据自指 = 永远绿的空尺」。
+  var jMissing = [];
+  ['stampCorr', 'STAMP_CORRS', 'STAMP_CORR_TOL_MS', 'recheckShape', 'recheckCensus', 'RECHECK_KEYS', 'CORR_NOW'].forEach(function (k) {
+    if (!mod || mod[k] === undefined) jMissing.push(k);
+  });
+  if (jMissing.length) {
+    bad.push(SRC + ' 少了盘证／复跑那一头的出口：' + jMissing.join(' / ') +
+      ' —— 判据不能被复用时，闸只能重抄一份口径，两处必然各自漂移（与「没导出 classify」同一族）');
+  }
+  var jCorrs = mod && Object.prototype.toString.call(mod.STAMP_CORRS) === '[object Array]' ? mod.STAMP_CORRS : null;
+  if (!jCorrs || !jCorrs.length) {
+    bad.push(SRC + ' 读不回 STAMP_CORRS 那份名单 —— 文档里那句「盘证 N 态」没有基准可比，单独红（§2 #12）');
+  }
+  var jProbe = typeof iBody === 'function' ? iBody('probe') : null;
+  var jClassify = typeof iBody === 'function' ? iBody('classify') : null;
+  if (jProbe === null || jClassify === null) {
+    bad.push(SRC + ' 里找不到 `function probe(` / `function classify(` —— 盘证接到哪儿了量不到，不许因"全文有锚点"就算通过');
+  } else {
+    if (jProbe.indexOf('fs.statSync(STAMP)') < 0) {
+      bad.push('probe() 没有 `fs.statSync(STAMP)` —— 现场那一族（文本 14 分／盘 651 分）就是这么藏住的：' +
+        '对撞函数写得再全，盘上那枚独立读数没人取，腿 1 还是只认自己填的票');
+    }
+    if (jClassify.indexOf("stamp-uncorroborated") < 0) {
+      bad.push('classify() 里没有 `stamp-uncorroborated` 那一格 —— 盘证读回来了却没接到拦线上，取证时只多一个字段、放行照旧');
+    }
+    if (jClassify.indexOf('stampSelf &&') < 0 || jClassify.indexOf("corr === 'text-newer'") < 0) {
+      bad.push('classify() 那道闸没写明「归本会话 + 文本比盘新」两个条件 —— 无条件拦会把只读轮也锁死，不拦则现场那一族照旧过关');
+    }
+  }
+  if (srcTxt.indexOf("hasFlag('recheck')") < 0 || srcTxt.indexOf('recheckCensus(recheckShape(v), recheckShape(v2))') < 0) {
+    bad.push(SRC + ' 的 CLI 没有 `--recheck` 那发对账（开关或 recheckCensus(两发) 读不回）—— 复跑只是模块里的函数，命令行上没人执行得到');
+  }
+  if (mod && typeof mod.stampCorr === 'function' && typeof mod.classify === 'function') {
+    var jNow = Number(mod.CORR_NOW) || Date.parse('2026-12-16T10:00:00Z');
+    // 现场那一族原样重放：文本 14 分、盘 651 分 ⇒ 必须读成"没有盘证"，且**符号**要站在拦线这一侧
+    var j现场 = mod.stampCorr({ stampState: 'fresh', stampAgeMs: 14 * 60000, stampMtimeMs: 651 * 60000 }, jNow);
+    if (j现场 !== 'text-newer') {
+      bad.push('现场那一族（文本距今 14 分／mtime 距今 651 分）被 stampCorr 读成 ' + JSON.stringify(j现场) +
+        '，该是 text-newer —— 读成 disk-newer 就是把"造假"当成"保守方向"，那一维等于没立');
+    }
+    var j同刻 = mod.stampCorr({ stampState: 'fresh', stampAgeMs: 14 * 60000, stampMtimeMs: 14 * 60000 }, jNow);
+    if (j同刻 !== 'agree') {
+      bad.push('文本与 mtime 同刻却读成 ' + JSON.stringify(j同刻) + '（该是 agree）—— 恒拦的闸与没有闸一样害人（AGENTS §5 会误报的守卫）');
+    }
+    var jBlock = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'me-j', selfSession: 'me-j', stampCorr: 'text-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jBlock.verdict !== 'writing' || jBlock.via !== 'stamp-uncorroborated' || !jBlock.blocked || jBlock.exit !== 1) {
+      bad.push('本会话的新鲜条子没有盘证却被读成 verdict=' + jBlock.verdict + ' via=' + jBlock.via +
+        ' exit=' + jBlock.exit + ' blocked=' + jBlock.blocked + ' —— 应当整体撤回放行（这一族的通行证是手敲的）');
+    }
+    var jPass = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'me-j', selfSession: 'me-j', stampCorr: 'disk-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jPass.blocked) {
+      bad.push('盘比文本新（保守方向）也被拦了（via=' + jPass.via + '）—— 新维度误伤：写完再碰一次条子就把自己锁死');
+    }
+    var jForeign = mod.classify({
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 14 * 60000,
+      stampSession: 'other-j', selfSession: 'me-j', stampCorr: 'text-newer', dirty: [], freshCleanBuild: 0
+    });
+    if (jForeign.via !== 'stamp-fresh') {
+      bad.push('别家的新鲜条子被新维度抢了话（via=' + jForeign.via + '，该是 stamp-fresh）—— 两族各说各的，归因证据不能混');
+    }
+    if (typeof mod.recheckCensus === 'function' && typeof mod.recheckShape === 'function') {
+      var jA = mod.recheckShape(mod.rcV ? mod.rcV({ stampCorr: 'agree' }) : { verdict: 'quiet', via: 'clean', exit: 0, raw: { windowMs: 720000, dirty: [], stampCorr: 'agree' } });
+      var jB = mod.recheckShape({ verdict: 'writing', via: 'stamp-uncorroborated', exit: 1, raw: { windowMs: 720000, dirty: [], stampCorr: 'text-newer' } });
+      var jSame = mod.recheckCensus(jA, jA);
+      if (!jSame.same) bad.push('复跑对账把同一发读数和它自己判成漂移（' + jSame.drift.join(' / ') + '）—— 恒红的尺');
+      var jOne = mod.recheckCensus(jA, null);
+      if (jOne.same || jOne.exit !== (mod.EXIT ? mod.EXIT.unreadable : 2)) {
+        bad.push('只跑到一发却被读成 same=' + jOne.same + ' / exit=' + jOne.exit +
+          ' —— "没有第二次读数"必须单独占读不出那一格（2），不许塌进一致（§2 #12）');
+      }
+      var jDrift = mod.recheckCensus(jA, jB);
+      if (jDrift.same || jDrift.exit !== (mod.EXIT ? mod.EXIT.blocked : 1)) {
+        bad.push('两发给出不同判定却被读成 same=' + jDrift.same + ' / exit=' + jDrift.exit +
+          ' —— 不可复跑的放行照样放行，正是 #209 要拦的那件事');
+      } else if (!jDrift.drift.length || jDrift.drift.join(' / ').indexOf('判定') < 0) {
+        bad.push('复跑漂移说不出**哪一格**变了（实际 ' + JSON.stringify(jDrift.drift.join(' / ')) + '）—— 只剩一句"不稳定"就没了取证');
+      }
+    }
+    var jPrint = String(typeof out === 'string' ? out : '').match(/盘证\s+(\d+)\s+态/);
+    if (!jPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「盘证 N 态」—— 这一维的覆盖格数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (jCorrs && Number(jPrint[1]) !== jCorrs.length) {
+      bad.push(SRC + ' 打印盘证 ' + jPrint[1] + ' 态，而 STAMP_CORRS 有 ' + jCorrs.length +
+        ' 态 —— 新加那一态没进对照表就是"那一态坏了没人知道"（与 b 格同一族）');
+    }
+  }
+  var jDocs = [];
+  if (mod && hVerdictPages && hVerdictPages.length && jCorrs) {
+    hVerdictPages.forEach(function (p) {
+      if (!p.body) return;
+      if (p.body.indexOf('--recheck') < 0) {
+        bad.push(p.name + ' 没提 `--recheck` 这一问 —— 复跑对账只活在代码里，下一轮照旧拿一发不可复跑的读数开工');
+      } else if (p.body.indexOf('盘证') < 0) {
+        bad.push(p.name + ' 提了 `--recheck` 却没说「盘证」（文本 × mtime 对撞）—— 开关名与判据分开写，读者只会以为复跑是重试');
+      } else {
+        jDocs.push(p.name);
+      }
+    });
+    if (!jDocs.length) {
+      bad.push('四页登记里没有一处提到盘证／`--recheck` —— 一把只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中（§2 #21 同一族）');
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
     return;
   }
   pass('起手先问两道（腿 1 自报条 + 腿 2 盘上 mtime∧脏 同时成立）：' + SRC + ' 对照表 ' +
-    ((mod && mod.CELLS) || []).length + ' 格逐格全对、六种 verdict（含 mode=read 的 other-reading）与出口码 0/1/2 分家都有格守着；' +
+    ((mod && mod.CELLS) || []).length + ' 格逐格全对、' + (verList ? verList.length : 0) + ' 种 verdict（含 mode=read 的 other-reading 与自己这一轮的 self-claimed）与出口码 0/1/2 分家都有格守着；' +
     '读不出那一格真算阻塞（classify 合成读数实跑）；AGENTS §1.0、HANDOVER 起手工序、' +
-    'tools/README 表行与专节四处登记齐、npm 两条入口同真源');
+    'tools/README 表行与专节四处登记齐、npm 两条入口同真源；' +
+    '`--window=<秒>` / `--window-min=<分>` 与条子里那句 `window=<分>` 已接进 probe()（两处 CLI 各一发），' +
+    '默认与封顶分钟数在 AGENTS §1.05 / 表行 / 专节 / HANDOVER 四处与代码同源，' +
+    '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源，' +
+    '`--task=#NN` 只接起手那一发且条目归属那一维（state 名单 ' + ((iStates && iStates.length) || 0) +
+    ' 型 / blockedFiles 单独一格）四页都教了；' +
+    '那一发 git status 的 argv 收成**冻住的一份常数**、由 probe() 消费（门自己 kind:argv 那一格 + 本项问形状、反面证人与调用点普查）');
 }
 
 // ---------------------------------------------------------------------------
@@ -6629,7 +8968,37 @@ function checkScratchDirHygiene() {
 // 而 Release 页活了 8 个批次」逐字相同：**线上状态改了而文档没改，一条测试都不会红**。
 // 第 34 项门面闸比的是门面句与 CHANGELOG 引句，版本号一致性那一格拿的是**工作树**的 version，
 // 两者都量不到 `main:manifest.json` —— 所以这一族要新立一把尺，而真源必须从 git 读回来。
+//
+// 批次 294（队列 #103）在这一把尺里并进**第六族「冻结口径」**（不新开项号，口径同批次 148/151/157/168/184）：
+// 用户 2026-12-04 原话「之前不是说确定正式版完全可用就能搁置了嘛？最好不要又改正式版了」把发布线
+// 从「改动直接进正式版」改成「`v1.3.2` 已冻结，改动只进支线与预览包」，而 AGENTS §3.8 与 HANDOVER
+// 当时**同时并存两种相反的话**，一条测试都不红 —— 表现正是批次 288 队尾 #103 记的那件事：
+// `main` 上在 `bd70bd8` 之后又追了 69 发提交（12-04 量），含两发主题就叫「正式版补齐」。
+// 真源是 AGENTS.md 那一节的**形状**（不是行号），从盘上读回；只判与真源**反着说**的那一族，
+// 带「旧那句／的口径／叫停／按史实」的引述句只登记不判（盘上实测那两处都是这种形状）。
 // ---------------------------------------------------------------------------
+function assertEarlyExitShape(bad, source, fnName, blockPattern, label, requirePush) {
+  if (!source) {
+    bad.push(label + '：源码读不回，早退形状没有证人，不许读成通过');
+    return;
+  }
+  var clean = stripComments(source).replace(/\r\n/g, '\n');
+  var start = clean.indexOf('function ' + fnName + '() {');
+  if (start < 0) {
+    bad.push(label + '：函数起点读不出，早退形状没有证人');
+    return;
+  }
+  var end = clean.indexOf('\nfunction check', start + 1);
+  var tail = clean.slice(start, end < 0 ? clean.length : end);
+  var block = tail.match(blockPattern);
+  if (!block) {
+    bad.push(label + '：判定块读不出，不许当成已经不早退');
+    return;
+  }
+  if (/^\s*return\b/m.test(block[1])) bad.push(label + '：判定块里又有 return，后面的独立判据会被静音');
+  if (requirePush && !/^\s*bad\.push\(/m.test(block[1])) bad.push(label + '：判定块不再 bad.push，段尾收不到这一格');
+}
+
 function checkReleaseLineClaims() {
   var bad = [];
   var TOOL = 'tools/audit-release-line-claims.js';
@@ -6644,12 +9013,13 @@ function checkReleaseLineClaims() {
   }
   var cellKeys = [];
   if (rel) {
-    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible'].forEach(function (k) {
+    ['CELLS', 'DOCS', 'readTruth', 'auditFiles', 'facadeBadges', 'maskInvisible', 'IDENTITY_EXTRA', 'releaseNotesDoc', 'readFreezeStance', 'FREEZE_CLAIM_LIVE', 'FREEZE_CLAIM_FROZEN'].forEach(function (k) {
       if (!rel[k]) bad.push(TOOL + ' 没交出 ' + k + ' —— 真源读不出当失败');
     });
     if (Array.isArray(rel.CELLS)) {
       cellKeys = rel.CELLS.map(function (c) { return c.key; });
-      if (cellKeys.length < 4) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 4）—— 有句式被删时，"文档全对"这句话就少了内容');
+      var REL_SHAPE_MIN_KEYS = 4;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+      if (cellKeys.length < REL_SHAPE_MIN_KEYS) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 ' + REL_SHAPE_MIN_KEYS + '）—— 有句式被删时，"文档全对"这句话就少了内容');
       if (new Set(cellKeys).size !== cellKeys.length) bad.push(TOOL + ' 的句式 key 有重复：' + cellKeys.join(' / ') + ' —— 命中数会被并成一格，静默少核一条');
     } else bad.push(TOOL + ' 的 CELLS 不是数组 —— 命中数无法逐条句式要求');
     // 掩码只许有一份（口径同第 30/31 项那条硬规矩）
@@ -6685,6 +9055,22 @@ function checkReleaseLineClaims() {
     }
     if (truth) {
       if (!truth.line) bad.push('发布线判定是空串 —— 分支读不出时这一族必须说话，不许当通过');
+      // 身份句那一面（批次 290，队列 #98）扫的不是四条句式，而是「N 正式版／N 稳定版」这种身份句。
+      // 手册、预览说明、当前那一版的 Release 说明都不在 rel.DOCS 里：上一轮支线手册写着「9.4 1.3.3 正式版
+      // 改了什么」，与 §3.8「1.3.3 是 experimental」反着说，而四条句式一条都读不到它。
+      // ⚠️ 读不到的页**不许塞空串**：留缺，让真源那句「身份句那一面缺页」自己红（§2 #12）。
+      try {
+        var idFace = rel.IDENTITY_EXTRA.slice();
+        var rnDoc = rel.releaseNotesDoc(truth);
+        if (rnDoc.doc) idFace.push(rnDoc.doc);
+        idFace.forEach(function (f) {
+          if (docs[f]) return;
+          var pp = path.join(ROOT, f);
+          if (fs.existsSync(pp)) docs[f] = fs.readFileSync(pp, 'utf8');
+        });
+      } catch (e5) {
+        bad.push('身份面哪些页要扫读不出（releaseNotesDoc 抛了 ' + String((e5 && e5.message) || e5) + '）—— 不许塌进"没有假身份句"');
+      }
       try {
         verdict = rel.auditFiles({ docs: docs, truth: truth });
       } catch (e4) {
@@ -6694,6 +9080,17 @@ function checkReleaseLineClaims() {
   }
   if (verdict) {
     verdict.problems.forEach(function (p) { bad.push(p); });
+    // 六格读数对应六族判据；第五格被删时 problems 可能一条都没有，而那一面已经没人扫了（§2 #21）。
+    if (!verdict.stats || verdict.stats.length < 5 || !/^身份句：/.test(String(verdict.stats[4]))) {
+      bad.push('身份句那一格的读数没打印（stats 只有 ' + ((verdict.stats && verdict.stats.length) || 0) + ' 行）—— 扫没扫、命中几处、红几处都读不回来，不许当成通过');
+    }
+    // 第六格（批次 294，队列 #103）：冻结口径。真源读到的是「已冻结」还是「并进正式版」，
+    // 以及反着说扫了几族几处、红几处，都要印出来 —— 那一格被删时文档可以全对而尺已经不扫这一族。
+    if (!verdict.stats || !/^冻结口径：/.test(String(verdict.stats[5] || ''))) {
+      bad.push('冻结口径那一格的读数没打印（stats 只有 ' + ((verdict.stats && verdict.stats.length) || 0) + ' 行，第 6 行=' +
+        JSON.stringify(String((verdict.stats && verdict.stats[5]) || '')) + '）—— 盘上写的是冻结还是并进正式版、' +
+        '反着说扫到几处，都读不回来，不许当成通过（§2 #12）');
+    }
     // 卫生格自己再要求一次：摘掉工具里「每条句式至少 1 处」那一格时，这里要响
     var hits = {};
     verdict.claims.forEach(function (c) { if (c.key) hits[c.key] = (hits[c.key] || 0) + 1; });
@@ -6703,13 +9100,6 @@ function checkReleaseLineClaims() {
     if (verdict.line === 'main' && !(verdict.skipped && verdict.skipped.length)) {
       bad.push('站在稳定线上却没有一格标成"本轮没比" —— 支线那一侧被静默读成"比过且一致"了（§2 #12）');
     }
-  }
-
-  if (bad.length) {
-    fail('发布线版本号文档对账不成立（症状：文档写着某个版本号，git 里早已不是那一份，而一条测试都不红）：\n      ' +
-      bad.join('\n      ') +
-      '\n      改法：把文档那一处改成 git／盘上真有的那个数（`git show main:manifest.json` 与工作树各读一次），别改判据迁就现状');
-    return;
   }
 
   // ---- d. 工具自带的逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来 ----
@@ -6734,15 +9124,16 @@ function checkReleaseLineClaims() {
       break;
     }
   }
+  // ⚠️ 这两格**不许早退**（队列 #165）：原先那两枚 return 让 e 格登记面（AGENTS 指尺／工具表行／专节标题）
+  //    在自测红的那一轮整轮没跑 —— 于是「登记面断了」这一族只剩它自己能报警，而它正被跳过（形状同第 42 项 h 格）。
+  var RELEASE_CLAIM_SELF_MIN_CELLS = 41;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
   if (selfErr) {
-    fail('发布线对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
-      '\n      读不出当失败，不许因为"文档那几处都对上了"就打印通过');
-    return;
-  }
-  if (selfCells < 21) {
-    fail('发布线对账的逐格对照只报了 ' + selfCells + ' 格（下限 21）—— ' +
-      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」与「史实句不算承诺」两族尤其承重');
-    return;
+    bad.push('发布线对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"文档那几处都对上了"就打印通过；这一格不早退，登记面那一族照跑');
+  } else if (selfCells < RELEASE_CLAIM_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + RELEASE_CLAIM_SELF_MIN_CELLS + '）—— ' +
+      '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」「身份句」与「冻结口径」四族尤其承重' +
+      '（最后一族要两个方向各一刀：冻结口径下拦"改动直接进正式版"，反过来拦"正式版已冻结"）');
   }
 
   // ---- e. 登记面：AGENTS 要指到这一项与真源，tools/README 表行与专节分开承重 ----
@@ -6756,18 +9147,2954 @@ function checkReleaseLineClaims() {
   var sectHit = new RegExp('^#+[^\\n]*audit-release-line-claims\\.js[^\\n]*$', 'm').test(toolsText);
   if (!rowHit) bad.push('tools/README.md 的工具表里没有 ' + TOOL + ' 那一行 —— 表行与专节各承重，少一格就是登记不完整');
   if (!sectHit) bad.push('tools/README.md 没有以 ' + TOOL + ' 为标题的专节 —— 只在表里露过脸不算登记');
+  // ---- f. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #165；口径同第 43 项 e 格读 check.js 自己）----
+  var shSrc41 = '';
+  try {
+    shSrc41 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { shSrc41 = ''; }
+  if (!shSrc41) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var shF41 = shSrc41.indexOf('function checkReleaseLineClaims()');
+    if (shF41 < 0) {
+      bad.push('读不出 `checkReleaseLineClaims` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      // ⚠️ 只割本函数那一段（口径同第 43 项 e 格；不封顶会读到后面几族的判定块）
+      var shEnd41 = shSrc41.indexOf('\nfunction check', shF41 + 1);
+      var shTail41 = shSrc41.slice(shF41, shEnd41 < 0 ? shSrc41.length : shEnd41);
+      var collectors41 = stripComments(shTail41).match(/^  if \(bad\.length\) \{$/gm) || [];
+      if (collectors41.length !== 1) bad.push('发布线收口必须只在段尾一处 —— 读到 ' + collectors41.length + ' 处，段中收口会静音后面的独立判据，零处则连段尾也失去证人');
+      var shAt41 = shTail41.search(/^  if \(selfErr\) \{$/m);
+      if (shAt41 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var shClose41 = shTail41.indexOf('\n  }', shAt41);
+        if (shClose41 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var shSpan41 = shTail41.slice(shAt41, shClose41);
+          if (/\breturn\b/.test(shSpan41)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，登记面那一族（AGENTS 指尺／工具表行／专节标题）整轮不跑，"尺还在跑但没人知道它存在"这一族从此没人问（队列 #165 的成因就是这一形）');
+          }
+          if (shSpan41.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
+    }
+  }
+
   if (bad.length) {
-    fail('发布线对账的登记面断了（尺还在跑，但没人知道它存在）：\n      ' + bad.join('\n      '));
+    fail('发布线对账不成立（症状：文档写着某个版本号而 git 里早已不是那一份、逐格对照那一格整轮没跑、或尺还在跑却没人知道它存在（登记面断了），而它照样打印通过）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：把文档那一处改成 git／盘上真有的那个数（`git show main:manifest.json` 与工作树各读一次），别改判据迁就现状');
     return;
   }
 
   pass('发布线版本号文档对账（' + verdict.stats[0].replace(/^真源：/, '') + '；文档 ' +
     verdict.claims.length + ' 处逐个与 git／盘上比过，分布在 ' +
     new Set(verdict.claims.map(function (c) { return c.file; })).size + ' 份；' +
-    verdict.stats[3] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    verdict.stats[3] + '；' + verdict.stats[4] + '；' + verdict.stats[5] + '；工具自带 ' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
     'AGENTS 与 tools/README 两处登记都在）');
 }
 
+// ---------------------------------------------------------------------------
+// 第 42 项 —— 发版脚本的传输层退避重试（批次 295，队列 #104）
+//
+// 现场起因（批次 293 记的读数）：连红三发「远端没有分支 exp/1.3.3（fetch failed）」，
+// 而同一时刻 `git ls-remote` 读回 `9efe336` —— 错的是网络，不是仓库。老 `api()` 一次都不重试，
+// 于是六件套第 ⑥ 件（`preview` → `verify preview`）动不动就得整条重跑；而那条链上有
+// `POST /git/refs` 与 `POST /releases`，**盲目重跑就是双写**。
+//
+// 这一项不复核那 28 格行为（那是 `retry-selftest` 自己的事），只钉三件"工具会静默坏掉"的事：
+// 自测真跑且格数没缩水、判据真的接在 `api()` 身上（而不是躺在文件里没人调）、
+// 以及**只读闸没被"顺手放宽"**（把 404 重试成最终通了，等于把「远端必须有这一支」那道闸拆了）。
+// ---------------------------------------------------------------------------
+function checkReleaseRetryBackoff() {
+  var bad = [];
+  var TOOL = 'tools/github-release.js';
+  var src = '';
+  try {
+    src = fs.readFileSync(path.join(__dirname, '..', TOOL), 'utf8');
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来：' + String((e && e.message) || e) + ' —— 尺读不到源码时不许当成通过');
+  }
+
+  // ---- a. 逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error(TOOL + ' 源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var rr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'retry-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      selfErr = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+        if (rr.status !== 0) {
+          selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+            JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!mc) {
+            selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+              JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+          } else selfCells = Number(mc[1]);
+        }
+        break;
+      }
+    }
+  }
+  // ⚠️ 这一格**不许早退**（队列 #160）：原先那枚 return 让 b～g 六族静态判据在自测红的那一轮整轮没跑，
+  //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 46 项 K7/K8）。
+  var RETRY_SELF_MIN_CELLS = 28;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (selfErr) {
+    bad.push('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过；这一格不早退，b～g 六族照跑');
+  } else if (selfCells < RETRY_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + RETRY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
+      '「POST 传输层断不重发」「TLS 之前断的写可重发」「404 不重试」「令牌一次都没被读」四族尤其承重');
+  }
+
+  if (src) {
+    // ---- b. 真接线：判据必须长在 api() 身上，不是躺在文件里没人调 ----
+    var at = src.indexOf('async function api(method, urlPath, body)');
+    var body = '';
+    if (at < 0) {
+      bad.push('切不出 `api()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var after = src.slice(at);
+      // ⚠️ 这份文件是 CRLF（批次 146 量过），拿 '\n}\n' 去切永远切不到 —— 先归一换行再找顶格的收口
+      var endAt = after.search(/\r?\n\}\r?\n/);
+      if (endAt < 0) bad.push('`api()` 的函数体收不了口（结尾不是顶格的 `}`）—— 切不出来就当读不出');
+      else body = after.slice(0, endAt);
+    }
+    if (body) {
+      var calls = (body.match(/apiRetryClass\(/g) || []).length;
+      if (calls < 2) bad.push('`api()` 里只问到判据 ' + calls + ' 处（要 ≥2：抛异常那一支与服务端答了状态码那一支各一处）—— ' +
+        '只剩一处时，"服务器答了 5xx"那一族永远不重试，而这不会有任何一条测试红');
+      if (body.indexOf('await sleep(API_RETRY_DELAYS_MS[') < 0) {
+        bad.push('`api()` 没真的按那张表去等 —— 等的是别的常数或裸毫秒时，改表等于没改');
+      }
+      if (!/API_RETRY_DELAYS_MS\.length\s*\+\s*1/.test(body)) {
+        bad.push('`api()` 的发数不是「表长 + 1」—— 写死 3 发时，加一档退避表不会多问一发（表就成了装饰）');
+      }
+      if (body.indexOf("→ ' + res.status") < 0) {
+        bad.push('`api()` 不再把 `res.status` 写进抛出的消息 —— 那道「远端必须有这一支」的闸读的就是这个数，' +
+          '咽掉状态码等于把闸拆了');
+      }
+    }
+
+    // ---- c. 两张表各只有一份真源，且幂等表不许把 POST 收进去 ----
+    var delayAssign = (src.match(/var\s+API_RETRY_DELAYS_MS\s*=/g) || []).length;
+    if (delayAssign !== 1) bad.push('退避表 `API_RETRY_DELAYS_MS` 全文件有 ' + delayAssign + ' 处赋值（要恰好 1）—— 两份真源必然各自漂移');
+    var idem = src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/);
+    if (!idem) bad.push('读不出幂等表 `API_IDEMPOTENT_METHODS` —— 读不出不许当"没这一族"');
+    else {
+      var verbs = idem[1].replace(/['"\s]/g, '').split(',').filter(Boolean);
+      if (verbs.indexOf('POST') >= 0) {
+        bad.push('幂等表里出现了 POST —— 那等于允许重发写请求，`POST /git/refs` 与 `POST /releases` 会凭空多一个 ref / 一次双写');
+      }
+      ['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH'].forEach(function (v) {
+        if (verbs.indexOf(v) < 0) bad.push('幂等表漏了 ' + v + ' —— 漏掉的那一型一步都不会重问（口径同 AGENTS §2 #18）');
+      });
+    }
+
+    // ---- d. 只读闸没被"顺手放宽" ----
+    // ⚠️ needle 要挑**只在代码那一行**出现的拼接形状 —— 光 needle「远端没有分支」时，
+    //   文件头那段散文（`:31` / `:176`）会替它兜着，把真消息改掉也照样绿（§5「注释也照样进证据」同一族）。
+    if (src.indexOf("'远端没有分支 ' + branch + '（'") < 0) {
+      bad.push('「远端没有分支」那句判定不在源码里了 —— 这一族是"网络抖动 vs 分支真没有"唯一的分界，删了它重试就会把缺分支读成发版成功');
+    }
+    ['404 一个字不重试', '403 / 401 不靠重试解决', 'POST 传输层断**不**重发'].forEach(function (needle) {
+      if (src.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"把 404 重试成最终通了"或"重发写请求"都不会再有人证');
+      }
+    });
+
+    // ---- e. 登记面：AGENTS §7.3 要指到这一族，tools/README 要登记第 42 项 ----
+    var agentsText = '';
+    try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+    if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+    else {
+      var regLines = agentsText.split(/\r?\n/).filter(function (l) {
+        return l.indexOf('fetch failed') >= 0 && /重试|退避/.test(l);
+      });
+      if (!regLines.length) bad.push('AGENTS.md 没有一处把「fetch failed」与「重试／退避」写在一起 —— 下一轮遇到抖动照样会重跑整条写链');
+      else if (!regLines.some(function (l) { return l.indexOf('retry-selftest') >= 0 || l.indexOf('第 42 项') >= 0; })) {
+        bad.push('AGENTS.md 那句重试规矩没指到出口（`retry-selftest` 或「第 42 项」）—— 只讲道理不指尺，等于没有尺');
+      }
+    }
+    var toolsReadme = '';
+    try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+    if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+    else if (toolsReadme.indexOf('retry-selftest') < 0) bad.push('tools/README.md 没登记 `retry-selftest` 这个子命令');
+    else if (toolsReadme.indexOf('第 42 项') < 0) bad.push('tools/README.md 没把「第 42 项」与退避重试写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+    // ---- f. 预览 tag 落点（批次 298，队列 #106）：四态判据必须真长在 cmdPreview 身上 ----
+    // 现场起因：批次 296 那一轮 `preview` 的日志只印「远端 exp/1.3.3 = 7a03c62」，**本地头从头到尾没印过**，
+    // 于是"tag 会不会停在上一发提交上"这一格在盘上读不出来 —— 症状不是坏，是**读不出还被当成成功**。
+    var pvAt = src.indexOf('async function cmdPreview() {');
+    var pvBody = '';
+    if (pvAt < 0) {
+      bad.push('切不出 `cmdPreview()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var pvAfter = src.slice(pvAt);
+      // ⚠️ 同样先归一换行再找顶格收口（这份文件是 CRLF，拿 '\n}\n' 去切永远切不到）
+      var pvEnd = pvAfter.search(/\r?\n\}\r?\n/);
+      if (pvEnd < 0) bad.push('`cmdPreview()` 的函数体收不了口 —— 切不出来就当读不出');
+      else pvBody = pvAfter.slice(0, pvEnd);
+    }
+    if (pvBody) {
+      ['previewHeadVerdict(', 'previewHeadNotice(', 'previewReadbackNotice('].forEach(function (fn) {
+        if (pvBody.indexOf(fn) < 0) {
+          bad.push('`cmdPreview()` 不再调用 `' + fn.slice(0, -1) + '` —— 四态判据从函数外面看等于没接，' +
+            '发完照样打印成功，只是日志读不出 tag 落在哪');
+        }
+      });
+      if (pvBody.indexOf('if (remoteHead !== localHead) {') >= 0) {
+        bad.push('`cmdPreview()` 里还留着裸的 `if (remoteHead !== localHead)` —— 两态判据会把"短号显示串"与"REST 回退重签"' +
+          '都读成"本轮没推"（§2 #12 禁止压成两态）');
+      }
+      if (pvBody.indexOf('if (headNotice.fatal)') < 0) {
+        bad.push('`cmdPreview()` 没按 `fatal` 那半截挡线 —— behind / unreadable 两态只剩一句话、不再拦线上动作');
+      }
+      if (pvBody.indexOf("'本地 HEAD") < 0 || pvBody.indexOf("'tag 落点判定 '") < 0) {
+        bad.push('`cmdPreview()` 不再把**本地头**与那一格的判定印进日志 —— 队列 #106 要的正是"日志能读出这一发的 tag 落在哪"');
+      }
+      if (pvBody.indexOf('readbackErr = eRead.message') < 0) {
+        bad.push('`cmdPreview()` 的回读把异常咽了（没留下原因）—— 「复查没做成」与「tag 没移动」必须分得开（§2 #12）');
+      }
+      if (pvBody.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
+        bad.push('挡线那句不再点名「工具不替你 push」—— 自动替人 push 会把未审的提交推上线（队列 #106 明确排除的做法）');
+      }
+    }
+    var pvCells = null;
+    var pvErr = null;
+    for (var pvAttempt = 0; pvAttempt < 2; pvAttempt++) {
+      var pr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'preview-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      pvErr = pr.error || null;
+      if (!pr.error || pr.error.code === 'ETIMEDOUT') {
+        if (pr.status !== 0) {
+          pvErr = new Error('退出码 ' + pr.status + '，末行=' +
+            JSON.stringify(String(pr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var pmc = String(pr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!pmc) pvErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(String(pr.stdout || '').trim().split(/\r?\n/).pop()));
+          else pvCells = Number(pmc[1]);
+        }
+        break;
+      }
+    }
+    var PREVIEW_SELF_MIN_CELLS = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    if (pvErr) {
+      bad.push('预览 tag 落点的逐格对照没跑成或本身是红的：' + String(pvErr) +
+        '\n      读不出当失败 —— 「四态都测到了」这句话不能靠上一轮的绿灯续着');
+    } else if (pvCells < PREVIEW_SELF_MIN_CELLS) {
+      bad.push('预览落点只报了 ' + pvCells + ' 格（下限 ' + PREVIEW_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"就没有内容；' +
+        '「短号算读不出」「behind 不许自动 push」「回读报错压过号对上」三族尤其承重');
+    }
+    if (toolsReadme && toolsReadme.indexOf('preview-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `preview-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比日志');
+    }
+    if (agentsText && agentsText.indexOf('preview-selftest') < 0) {
+      bad.push('AGENTS.md 没指到预览落点那一族的出口（`preview-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
+    }
+
+    // ---- g. 换附件的先后（批次 335，队列 #136）：先传新、证到位了才删旧 ----
+    // 现场起因：批次 334 收口时 `npm run release -- preview` 第一发 EXIT=1 —— 老顺序先把旧附件 DELETE 掉，
+    // 再把新字节传上去，而传字节那一发是裸 fetch（§7.3「写请求永不重发已经发出去的那一发」管的就是它），
+    // 撞上 fetch failed 时下载口空了约 25 秒，用户点下载看到的是 404。
+    // 这一格钉的是**先后**，不是「有没有报错」—— 顺序摆对了，任何一次中断都只剩「暂存件躺在服务器上」，
+    // 旧附件照旧在位；顺序倒了既不报错也不留日志，只在那一段窗口里让所有人下不到包。
+    var swAt = src.indexOf('async function swapAsset(relId, w, data, label) {');
+    var swBody = '';
+    if (swAt < 0) {
+      bad.push('切不出 `swapAsset()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
+    } else {
+      var swAfter = src.slice(swAt);
+      // 同样按「顶格收口」切，且先归一换行（这份文件是 CRLF，拿字面换行加花括号去切永远切不到）
+      var swEnd = swAfter.search(/\r?\n\}\r?\n/);
+      if (swEnd < 0) bad.push('`swapAsset()` 的函数体收不了口 —— 切不出来就当读不出，不许当成通过');
+      else swBody = swAfter.slice(0, swEnd);
+    }
+    if (swBody) {
+      var iUp = swBody.indexOf('uploadAssetBytes(');
+      var iDel = swBody.indexOf("api('DELETE', base + '/releases/assets/' + old.id)");
+      var iRen = swBody.indexOf("api('PATCH', base + '/releases/assets/' + staged.id, { name: w.name })");
+      if (iUp < 0 || iDel < 0 || iRen < 0) {
+        bad.push('`swapAsset()` 里三个落点读不齐（传新字节=' + iUp + '、删旧附件=' + iDel + '、改名顶上=' + iRen +
+          '）—— 「先传新再删旧」这句话此刻在盘上读不出来，顺序判据没有证人');
+      } else if (!(iUp < iDel && iDel < iRen)) {
+        bad.push('换附件的顺序倒了：传新字节=' + iUp + '、删旧附件=' + iDel + '、改名顶上=' + iRen +
+          ' —— 必须先传新、由线上名单证到位了才删旧的那一发（#136 的成因就是删排在传前面，那一发 fetch failed 把下载口腾空约 25 秒）');
+      }
+      // 等暂存件转 uploaded 的那一圈要真读常数 —— 「改表等于没改」是这一族最便宜的失效（口径同 b 格）。
+      if (!/for\s*\(\s*var\s+\w+\s*=\s*0\s*;\s*\w+\s*<\s*STAGE_READY_TRIES/.test(swBody)) {
+        bad.push('`swapAsset()` 等 uploaded 的那一圈不再拿 `STAGE_READY_TRIES` 当上限 —— 常数被改成写死的数字之后，' +
+          '以后调这一族的时间预算等于没调');
+      }
+      if (swBody.indexOf('await sleep(STAGE_READY_MS)') < 0) {
+        bad.push('`swapAsset()` 的等待不再 sleep `STAGE_READY_MS` —— 间隔脱离常数之后，那一格数只是装饰');
+      }
+      // 等不到证据时那句「旧附件还在」是这一族唯一的"用户没受影响"凭据，不许被顺手删掉。
+      if (swBody.indexOf('旧附件照旧在位') < 0) {
+        bad.push('`swapAsset()` 不再说「旧附件照旧在位」—— 挡下的那一发到底有没有把下载口腾空，只剩人自己猜（§2 #12）');
+      }
+      // 只许有一条路：三个落点都走 helper，helper 之外不许再出现「删附件」，也不许有第二处传字节。
+      var dgAt = src.indexOf('async function dropAssetQuietly(');
+      var dgBody = '';
+      if (dgAt < 0) {
+        bad.push('切不出 `dropAssetQuietly()` —— 它是 helper 家族里唯一合法的「静默清暂存件」出口，读不到就当没有尺');
+      } else {
+        var dgAfter = src.slice(dgAt);
+        var dgEnd = dgAfter.search(/\r?\n\}\r?\n/);
+        if (dgEnd < 0) bad.push('`dropAssetQuietly()` 的函数体收不了口 —— 切不出来就当读不出');
+        else dgBody = dgAfter.slice(0, dgEnd);
+      }
+      if (dgBody) {
+        // 把两个 helper 的正文从全文里摘掉，剩下的就是「命令层」—— 那里出现删附件就等于从后门绕回旧顺序。
+        var swRest = src.replace(swBody, '').replace(dgBody, '');
+        var strayDel = (swRest.match(/api\(\s*'DELETE'\s*,\s*base\s*\+\s*'\/releases\/assets\//g) || []).length;
+        if (strayDel > 0) {
+          bad.push('两个 helper 之外还有 ' + strayDel + ' 处「删附件」调用 —— 三个落点只要有一处退回自己删，' +
+            '「先删后传」就能绕开这一族，而它不报错');
+        }
+      }
+      var upPosts = (src.match(/\/assets\?name=/g) || []).length;
+      if (upPosts !== 1) {
+        bad.push('全文件传字节的 POST 有 ' + upPosts + ' 处（应为 1）—— 第二处上传等于第二把尺：' +
+          '「证到位才删旧」只装在其中一处时，另一条路照样是裸的');
+      }
+      var throwOnce = (src.match(/throw new Error\('附件上传失败/g) || []).length;
+      if (throwOnce !== 1) {
+        bad.push('「附件上传失败」那一句出口有 ' + throwOnce + ' 处（应为 1）—— 上传的失败出口一分叉，' +
+          '每一支各自决定要不要动旧附件，#136 那 25 秒就会从另一支漏出来');
+      }
+      var swapCalls = (src.match(/await swapAsset\(rel\.id, w, data, /g) || []).length;
+      if (swapCalls !== 3) {
+        bad.push('三个落点里只有 ' + swapCalls + ' 处真调 `swapAsset()`（应为 3：release / replace-asset / preview）—— ' +
+          '少一处就是那一条命令还走在旧顺序上，而它一个字都不报错');
+      }
+    }
+    // 逐格对照当场真跑（不联网、不读令牌）；格数从它自己打印那一行读回来，不在文档里手抄（口径同 a/f 格）。
+    var swCells = null;
+    var swErr = null;
+    for (var swAttempt = 0; swAttempt < 2; swAttempt++) {
+      var wr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'swap-selftest'],
+        { encoding: 'utf8', timeout: 60000 });
+      swErr = wr.error || null;
+      if (!wr.error || wr.error.code === 'ETIMEDOUT') {
+        if (wr.status !== 0) {
+          swErr = new Error('退出码 ' + wr.status + '，末行=' +
+            JSON.stringify(String(wr.stdout || '').trim().split(/\r?\n/).pop()));
+        } else {
+          var wmc = String(wr.stdout || '').match(/自测通过（共 (\d+) 格）/);
+          if (!wmc) swErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(String(wr.stdout || '').trim().split(/\r?\n/).pop()));
+          else swCells = Number(wmc[1]);
+        }
+        break;
+      }
+    }
+    var SWAP_SELF_MIN_CELLS = 25;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    if (swErr) {
+      bad.push('附件替换先后的逐格对照没跑成或本身是红的：' + String(swErr) +
+        '\n      读不出当失败 —— 「已经改成先传新了」这句话不能靠上一轮的绿灯续着');
+    } else if (swCells < SWAP_SELF_MIN_CELLS) {
+      bad.push('附件替换只报了 ' + swCells + ' 格（下限 ' + SWAP_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+        '「传失败不许动旧附件」「摘要不符清掉重传」「等不到 uploaded 就收手」三族尤其承重');
+    }
+    if (toolsReadme && toolsReadme.indexOf('swap-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `swap-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比发版日志');
+    }
+    if (agentsText && agentsText.indexOf('swap-selftest') < 0) {
+      bad.push('AGENTS.md 没指到换附件先后那一族的出口（`swap-selftest`）—— 只讲道理不指尺，等于没有尺（口径同 e 格）');
+    }
+  }
+
+  // ---- h. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #160；口径同第 45/46 项读 check.js 自己）----
+  var selfSrc42 = '';
+  try {
+    selfSrc42 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc42 = ''; }
+  if (!selfSrc42) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var f42 = selfSrc42.indexOf('function checkReleaseRetryBackoff()');
+    if (f42 < 0) {
+      bad.push('读不出 `checkReleaseRetryBackoff` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      // ⚠️ 只割本函数那一段：不封顶就一路读到文件尾，后面几族同名判定块会被当成自己的（队列 #165 K2 抓到）
+      var fEnd42 = selfSrc42.indexOf('\nfunction check', f42 + 1);
+      var tail42 = selfSrc42.slice(f42, fEnd42 < 0 ? selfSrc42.length : fEnd42);
+      var seAt42 = tail42.search(/^  if \(selfErr\) \{$/m);
+      if (seAt42 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var seClose42 = tail42.indexOf('\n  }', seAt42);
+        if (seClose42 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var seSpan42 = tail42.slice(seAt42, seClose42);
+          if (/\breturn\b/.test(seSpan42)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，b～g 六族整轮不跑，「接线被拆」只剩自测那一头能报警而它自己正红着（队列 #160 的成因就是这一形）');
+          }
+          if (seSpan42.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
+    }
+  }
+
+  if (bad.length) {
+    fail('发版重试的尺不成立（症状：`api()` 不再重试、把 POST 当幂等、只读闸被"顺手放宽"、preview 的日志读不出 tag 落在哪，或换附件又退回先删旧（下载口会腾空一段），而它照样打印成功）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：修 `tools/github-release.js` 的判据与接线，别改这一项的期望；抖动只重"没答上"，写类永不重发已发出的那一发，换附件先传新再删旧');
+    return;
+  }
+
+  pass('发版退避重试（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '判据接在 `api()` 两处、发数取自表长、幂等表 ' +
+    ((src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/) || ['', ''])[1].replace(/['"\s]/g, '')) +
+    '（POST 不在其中）；预览 tag 落点 ' + pvCells + ' 格同样当场真跑，且四态判据接在 `cmdPreview()` 身上；' +
+    '换附件先后 ' + swCells + ' 格当场真跑，且「传新 → 证到位 → 删旧 → 改名」的次序与三个落点只走 `swapAsset()` 都由源码顺序钉住；' +
+    'AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 第 43 项 —— 指令页上的活指针对账（批次 313，队列 #116）
+//
+// 现场起因（本轮量回来的，不是推的）：`CHANGELOG.md:35` 被上一轮整行替换顶成了 `:72`，
+// `tools/README.md` 另有四处行号指向 AGENTS.md 早已漂掉的行 —— 台账里那种「文件:行号」
+// **上面插进一行就错，而错了没有任何东西会红**（表现是下一轮照着错号去搜，搜不到就当"这条没证过"）。
+//
+// 全书尺按实测否决，没照对端的清单抄：引句回读那把尺 740/1153 **当场假红（64%）**
+// 「引句在目标里」22/33（67%）。两发都是一次性只读探针，**脚本没留盘、读数只抄在这里**（指路径会把下一轮引到空文件上）——
+// 会误报的守卫和没有守卫一样害人（§5），所以这一项只拦最窄的一族：
+// **三页指令面上写给代码文件的裸行号，同行既没有出口句（现读／号不写死／grep -n）也没有历史句（当时／按史实／已作废）**。
+// ⚠️ 「越界」那一格今天单独是抓不住这批 bug 的：`docs/manual.html` 有 2277 行，
+//    而那三个错号是 753 / 769 / 1022 —— 全在范围内，看着完全"合法"。
+// ---------------------------------------------------------------------------
+function checkLivePointers() {
+  var TOOL = 'audit-live-pointers.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照**当场真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
+  //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
+  var LIVE_POINTER_SELF_MIN_CELLS = 44;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿，批次 425 起加下标与只读名册那两格 51～52，批次 426 起加回写锚撞车名册那一格 53，批次 427 起加 pathspec 排除写法那一格 54（圈号到 ㊿ 用尽，往后用阿拉伯数字）
+  if (selfErr) {
+    bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
+  } else if (cells < LIVE_POINTER_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + LIVE_POINTER_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 光看格数不够：把某一格整段删掉再补一句别的，格数照样够。承重的那五族要点名在场 ——
+  //    缺任何一族，这把尺就退化成"只拦越界"（而越界今天正好拦不住本轮那批错号）。
+  // ⚠️ 自测整份没跑时 `selfOut` 是空的：不许逐格喊「少了这一格」（那是假红因），单独占一格（§2 #12）。
+  var LIVE_POINTER_MASKS = ['只剩「实测」', '只留「号不写死」', '历史句摘成', '围栏代码块里那枚',
+    '一处指针都扫不到', 'git 读不出', '某一页整个读不到',
+    // ⑬～⑱（批次 390／队列 #195）：台账档那六格各钉一手，缺任何一手「只判最新段」就退化成整页扫或整档不扫
+    '台账段锚按页认', '历史段那两枚不在里面', '盘上绝对号', '半页认不出', '两页都认不出', '不说明判据在跑',
+    // ㉙～㊶（批次 405／队列 #208）：出口句那一维。点名的是**翻译层与豁免表在承重**那几手 ——
+    // 缺「逐格落位」则 BRE 的字面括号被读回 JS 分组时没人报；缺「占位豁免是承重」「历史句掩码也承重」
+    // 则有人把豁免表加宽成挡箭牌（空分支吞一切）时这把尺空心；缺「字面点」则 `-F` 的 `.` 又被当通配；
+    // 缺「CRLF 那一格两边同口径」则有人拿「JS 与 grep 同形」当结论、把 `串\r` 那一支的口径改掉时没人拦。
+    '出口句逐格落位', '会红的只有那七格', '占位豁免是承重', '历史句掩码也承重',
+    '读法相反', '字面点', 'pool-unknown', '页整个读不回来', '盘上真面', 'CRLF 那一格两边同口径',
+    // ㊷～㊺（批次 408／队列 #211）：负命中证人那一族。缺「零证人那一格在承重」则有人把这一格
+    // 写成万能豁免（说 0 就一律放过，连「有 12 处」也吞）时没人拦；缺「才算零证人」则窗口写宽，
+    // 「命中 10 处」这类正声称会被读成负证人；缺「两面各自算账」则闸内那半被摘掉，闸重新变成零尺；
+    // 缺「那句分桶要从行里数」则统计行能拿计数器把 10 枚假话数成「今天仍为 0」—— 台账抄的是这一句。
+    '零证人那一格在承重', '才算零证人', '两面各自算账', '那句分桶要从行里数',
+    // ㊻～㊽（批次 423／队列 #226）：把手两通路那一维。缺「逐格落位」则三种成因（花括号／单引号／反斜杠
+    // 紧跟 `* ? [ { } ( )`）被人合成一格、或整格删掉时没人拦；缺「不吞掉原有判据」则有人把这一格做成
+    // `return`（把 hit 那一账吃掉，两本账变一本）；缺「换成字符组／宽点之后」则这一格退化成 presence 尺
+    // （摘掉判据也永远绿）；缺「整档扫不出一枚可判把手」则分母归零时那句「没扫到不等于都同义」被静默删掉。
+    '把手两通路那一格逐格落位', '不吞掉原有判据', '换成字符组／宽点之后', '整档扫不出一枚可判把手',
+    // ㊾／㊿（批次 424／队列 #227）：整页档那一面的**宽度**。缺「面宽那一格逐态落位」则并面逻辑被改成
+    // 「一律用地板三页」或「把台账两页也整页判」都没人拦（后者会把历轮旧把手全钉红，逼出一轮改史）；
+    // 缺「真盘上那一面确实并到了东西」则名单算空也照样绿 —— 门面那句「会红 0 条」又会被读成全仓干净。
+    '面宽那一格逐态落位', '真盘上那一面确实并到了东西',
+    // 51（批次 425／队列 #228）：下标那一形。只把地板从 40 抬到 41 不够 —— 摘掉 `solo()` 那行括号守卫
+    // 后补一句别的，格数照样够。点名这一头钉的是**方向**：下标不进零断言那一桶，裸零仍进。
+    '被一整对括号包住的',
+    // 52（批次 425／队列 #228）：历轮台账那一档的**只读名册**。只抬地板抓不到「把名册改成判红」或
+    // 「读不回塌成名册 0 枚」这两手 —— 点名这一头要的是**四态各占一格**那句在场（含行内时刻回退）。
+    // 批次 426 那一格钉的是「重名锚会不会偷偷变成第四十九项闸」：摘掉那句「⛔ 不进退出码」或让名册去动退出码，都要当场点名。
+    '只读名册那一格逐态落位',
+    '回写锚撞车名册那一格逐态落位',
+    // 54（批次 427／队列 #230）：目标清一色是 git pathspec 排除写法（`:!X`／`:(exclude)X`）的那一格。只抬地板抓不到「把这一族整个豁免掉」那一手 —— 点名要的是**正控在场**：真未跟踪目标照旧告警、真目标加排除写法照旧判 hit、会红与告警全文与不加时逐字相等。
+    'pathspec 排除写法那一格逐态落位'];
+  if (!selfErr) {
+    LIVE_POINTER_MASKS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"掩码词表掺进『实测』／围栏被算进判据／' +
+          '正则哑了还打印通过／三态压成两态"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 掩码词那 ' + LIVE_POINTER_MASKS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真页当场对账（不许只信工具的退出码：这一格要拿到识别数，防止"扫不到所以绿"）----
+  // ⚠️ 面宽走真源那份 `docFace()`，⛔ 不许在这接线处另抄一页名册：抄了就有两份名单，谁漏了没人知道（批次 424）。
+  var res = null;
+  var ptrFace = null;
+  if (mod) {
+    try {
+      if (typeof mod.docFace !== 'function') {
+        bad.push('`docFace` 读不回来 —— 整页档那一面的名单算不出，第 43 项只能退回地板三页，'
+          + '「两面会红 0 条」又会被读成全仓文档都判过（批次 424 那一族）');
+      } else {
+        ptrFace = mod.docFace();
+        res = mod.auditFiles({
+          pages: mod.readRealPages(ptrFace.list),
+          pageList: ptrFace.list,
+          lineCountOf: mod.lineCountFromDisk,
+          trackedOf: mod.trackedFromGit
+        });
+      }
+    } catch (e) {
+      bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("活指针真页对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
+  }
+  if (res) {
+    if (!res.ok) {
+      bad.push('活指针面（地板 ' + mod.PAGES.length + ' 页 ∪ 文档页，共 ' + (ptrFace ? ptrFace.list.length : mod.PAGES.length) + ' 页）有 ' + res.problems.length + ' 条不成：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改法是**把指针写成出口句或历史句**（`grep -n <真名> <文件>` 现读），不是放宽掩码词表');
+    }
+    res.warnings.forEach(function (w) { warn('活指针（只告警不红）：' + w); });
+  // 面宽必须落在**工具真扫的那一面**上：接线处只改 pages 不传 pageList 时，真源会静默 `|| PAGES` 退回地板三页
+  // —— 面被换掉而读数照样绿，正是 §5「断言"绿"有两种」那一族（批次 424／队列 #227）。
+  if (res && ptrFace) {
+    var facePrint = (res.stats.join(' ').match(/扫 (\d+)\/(\d+) 页/) || [])[2];
+    if (facePrint === undefined) {
+      bad.push('活指针面没印「扫 N/M 页」那一行 —— 面宽此刻没有证人，不许读成「面就是 docFace 给的那些页」');
+    } else if (Number(facePrint) !== ptrFace.list.length) {
+      bad.push('工具实际扫了 ' + facePrint + ' 页，而 `docFace` 给的是 ' + ptrFace.list.length
+        + ' 页 —— 接线处漏传 `pageList` 会静默退回地板，覆盖面又变回那三页');
+    }
+    if (!(ptrFace.list.length > mod.PAGES.length)) {
+      bad.push('面宽只有地板 ' + mod.PAGES.length + ' 页 —— 文档页根本没并进来（`docFace` 被摘掉或接线换成假名册），'
+        + '「两面会红 0 条」又会被读成全仓文档都判过（批次 424／队列 #227）');
+    }
+    if (ptrFace.list.indexOf('CHANGELOG.md') >= 0 || ptrFace.list.indexOf('HANDOVER.md') >= 0) {
+      bad.push('两本台账被并进了整页面 —— 历轮「当时的账」会被当场钉红（批次 424 实测整页判会红 24 条），'
+        + '那条路只能靠改史变绿，台账那两页只许走「最新那一批的段」那一档');
+    }
+  } else if (res && !ptrFace) {
+    bad.push('面宽算不出而有读数 —— 这一轮的覆盖面没有证人，单独占一格');
+  }
+    // 识别数掉到 0 而工具没报卫生红 = 两把尺互相替对方兜着（§5「断言"绿"有两种」同族）
+    if (res.ptrs.length === 0 && !res.problems.some(function (p) { return /一枚.*都没认出来|扫不到/.test(p); })) {
+      bad.push('真页识别到 0 枚指针，而卫生那一格却没红 —— 说明形状被整体改写，这把尺从此扫不到东西（§2 #21）');
+    }
+  }
+
+  // ---- b2. 出口句那一维（批次 405／队列 #208）：同一张面上，`grep -n …` 那句本身还认不认得回东西 ----
+  // ⚠️ 这一族与 a～d **各自独立**：指针没写死 ≠ 指路的那句命令还跑得通。判据只有一份 ——
+  //    红因、格子、面全在 `tools/audit-live-pointers.js` 的 `auditExits` 里，本处只点名「必须在场」。
+  var exRes = null;
+  if (mod && typeof mod.auditExitFaces === 'function') {
+    try {
+      exRes = mod.auditExitFaces();
+    } catch (e) {
+      bad.push('出口句对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('出口句那一维读不出真源 —— 第 43 项只剩「行号没写死」这一半，另一件事此刻没有证人（单独占一格，不许塌进通过）');
+  }
+  if (exRes) {
+    ['whole', 'led'].forEach(function (k) {
+      var f = exRes[k];
+      if (!f) { bad.push('出口句 ' + k + ' 档没有读数 —— 读不出不等于干净'); return; }
+      if (!f.ok) {
+        bad.push('出口句' + (k === 'whole' ? '（整页档）' : '（台账最新段）') + '有 ' + f.problems.length +
+          ' 条不成：\n      ' + f.problems.join('\n      ') +
+          '\n      改法是**把那句命令改到能跑通，或明写成历史句**，不是放宽翻译层与占位词表');
+      }
+      f.warnings.forEach(function (w) { warn('出口句（只告警不红）：' + w); });
+    });
+    // 空尺闸：整页档一枚 grep 都没认出来（卫生格会红，但红因被吞时这一发还在）＝形状被整体改写（§2 #21）
+    if (!exRes.whole || exRes.whole.exits.length === 0) {
+      bad.push('出口句整页档识别到 0 枚 —— 面还在，尺却扫不到东西，这一格不能算绿');
+    } else if (!(exRes.whole.cells.hit > 0)) {
+      bad.push('出口句整页档识别 ' + exRes.whole.exits.length + ' 枚却没有一枚 hit —— 翻译层此刻只会说「没有」，' +
+        '那是假绿方向最坏的一支（BRE 的字面括号若被读成 JS 分组，全部死句都会被这样吞掉）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 这一格割的是**执行段**那一发，不是"全文件出现几次"。
+    //    旧口径数 `match(/名字/g).length < 2`，而这个函数名在本文件里天然出现 5 次
+    //    （定义、a/b/c 格自己的正则与消息、执行段调用）—— 把执行段那行删掉照样 ≥2，
+    //    于是它**永远抓不住自己声明的那个症状**（§5「断言"绿"有两种：走到了、和根本没走到那一层」）。
+    //    锚点写法同 checkScratchDirHygiene：带**真换行前缀**只匹配顶格那一发调用 ——
+    //    本文件源码里那份引号文本在 raw 字节里是反斜杠 + n，不是换行，所以不会自指命中。
+    //    ⚠️ 边界（说清才不算又一把空尺）：这一格只拦「调用点被搬走／缩进／改名」那一族 ——
+    //    **整行删掉时本函数压根不跑**，那一族由「自检 N 项」那把尺兜（它数执行段里的 `checkXxx(` 调用，
+    //    与 HANDOVER 承诺的项数比）。两族各有一刀反向验证，谁都不许替谁说话。
+    var execAt43 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt43 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支**必须按行首锚**，不能写成裸 indexOf：原先那一句正是 `indexOf('function …(')`，
+      //    而**被搜的字面串躺在搜它的那两行里**（正则 + 消息各一份），于是把定义改名成
+      //    `var … = function ()` 之后它照样 ≥0 —— 是一条恒绿的空尺。批次 313 的 K3c 照这个形状注入，
+      //    红 0 条才把它逮住（§5「自述 0 处的那句话自己就带着那个 needle」的反面同族）。
+      //    消息与注释里也不许原样抄那一整句字面量，否则这一族在**本行**又自指一次。
+      if (!/^function checkLivePointers\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkLivePointers` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 43 项」指的实现已经不叫这个名' +
+          '（定义与调用各占一格，压成一格就分不清是谁动了）');
+      }
+      if (selfSrc.slice(execAt43).indexOf('\ncheckLivePointers();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkLivePointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有（整行删掉那一族由「自检 N 项」那把尺拦）');
+      }
+      // 出口句那一维的调用点单独割一格（批次 405／队列 #208）：它挂在第 43 项身上，删掉之后
+      // 「30 格自测照样全绿、真页对账照样绿」—— 那一整维就地失效而没人出声。
+      // ⚠️ 锚写成**转义正则**而不是字面串：字面串躺在这两行里，删掉调用点后 indexOf 仍会命中自己那条消息（§5 自指空尺）。
+      var exCall43 = /exRes\s*=\s*mod\.auditExitFaces\(\);/;
+      if (!exCall43.test(selfSrc)) {
+        bad.push('check.js 里找不到出口句那一维的调用点（`auditExitFaces` 被改名／挪走／整块删了）—— ' +
+          '第 43 项此刻只剩「行号没写死」那一半，而自测 30 格照样全绿：判据在库里跑，闸却没接');
+      }
+      if (!/if \(mod && typeof mod\.auditExitFaces === 'function'\)/.test(selfSrc)) {
+        bad.push('出口句那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
+      }
+    }
+  }
+
+  // ---- d. 登记面：AGENTS 指到尺，tools/README 登记第 43 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var ptLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('指针') >= 0 && /行号/.test(l);
+    });
+    if (!ptLines.length) bad.push('AGENTS.md 没有一处把「指针」与「行号」写在一起 —— 只立尺不讲规矩，下一轮照样手抄行号');
+    else if (!ptLines.some(function (l) { return l.indexOf('audit-live-pointers.js') >= 0 || l.indexOf('第 43 项') >= 0; })) {
+      bad.push('AGENTS.md 那句指针规矩没指到出口（`audit-live-pointers.js` 或「第 43 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-live-pointers.js') < 0) bad.push('tools/README.md 没登记 `audit-live-pointers.js` 这把尺');
+  else if (toolsReadme.indexOf('第 43 项') < 0) bad.push('tools/README.md 没把「第 43 项」与活指针对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #165；口径同第 42 项 h 格读 check.js 自己）----
+  var selfSrc43 = '';
+  try {
+    selfSrc43 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc43 = ''; }
+  if (!selfSrc43) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var f43 = selfSrc43.indexOf('function checkLivePointers()');
+    if (f43 < 0) {
+      bad.push('读不出 `checkLivePointers` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      // ⚠️ 只割本函数那一段（口径同第 42 项 h 格；不封顶会读到后面几族的判定块）
+      var fEnd43 = selfSrc43.indexOf('\nfunction check', f43 + 1);
+      var tail43 = selfSrc43.slice(f43, fEnd43 < 0 ? selfSrc43.length : fEnd43);
+      var seAt43 = tail43.search(/^  if \(selfErr\) \{$/m);
+      if (seAt43 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var seClose43 = tail43.indexOf('\n  }', seAt43);
+        if (seClose43 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var seSpan43 = tail43.slice(seAt43, seClose43);
+          if (/\breturn\b/.test(seSpan43)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，真页对账／接线自证／登记面整轮不跑，「接线被拆」只剩自测那一头能报警而它自己正红着（队列 #165 的成因就是这一形）');
+          }
+          if (seSpan43.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
+    }
+  }
+  // ---- f. 台账档（批次 390 / 队列 #195）：只判「最新那一批的段」，历史段一枚都不判 ----
+  //    量过的假红面写在真源头注与 tools/README：整页扫是 CHANGELOG 164 枚／HANDOVER 60 枚写死，
+  //    那全是"历轮当时的账"（§4 末 append-only 不许回改），抓红它只能靠改史；只判最新那一段当天 0 红
+  //    —— 所以扩面的形状只能是"那一段"，不是"整页"，也不是"不扩"。
+  //    ⚠️ 边界（说清才不算又一把空尺）：**这一格自己被删时没有证人** —— 它就是自己的证人，
+  //    a～e 五格同此。跨文件那一层由 `LIVE_POINTER_MASKS` 里 ⑬～⑱ 那六枚 needle 兜：
+  //    把工具里的台账格删掉，本项当场红；把本格删掉，只有下一轮读台账的人会发现少了一档。
+  var led = null;
+  var ledNote = '台账档没跑（真源读不出）';
+  if (mod) {
+    try {
+      led = mod.auditLedger({ lineCountOf: mod.lineCountFromDisk, trackedOf: mod.trackedFromGit });
+    } catch (e) {
+      bad.push('台账档对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  }
+  if (led) {
+    if (!led.ok) {
+      bad.push('台账「最新那一批的段」里有 ' + led.problems.length + ' 条不成：\n      '
+        + led.problems.join('\n      ')
+        + '\n      改法是**在本轮那一段里把号写成出口句或历史句**（`grep -n <真名> <文件>` 现读），'
+        + '不是回改历史段（§4 末：台账 append-only），也不是放宽掩码词表迁就它');
+    }
+    led.warnings.forEach(function (w) { warn('活指针·台账档（只告警不红）：' + w); });
+    // ⚠️ 段题与行号区间一定要印出来：「最新那一段」是按盘上段序认的，段序一旦反过来就认错落点，
+    //    而格数照样够、闸门照样绿 —— 那一眼是判据的一部分（§2 #12：看不见不等于对）。
+    ledNote = '台账档 ' + led.sections.length + ' 页认到段（'
+      + led.sections.map(function (s) {
+          return s.page + '「' + s.title.slice(0, 14) + '」行 ' + s.from + '…' + s.to;
+        }).join(' / ') + '，识别 ' + led.ptrs.length + ' 枚）';
+  } else {
+    bad.push('台账档对账没跑成 —— 台账那一档今天一个证人都没有，不许读成「台账里没有写死的号」（§2 #12）');
+  }
+
+  assertEarlyExitShape(bad, selfSrc43, 'checkLivePointers', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '活指针顶部真源', true);
+  if (bad.length) {
+    fail('活指针对账不成立（症状：台账里的 `文件:行号` 上面插了一行就漂，而漂了没有任何东西会红）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改法：把漂的号改成出口句（`grep -n <真名> <文件>` 现读）或写成历史句（当时／按史实），别改掩码词表迁就它');
+    return;
+  }
+
+  // 门面把两件事都写清楚：这一项现在量「号没写死」**和**「指路那句今天还跑得通」—— 只印前一件事，
+  // 后者烂在盘上时绿线看起来和没这一维时一模一样（§5「走到了 vs 根本没走到那一层」同族）。
+  var exNote = '出口句面读不出';
+  if (exRes) {
+    exNote = '出口句 整页档认回 ' + ((exRes.whole && exRes.whole.cells.hit) || 0) + ' 枚／台账最新段认回 ' +
+      ((exRes.led && exRes.led.cells.hit) || 0) + ' 枚，两档合计会红 ' + exRes.problems.length + ' 条';
+  }
+  pass('指令页活指针对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真页 ' + (res ? res.stats.join('，') : '读不出') + (ptrFace ? '／面宽 ' + ptrFace.list.length + ' 页（' + ptrFace.state + '）' : '／面宽读不出') + '；' + ledNote + '；' + exNote + '；判据接在 check.js 执行段；' +
+    'AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 第 44 项 —— 令牌口径跨页对账（批次 328，队列 #120）
+//
+// 现场起因（不是推的）：批次 314 量到 `tools/README.md` 写着「用完**立刻 revoke 并删掉**，
+// 它不该长期留在磁盘上；顺序是"发版 → 核验远端 → 再删令牌"」，而用户 2026-11-21 已把口径改成
+// 「一个月有效期内每轮直接复用、不许催 revoke、不许主动删那份文件」。那句话不报错、不留日志，
+// 只会让下一轮照着**删掉自己的令牌**，然后 Release 与附件发不出去（§7.5 记的那次真实翻车同族）。
+//
+// 两族判据都量过才选的：禁句 + 行级掩码阶梯 553 → 13 → 5 → 3 → 1，最后那 1 行是
+// `HANDOVER.md:906` 的一句**真话**，而 motivating 那句违纪原话在 L2／L4 各被同行那句免责话拦掉 ——
+// 假红 1、真阳性 0（命令句与免责句躺在同一行，行级掩码天生分不开）。
+// 反向极性（**谈清理的那一页必须同时写着现行口径**）复量：干净树 3 页谈清理、缺 0 页，
+// 314 改前那一版缺 1 页且点名的正是 `tools/README.md` —— 假红 0、真阳性 1，两格都过才立尺。
+// 探针为一次性只读件（`.workbuddy/probe120*-1fd1c8df.js`），读数只抄在这里。
+// ---------------------------------------------------------------------------
+function checkTokenPolicy() {
+  var TOOL = 'audit-token-policy.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照当场真跑，格数从它自己打印那行读回来（不许手抄，同批次 142/151）----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
+  //    于是「豁免名单被整格删掉」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
+  var TOKEN_POLICY_SELF_MIN_CELLS = 13;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (selfErr) {
+    bad.push('令牌口径的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败 —— 「豁免名单真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
+  } else if (cells < TOKEN_POLICY_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + TOKEN_POLICY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数够不等于各格都在：删掉「台账豁免」那一格，这把尺就会去判台账违纪；
+  //    删掉「只谈令牌不谈清理」那一格，射程被放宽成"满仓令牌句都算"也不会红。要点名在场。
+  //    ① 也要点名（队列 #120 这一轮的反向验证量到的缺口，批次 328）：只装下限 12 时，十三格里删掉任何**一格**
+  //    都还剩 12 格、下限不红 —— 于是「干净夹具必须 0 红」那一格被整格删掉，闸门照样打印通过。
+  // ⚠️ 自测整份没跑时 `selfOut` 是空的：不许逐格喊「少了这一格」（那是假红因），单独占一格（§2 #12）。
+  var TOKEN_POLICY_MASKS = ['干净夹具', '把口径那一行整行摘掉', '只谈令牌不谈清理', '主语不是令牌', '每一型各造一页都认',
+    '分处两页', '一处都没扫到', '某一页列在面上却整个读不到', '面本身读不出',
+    '台账豁免真生效', '同一份内容搬到非豁免页', '真历史阳性', '本尺自己豁免'];
+  if (!selfErr) {
+    TOKEN_POLICY_MASKS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"射程被放宽／豁免名单失效／' +
+          '判据退化成全仓配对／三态压成两态"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 掩码词那 ' + TOKEN_POLICY_MASKS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真页当场对账（不许只信工具退出码：这一格要拿到识别数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try {
+      res = mod.auditPages({ pages: mod.readRealPages() });
+    } catch (e) {
+      bad.push('真页对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("令牌真页对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
+  }
+  if (res) {
+    if (!res.ok) {
+      bad.push('令牌口径面有 ' + res.problems.length + ' 条不成：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改法是**把那一页的现行口径写清楚**（有效期内直接复用／不许催 revoke／不许主动删那份文件），' +
+        '或把旧话写成历史句（当时／按史实／已作废），不是放宽那三张表');
+    }
+    res.warnings.forEach(function (w) { warn('令牌口径（只告警不红）：' + w); });
+    // 谈清理掉到 0 页而卫生格没红 = 两把尺互相替对方兜着（§5「断言"绿"有两种」同族）
+    if (res.talking.length === 0 && !res.problems.some(function (p) { return /一页都没谈|一处都没扫到/.test(p); })) {
+      bad.push('真面识别到 0 页谈令牌清理，可卫生那一格却没红 —— 说明形状被整体改写，这把尺从此扫不到东西（§2 #21）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 43 项 c 格
+    //    （整行删掉这一发时本函数压根不跑，那一族由「自检 N 项」那把尺兜）。
+    var execAt44 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt44 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）。
+      if (!/^function checkTokenPolicy\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkTokenPolicy` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 44 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt44).indexOf('\ncheckTokenPolicy();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkTokenPolicy();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：AGENTS 把规矩指到尺，tools/README 登记第 44 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var tokLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('令牌') >= 0 && l.indexOf('口径') >= 0;
+    });
+    if (!tokLines.length) bad.push('AGENTS.md 没有一处把「令牌」与「口径」写在一起 —— 只立尺不讲规矩，下一轮照样各页各写一份');
+    else if (!tokLines.some(function (l) { return l.indexOf('audit-token-policy.js') >= 0 || l.indexOf('第 44 项') >= 0; })) {
+      bad.push('AGENTS.md 那句令牌口径没指到出口（`audit-token-policy.js` 或「第 44 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-token-policy.js') < 0) bad.push('tools/README.md 没登记 `audit-token-policy.js` 这把尺');
+  else if (toolsReadme.indexOf('第 44 项') < 0) bad.push('tools/README.md 没把「第 44 项」与令牌口径对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #165；口径同第 42 项 h 格读 check.js 自己）----
+  var shSrc44 = '';
+  try {
+    shSrc44 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { shSrc44 = ''; }
+  if (!shSrc44) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var shF44 = shSrc44.indexOf('function checkTokenPolicy()');
+    if (shF44 < 0) {
+      bad.push('读不出 `checkTokenPolicy` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      // ⚠️ 只割本函数那一段（口径同第 43 项 e 格；不封顶会读到后面几族的判定块）
+      var shEnd44 = shSrc44.indexOf('\nfunction check', shF44 + 1);
+      var shTail44 = shSrc44.slice(shF44, shEnd44 < 0 ? shSrc44.length : shEnd44);
+      var shAt44 = shTail44.search(/^  if \(selfErr\) \{$/m);
+      if (shAt44 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var shClose44 = shTail44.indexOf('\n  }', shAt44);
+        if (shClose44 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var shSpan44 = shTail44.slice(shAt44, shClose44);
+          if (/\breturn\b/.test(shSpan44)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，真页对账／接线自证／登记面整轮不跑，「豁免名单被删」只剩自测那一头能报警而它自己正红着（队列 #165 的成因就是这一形）');
+          }
+          if (shSpan44.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
+    }
+  }
+  assertEarlyExitShape(bad, shSrc44, 'checkTokenPolicy', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '令牌顶部真源', true);
+  if (bad.length) {
+    fail('令牌口径跨页对账不成立（症状：某一页还在教人"用完立刻 revoke 并删掉"，而口径早已改成有效期内直接复用）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一页的话，不是那三张判据表（放宽表 = 把 §7.5 那次真实翻车重新打开）');
+    return;
+  }
+
+  pass('令牌口径跨页对账（' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真面 ' + (res ? res.stats.join('，') : '读不出') + '；判据接在 check.js 执行段；' +
+    'AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 第 45 项 —— 剥注释只有一把尺（批次 332，队列 #134）
+//
+// 起因不是推的：本仓库原先散着 **9 份互不相同**的剥注释实现（普查见
+// `tools/strip-comments.js` 头部，那批数都是量回来的）。§5「静态 grep 方法体时，
+// 注释也照样进证据」与批次 148/151/157 那一族「掩码函数只许有一份」讲的是同一件事：
+// **同一件事有两把尺时，红的是其中一把，另一把照样打印通过** ——
+// 而两把尺的差别在真实语料上是 **92 份文件 / 17097 行**（js 与 css 两档口径互换的实测差）。
+// 真源是 `tools/strip-comments.js`，消费点只许薄委托。
+//
+// 六格各独立承重，少任何一格都留一条"静默脱检"的路：
+//   a 真源自己的逐格自证当场真跑，且 **js / css 两档口径都要在场** ——
+//     只剩一档时，「两口径不可互换」这句话就没有证人；
+//   b 这把尺自己的逐格对照当场真跑（按「编号 + 那一格自己的话」成对钉，格数够不等于各格都在），
+//     格数从它自己打印那一行读回来（不许手抄，同批次 142/151）；c 真盘对账必须交出普查数
+//     （`defs > 0`、`corpus >= 10`、委托数对得上消费表）—— **扫不到所以绿不算过**；
+//   d check.js 自己那一手有没有真接上真源、走没走兜底 —— **旗标要有人读**（读的是本进程活值），没人读的旗标是一条恒绿的空尺（§2 #12）；
+//   e 接线（定义 + 执行段顶格那一发 + 真源 `require`）；f 登记面（AGENTS §5 那句规矩指到出口 + tools/README 三个 token）。
+// ⚠️ 删除型注入产不出标记，⑧ 那一格的证人是"调用已不在且定义仍在"（口径同第 44 项 c 格）。
+// ---------------------------------------------------------------------------
+function checkCommentStripper() {
+  var TOOL = 'audit-comment-stripper.js';
+  var SRC = 'strip-comments.js';
+  var SRC_PATH = path.join(__dirname, SRC);
+  var bad = [];
+
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // 只有"起不来"值得重试（口径同第 44 项 a 格）
+  function runTool(args) {
+    var err = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var rr = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 120000 });
+      err = rr.error || null;
+      if (!rr.error || rr.error.code === 'ETIMEDOUT') {
+        return { out: String(rr.stdout || ''), status: rr.status, err: err };
+      }
+    }
+    return { out: '', status: null, err: err };
+  }
+
+  // ---- a. 真源自己的逐格自证（18 格下限），并要求 js / css 两档口径都在场 ----
+  var jsCells = 0;
+  var cssCells = 0;
+  var srcOut = runTool([SRC_PATH, '--selftest']);
+  if (srcOut.err || srcOut.status !== 0) {
+    bad.push('剥注释真源的逐格自证没跑成或本身是红的：' +
+      String(srcOut.err || ('退出码 ' + srcOut.status + '，末行=' +
+        JSON.stringify(srcOut.out.trim().split(/\r?\n/).pop()))) +
+      '\n      读不出当失败 —— 全部偏移换算都踩在这份字节上，它坏了后面每一条都不可信；这一格不早退，后面的独立判据照跑');
+  }
+  var srcJson = runTool([SRC_PATH, '--json']);
+  var parsed = null;
+  if (!srcJson.err && srcJson.status === 0) {
+    var s = srcJson.out.indexOf('{'), e2 = srcJson.out.lastIndexOf('}');
+    if (s >= 0 && e2 > s) { try { parsed = JSON.parse(srcJson.out.slice(s, e2 + 1)); } catch (e) { parsed = null; } }
+  }
+  if (!parsed || !Array.isArray(parsed.rows)) {
+    bad.push('真源的 --json 那一格读不出（' + String(srcJson.err || '没交出 rows') + '）—— 两档口径在不在场量不到，单独说话');
+  } else {
+    if (parsed.bad) bad.push('真源自证的 rows 里坏 ' + parsed.bad + ' 格（退出码那一发却报好）—— 两个读数不一致，先信差的那个');
+    parsed.rows.forEach(function (r) {
+      if (r.mode === 'js') jsCells++;
+      else if (r.mode === 'css') cssCells++;
+    });
+    var STRIP_SRC_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    if (parsed.cells < STRIP_SRC_SELF_MIN_CELLS) {
+      bad.push('真源只报了 ' + parsed.cells + ' 格自证（下限 ' + STRIP_SRC_SELF_MIN_CELLS + '）—— 有格被删掉时，"全绿"这两个字就没有内容');
+    }
+    if (jsCells === 0 || cssCells === 0) {
+      bad.push('真源自证里缺了' + (jsCells === 0 ? ' js' : ' css') + ' 那一档口径（js ' + jsCells + ' 格 / css ' + cssCells +
+        ' 格）—— 只剩一档时「两口径不可互换」永远没有证人，把 css 面改成 js 面不会红');
+    }
+  }
+
+  // ---- b. 尺自己的逐格对照当场真跑，格数从它打印那一行读回来 ----
+  var cells = null;
+  var selfOut = '';
+  var selfErr = null;
+  var r45 = runTool([path.join(__dirname, TOOL), '--selftest']);
+  if (r45.err) {
+    selfErr = r45.err;
+  } else {
+    selfOut = r45.out;
+    if (r45.status !== 0) {
+      selfErr = new Error('退出码 ' + r45.status + '，末行=' +
+        JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = selfOut.match(/自检：(\d+) \/ (\d+) 格通过/);
+      if (!mc) selfErr = new Error('没打印那句「自检：N / M 格通过」，末行=' +
+        JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      else if (Number(mc[1]) !== Number(mc[2])) selfErr = new Error('自报 ' + mc[1] + ' / ' + mc[2] + ' 格通过，却有格是红的');
+      else cells = Number(mc[2]);
+    }
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 c～f 四族（真盘对账／本进程真源／接线自证／登记面）
+  //    在自测红的那一轮整轮没跑 —— 「副本普查抓不住新副本」只剩自测那一头能报警，而它自己正红着（形状同第 42 项 h 格）。
+  var STRIP_CLAIM_SELF_MIN_CELLS = 21;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (selfErr) {
+    bad.push('剥注释对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败 —— 「副本普查真能抓住一份新副本」这句话不能靠上一轮的绿灯续着；这一格不早退，c～f 四族照跑');
+  } else if (cells < STRIP_CLAIM_SELF_MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + STRIP_CLAIM_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数够不等于各格都在（批次 328 量到的那一格，同第 44 项 a 格）：
+  //    把「⑨ 一个候选都没扫到」「⑪ git ls-files 答不出」「⑬ 等长那一格没真跑」任一整格删掉，
+  //    都还剩 20 格、下限不红。
+  //    对照方式按**格子编号 + 那一格自己那句标题**成对钉（不是拿整份输出比短语）：
+  //    短语落在别的格上不算证 —— 这一批 needle 第一版就是照台账里的旧措辞抄的，
+  //    当场红 13 条「自测里少了那一格」，而那 13 格**全都在跑**（错的是 needle，不是尺）。
+  // ⚠️ 自测整份没跑时 `selfOut` 是空的：不许逐格喊「没在原位说出」（那是假红因），单独占一格（§2 #12）。
+  var selfLines = selfOut.split(/\r?\n/).map(function (l) { return l.trim(); });
+  var STRIP_CELL_PAIRS = [['①', '干净夹具'], ['②', '没登记的剥注释实现'], ['③', 'basename 必须真是 strip-comments.js'],
+    ['④', '理由写成空串'], ['④b', '既进消费表又进豁免名单'], ['⑤', '豁免对象已改走真源'],
+    ['⑤b', '没挡住任何真实现'], ['⑥', '两口径不可互换'], ['⑦', 'mode 与调用一致'],
+    ['⑧', '在盘上找不到'], ['⑨', '一个候选都没扫到'], ['⑩', '读不回来'],
+    ['⑪', 'git ls-files 答不出'], ['⑫', '等长破了'], ['⑬', '等长那一格没真跑'],
+    ['⑭', '旗标全文没人读'], ['⑮', '没登记 fallback'], ['⑯', '别名转手指向'],
+    ['⑰', '没同时导出'], ['⑱', '不被当成副本'], ['⑲', '排除本尺自己']];
+  if (!selfErr) {
+    STRIP_CELL_PAIRS.forEach(function (pair) {
+      var tag = '[ok] ' + pair[0] + ' ';
+      var hit = selfLines.some(function (l) { return l.indexOf(tag) === 0 && l.indexOf(pair[1]) >= 0; });
+      if (!hit) {
+        bad.push('自测第 ' + pair[0] + ' 格没在原位说出「' + pair[1] + '」—— 该格被删或标题被改写后，' +
+          '"新副本过关／表与盘脱钩／扫描面瞎了／没人读的旗标"这一族不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— ' + STRIP_CELL_PAIRS.length + ' 对格子此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- c. 真盘对账（不许只信工具退出码：这一格要拿到普查数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try {
+      res = mod.auditCommentStripper();
+    } catch (e) {
+      bad.push('真盘对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push("剥注释真盘对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑");
+  }
+  if (res) {
+    if (res.reds.length) {
+      bad.push('盘上剥注释口径有 ' + res.reds.length + ' 条不成：\n      ' +
+        res.reds.join('\n      ') +
+        '\n      改法是把那一手改走真源（或进名单并写清为什么不承诺等长），不是放宽那两张表 —— ' +
+        '放宽表等于给下一份真副本发通行证');
+    }
+    if (!(res.stats.defs > 0)) {
+      bad.push('真盘普查到 0 处候选定义（语料 ' + res.stats.corpus + ' 份）—— 一个候选都没扫到时要的是"没扫到"这句话，不是通过');
+    }
+    if (!(res.stats.corpus >= 10)) {
+      bad.push('真盘语料只有 ' + res.stats.corpus + ' 份 —— 扫描面缩了（git 名单读不出／路径改写），少扫几页不等于扫过了');
+    }
+    if (res.stats.delegators < mod.CONSUMERS.length) {
+      bad.push('登记了 ' + mod.CONSUMERS.length + ' 处消费点，盘上只认出 ' + res.stats.delegators +
+        ' 处薄委托 —— 表与盘各说一半时谁都不知道该信谁');
+    }
+    res.notes.forEach(function (n) { warn('剥注释口径（只告警不红）：' + n); });
+  }
+
+  // ---- d. check.js 自己那一手：真源接上了没有，走了兜底有没有出声 ----
+  // ⚠️ 这一格读的是**本进程的活值**，不是源码文本 —— 文本里有那个名字不等于旗标被读过。
+  //    真源 require 不回来时上面那些"剥掉注释再比"的判据全部拿的是旧那份正则，而它们一条都不会红。
+  if (!commentStrip) {
+    bad.push('check.js 里那枚 commentStrip 是 null —— 真源 ' + SRC + ' 在本进程没接上，' +
+      '本文件所有"剥注释再比"的判据现在拿的是旧那份正则口径（静默换尺）');
+  }
+  if (commentStripFallback) {
+    bad.push('兜底旗标 commentStripFallback 已置位 —— 本进程真走过旧那份正则口径一次。' +
+      '第 45 项立的规矩是"走了旧口径要出声"，现在出声了就要按它办：修真源，不是把旗标改回 false');
+  }
+
+  // ---- e. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt45 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt45 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
+    } else {
+      if (!/^function checkCommentStripper\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkCommentStripper` 这个定义，可它正在跑 —— 名字或写法被改过' +
+          '（声明行被改名／缩进／挪进条件里），台账里那条「第 45 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt45).indexOf('\ncheckCommentStripper();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkCommentStripper();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+    // 委托那一手要留在 check.js 里（真源没了要说话，不是悄悄换尺）
+    if (!/require\(\s*['"]\.\/strip-comments\.js['"]\s*\)/.test(selfSrc)) {
+      bad.push('check.js 里没有一句 require 拿到 ./strip-comments.js —— 本文件的剥注释判据到底走的哪一份字节读不出来');
+    }
+  }
+
+  // ---- f. 登记面：AGENTS 把规矩指到尺，tools/README 登记第 45 项 ----
+  var agentsText = '';
+  try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
+  if (!agentsText) bad.push('AGENTS.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var stripLines = agentsText.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('剥注释') >= 0 || l.indexOf('strip-comments') >= 0;
+    });
+    if (!stripLines.length) bad.push('AGENTS.md 没有一处写「剥注释」—— 只立尺不讲规矩，下一轮照样各写一份实现');
+    else if (!stripLines.some(function (l) {
+      return l.indexOf('strip-comments.js') >= 0 || l.indexOf('第 45 项') >= 0;
+    })) {
+      bad.push('AGENTS.md 那句剥注释规矩没指到出口（`strip-comments.js` 或「第 45 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else {
+    if (toolsReadme.indexOf(SRC) < 0) bad.push('tools/README.md 没登记 `' + SRC + '` 这份真源');
+    if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+    if (toolsReadme.indexOf('第 45 项') < 0) bad.push('tools/README.md 没把「第 45 项」与剥注释对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+  }
+
+  // ---- g. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #165；口径同第 43 项 e 格读 check.js 自己）----
+  var shSrc45 = '';
+  try {
+    shSrc45 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { shSrc45 = ''; }
+  if (!shSrc45) {
+    bad.push('读不回 check.js 自己 —— 「自测红不许早退」这一形此刻量不到，单独说话（§2 #12：不知道 ≠ 没问题）');
+  } else {
+    var shF45 = shSrc45.indexOf('function checkCommentStripper()');
+    if (shF45 < 0) {
+      bad.push('读不出 `checkCommentStripper` 的函数起点 —— 早退那一形没法判，不许塌进通过');
+    } else {
+      // ⚠️ 只割本函数那一段（口径同第 43 项 e 格；不封顶会读到后面几族的判定块）
+      var shEnd45 = shSrc45.indexOf('\nfunction check', shF45 + 1);
+      var shTail45 = shSrc45.slice(shF45, shEnd45 < 0 ? shSrc45.length : shEnd45);
+      var shAt45 = shTail45.search(/^  if \(selfErr\) \{$/m);
+      if (shAt45 < 0) {
+        bad.push('函数里找不到那枚自测红判定块 —— 判据被改名或整块删掉了，形状自证失去证人（不许读成「已经不早退」）');
+      } else {
+        var shClose45 = shTail45.indexOf('\n  }', shAt45);
+        if (shClose45 < 0) {
+          bad.push('自测红那一块收不了口 —— 读不出就不判，这一格单独占一格');
+        } else {
+          var shSpan45 = shTail45.slice(shAt45, shClose45);
+          if (/\breturn\b/.test(shSpan45)) {
+            bad.push('自测红那一块里又有 return —— 一红就早退，真盘对账／本进程真源／接线自证／登记面四族整轮不跑，「又长出一份自己的实现」只剩自测那一头能报警而它自己正红着（队列 #165 的成因就是这一形）');
+          }
+          if (shSpan45.indexOf('bad.push(') < 0) {
+            bad.push('自测红那一块不再 bad.push —— 这一格没进那本账，末尾那枚 `if (bad.length)` 收不到它，红因会只剩一句话');
+          }
+        }
+      }
+    }
+  }
+
+
+  assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '剥注释顶部真源', true);
+  assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  if \(srcOut\.err \|\| srcOut\.status !== 0\) \{([\s\S]*?)^  \}/m, '剥注释真源自证', true);
+  if (bad.length) {
+    fail('剥注释只有一把尺 不成立（症状：某处又长出一份自己的实现，或真源断了却没人说话）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份实现（改成薄委托真源）或那一页的话，不是放宽消费表与豁免名单');
+    return;
+  }
+
+  pass('剥注释只有一把尺（真源 ' + (parsed ? parsed.cells : '?') + ' 格自证：js ' + jsCells + ' / css ' + cssCells +
+    '；对账 ' + cells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '真盘 候选 ' + (res ? res.stats.defs : '读不出') + ' / 委托 ' + (res ? res.stats.delegators : '?') +
+    ' / 别名 ' + (res ? res.stats.aliases : '?') + ' / 未登记副本 ' + (res ? res.stats.impls : '?') +
+    ' / 豁免 ' + (res ? res.stats.exempted : '?') + ' / 语料 ' + (res ? res.stats.corpus : '?') + ' 份；' +
+    '本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 第 46 项 —— 提交目标分支不许写死成发布线（批次 356，队列 #155）
+//
+// 现场起因（批次 353 记的那发运营事故）：站在 `exp/1.3.3` 上跑 `npm run release -- push …`，
+// 日志首行 `远端 main = …`、末行 `main → …`，**全程没说它在写发布线** —— 目标分支是写死的常量，
+// 而通道闸刻意不管 `push`（「提交代码不属于提供下载」）。三份支线台账带着 `force: true` 上了 main，
+// 事后靠读回那发的唯一父提交才还原。
+//
+// 这一项不复核那 20 格行为（那是 `push-selftest` 自己的事），也不复核两本账那些格（`push-align-selftest` 自己数），
+// 只钉几件"工具会静默坏掉"的事：两把自测都真跑、判据真的接在 `cmdPush` 身上（而不是躺在文件里没人调）、
+// 调用点真的把 `--branch` 交了下去、对齐那一步不再退回裸 `git fetch`、以及登记面指得到出口。
+// ⚠️ 两本账那一族**不手抄格数下限**（队列 #163 就是那笔债）：改成拿「它自己打印的格数」与
+//    「执行段里 `cell(` 的调用点」两本账对等 —— 少一声就红，形状见同文件第 42 项 h 格的口径。
+// ⚠️ 与第 42 项 e 格的口径不同：**不要求 AGENTS.md 指这一族** —— 那份文件含 CR 只剩五十字上下的余量
+//    （尺 `node tools/check-agents-bloat.js`），而这条规矩现在是**工具自己挡**、不再依赖人记得；
+//    出口落在 `tools/README.md` 与 `HANDOVER.md` 那两处命令示例里。
+// ---------------------------------------------------------------------------
+function checkPushBranchGuard() {
+  var bad = [];
+  var TOOL = 'tools/github-release.js';
+  var MIN_CELLS = 20;
+  var src = '';
+  try {
+    src = fs.readFileSync(path.join(__dirname, '..', TOOL), 'utf8');
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来：' + String((e && e.message) || e) + ' —— 尺读不到源码时不许当成通过');
+  }
+
+  // ---- a. 逐格对照真跑一次，格数从它自己打印的那行读回来（不许手抄，同批次 142/151/353）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error(TOOL + ' 源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'push-selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    if (rr.error) selfErr = rr.error;
+    else if (rr.status !== 0) {
+      selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+        JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格/);
+      if (!mc) {
+        selfErr = new Error('没打印那句「自测通过（共 N 格」，末行=' +
+          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else selfCells = Number(mc[1]);
+    }
+  }
+  // ⚠️ 这一格**不许早退**（反向验证 K7/K8 撞出来的）：原先 `return` 让 b/c/d 四格在自测红时根本没跑，
+  //    于是"判据没接上线"永远只能靠自测那一头报警；而自测的活格在分离头指针／分支读不出时会退成 na，那一发就没人盯着了。
+  if (selfErr) {
+    bad.push('提交目标分支的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮推上去过"就打印通过');
+  } else if (selfCells < MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+      '「默认取当前分支」「跨分支只放门面」「分离头指针与读不出各占一格」三族尤其承重');
+  }
+
+  // ---- a2. 两本账的逐格对照（队列 #161）：真跑 + 格数与源码里的调用点两本账对，不许手抄下限 ----
+  var ar = spawnSync(process.execPath, [path.join(__dirname, 'github-release.js'), 'push-align-selftest'],
+    { encoding: 'utf8', timeout: 60000 });
+  var alignCells = null;
+  if (ar.error) {
+    bad.push('两本账的逐格对照没跑起来：' + String((ar.error && ar.error.message) || ar.error) +
+      ' —— 读不出当失败，不许因为"上一轮 push 发出去了"就打印通过');
+  } else if (ar.status !== 0) {
+    bad.push('两本账的逐格对照是红的（退出码 ' + ar.status + '，末行=' +
+      JSON.stringify(String(ar.stdout || '').trim().split(/\r?\n/).pop()) + '）');
+  } else {
+    var am = String(ar.stdout || '').match(/自测通过（共 (\d+) 格/);
+    if (!am) {
+      bad.push('两本账的逐格对照没打印那句「自测通过（共 N 格」 —— 格数读不出，单独说话');
+    } else {
+      alignCells = Number(am[1]);
+      // 调用点从**执行段**数（定义那行是 `cell(name,` 不带引号，天然排除）：少一声＝有一格整段没跑
+      var fnAt = src.indexOf('async function cmdPushAlignSelftest(');
+      var fnEnd = fnAt < 0 ? -1 : src.slice(fnAt).search(/\r?\n\}\r?\n/);
+      if (fnAt < 0 || fnEnd < 0) {
+        bad.push('切不出 `cmdPushAlignSelftest()` 的函数体 —— 两本账的格数失去对账对象，不许静默跳过');
+      } else {
+        var callSites = (src.slice(fnAt, fnAt + fnEnd).match(/\bcell\('/g) || []).length;
+        if (alignCells !== callSites) {
+          bad.push('两本账自测打印 ' + alignCells + ' 格，执行段里却有 ' + callSites + ' 个 `cell(` 调用点 —— ' +
+            '少的那几声从没出声（早退或被跳过），整项照旧打印通过正是这一族最坏的形状（队列 #164 同一族）');
+        }
+      }
+    }
+  }
+
+  // ---- b. 判据真接在 cmdPush 身上，且"写死发布线"那一形不许回来 ----
+  var cpAt = src.indexOf('async function cmdPush(');
+  var cpBody = '';
+  if (cpAt < 0) {
+    bad.push('切不出 `cmdPush()` 的签名（那一行改了）—— 下面两格失去证人，不许静默跳过');
+  } else {
+    var cpAfter = src.slice(cpAt);
+    // ⚠️ 先按 CRLF 现读找顶格收口：拿 '\n}\n' 去切这份文件永远切不到（批次 353 撞过同一发）
+    var cpEnd = cpAfter.search(/\r?\n\}\r?\n/);
+    if (cpEnd < 0) bad.push('`cmdPush()` 的函数体收不了口 —— 切不出来就当读不出');
+    else cpBody = cpAfter.slice(0, cpEnd);
+  }
+  if (cpBody) {
+    ['currentRef(', 'resolvePushTarget('].forEach(function (fn) {
+      if (cpBody.indexOf(fn) < 0) {
+        bad.push('`cmdPush()` 不再调用 `' + fn.slice(0, -1) + '` —— 判据从函数外面看等于没接，' +
+          '推完照样打印成功，只是写到了哪一条线上没人知道');
+      }
+    });
+    if (cpBody.indexOf("'/git/ref/heads/' + BRANCH") >= 0) {
+      bad.push('`cmdPush()` 里又把目标分支接回了发布线常量（`+ BRANCH`）—— 这正是批次 353 那发事故的形状');
+    }
+    if (cpBody.indexOf('一个字节都没发出去') < 0) {
+      bad.push('`cmdPush()` 的拒绝路径不再说「一个字节都没发出去」—— 这一句是"拒在请求之前"唯一的现场证人');
+    }
+    // ---- 两本账的接线（队列 #161）：裸 fetch 一旦回来，"远端已写成"就又被印成整发失败 ----
+    if (cpBody.indexOf("git(['fetch'") >= 0) {
+      bad.push('`cmdPush()` 里对齐那步又退回裸 `git([\'fetch\', …])` —— 队列 #161 立的两本账当场失效：' +
+        'git 通道单独不通时整发退出码 1，而远端**已经写成**（把成功印成失败，下一发要么重推同一棵树要么漏推）');
+    }
+    // ⚠️ 判 `gitAlignStep(['fetch'` 而不是 `gitAlignStep(` —— 只查后者会**假绿**：把 fetch 那一发摘掉时
+    //    reset 那一发还在，needle 照样命中（rv2 现场抓到过）。fetch 才是"挂死把成功印成失败"那一枚元凶。
+    if (cpBody.indexOf("gitAlignStep(['fetch'") < 0 || cpBody.indexOf('pushSyncLedgers(') < 0) {
+      bad.push('`cmdPush()` 里 `gitAlignStep([\'fetch\' …])` 或 `pushSyncLedgers()` 不见了（fetch 现在走 ' +
+        (cpBody.indexOf("gitAlignStep(['fetch'") < 0 ? '**没有**' : '有') + '）—— 两本账只剩注释里那句话，' +
+        '挂死与读不出都不再单独占一格');
+    }
+  }
+
+  // ---- c. 调用点真把 `--branch` 交下去（纯函数写得再好，没人传参等于没有）----
+  // ⚠️ 锚点挑**分发那一发**的形状：`await cmdPush(` 在自测里也有（那几发是故意喂参数进去的），
+  //    拿第一枚命中当证人会把自测读成接线（第 42 项 d 格同一族：needle 只出现在散文/夹具里就等于没证人）。
+  var callAt = src.indexOf('cmdPush(rest.positional');
+  var callLine = callAt < 0 ? '' : String(src.slice(callAt).split(/\r?\n/)[0]);
+  if (callAt < 0) bad.push('找不到分发处那发 `cmdPush(rest.positional…` —— 接线读不出，不许当成通过');
+  else if (callLine.indexOf("rest.flags['branch']") < 0) {
+    bad.push('分发那一发没把 `--branch` 传下去（现在是「' + callLine.slice(0, 70) + '」）—— 参数收在 parseArgs 里却没人用，' +
+      '默认值那一格照样写死');
+  }
+
+  // ---- d. 跨分支那一族的关键判定还在源码里（needle 挑只在代码行出现的拼接形状，同第 42 项 d 格）----
+  ['只许推到发布线', '只放门面那一族', "var CROSS_ALLOWED = ['README.md']"].forEach(function (needle) {
+    if (src.indexOf(needle) < 0) {
+      bad.push('源码里少了「' + needle + '」—— 该格被删后，跨分支把支线台账写上发布线不会再有人挡');
+    }
+  });
+
+  // ---- e. 登记面：出口要指得到（工具页 + 交接稿那两处命令示例）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf('push-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `push-selftest` 这个子命令 —— 出口没人知道，下一轮照样手比发版日志');
+    }
+    if (toolsReadme.indexOf('push-align-selftest') < 0) {
+      bad.push('tools/README.md 没登记 `push-align-selftest` 这个子命令 —— 两本账那把尺没有出口，' +
+        '下一轮撞见"push 报失败而远端已写成"时没人知道有离线对照可跑');
+    }
+    if (toolsReadme.indexOf('第 46 项') < 0) {
+      bad.push('tools/README.md 没把「第 46 项」与目标分支对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(__dirname, '..', 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else {
+    var pushLines = handover.split(/\r?\n/).filter(function (l) {
+      return l.indexOf('release -- push') >= 0 || l.indexOf('github-release.js push') >= 0;
+    });
+    if (!pushLines.length) bad.push('HANDOVER.md 里没有一处写 `push` 的命令示例 —— 那正是下一轮照着敲的那一行');
+    else if (!pushLines.some(function (l) { return l.indexOf('--branch') >= 0; })) {
+      bad.push('HANDOVER.md 那几行 `push` 示例没提 `--branch` —— 示例本身会把人带回"它推到哪一条"这个盲区');
+    }
+  }
+
+  if (bad.length) {
+    fail('提交目标分支不许写死 不成立（症状：某处又把 `push` 接回发布线，或判据接不上线）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份接线与那一页的示例，不是放宽 `push-selftest` 的夹具与下限');
+    return;
+  }
+
+  pass('提交目标分支不许写死（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '两本账自测 ' + alignCells + ' 格真跑过且与执行段里的 `cell(` 调用点对得上；' +
+    '判据接在 cmdPush、调用点交了 --branch、跨分支只放门面那三条判定都在；' +
+    '对齐那步不再裸 `git fetch`、`gitAlignStep`／`pushSyncLedgers` 两件都接上线；工具页两处出口与交接稿登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 47. AGENTS.md 里写死的「N 格」必须有真源证人（真源 tools/audit-agents-cell-claims.js）
+//     现场来历（批次 357 / 队列 #156）：批次 356 那枚只读探针量到，把 §2 #15、§2 #17、§7.7、
+//     §7.9b 那四句里的数量词各 +1（五→六、八→九），本文件**照样全绿** —— 守则拿「分几格」当判据写着，
+//     却没有任何一尺回去数过真源。最坏的方向不是数字漂，是假绿：某轮把 `no-script` 并进 `unreadable`，
+//     守则还写着「八格」，人照着八格去数现场日志，数到第七格就以为扩展坏了（§2 #12 禁的那一形）。
+//     三面承重：① 它自己的逐格对照（正向全绿 + 每枚注入必红）；② 当场真跑一次对账，红格必须为 0；
+//     ③ 名册自己得是硬货（witness 枚数下限、真源在盘、现场把数量词 +1 后**必须**变红 —— 这一发
+//     才是"不是 presence 尺"的证人，§5 批次 315）。
+// ---------------------------------------------------------------------------
+function checkAgentsCellClaims() {
+  var bad = [];
+  var TOOL = 'audit-agents-cell-claims.js';
+  var MIN_CELLS = 24;        // 它自己打印的逐格对照枚数下限（现读 27）—— 有格被跳过或删掉时"全绿"就没有内容
+  var MIN_WITNESS = 4;       // 名册里"本尺亲自数真源"的那几枚，一步都不许退成只查句子在不在
+  var ROOT = path.join(__dirname, '..');
+  var toolPath = path.join(__dirname, TOOL);
+  var src = '';
+  try { src = fs.readFileSync(toolPath, 'utf8'); } catch (e) { src = ''; }
+  if (!src) bad.push('tools/' + TOOL + ' 读不出来：尺本身不在盘上，第 47 项不许打印通过');
+
+  // ---- a. 逐格对照真跑一次，格数从它自己打印的那行读回来（不许手抄，同批次 142/151/353）----
+  var selfCells = null;
+  var selfErr = null;
+  if (!src) {
+    selfErr = new Error('源码没读回来，自测也不跑 —— 这是"读不出"，不是"没东西要核"');
+  } else {
+    var rr = spawnSync(process.execPath, [toolPath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
+    if (rr.error) selfErr = rr.error;
+    else if (rr.status !== 0) {
+      selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+        JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+    } else {
+      var mc = String(rr.stdout || '').match(/自测通过（共 (\d+) 格/);
+      if (!mc) {
+        selfErr = new Error('没打印那句「自测通过（共 N 格」，末行=' +
+          JSON.stringify(String(rr.stdout || '').trim().split(/\r?\n/).pop()));
+      } else selfCells = Number(mc[1]);
+    }
+  }
+  // ⚠️ 这一格**不许早退**（第 46 项 K7/K8 撞出来的同一族）：自测红时 b/c/d 更要跑，
+  //    否则"判据根本没接线"永远只有自测那一头能报。
+  if (selfErr) {
+    bad.push('状态格数对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败，不许因为"上一轮对过账"就打印通过');
+  } else if (selfCells < MIN_CELLS) {
+    bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
+      '「注入必红」与「读不出各占一格」两族尤其承重');
+  }
+
+  // ---- b. 当场真跑一次对账：红格必须为 0，读数形状也得对得上 ----
+  var live = null;
+  var liveErr = null;
+  if (!src) liveErr = new Error('源码没读回来，对账也不跑');
+  else {
+    var rl = spawnSync(process.execPath, [toolPath], { encoding: 'utf8', timeout: 60000 });
+    if (rl.error) liveErr = rl.error;
+    else {
+      var mm = String(rl.stdout || '').match(/CELLS-CLAIMS sites=(\d+) rows=(\d+) red=(\d+)/);
+      if (!mm) {
+        liveErr = new Error('没打印机器读数那行（CELLS-CLAIMS …），退出码 ' + rl.status + '，末行=' +
+          JSON.stringify(String(rl.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        live = { sites: Number(mm[1]), rows: Number(mm[2]), red: Number(mm[3]), status: rl.status };
+      }
+    }
+  }
+  if (liveErr) bad.push('现场对账跑不成：' + String(liveErr));
+  else if (live.status !== 0 || live.red !== 0) {
+    bad.push('守则里那句「N 格」与真源不同步（红 ' + live.red + ' 格 / 退出码 ' + live.status + '）—— ' +
+      '要么同轮把另一头改齐，要么往名册补证人；⛔ 不许把守则改成含糊说法（§1 不许删判据）');
+  } else if (live.rows < live.sites) {
+    bad.push('对账只报了 ' + live.rows + ' 行，名册却有 ' + live.sites + ' 枚 —— 没出行等于没审，这一格不许算过');
+  }
+
+  // ---- c. 名册自己得硬：witness 枚数下限、真源在盘、数量词现场 +1 后**必须**变红 ----
+  var mod = null;
+  try { mod = require('./' + TOOL); } catch (e) { mod = null; }
+  if (!mod || !Array.isArray(mod.SITES) || typeof mod.audit !== 'function') {
+    bad.push('tools/' + TOOL + ' 没把 SITES / audit 交回来 —— 本项只能薄委托真源，不许自己重抄一份判据');
+  } else {
+    var wit = mod.SITES.filter(function (s) { return s.kind === 'witness'; });
+    if (wit.length < MIN_WITNESS) {
+      bad.push('名册里只剩 ' + wit.length + ' 枚 witness（下限 ' + MIN_WITNESS + '）—— 退成"只查句子在不在"就是空尺');
+    }
+    var goneFiles = wit.filter(function (s) { return !fs.existsSync(path.join(ROOT, s.file)); }).map(function (s) { return s.file; });
+    if (goneFiles.length) {
+      bad.push('这些 witness 的真源不在盘上：' + goneFiles.join(' / ') + ' —— 数不到东西时只能报读不出，不许报通过');
+    }
+    var agentsTxt = '';
+    try { agentsTxt = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8'); } catch (e) { agentsTxt = ''; }
+    if (!agentsTxt) bad.push('AGENTS.md 读不出来 —— 反向对照没有地基，这一格不许跳过');
+    else {
+      var silent = [];
+      wit.forEach(function (s) {
+        var lines = String(agentsTxt).split(/\r?\n/);
+        var hits = [];
+        for (var i = 0; i < lines.length; i++) if (lines[i].indexOf(s.anchor) >= 0) hits.push(i);
+        if (hits.length !== 1) { silent.push(s.sec + '（锚句现读 ' + hits.length + ' 处）'); return; }
+        var m = s.numRe.exec(lines[hits[0]]);
+        if (!m) { silent.push(s.sec + '（数量词那一形读不出）'); return; }
+        var word = mod.num2cn(mod.cn2num(m[1]) + 1);
+        if (!word) { silent.push(s.sec + '（+1 之后写不出数量词）'); return; }
+        lines[hits[0]] = lines[hits[0]].replace(m[1], word);
+        var bumped = lines.join('\n');
+        var r = mod.audit({
+          agents: bumped,
+          read: function (rel) {
+            try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+          }
+        });
+        if (!r || r.red === 0) silent.push(s.sec + '（「' + m[1] + '」→「' + word + '」之后仍然全绿）');
+      });
+      if (silent.length) {
+        bad.push('反向对照抓不住这一族：' + silent.join(' / ') +
+          ' —— 数量词漂了却没人红，就是 §5 批次 315 禁的那把自指空尺');
+      }
+    }
+  }
+
+  // ---- d. 登记面：出口要指得到（工具页 + 交接稿）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf('audit-agents-cell-claims') < 0) {
+      bad.push('tools/README.md 没登记 `audit-agents-cell-claims.js` —— 出口没人知道，下一轮照样拿眼睛数守则那几句');
+    }
+    if (toolsReadme.indexOf('第 47 项') < 0) {
+      bad.push('tools/README.md 没把「第 47 项」与状态格数对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(ROOT, 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else if (handover.indexOf('audit-agents-cell-claims') < 0) {
+    bad.push('HANDOVER.md 里没有一处写 `audit-agents-cell-claims` —— 那正是下一轮接手的人要找的那一行出口');
+  }
+
+  if (bad.length) {
+    fail('AGENTS 状态格数不许没有证人 不成立（症状：守则那句「N 格」与真源对不上，或尺/名册/登记断了）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那份接线与另一头的句子，不是放宽 `--selftest` 的夹具与下限');
+    return;
+  }
+
+  pass('AGENTS 状态格数与真源逐格对上（' + selfCells + ' 格逐格对照当场真跑过，格数由它自己打印的那一行读回来；' +
+    '现场对账红 0 / 名册 ' + (mod ? mod.SITES.filter(function (s) { return s.kind === 'witness'; }).length : 0) +
+    ' 枚 witness 的真源都在盘上、数量词 +1 全部当场变红；工具页与交接稿两处登记都在）');
+}
+
+
+// 48. 工具索引表不许漏登 `check.js` 真点名的审计真源（真源 tools/audit-tool-index-coverage.js）
+//     现场来历（批次 363 / 队列 #162）：`tools/README.md` 顶上那张表是另外两把尺的扫描面 ——
+//     `audit-doc-selftest-counts.js` 的 `RE_ROW_TOOL` 只认表里那枚反引号，表里没行，那把尺自报的逐格数
+//     就一直没有被登记面接住（批次 358 就是这么撞到的）。可当时**没有任何一尺问过「check.js 用的那些件
+//     是不是都在表里」**：批次 358 现场量回 25 枚 `require` 里 4 枚没有行，本轮把口径放宽到「剥完注释后
+//     源码里点名的文件名」（`spawnSync` + `path.join(__dirname,'x.js')` 那一族同样是"被调用"）量到
+//     43 枚射程里 **7 枚**没有行。最坏的方向不是"文档少一行"，是腐烂往低可见度那一侧走：一把没人登记的
+//     尺被改坏了，下一轮既不会有人从索引里找到它，也没有尺替他喊一声。
+//     四面承重，判据全在真源那一侧，本项只薄委托读数、不重抄一条：① 它自己的逐格对照真跑；
+//     ② **打印格数 == 源码里 `cell(` 调用点**（等式，不是手抄下限 —— 队列 #163 那笔债不再续）；
+//     ③ 现场对账必须 `covered` 且射程/登记两枚读数都 >0，`unreadable` 与 `empty-scope` 各说各的话（§2 #12）；
+//     ④ 活体翻面：拿**盘上真表**逐枚摘行，摘完必须让判定变红 —— 夹具全绿不等于真链不是恒真（§5 批次 315）。
+//     ⑤ 同名两行（登记面歧义）单独一支判红，与「漏登／悬空」互不顶掉 —— 三份名单同屏才叫病历完整（队列 #166）。
+//     ⑥ 行归属（落错表）单独一支判红（队列 #167）：`tools/` 的件被历轮 append 到页面**第二张**表底下时，
+//       名字照样算"有登记"（`rowsOf` 只扫行首反引号），而接手的人从顶上那张名册找不到它 —— 现场 14 枚。
+//       主索引表只认盘面结构：这一页第一张「表头 + 分隔行」的表；不认行号，也不认表头字样。
+// ---------------------------------------------------------------------------
+function checkToolIndexCoverage() {
+  var bad = [];
+  var TOOL = 'audit-tool-index-coverage.js';
+  var toolPath = path.join(__dirname, TOOL);
+  var src = '';
+  try { src = fs.readFileSync(toolPath, 'utf8'); } catch (e) { src = ''; }
+  if (!src) {
+    fail('工具索引登记覆盖 不成立（症状：`tools/README.md` 那张表漏登了 `check.js` 真点名的件）：\n      ' +
+      'tools/' + TOOL + ' 读不出来 —— 尺本身不在盘上，第 48 项不许打印通过');
+    return;
+  }
+
+  // ---- a+b. 逐格对照真跑：格数从它自己打印那一行读回来，再与源码里的 `cell(` 调用点比等式 ----
+  var sa = spawnSync(process.execPath, [toolPath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  var selfOut = String((sa && sa.stdout) || '');
+  var selfCells = null;
+  if (sa.error) bad.push('逐格对照没跑成：' + String(sa.error));
+  else if (sa.status !== 0) {
+    bad.push('逐格对照本身是红的：退出码 ' + sa.status + '，末行=' +
+      JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  } else {
+    var ma = selfOut.match(/自测通过（共 (\d+) 格/);
+    if (!ma) bad.push('没打印那句「自测通过（共 N 格」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+    else selfCells = Number(ma[1]);
+  }
+  var callSites = -1;
+  var fnAt = src.indexOf('function buildSelftest(');
+  if (fnAt < 0) bad.push('读不出 `buildSelftest()` 那一段 —— 「打印格数 == `cell(` 调用点」这根等式没有右值');
+  else {
+    var tail48 = src.slice(fnAt);
+    var fnEnd48 = tail48.search(/\r?\n\}\r?\n/);
+    if (fnEnd48 < 0) bad.push('`buildSelftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail48.slice(0, fnEnd48).match(/\bcell\('/g) || []).length;
+  }
+  if (selfCells !== null && callSites >= 0) {
+    if (selfCells !== callSites) {
+      bad.push('逐格对照打印 ' + selfCells + ' 格，源码里却有 ' + callSites + " 个 `cell(` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (selfCells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  }
+  // 承重的**族**必须真跑到（名字维度，不抄数）：摘掉任意一族，第 48 项就退成"只看有没有行"
+  var famSeen = {};
+  selfOut.split(/\r?\n/).forEach(function (l) {
+    if (l.indexOf('[ok]') < 0) return;
+    var mf = l.match(/\(([^)]+)\)/);
+    if (mf) famSeen[mf[1]] = (famSeen[mf[1]] || 0) + 1;
+  });
+  var FAM_WANT = ['射程', '分格', '反方向', '两维', '空尺正控', '禁形', '表归属', '反向表归属'];
+  if (sa.status === 0) {
+    var missFam = FAM_WANT.filter(function (f) { return !famSeen[f]; });
+    if (missFam.length) {
+      bad.push('逐格对照里这些族一格都没走到：' + missFam.join(' / ') + ' —— 射程口径、读不出分格、' +
+        '反方向悬空、两维同坏、空尺正控、同名两行禁形、双向行归属落错表是这根尺的八根柱子，塌一族就退成 presence 尺');
+    }
+  }
+
+  // ---- c. 现场对账真跑一次：判定与两枚读数都要落地，四态各归各 ----
+  var sc = spawnSync(process.execPath, [toolPath], { encoding: 'utf8', timeout: 60000 });
+  var liveOut = String((sc && sc.stdout) || '');
+  var live = null;
+  if (sc.error) bad.push('现场对账跑不成：' + String(sc.error));
+  else {
+    var mc2 = liveOut.match(/TOOL-IDX state=(\S+) scope=(-?\d+) rows=(-?\d+) missing=(\d+) dangling=(\d+) ambig=(-?\d+) mis=(-?\d+)/);
+    if (!mc2) {
+      bad.push('现场对账没打印机器读数那行（TOOL-IDX state=… scope=… ），退出码 ' + sc.status + '，末行=' +
+        JSON.stringify(liveOut.trim().split(/\r?\n/).pop()));
+    } else {
+      live = {
+        state: mc2[1], scope: Number(mc2[2]), rows: Number(mc2[3]),
+        missing: Number(mc2[4]), dangling: Number(mc2[5]), ambig: Number(mc2[6]), mis: Number(mc2[7]), status: sc.status
+      };
+    }
+  }
+  var namesOf = function (re) { var m = liveOut.match(re); return m ? m[1].trim() : '（名单没印出来）'; };
+  if (live) {
+    // 歧义**不挤进**下面那条 else-if 链：它与「漏登／悬空」是两维，谁都不许顶掉谁 —— 批次 366 量过
+    // 那一族：老形状不是假绿，缺的是红因完整性。`ambig=-1` 只有在判定本身读不出时才合理，否则单独红（§2 #12）。队列 #166。
+    if (live.ambig > 0) {
+      bad.push('索引表同名两行 ' + live.ambig + ' 枚：' + namesOf(/同名两行 \d+ 枚：([^\r\n]+)/) +
+        ' —— 一枚件一行：两行互相矛盾时读表的人按哪一行做事都可能错，而登记枚数按名字去重，「这里有歧义」在尺面上压根不印');
+    } else if (live.ambig < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
+      bad.push('现场对账判 ' + live.state + ' 却读不出歧义那一格（ambig=' + live.ambig + '）—— 读不出不许塌进「没有同名两行」（§2 #12）');
+    } else if (live.state === 'ambiguous') {
+      // 判定说歧义、读数说没有：下游只看那一行就会被顶掉，链尾又接不住（`state === 'ambiguous'` 那一支只核退码）。队列 #167 的 k6 同族。
+      bad.push('判定 ambiguous 却印 ambig=0 —— 判定与读数不同向，这一格先当红');
+    }
+    // 行归属同样是**独立的一维**（队列 #167）：一枚件落错表不影响它"有没有被登记"，所以它不挤进下面那条 else-if 链。
+    if (live.mis > 0) {
+      bad.push('索引表落错表 ' + live.mis + ' 枚：' + namesOf(/落错表 \d+ 枚：([^\r\n]+)/) +
+        ' —— tools/ 件只登记主索引表，根目录独有入口只登记独立入口表；应在的表由真盘身份决定，不许删行过关');
+    } else if (live.mis < 0 && live.state !== 'unreadable' && live.state !== 'empty-scope') {
+      bad.push('现场对账判 ' + live.state + ' 却读不出行归属那一格（mis=' + live.mis + '）—— 读不出不许塌进「没有落错表」（§2 #12）');
+    } else if (live.state === 'misfiled') {
+      bad.push('判定 misfiled 却印 mis=0 —— 判定与读数不同向，这一格先当红');
+    }
+    if (live.state === 'unreadable') {
+      bad.push('现场对账读不出（scope=' + live.scope + '）—— 读不出单独占一格，既不许读成"全覆盖"，也不许读成"没有工具"（§2 #12）');
+    } else if (live.state === 'empty-scope') {
+      bad.push('现场对账射程或登记面为空（scope=' + live.scope + ' rows=' + live.rows + '）—— 那是尺自己空了，不是"都登记了"');
+    } else if (live.missing > 0) {
+      bad.push('索引表漏登 ' + live.missing + ' 枚 `check.js` 真点名的件：' + namesOf(/没登记 \d+ 枚：([^\r\n]+)/) +
+        ' —— 补的是表里那一行，不是把射程口径改窄');
+    } else if (live.dangling > 0) {
+      bad.push('索引表有 ' + live.dangling + ' 行指向盘上不存在的那枚文件：' + namesOf(/悬空登记 \d+ 枚：([^\r\n]+)/) +
+        ' —— 改名或删件的那一轮没回来收表，指向不存在的尺与没登记同害');
+    } else if (live.state === 'ambiguous') {
+      // 名单上面那一支已经点过名了，这一支只管「退码与判定一致」—— 不许让它掉进链尾那句「判定 covered 却退了」，
+      // 那是假红因：判定明明是 ambiguous，抄给下游的话会把人送去改退码而不是改表。队列 #166。
+      if (live.status !== 1) bad.push('判定 ambiguous 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
+    } else if (live.state === 'misfiled') {
+      // 名单上面那一支已经点过名了，这一支只管退码 —— 让它掉进链尾「判定 covered 却退了」是假红因（口径同上 ambiguous 那一支）。
+      if (live.status !== 1) bad.push('判定 misfiled 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
+    } else if (live.scope <= 0 || live.rows <= 0) {
+      bad.push('判定是 covered 却报射程 ' + live.scope + ' / 登记 ' + live.rows + ' —— 一边数不到东西就不许说全覆盖');
+    } else if (live.status !== 0) {
+      bad.push('判定 covered 却退了 ' + live.status + ' —— 退码与判定不一致，下游只能信一个，这一格先当红');
+    }
+  }
+
+  // ---- d. 活体翻面：拿盘上真表逐枚摘行，摘完必须让判定翻面 ----
+  var sf = spawnSync(process.execPath, [toolPath, '--flip'], { encoding: 'utf8', timeout: 120000 });
+  var flipOut = String((sf && sf.stdout) || '');
+  var flip = null;
+  if (sf.error) bad.push('摘行翻面跑不成：' + String(sf.error));
+  else {
+    var mf2 = flipOut.match(/TOOL-IDX-FLIP tested=(\d+) stubborn=(\d+)/);
+    if (!mf2) {
+      bad.push('摘行翻面没打印机器读数那行（TOOL-IDX-FLIP …），退出码 ' + sf.status + '，末行=' +
+        JSON.stringify(flipOut.trim().split(/\r?\n/).pop()));
+    } else flip = { tested: Number(mf2[1]), stubborn: Number(mf2[2]), status: sf.status };
+  }
+  if (flip) {
+    if (flip.tested === 0) {
+      bad.push('摘行翻面一处都没走成（tested=0）—— 那是"没得测"，不许读成"每一行都承重"');
+    } else if (flip.stubborn > 0 || flip.status !== 0) {
+      var mflip = flipOut.match(/尺是空的）：([^\r\n]+)/);
+      bad.push('这些登记从盘上真表里摘掉之后判定纹丝不动（' + flip.stubborn + ' / ' + flip.tested + ' 枚）：' +
+        (mflip ? mflip[1].trim() : '（名单没印出来，末行=' + JSON.stringify(flipOut.trim().split(/\r?\n/).pop()) + '）') +
+        ' —— 第 48 项就退成了 §5 批次 315 禁的那把自指空尺');
+    }
+  }
+
+  // ---- e. 登记面：出口要指得到（工具页 + 交接稿）----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    if (toolsReadme.indexOf(TOOL) < 0) {
+      bad.push('tools/README.md 没登记 `' + TOOL + '` —— 这张表本身就是被核的东西，自己不在表里就是最讽刺的那一形');
+    }
+    if (toolsReadme.indexOf('第 48 项') < 0) {
+      bad.push('tools/README.md 没把「第 48 项」与索引表覆盖写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+    }
+  }
+  var handover = '';
+  try { handover = fs.readFileSync(path.join(__dirname, '..', 'HANDOVER.md'), 'utf8'); } catch (e) { handover = ''; }
+  if (!handover) bad.push('HANDOVER.md 读不出来 —— 命令示例那一面读不出单独红');
+  else if (handover.indexOf(TOOL) < 0) {
+    bad.push('HANDOVER.md 里没有一处写 `' + TOOL + '` —— 那正是下一轮接手的人要找的那一行出口');
+  }
+
+  if (bad.length) {
+    fail('工具索引登记覆盖不许没有尺 不成立（症状：表里漏行 / 悬空行 / 尺与真源断了 / 尺是空的）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那张表与另一头的接线，不是放宽 `--selftest` 的夹具或摘掉翻面那一发');
+    return;
+  }
+
+  pass('工具索引表与 check.js 的射程对上（逐格对照 ' + selfCells + ' 格 == 源码 ' + callSites +
+    ' 个 `cell(` 调用点、八根柱子都在；现场 ' + live.scope + ' 枚射程全有登记、悬空 0、同名两行歧义 0、落错表 0；' +
+    '盘上真表逐枚摘行 ' + flip.tested + ' 枚全部翻面；工具页与交接稿两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 50. 运行日志环容量复述对账（真源 tools/audit-ring-restated.js，队列 #205 / 批次 402）
+//     现场来历（批次 395 猎手轮量到、批次 402 复量仍在）：`runtime-log-store.js` 里那枚 `var RING_MAX`
+//     从 200 扩到 1200 时只同步了身边那几页，`docs/DEVELOPER.md` 那句「最近 200 条」到今天还是现在时 ——
+//     而全仓没有一把尺问过"别的句子还写着几"（当年 `grep -rn "环容量\|RING_CLAIM" tools/ src/` 命中 0）。
+//     形状与 §7.5 令牌口径同一族：不是没人知道真源，是**改真源那一发只改了自己身边**，复述点却散在十几处。
+//     五根柱子（接线形状逐条抄第 44 项，那一支是这套形状的真源）：a 逐格对照真跑 + **打印格数 == 真源里
+//     `record('` 调用点**（等式优先，右值读不出才退回地板；口径同队列 #163 那笔债）+ 格名逐枚点名在场；
+//     b 真仓当场对账（不许只信退出码 —— 要拿到复述点读数，防"扫不到所以绿"，§2 #21）；c 判据真接在执行段；
+//     d 登记面（README 把规矩指到尺、tools/README 把文件名与「第 50 项」写在同一页）；e 本项不许退回
+//     「自测红 ⇒ 早退」那一形（队列 #165：一红就 return，b～e 四族整轮静音，而它自己正红着等于两头发不出声）。
+//     三张面分开记账：**台账面**（CHANGELOG／HANDOVER／docs/AGENTS-why，append-only 不许回改）只登记不判、
+//     **构建产物**（page.js）只计数（判的是 `src/page/` 片段，改片段必然带着改这句）、其余跟踪文件才是**活面**。
+//     判据全在真源那一侧，本项只薄委托读数、不重抄一条（§5「同一件事有两把尺时，红的是其中一把」同族）。
+// ---------------------------------------------------------------------------
+function checkRingRestated() {
+  var TOOL = 'audit-ring-restated.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var RING_RESTATE_SELF_MIN_CELLS = 13;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail50 = toolSrc.slice(fnAt);
+    var tailEnd50 = tail50.search(/\r?\n\}\r?\n/);
+    if (tailEnd50 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail50.slice(0, tailEnd50).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('环容量复述的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「三张面分账真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < RING_RESTATE_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RING_RESTATE_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「台账面只登记不判」那一格，这把尺就会去判 CHANGELOG 违纪（那些历史句子
+  //    append-only 根本改不回）；摘掉「一处都没扫到」那一格，它退成一把永远绿的空尺。所以要逐枚点名。
+  var RING_CELLS = ['干净夹具', '真源从盘上读回', '真源读不出要单独一格', '真源两枚互不相同',
+    '现在时写 200 条要红', '同行带史实掩码', '掩码落在同一段的上一行', '台账面只登记不判',
+    '构建产物只计数', '环内观测条数不许当成容量断言', '别的常数', '一处都没扫到', '扫描面为空', '扫描面读不出'];
+  if (!selfErr) {
+    RING_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"台账被误判／掩码失效／正则空转／' +
+          '观测读数被当成容量承诺"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + RING_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场对账（不许只信工具退出码：这一格要拿到复述点读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try {
+      var sc = mod.readRealScope();
+      res = mod.auditFiles({ files: sc.files, truth: sc.truth, scopeReadable: sc.scopeReadable });
+    } catch (e) {
+      bad.push('环容量真仓对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('环容量复述对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var RING_STATES = ['ok', 'violation', 'no-claim', 'truth-unreadable', 'scope-unreadable', 'scope-empty'];
+  if (res) {
+    if (!res.ok) {
+      bad.push('容量复述面有 ' + res.problems.length + ' 条不成（state=' + res.state + '）：\n      ' +
+        res.problems.join('\n      ') +
+        '\n      改的是活面那几句复述（换成真源／删掉那个数改成出口句／确实是当时的数就补史实掩码），' +
+        '不是 `RING_RX`、`MASK` 那两张表，更不是把 `var RING_MAX` 改回旧数');
+    }
+    if (RING_STATES.indexOf(res.state) < 0) {
+      bad.push('判定读出一个不在册的态「' + res.state + '」—— 六态之外没有含义，下游按哪一支都不对（§2 #12）');
+    }
+    res.warnings.forEach(function (w) { warn('环容量复述（只告警不红）：' + w); });
+    // 活面一枚复述点都没识别到，而卫生那一格没红 = 句子被整体改写成别的说法，这把尺从此扫不到东西（§2 #21）
+    if (res.claims.length === 0 && !res.problems.some(function (p) { return /一处容量复述都没扫到|一枚文件都没拿到/.test(p); })) {
+      bad.push('真仓识别到 0 枚复述点，可卫生那一格却没红 —— 说明活面句子被整体改写了，这把尺现在扫不到东西（§5 空尺）');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 44 项 c 格
+    var execAt50 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt50 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
+      if (!/^function checkRingRestated\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkRingRestated` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 50 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt50).indexOf('\ncheckRingRestated();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkRingRestated();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：README 把规矩指到尺，tools/README 把文件名与「第 50 项」写在同一页 ----
+  var readmeText = '';
+  try { readmeText = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8'); } catch (e) { readmeText = ''; }
+  if (!readmeText) bad.push('README.md 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    var ringLines = readmeText.split(/\r?\n/).filter(function (l) { return l.indexOf('RING_MAX') >= 0 || l.indexOf('环容量') >= 0; });
+    if (!ringLines.length) bad.push('README.md 没有一处提到环容量真源 `var RING_MAX` —— 只立尺不讲规矩，下一轮照样各页各写一份数');
+    else if (!ringLines.some(function (l) { return l.indexOf('audit-ring-restated.js') >= 0 || l.indexOf('第 50 项') >= 0; })) {
+      bad.push('README.md 那句环容量没指到出口（`audit-ring-restated.js` 或「第 50 项」）—— 只讲道理不指尺，等于没有尺');
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-ring-restated.js') < 0) bad.push('tools/README.md 没登记 `audit-ring-restated.js` 这把尺');
+  else if (toolsReadme.indexOf('第 50 项') < 0) bad.push('tools/README.md 没把「第 50 项」与环容量复述对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkRingRestated', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '环容量自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkRingRestated', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '环容量顶部真源', true);
+
+  if (bad.length) {
+    fail('运行日志环容量复述对账不成立（症状：真源早已扩容，某一页还在用现在时教人"最近 200 条"）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一页的数（或把数删掉改成出口句），不是那两张判据表');
+    return;
+  }
+
+  pass('环容量复述对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.faces + ' 份活面带复述点、等值或带掩码 ' + res.claims.length +
+      ' 枚（台账面另计 ' + res.hist + ' 枚、构建产物另计 ' + res.build + ' 枚只计数）' : '读不出') +
+    '；判据接在 check.js 执行段；README 与 tools/README 两处登记都在）');
+}
+
+// ---------------------------------------------------------------------------
+// 51. 诊断规则表形状对账（真源 tools/audit-rule-shape.js，队列 #206 / 批次 403）
+//     现场来历：`tools/browser-e2e.js` 的规则表四拍（批次 397 / 队列 #198）把快照写成
+//     `Array.isArray(src[k]) ? src[k].slice() : src[k]` —— 原始值按值、数组按拷贝、**对象按引用**；
+//     `diff()` 又逐键比 `JSON.stringify`，于是「往规则对象肚子里加一枚对象值字段」那一型：比对恒等、
+//     还原是空操作、毒液顺着 require 缓存漏给后面每一场（批次 384 撞过同族）。今天盘上对象值键 **0** 枚，
+//     所以这一把尺判的不是今天的错，是「下一发加字段那一轮会不会静默无人知」（作者 2026-12-16 裁
+//     「A 立形状尺 ＋ 射程同时管两处」；#198 登记时那句「选 B 必须连形状尺一起立」同源）。
+//     五根柱子（接线形状抄第 50 项，那一支是这套形状最新的真源）：a 逐格对照真跑 + 打印格数 == 真源里
+//     `record('` 调用点（等式优先，右值读不出才退回地板）+ 格名逐枚点名在场；b 真仓当场对账（不许只信
+//     退出码 —— 要拿到枚数／键集／四处落点的读数，防"扫不到所以绿"，§2 #21）；c 判据真接在执行段；
+//     d 登记面（`libs/diagnose.js` 规则表头上那一句把"加字段"指到尺、tools/README 把文件名与「第 51 项」
+//     写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
+//     判据全在真源那一侧，本项只薄委托读数、不重抄一条（§5「同一件事有两把尺时，红的是其中一把」同族）。
+// ---------------------------------------------------------------------------
+function checkRuleShape() {
+  var TOOL = 'audit-rule-shape.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var RULE_SHAPE_SELF_MIN_CELLS = 15;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail51 = toolSrc.slice(fnAt);
+    var tailEnd51 = tail51.search(/\r?\n\}\r?\n/);
+    if (tailEnd51 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail51.slice(0, tailEnd51).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('规则表形状的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「快照那四处落点真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < RULE_SHAPE_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RULE_SHAPE_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「对象值键那一型」那格，这把尺就退回看不见 #206 本尊；
+  //    摘掉「锚点命中 0 行」那格，落点被改名时它会静默放行。所以要逐枚点名。
+  var RULE_CELLS = ['干净夹具 0 红', 'CANON 与盘上现行键集对得上', '加一枚原始值字段要红并点名',
+    '值类漂移要红', '对象值键要单独判 unsafe', '数组里装对象要红', '正则／方法／null 各占一名',
+    '缺 CANON 里的键要红并点名', '规则表 0 枚要单独一格', 'RULES 读不出要单独一格',
+    '快照动态枚键要放行', '快照写死键名要红并列出缺的', '还原那一发写死要红',
+    '锚点命中 0 行要落 site-unreadable', '真仓四处快照落点全部动态枚键', '判定态六格名册在场'];
+  if (!selfErr) {
+    RULE_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"对象值漏毒／还原写死／' +
+          '落点被改名／CANON 自己漂了"都不会再有人证');
+      }
+    });
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + RULE_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场对账（不许只信工具退出码：这一格要拿到枚数与落点读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try { res = mod.auditReal(); } catch (e) {
+      bad.push('规则表形状真仓对账自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('规则表形状对账读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var SHAPE_STATES = mod && Array.isArray(mod.STATES) ? mod.STATES : [];
+  var WANT_KEYS = mod && Array.isArray(mod.CANON_KEYS) ? mod.CANON_KEYS.length : -1;
+  var WANT_SITES = mod && Array.isArray(mod.SITES) ? mod.SITES.length : -1;
+  if (res) {
+    if (SHAPE_STATES.indexOf(res.state) < 0) {
+      bad.push('判定读出一个不在册的态「' + res.state + '」—— 六态之外没有含义，下游按哪一支都不对（§2 #12）');
+    }
+    if (res.state !== 'ok') {
+      bad.push('规则表形状面有 ' + (res.bad.length + res.unsafe.length + res.siteBad.length) + ' 条不成（state=' + res.state + '）：\n      ' +
+        res.why.concat(res.bad, res.unsafe, res.siteBad).join('\n      ') +
+        '\n      改的是那一枚字段本身（收进原始值／改快照那一发让它动态枚键），不是 `CANON` 那张表，' +
+        '更不是把落点锚词改成尺扫不到的写法');
+    }
+    // 读数自己也得站得住：枚数、键集、落点数任一为 0 都说明扫描面空了（§5 空尺）
+    if (!(res.rules > 0)) bad.push('真仓规则枚数读回 ' + res.rules + ' —— 没有可比的对象就不许打印成立（§2 #12）');
+    if (WANT_KEYS >= 0 && res.keys.length !== WANT_KEYS) {
+      bad.push('盘上现行键集 ' + res.keys.length + ' 枚与 CANON ' + WANT_KEYS + ' 枚对不上（' +
+        res.keys.join('/') + '）—— 这一格红的时候说明形状已经变了，而 state 却没跟着红，判据漏了一型');
+    }
+    if (WANT_SITES >= 0 && res.sites.length !== WANT_SITES) {
+      bad.push('登记在册的快照落点 ' + WANT_SITES + ' 处，实扫 ' + res.sites.length + ' 处 —— 少扫一处等于那一处没人管');
+    }
+    if (!(res.claims > 0)) bad.push('真仓识别到 0 枚键位读数，可 state 却没红 —— 说明扫描被整体改空了，这把尺现在扫不到东西（§5 空尺）');
+    (res.why || []).forEach(function (w) {
+      if (/命中 0 行/.test(w)) warn('规则表形状（落点锚词待核，已按 site-unreadable 挡线）：' + w);
+    });
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt51 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt51 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
+      if (!/^function checkRuleShape\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkRuleShape` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 51 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt51).indexOf('\ncheckRuleShape();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkRuleShape();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：规则表头上那句把"加字段"指到尺，tools/README 把文件名与「第 51 项」写在同一页 ----
+  var diagSrc = '';
+  try { diagSrc = fs.readFileSync(path.join(__dirname, '..', 'libs', 'diagnose.js'), 'utf8'); } catch (e) { diagSrc = ''; }
+  if (!diagSrc) bad.push('libs/diagnose.js 读不出来 —— 登记面读不出单独红，不许塌进通过');
+  else {
+    // 落点必须就在 `var RULES = [` 头顶那几行注释里：加字段的人先看见表头，才不会翻到别处去找规矩
+    var headAt = diagSrc.indexOf('var RULES = [');
+    if (headAt < 0) bad.push('libs/diagnose.js 里读不出 `var RULES = [` 那一站 —— 登记面没有落点，单独说话');
+    else {
+      var head = diagSrc.slice(Math.max(0, headAt - 1200), headAt);
+      if (head.indexOf('audit-rule-shape.js') < 0 && head.indexOf('第 51 项') < 0) {
+        bad.push('规则表头顶那几行注释没把"加字段"指到出口（`audit-rule-shape.js` 或「第 51 项」）—— ' +
+          '只立尺不讲规矩，下一发加字段的人根本不知道有这把尺在等他');
+      }
+    }
+  }
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('audit-rule-shape.js') < 0) bad.push('tools/README.md 没登记 `audit-rule-shape.js` 这把尺');
+  else if (toolsReadme.indexOf('第 51 项') < 0) bad.push('tools/README.md 没把「第 51 项」与规则表形状对账写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44/50 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkRuleShape', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '规则表形状自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkRuleShape', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '规则表形状顶部真源', true);
+
+  if (bad.length) {
+    fail('诊断规则表形状对账不成立（症状：往规则对象肚子里加一枚字段之后，四拍的比对恒等、还原是空操作）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是那一枚字段的值类或那两处快照，不是 `CANON` 那张表');
+    return;
+  }
+
+  pass('规则表形状对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.rules + ' 枚 × 现行 ' + res.keys.length + ' 键、键位读数 ' + res.claims +
+      ' 枚逐枚入账、' + res.sites.length + ' 处快照落点全覆盖（动态枚 ' +
+      res.sites.filter(function (s) { return s.state === 'dynamic'; }).length + ' 处）' : '读不出') +
+    '；判据接在 check.js 执行段；规则表头顶与 tools/README 两处登记都在）');
+}
+// ---------------------------------------------------------------------------
+// 52. 台账指针复量（真源 tools/recheck-ledger-pointers.js，队列 #213 / 批次 410；门面→台账那一面见 #214 / 批次 411）
+//     现场来历：批次 409 往两本台账各插一段（CHANGELOG +14 行、HANDOVER +11 行），把 408 钉在**别的文件**
+//     上的 4 枚 `文件:行号`（共 **7 处**引用）全部顶偏，而 `--exits`、`check.js`、`npm test` 三道全绿、
+//     一声不出 —— 旧那把尺 `audit-live-pointers.js` 只判「最新段写死的号在该段自己的范围内对不对」，
+//     被指的历史行不在它的射程里。真尺上岗当天 `--history` 复量到的存量：历轮 340 节 451 枚指针里按现行判据会红
+//     59 条（drift 11／witness-absent 47／out-of-range 1），另有 77 枚带「当时」那一类掩码。作者 2026-12-16 裁**「A 只管落笔之后」**：
+//     清算那 59 枚属改史、另排**条目 218**，这把尺只保证「本轮写下的号，落笔之后还指得住」——
+//     口径同批次 390「扩面等于逼历史段改史的那条路不走」。
+//     批次 411（队列 #214）加第三面：门面三页整页扫，但只吃目标落在两本台账的号 —— 台账在页首长一节，
+//     门面里那枚硬号就漂一行，而第 43 项对文档指针只做越界检查、当场复量 6 枚指针里 0 枚判写死。
+//     两条原方案都被读数否掉：「只在最新段那一维判」今天 0 枚对象＝永远绿的空尺（§5）；「加一种可解析
+//     的散文形状」有 92% 的贴 0 反引号片段压根没声称量过、真断言里 70% 连目标都取不到（§2 #22 两枚数
+//     不同口径），接进硬闸只会喂出一堆假红。射程边界：指向源码的号仍归第 43 项，这一面一枚都不登记。
+//     五根柱子（接线形状抄第 50/51 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚
+//     点名在场；b 真仓当场复量（要拿到各面段区间与 15 桶读数（桶数名册现读真源 `BUCKETS`，批次 422 补进 `dead-landing`），台账两面靠段长上限防「节头正则被改坏 ⇒
+//     一路扫到文件尾」那一形 —— 本轮探针 v1 正好踩过，§2 #21；门面三页吃整页，改拿盘上全文行数对账，
+//     防止有人把整页面偷偷改成切片）；c 判据真接在执行段；d 登记面（tools/README 把文件名与
+//     「第 52 项」写在同一页；本轮裁「钉号必须带档名」这条只登记进台账、不动门面，所以那条工序的证据
+//     只能在 CHANGELOG／HANDOVER 里找）；e 本项不许退回「自测红 ⇒ 早退」那一形（队列 #165）。
+// ---------------------------------------------------------------------------
+function checkLedgerPointers() {
+  var TOOL = 'recheck-ledger-pointers.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12：不知道 ≠ 没问题）；这一格不早退，后面的独立判据照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    selfErr = rr.error || null;
+    if (!rr.error || rr.error.code === 'ETIMEDOUT') {   // 只有"起不来"值得重试
+      selfOut = String(rr.stdout || '');
+      if (rr.status !== 0) {
+        selfErr = new Error('退出码 ' + rr.status + '，末行=' +
+          JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+      } else {
+        var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+        if (!mc) {
+          selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+        } else cells = Number(mc[1]);
+      }
+      break;
+    }
+  }
+  var LEDGER_SELF_MIN_CELLS = 20;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」这根等式没有右值');
+  else {
+    var tail52 = toolSrc.slice(fnAt);
+    var tailEnd52 = tail52.search(/\r?\n\}\r?\n/);
+    if (tailEnd52 < 0) bad.push('`selftest()` 的收尾花括号读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = (tail52.slice(0, tailEnd52).match(/\brecord\('/g) || []).length;
+  }
+  // ⚠️ 这一格**不许早退**（队列 #165 那道形状闸）：b～e 四族各自承重，一红就 return 等于把病历撕掉半页。
+  if (selfErr) {
+    bad.push('台账指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败：「漂号真抓得住」这句话不能靠上一轮的绿灯续着；这一格不早退，b～e 四族照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < LEDGER_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + LEDGER_SELF_MIN_CELLS +
+      '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+  }
+  // ⚠️ 格数对得上不等于各格都在：摘掉「越界要红」那一格，把号写成 0 或负数就没人管；摘掉「裸号串」那一格，
+  //    尺就吃进一串认不出指哪本的数字冒充工作量；摘掉「证人只落本行」那一格，同本台账互指会咬出假红。所以要逐枚点名。
+  var POINTER_CELLS = ['干净夹具 0 红且落 hit', '号越界要红并打印现读行数',
+    '证人不在那一行、整份有 ⇒ 红并给唯一新号 3', '证人全文找不到要红（那句「逐字取自」没出处）',
+    '号指向指针自己那一行要落 self-ref（自指无判据）',
+    '同档互指他行要落 self-cross（指回本档另一行，证人那一路不再吃它）',
+    '同档互指即使证人真落在被指那一行也只落 self-cross（不给 hit）',
+    '红名册两面分账：同一枚 self-cross 在最新面算红、在历轮面不算（面天生会漂）',
+    '同行没证人要落 no-witness 且 0 红', '同行带「当时／被顶偏」要落 history-mask 且 0 红',
+    // 批次 418／队列 #221：掩码那一格要**自带说明**。量到的形状是「历轮 140 枚掩码落在 25 行一行多枚号上」——
+    // 行粒度掩码把它们一次全包，说明不印出来，「往掩码行追加一枚新号」在盘上就读不出来（那一枚的真症状是当天一声不出）。
+    // 缺这一格则掩码词、前后位置、同行同被豁免的枚数三样都能被悄悄删掉，而历轮面照样印同一个计数。
+    '掩码那一格自带掩码词、前后位置与同行同被豁免的枚数',
+    '非断言句只登记 no-assertion（越界也不硬咬）', '证人形状筛：四种不合格、第五种合格',
+    '反引号证人：纯命令拒、带中文或代码形收',
+    // 批次 419／队列 #222：「CSS 属性形」那一格的正控与阴性对照。缺正控则 `overflow-wrap` 这种被连字符
+    // 切成碎片的标识符继续报无出处（台账钉「全仓真源只有某一行」时咬出假红）；缺阴性对照则这一维可以靠把
+    // 字符集放宽到永真来绿（§5 空尺那一族），而放宽一旦进红那一维还会当场造假红（批次 417 量到过三枚）。
+    'CSS 属性形那一格：正控落 hit、严口径仍拒（放宽只进判真话那一维）',
+    '阴性对照：连字符那一格只收整枚 ≥10 字的属性形，命令行碎片与短号仍不合格',
+    '裸号串不能被当成指针吃进来',
+    '目标档读不到要落 target-absent 并红', '区间写法两号都核且登记 range-shape',
+    // ㊸～㊺（批次 417／队列 #220）：区间第二号与"本行全部候选"这两族。缺「第二号越界」则 `file:3-99`
+    // 这种指不出去的区间一路绿灯；缺「较远候选落行算 hit」则台账自己的散文继续顶掉原文、把真话咬成假红；
+    // 缺「抽不出证人只登记 no-witness」则放宽会被误用成"拿远处引用去全文撞"，凭空造出 drift 与红。
+    '区间第二号越界或倒挂要红并点名第二号',
+    '同行较远那枚候选落在被指那一行也算 hit（散文不再顶掉原文）',
+    '最近处抽不出证人时只登记 no-witness，候选不许去全文造 drift',
+    '找不到节头要读不出（不是通过）', '判定态名册 15 格在场且两面红名册分别恰 4／6 格',
+    // ㊿～53（批次 422／队列 #225）：`dead-landing` 那一格与「出口句把手不当证人」那一手。缺「空行控」与
+    // 「节标题控」则号落空照样一路绿（掩码只豁免判红、豁免不了门已塌）；缺「带把手放行」则本轮立的药方
+    // 自己会把补把手那一手判红；缺「正常行不许抢道」则这一格会吞掉 hit 与 drift 两族；缺「命令形不当证人」
+    // 则尺给的药方造出假红（本轮在门面真量到 2 枚），缺「非命令形照旧收」则那把闸可以靠一律拒收来绿。
+    '同行那枚出口句把手不当证人：补把手这一手不许自己造出「没出处」那枚假红',
+    '但普通反引号代码仍当证人（豁免不许扩成瞎：非命令形照旧收）',
+    '号落在目标的空行且同行没把手 ⇒ dead-landing 并判红（旧那形它在范围内就一声不出）',
+    '号落在别的节标题行也算门已塌（指错节比指空行更坏：读者会以为那节就是证人）',
+    '同样落空但同行带一枚出口句把手 ⇒ 不判 red，落回原格并把「靠把手指路」写进红因（把手交第 43 项）',
+    '号落在正常正文行时这一格不许抢道（证人落上仍是 hit，漂了仍是 drift）',
+    // ㊻～㊾（批次 411／队列 #214）：门面→台账那一面。缺「只吃指向台账的号」则门面里那枚指向源码的
+    // 硬号被第 52 项抢过来判，与第 43 项两头各咬一口；缺「漂号要红」这一面就是白扫，缺「围栏示例
+    // 一枚都不判」则 tools/README 整页代码块全是假红，缺「『当时』落掩码」则历轮钉过的号无法留档。
+    '门面那一面只吃指向台账的号（同行那枚代码号一枚都不登记）',
+    '门面里指向台账的漂号要红并把新号写进红因（本轮接这一族就为这一格）',
+    '门面那一面的围栏示例一枚都不判（漏这一手整页文档全是假红）',
+    '门面里带「当时」形状的那枚落 history-mask，不被漂号判掉',
+    '真仓各面读得出、当场 0 红且空转要出声'];
+  if (!selfErr) {
+    POINTER_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"号写成 0／裸号串冒充指针／' +
+          '同本互指咬成假红／非断言句硬判"都不会再有人证');
+      }
+    });
+    if (POINTER_CELLS.length !== cells) {
+      bad.push('点名名单 ' + POINTER_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  } else {
+    bad.push('自测输出读不出 —— 那 ' + POINTER_CELLS.length + ' 格此刻没有证人，单独占一格，不许读成「都在」');
+  }
+
+  // ---- b. 真仓当场复量（不许只信工具退出码：要拿到各面段区间与逐桶读数，防"扫不到所以绿"）----
+  var res = null;
+  if (mod) {
+    try { res = mod.auditReal(); } catch (e) {
+      bad.push('台账指针真仓复量自己抛了：' + String((e && e.message) || e) + ' —— 抛掉不等于没问题');
+    }
+  } else {
+    bad.push('台账指针复量读不出 —— 真源不在手，这一族没有证人，其他独立判据照跑');
+  }
+  var MAX_SEC_LINES = 200;   // 台账一节是几十行；读到几百行说明节头被改坏、段界一路扫到了文件尾
+  if (res) {
+    if (res.unreadable.length) {
+      bad.push('各面里有 ' + res.unreadable.length + ' 份读不出（' + res.unreadable.join('、') +
+        '）—— 这是**尺失效**，不是「本轮没钉号所以通过」（§2 #12）');
+    }
+    if (res.faces.length !== mod.FACES.length) {
+      bad.push('真源在册 ' + mod.FACES.length + ' 面，当场只复量到 ' + res.faces.length + ' 面 —— 少掉那几面的号' +
+        '这一轮没人复量，绿灯却照吞');
+    }
+    res.faces.forEach(function (f) {
+      var len = f.sec[1] - f.sec[0];
+      if (f.whole) {
+        // 门面那一面天生吃整页，段区间必须等于盘上全文行数：不等于就是有人把整页面改成了切片，
+        // 漏掉那半页的号从此没人复量，而绿灯照吞（§2 #12：这一格读不出也单独红，不许塌进通过）
+        var total = -1;
+        try {
+          total = fs.readFileSync(path.join(__dirname, '..', f.face), 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).length;
+        } catch (e) { total = -1; }
+        if (total < 0) {
+          bad.push(f.label + ' 的整页行数读不回 —— 段区间对不对量不到，单独说话（不许塌进通过）');
+        } else if (f.sec[0] !== 1 || f.sec[1] !== total) {
+          bad.push(f.label + '（' + f.face + '）报的段区间是 ' + f.sec[0] + '..' + f.sec[1] +
+            '，盘上全文有 ' + total + ' 行 —— 整页面被改成切片，漏掉的那半页没人复量');
+        }
+        return;
+      }
+      if (!(f.sec[0] >= 1) || len <= 0 || len > MAX_SEC_LINES) {
+        bad.push(f.label + '（' + f.face + '）读到的段区间是 ' + f.sec[0] + '..' + f.sec[1] + '（' + len +
+          ' 行）—— 不是「最新那一段」的形状；节头正则被改坏时段界会一路吞到文件尾（本轮探针 v1 踩过那一发）');
+      }
+    });
+    // ⚠️ 名册不许自证（§5「判据自指＝永远绿的空尺」）：上面 `res.faces.length !== mod.FACES.length` 两边同源，
+    //    把第三面整段摘掉它照样对得上 —— 本轮反向验证刀 ④′ 实测就是这样（真源只剩两面，自测 21 格全绿、
+    //    连「各面读得出」那一格都没出声）。所以门面有几页**只许从另一把尺的真源读回来**：第 43 项的 `PAGES`。
+    var livePages = null;
+    try {
+      livePages = require(path.join(__dirname, 'audit-live-pointers.js')).PAGES || null;
+    } catch (e) { livePages = null; }
+    if (!livePages || !livePages.length) {
+      bad.push('第 43 项的指令页名册 `audit-live-pointers.PAGES` 读不回 —— 门面那一面该有几页量不到，' +
+        '单独说话，不许塌进「各面都在」');
+    } else {
+      var wholeFaces = res.faces.filter(function (f) { return f.whole; });
+      var missDoors = livePages.filter(function (pg) {
+        return !wholeFaces.some(function (f) { return f.face === pg; });
+      });
+      if (missDoors.length) {
+        bad.push('门面名册里 ' + missDoors.length + ' 页没进第 52 项的射程（' + missDoors.join('、') +
+          '）—— 第三面被摘掉或改名时，台账每轮在页首生长、门面那枚硬号照样漂，而两把尺一声不出');
+      }
+      var extraDoors = wholeFaces.filter(function (f) { return livePages.indexOf(f.face) < 0; });
+      if (extraDoors.length) {
+        bad.push('第 52 项多扫了 ' + extraDoors.length + ' 页不在名册里的整页面（' + extraDoors.map(function (f) {
+          return f.face;
+        }).join('、') + '）—— 射程自己长出去，与第 43 项那条名册就分叉了');
+      }
+    }
+    var missing = mod.BUCKETS.filter(function (b) { return typeof res.counts[b] !== 'number'; });
+    if (missing.length) bad.push('判定态读数缺 ' + missing.join('／') + ' 桶 —— 少一桶就是那条判据没入账，不是它等于 0');
+    var ptrs = res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0);
+    var REDK = Array.isArray(mod.LIVE_RED) ? mod.LIVE_RED : null;
+    if (!REDK) {
+      bad.push('真源里读不出 `LIVE_RED` 名册 —— 红名单此刻没有证人，单独说话（不许拿一份手抄名单顶上，§2 #18）');
+    } else {
+      var redKeys = res.reds.filter(function (r) { return REDK.indexOf(r.bucket) < 0; });
+      if (redKeys.length) {
+        bad.push('复量吐出 ' + redKeys.length + ' 条红名册之外的桶（' + redKeys.map(function (r) {
+          return r.bucket;
+        }).join('／') + '）—— 名册是从真源读回来的，多出来意味着桶名与判据分叉了');
+      }
+      if (REDK.indexOf('self-cross') < 0) {
+        bad.push('真源的 `LIVE_RED` 不含 self-cross —— 最新段那一族当场没人管，而这把尺照样报「会红 0 条」');
+      }
+      if (mod.SHARED_RED && mod.SHARED_RED.indexOf('self-cross') >= 0) {
+        bad.push('真源的历轮名册 `SHARED_RED` 含 self-cross —— 历轮那块面天生会漂，判它等于逼每一轮回头改史');
+      }
+    }
+    if (res.reds.length) {
+      bad.push('台账最新段与门面里落下的号有 ' + res.reds.length + ' 枚今天指不住：\n      ' +
+        res.reds.map(function (r) {
+          return r.face + ':' + r.line + ' 指 `' + r.target + ':' + r.num + '` → ' + r.bucket + '：' + r.why;
+        }).join('\n      ') +
+        '\n      改的是**本轮那一句**（把号改成现读的新号，或干脆删掉号只留档名）；历轮段那 451 枚不在这把尺的' +
+        '射程里（作者裁「A 只管落笔之后」，一次性清算另排条目 218）');
+    }
+    // 空尺对账：各面都读到了段、却一枚指针都没识别到，而卫生那一格没红 ⇒ 写法被整体改走了别的形状，尺从此扫不到东西（§2 #21）
+    if (res.faces.length === mod.FACES.length && ptrs === 0 && !res.counts['no-object'] && !res.reds.length) {
+      bad.push('真仓识别到 0 枚指针，可「空转」那一格却没红 —— 说明最新段的写法被整体改走了别的形状，这把尺现在扫不到东西');
+    }
+  }
+
+  // ---- c. 判据真接在 check.js 身上（删了调用点，函数留着照样"全绿"）----
+  var selfSrc = '';
+  try {
+    selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
+  } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
+  } else {
+    var execAt52 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    if (execAt52 < 0) {
+      bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
+    } else {
+      if (!/^function checkLedgerPointers\(\) \{/m.test(selfSrc)) {
+        bad.push('check.js 行首没有 `function checkLedgerPointers` 这个定义，可它正在跑 —— 名字或写法被改过，' +
+          '台账里那条「第 52 项」指的实现已经不叫这个名');
+      }
+      if (selfSrc.slice(execAt52).indexOf('\ncheckLedgerPointers();') < 0) {
+        bad.push('执行段里没有**顶格**那一发 `checkLedgerPointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
+          '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
+      }
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 52 项」写在同一页；「钉号必须带档名」那条工序落在台账里 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf('recheck-ledger-pointers.js') < 0) bad.push('tools/README.md 没登记 `recheck-ledger-pointers.js` 这把尺');
+  else if (toolsReadme.indexOf('第 52 项') < 0) bad.push('tools/README.md 没把「第 52 项」与台账指针复量写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+  var ledgerText = '';
+  ['CHANGELOG.md', 'HANDOVER.md'].forEach(function (f) {
+    try { ledgerText += fs.readFileSync(path.join(__dirname, '..', f), 'utf8'); } catch (e) { ledgerText += ''; }
+  });
+  if (!ledgerText) bad.push('两本台账都读不出来 —— 「钉号必须带档名」那条工序的落点没有证人（本轮裁不动门面，所以它只记在台账）');
+  else if (ledgerText.indexOf('钉号必须带档名') < 0) {
+    bad.push('台账里没有「钉号必须带档名」那六个字 —— 本轮裁的是「登记进台账，不动门面」，那这条规矩此刻只活在台账里；' +
+      '把它删了就等于把裸号串那一维的处置口径删了（`281／388／788` 这种号机器认不出指哪本）');
+  }
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（口径同第 42/44/50/51 项 e 格）----
+  assertEarlyExitShape(bad, selfSrc, 'checkLedgerPointers', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '台账指针自测红那一块', true);
+  assertEarlyExitShape(bad, selfSrc, 'checkLedgerPointers', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '台账指针顶部真源', true);
+
+  if (bad.length) {
+    fail('台账最新段指针复量不成立（症状：往台账插一段，把它上面钉的号顶偏了，三道闸一声不出）：\n      ' +
+      bad.join('\n      ') +
+      '\n      改的是本轮那一句的号（同行替换，别插新行 —— 插行会把别的号再顶偏一次）');
+    return;
+  }
+
+  pass('台账最新段指针复量（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓 ' + (res ? res.faces.map(function (f) {
+      return f.face + ':' + f.sec[0] + '..' + f.sec[1];
+    }).join(' / ') + ' 共 ' + res.faces.reduce(function (n, f) { return n + f.rows.length; }, 0) +
+      ' 枚指针，命中 ' + res.counts.hit + '／当时掩码 ' + res.counts['history-mask'] +
+      '／非断言 ' + res.counts['no-assertion'] + '／自指 ' + res.counts['self-ref'] +
+      '／自指跨行 ' + res.counts['self-cross'] +
+      '／读不出证人 ' + res.counts['no-witness'] + '，会红 0 条' : '读不出') +
+    '；判据接在 check.js 执行段；tools/README 与台账两处登记都在）');
+}
+// 53. 文本文件里的 C0 控制字符（真源 tools/audit-ctrl-chars.js，队列 #215 / 批次 412）
+//     现场来历（两枚真件都在自己身上）：批次 408 用 Python **非 raw 字符串**写反斜杠 b，转义被吃成 0x08 ——
+//     `tools/README.md` 两枚 + `HANDOVER.md` 一枚；批次 407 同族是一枚裸回车。落盘之后编辑器看不见、
+//     `grep` 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` **三道全绿** —— 这一族的特征
+//     就是「现成的尺都读不到它」。本轮重量的射程依据（`.workbuddy/t412-census-1fd1c8df.txt`，现读非抄旧数）：
+//     跟踪名单 **259** 份，含控制符（已排除 TAB/LF、CR 只算裸 CR）的 **107** 份**全部**落在 .png(105)／
+//     .bin(1)／.pdf(1) 里，且这 107 份每一枚都含 NUL；文本面 **152** 份逐类 **0 枚** ⇒ 队列原本问「接成硬闸
+//     还是并进 md 卫生尺只出声」，读数把这问答掉了：今天接硬闸的代价是 0 条红。md 卫生尺那一支也装不下 ——
+//     它的射程按 markdown 限定，而 152 份里 97 份是 .js（§2 #26 装在哪一格由现场读数选）。
+//     ⛔ NUL 嗅探只在**白名单外**兜底：NUL 本身就是要抓的一类，拿「含 NUL ⇒ 这是二进制」当唯一判据，
+//     等于让缺陷自己给自己开豁免（往 .md 写进一枚 NUL 正好躲过这把尺）；自测第 3 格专门钉这一形。
+//     五根柱子：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚点名在场；
+//     b 真仓当场复量 —— **名单份数的证人住在尺外**（本项自己 spawn `git ls-files -z` 读回来比：批次 411
+//     刀 ④′ 量到的那发自证循环就长在这种「两边从同一个对象读回来」的格子里）；
+//     c 判据真接在执行段（当场注入一枚 0x08 与一发 CRLF，前者必须点名、后者必须一声不出）；
+//     d 登记面（tools/README 把文件名与「第 53 项」写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形。
+// ---------------------------------------------------------------------------
+function checkCtrlChars() {
+  var TOOL = 'audit-ctrl-chars.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12）；这一格不早退，b～d 三族照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  selfErr = rr.error || null;
+  selfOut = String(rr.stdout || '');
+  if (!selfErr && rr.status !== 0) {
+    selfErr = new Error('退出码 ' + rr.status + '，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+  if (!selfErr && !mc) {
+    selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  if (mc) cells = Number(mc[1]);
+  var CTRL_SELF_MIN_CELLS = 14;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」没有右值');
+  else {
+    var tail = toolSrc.slice(fnAt);
+    var tailEnd = tail.indexOf('var bad = cells.filter');
+    if (tailEnd < 0) bad.push('`selftest()` 的收尾读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = tail.slice(0, tailEnd).split("record('").length - 1;
+  }
+  if (selfErr) {
+    bad.push('控制字符尺的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败；这一格不早退，b～d 照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < CTRL_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + CTRL_SELF_MIN_CELLS + '）');
+  }
+  var CTRL_CELLS = ['干净夹具（含 CRLF 与 TAB）0 红且射程数得出份数',
+    '0x08 退格要红并给出行与列（批次 408 就栽在这一枚）',
+    'NUL 落进 .md 照样红（嗅探不许把这一族自己豁免掉）',
+    '裸 0x0D 要红，而后面跟 LF 的 CR（本仓的正常行尾）一个字都不判',
+    '0x1A 单独占一格 sub，不许并进「其余」',
+    'FF/ESC 落 other-c0，而 TAB 与 LF 恒不判（判了就全仓红）',
+    '已知二进制扩展名（.png）不进射程，控制符再多也不判',
+    '射程读到 0 份要单独红一句「空尺」',
+    '名单里有、字节读不回 → unreadable 且会红（不许读成「没有」）',
+    '白名单外且不含 NUL 的陌生扩展名照判（0x08 那一枚躲不掉）',
+    '白名单外但含 NUL → 按二进制跳过（兜底那一支在场）',
+    '多份同时坏 → 逐份点名档名与行号，一条都不并',
+    '两张名册互不相交（重叠一枚就有份文件两属，红不红看运气）',
+    '五类控制符各有自己的格子且都在红名单里（并集恰 8 格）',
+    '真仓当场扫过：名单与射程都读得出、逐格都有归属'];
+  if (!selfErr) {
+    CTRL_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，「行尾符全仓点红／NUL 自我豁免／' +
+          '二进制吃进射程」这三形里就有一形没人证');
+      }
+    });
+    if (CTRL_CELLS.length !== cells) {
+      bad.push('点名名单 ' + CTRL_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  }
+
+  // ---- b. 真仓当场复量：名单份数的证人住在**尺外** ----
+  var res = null;
+  var jr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--json'], { encoding: 'utf8', timeout: 120000 });
+  if (jr.error || jr.status === null) {
+    bad.push('真仓那一发起不来（' + String((jr.error && jr.error.message) || jr.status) + '）—— 没扫不等于没有控制字符');
+  } else {
+    try { res = JSON.parse(jr.stdout); } catch (e) { res = null; }
+    if (!res) bad.push('真仓那一发的 JSON 读不回 —— 读数缺失单独说，不许读成「0 枚」');
+  }
+  var CTRL_SCOPED_MIN = 120;
+  if (res) {
+    var roster = -1;
+    var g = spawnSync('git', ['ls-files', '-z'], { encoding: 'utf8', timeout: 60000, cwd: path.join(__dirname, '..') });
+    if (!g.error && g.status === 0) roster = String(g.stdout || '').split('\0').filter(Boolean).length;
+    if (roster < 0) {
+      bad.push('尺外的名册证人读不出（`git ls-files -z` 这一发跑不成）—— 无法独立证明真仓那把尺扫的是**全部**跟踪文件，' +
+        '按最保守那一格说话（§2 #12）');
+    } else if (roster !== res.files) {
+      bad.push('真仓报的名单 ' + res.files + ' 份，本项自己 `git ls-files -z` 读回 ' + roster +
+        ' 份 —— 两枚数对不上说明有一边偷偷换了射程（证人住在尺外，就是为了这一刻）');
+    }
+    if (res.scoped < CTRL_SCOPED_MIN) {
+      bad.push('文本面射程只剩 ' + res.scoped + ' 份（地板 ' + CTRL_SCOPED_MIN +
+        '）—— 名单明明有 ' + res.files + ' 份，射程被收窄就等于这族缺陷没人看（§5 空尺）');
+    }
+    if (res.reds.length) {
+      res.reds.slice(0, 8).forEach(function (m) { bad.push('真仓当场：' + m); });
+      if (res.reds.length > 8) bad.push('……另有 ' + (res.reds.length - 8) + ' 条同类');
+    }
+  }
+
+  // ---- c. 判据真接在执行段：当场注入一发，红要点名；反手一发 CRLF 必须一声不出 ----
+  if (mod) {
+    var inj = mod.scan({ files: ['inject-me.md'], readBuf: function () { return Buffer.from([0x41, 0x08, 0x0a]); } });
+    if (inj.reds.length !== 1 || inj.reds[0].indexOf('backspace') < 0) {
+      bad.push('当场注入一枚 0x08 却没点名 backspace（红 ' + inj.reds.length + ' 条）—— 接线断了或被哪一格吞了');
+    }
+    var crlf = mod.scan({ files: ['inject-me.md'], readBuf: function () { return Buffer.from([0x41, 0x0d, 0x0a, 0x09]); } });
+    if (crlf.reds.length) {
+      bad.push('CRLF + TAB 那一发本该一声不出，却红了 ' + crlf.reds.length + ' 条 —— 判据把正常行尾当成缺陷，' +
+        '这把尺会一夜之间点红全仓（本仓一万八千行台账全是 CRLF）');
+    }
+    if (!mod.RED_STATES || mod.RED_STATES.length !== 8) {
+      bad.push('红名册读不回或不是 8 格（现读 ' + ((mod.RED_STATES || []).length) +
+        '）—— 摘掉一格就有一类控制符悄悄不判，而「全绿」照旧');
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 53 项」写在同一页 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+  else if (toolsReadme.indexOf('第 53 项') < 0) bad.push('tools/README.md 没把「第 53 项」与控制字符尺写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形 ----
+  var selfSrc53 = '';
+  try { selfSrc53 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc53 = ''; }
+  assertEarlyExitShape(bad, selfSrc53, 'checkCtrlChars', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '控制字符尺自测红那一块', true);
+
+  if (bad.length) {
+    fail('文本面控制字符对账不成立（症状：0x08 与裸回车落进 .md/.js 后编辑器看不见、grep 照旧命中、三道现成的尺全绿）：\n      ' +
+      bad.join('\n      ') +
+      '\n      先分清是**射程**读不出（名单/JSON/git 那一发）还是**盘上真落了控制符** —— 前者修尺，后者按红因给的档名与行列去掉那一枚');
+    return;
+  }
+
+  pass('文本面控制字符对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真仓名单 ' + (res ? res.files : '读不出') + ' 份 / 文本面 ' + (res ? res.scoped : '?') +
+    ' 份 / 按二进制跳过 ' + (res ? ((res.cells['skipped-binary'] || 0)) : '?') +
+    ' 份，控制字符 0 枚；名单份数由本项自己 `git ls-files` 读回比对（证人在尺外）；' +
+    '注入那一发点名、CRLF 那一发静音；tools/README 登记在场）');
+}
+// ---------------------------------------------------------------------------
+// 54. 打包脚本的自述必须接在名单与实物上（真源 tools/audit-build-claims.js，队列 #217 / 批次 414）
+//     现场来历：批次 413 那份构建日志（盘上证件 `.workbuddy/t413-build-1fd1c8df.txt` 第 14 与 21 行）印着
+//     「文件数 135（解压目录共 **136** 个）」与「已排除: …… 以及**全部 .md**……」—— 两枚都是假的：
+//     解压目录实测 135（136 是剔掉 `table.json` **之前**的累加），而包里躺着 4 枚 `README.md` 共 8828 字节。
+//     改前 `grep -c "\.md" tools/build.js` 恒为 **1**，那一枚命中就是那句打印本身 —— 承诺比过滤器宽。
+//     为什么必须新开一项：体积账本（第 8 格那把 `audit-readme-size.js`）量的是 README 抄的数字、
+//     不吃 build.js 的 stdout；计数账那批管文档；集成与 e2e 压根不跑 build.js（取证见 HANDOVER §1.43）。
+//     ⚠️ 面单只钉「承诺有没有接在名单上」，**包里的实物由面物独立复量** —— 单看源码会漏「名单改了、
+//     那句还手写」与「那句接了、过滤器被摘」这两形；两面合起来才封住（AGENTS §2 #26 装在哪一格由读数选）。
+//     五根柱子（接线形状抄第 50/51/53 项）：a 自测逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚点名；
+//     b 真跑三面且**解压目录枚数由本项自己走一遍**（证人在尺外，口径同第 53 项 b 柱）；
+//     c 判据真接：改前那一形当场注入假夹具必须红、干净夹具必须一声不出；
+//     d 登记面（tools/README 把文件名与「第 54 项」写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形。
+// ---------------------------------------------------------------------------
+function checkBuildClaims() {
+  var TOOL = 'audit-build-claims.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12）；这一格不早退，b～d 照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  selfErr = rr.error || null;
+  selfOut = String(rr.stdout || '');
+  if (!selfErr && rr.status !== 0) {
+    selfErr = new Error('退出码 ' + rr.status + '，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+  if (!selfErr && !mc) {
+    selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  if (mc) cells = Number(mc[1]);
+  var BUILD_SELF_MIN_CELLS = 19;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」没有右值');
+  else {
+    var tail = toolSrc.slice(fnAt);
+    var tailEnd = tail.indexOf('var bad = cells.filter');
+    if (tailEnd < 0) bad.push('`selftest()` 的收尾读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = tail.slice(0, tailEnd).split("record('").length - 1;
+  }
+  if (selfErr) {
+    bad.push('打包自述尺的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败；这一格不早退，b～d 照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    }
+  } else if (cells !== null && cells < BUILD_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + BUILD_SELF_MIN_CELLS + '）');
+  }
+  var BUILD_CELLS = [
+    '干净夹具三面全绿且射程数得出',
+    '改前那一形（手写「以及全部 .md」）面单必红',
+    '那句不引用 EXCLUDE_EXT',
+    '没有「已排除」那句 → no-print（不当通过）',
+    '源码非字符串 → unreadable',
+    '解压目录枚数改回累加 → count-not-from-disk',
+    '没有「文件数」那句 → no-count-print（不当通过）',
+    '行为面 13 例全对（大写／带点的目录名／无扩展名）',
+    '判据退化成全保留 → behavior-mismatch 并点名',
+    '扩展名名单为空时只按精确名单判（空名单≠全剔）',
+    '导不出 isExcluded → no-predicate',
+    'zip 里躺着 .md → promise-not-kept',
+    '只有解压目录躺着 .md → 照样红',
+    'EXCLUDE 点名的件仍在包里 → 红',
+    'zip 枚数 ≠ 解压目录枚数 → two-faces-differ',
+    '缺 zip／缺目录／两处为空 各占一格',
+    '名单为空数组 → no-spec（不当通过）',
+    '扩展名承诺换族：新族违约要红、旧族不再报',
+    '面单没跑成时总判不许绿'
+  ];
+  if (!selfErr) {
+    BUILD_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，「手写承诺／两脸不一致／产物读不出」' +
+          '这三形里就有一形没人证');
+      }
+    });
+    if (BUILD_CELLS.length !== cells) {
+      bad.push('点名名单 ' + BUILD_CELLS.length + ' 枚，真源只报了 ' + cells + ' 格 —— 名单与尺子长岔了，' +
+        '逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  }
+
+  // ---- b. 真跑三面，且解压目录那枚数由本项**自己走一遍**（证人住在尺外） ----
+  var jr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--json'], { encoding: 'utf8', timeout: 120000 });
+  var res = null;
+  if (jr.error || jr.status === null) {
+    bad.push('三面真跑那一发起不来（' + String((jr.error && jr.error.message) || jr.status) + '）—— 没跑不等于没问题');
+  } else {
+    try { res = JSON.parse(jr.stdout); } catch (e) { res = null; }
+    if (!res) bad.push('三面真跑的 JSON 读不回（退出码 ' + jr.status + '，末行=' +
+      JSON.stringify(String(jr.stdout || '').trim().split(/\r?\n/).pop()) + '）—— 读数缺失单独说，不许读成「都干净」');
+  }
+  var stageWalk = -1, stageMd = -1;
+  try {
+    var ver = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8').replace(/^﻿/, '')).version;
+    var stageRoot = path.join(__dirname, '..', 'dist', 'omitone-' + ver);
+    if (fs.existsSync(stageRoot)) {
+      stageWalk = 0; stageMd = 0;
+      (function walk(d) {
+        fs.readdirSync(d, { withFileTypes: true }).forEach(function (en) {
+          if (en.isDirectory()) walk(path.join(d, en.name));
+          else { stageWalk++; if (/\.md$/i.test(en.name)) stageMd++; }
+        });
+      })(stageRoot);
+    }
+  } catch (eWalk) {
+    stageWalk = -1;
+  }
+  if (res) {
+    if (stageWalk < 0) {
+      bad.push('本项自己走解压目录那一发读不出 —— 少了这枚外部证人，"两处一致"只是尺自己说的（§2 #12）');
+    } else if (res.stats.stageFiles !== stageWalk) {
+      bad.push('尺报解压目录 ' + res.stats.stageFiles + ' 枚，本项自己走回 ' + stageWalk +
+        ' 枚 —— 两枚数对不上说明有一边偷偷换了射程（证人在尺外，就是为了这一刻）');
+    } else if (res.stats.extHits === 0 && stageMd > 0) {
+      bad.push('解压目录里躺着 ' + stageMd + ' 枚 .md，尺却报承诺命中 0 —— 这一族的判据已经不再吃这份实物（§5 空尺）');
+    }
+    if (res.reds.length) res.reds.slice(0, 6).forEach(function (m) { bad.push('真跑：' + m); });
+    if (res.unreadable && res.unreadable.length) {
+      res.unreadable.slice(0, 4).forEach(function (u) {
+        bad.push('真跑读不出：' + u + '（读不出单独占一格，不许塌进通过 —— 缺产物就先 `npm run build`）');
+      });
+    }
+    if (!res.stats.zipFiles || !res.stats.fixtures) {
+      bad.push('真跑的射程读不出（zip ' + res.stats.zipFiles + ' 枚 / 夹具 ' + res.stats.fixtures +
+        ' 例）—— 一面空掉就等于那一面没跑');
+    }
+  }
+
+  // ---- c. 判据真接：改前那一形当场复现必须红，干净夹具必须一声不出 ----
+  if (mod) {
+    var OLD_FORM = [
+      "  console.log('已排除: tools/ legacy/ 以及全部 .md 与工程配置文件');",
+      "  console.log('  文件数     ' + entries.length + '（解压目录共 ' + copied + ' 个）');"
+    ].join('\n');
+    var po = mod.scanPrint(OLD_FORM);
+    if (po.verdict !== 'handwritten-promise') {
+      bad.push('把改前那句手写承诺原样喂给面单，实得 ' + po.verdict + ' 而不是 handwritten-promise —— ' +
+        '这一形正是本轮要拦的，拦不住等于没有尺');
+    }
+    var GOOD_FORM = [
+      "  console.log('已排除: tools/ 与工程配置文件');",
+      "  console.log('        按扩展名 ' + EXCLUDE_EXT.join('/') + ' 剔下 ' + byExt.length + ' 枚');",
+      "  console.log('  文件数     ' + entries.length + '（实测 ' + stagedCount + ' 个）');"
+    ].join('\n');
+    var go = mod.scanPrint(GOOD_FORM);
+    if (go.verdict !== 'ok') {
+      bad.push('把"承诺接在名单上"那一形喂给面单却红了（' + go.verdict + '）—— 会误报的守卫和没有守卫一样害人（§5）');
+    }
+    var SPEC = { exclude: ['resources/table.json'], excludeExt: ['.md'] };
+    var withMd = mod.scanArtifact([{ name: 'libs/README.md', size: 3765 }], ['libs/README.md'], SPEC);
+    if (withMd.verdict !== 'promise-not-kept') {
+      bad.push('当场把一枚 .md 塞进假产物，面物却报 ' + withMd.verdict + ' —— 实物那一面已经不再看包（§5 空尺）');
+    }
+    var cleanArt = mod.scanArtifact([{ name: 'page.js', size: 9 }], ['page.js'], SPEC);
+    if (cleanArt.verdict !== 'ok') bad.push('干净假产物被误判为 ' + cleanArt.verdict);
+    var bmod = null;
+    try { bmod = require(path.join(__dirname, 'build.js')); } catch (eB) { bmod = null; }
+    if (!bmod || typeof bmod.isExcluded !== 'function') {
+      bad.push('tools/build.js 没把剔除判据导出来（' + String((bmod && 'isExcluded 不是函数') || 'require 失败') +
+        '）—— 面行只能靠正则抄名单，抄的那一份迟早与真源分家（§2 #18）');
+    } else if (!bmod.isExcluded('libs/README.md')) {
+      bad.push('当场问 build.js 的 isExcluded("libs/README.md") 得到"保留" —— 承诺已摘，而那句打印照旧说剔掉了 .md');
+    } else if (bmod.isExcluded('a.md/x.js') || bmod.isExcluded('LICENSE')) {
+      bad.push('判据把带点的目录名或无扩展名的件也剔了 —— 过滤器过宽会连运行时要的件一起削掉');
+    }
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 54 项」写在同一页 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+  else if (toolsReadme.indexOf('第 54 项') < 0) bad.push('tools/README.md 没把「第 54 项」与打包自述尺写在一起 —— 只在表里露过脸不算登记（口径同第 41 项 e 格）');
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形 ----
+  var selfSrc54 = '';
+  try { selfSrc54 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc54 = ''; }
+  assertEarlyExitShape(bad, selfSrc54, 'checkBuildClaims', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, '打包自述尺自测红那一块', true);
+
+  if (bad.length) {
+    fail('打包脚本自述对账不成立（症状：`npm run build` 打印的排除面与枚数比真正的过滤器宽，包里躺着承诺剔除的件）：\n      ' +
+      bad.join('\n      ') +
+      '\n      先分清是**承诺与名单分家**（面单）还是**名单与实物分家**（面物）—— 前者把打印改回从数据拼，' +
+      '后者重跑 `npm run build`；不许把那句改回手写、也不许放宽格数下限');
+    return;
+  }
+
+  pass('打包脚本自述对账（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真跑 zip ' + (res ? res.stats.zipFiles : '读不出') + ' 枚 / 解压目录本项自己走回 ' + stageWalk +
+    ' 枚、其中 .md ' + stageMd + ' 枚 / 承诺扩展名 ' + (res ? res.stats.specExt : '?') +
+    ' / 夹具 ' + (res ? res.stats.fixtures : '?') + ' 例；改前那一形当场注入照红、干净那一形一声不出；' +
+    'tools/README 登记在场）');
+}
+// ---------------------------------------------------------------------------
+// 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
+//     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
+//     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
+//     成因是退码只看 `problems.length`，而**没有任何一尺数过"出声的项数"**。第 9 项数的是执行段里有
+//     几个调用点（给文档那句「自检 N 项」对账），第 12 项数的是"声明了彻底没人调"（死代码），
+//     两把都不问"这一项跑完有没有留下一句"。三根管各管一头：调用点数错 → 第 9 项红；函数没人调 →
+//     第 12 项红；接线在、跑一半被掐 → 只有本项红。**账 C**（顶格声明的 checkXxx 必须真有人调）
+//     补的是第三形：调用点被整行摘掉时，"哑不哑"那一维压根问不到它（第 12 项只管下划线方法），
+//     本轮 K2 注入当场量到那一发 `exit=0`、全盘零红 —— 三格合起来才是"整项不许悄悄消失"。
+//     两本账：账 A 从盘上把执行段的调用点读回来，口径与第 9 项同一枚正则（免得两把尺对"什么算一项"
+//     各写一套）；账 B 是运行时 pass/fail/warn 在栈上认到的 `checkXxx` 帧。
+//     账 B 一笔都没记下时本项自己报红 —— 那是记账机制坏了，不许读成"大家都在说话"（§5 空尺）。
+//     读不出（源码读不回／锚点找不到／段里数不到调用点）各占一格单独说话，不许塌进通过（§2 #12）。
+// ---------------------------------------------------------------------------
+var SILENCE_SELF_MIN_ITEMS = 40;
+
+function checkSilenceGuard() {
+  var bad = [];
+  var selfSrc = '';
+  try { selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc = ''; }
+  if (!selfSrc) {
+    fail('第 49 项读不回 check.js 自己 —— 执行段该有几项、谁没出声都量不到，单独说话（不许塌进"没有哑的"）');
+    return;
+  }
+  var execAt49 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+  if (execAt49 < 0) {
+    fail('第 49 项读不出 check.js 的执行段锚点 —— "谁该出声"没有名单，不许把没扫到读成全绿');
+    return;
+  }
+
+  var seen = {};
+  var wantNames = [];
+  var hits = selfSrc.slice(execAt49).match(/\bcheck[A-Z][A-Za-z0-9]*\(/g) || [];
+  for (var i = 0; i < hits.length; i++) {
+    var nm = hits[i].replace(/\($/, '');
+    if (seen[nm]) continue;
+    seen[nm] = true;
+    wantNames.push(nm);
+  }
+  if (!wantNames.length) {
+    fail('第 49 项在执行段锚点之后数不到一个 checkXxx() 调用点 —— 没有名单可对，单独说话（不许读成通过）');
+    return;
+  }
+
+  var spokenNames = Object.keys(spokenItems);
+  if (!spokenNames.length) {
+    fail('运行时一笔出声账都没记下 —— 栈上认名那一手坏了，本项等于没有尺（不许把记账坏了读成全绿）');
+    return;
+  }
+  if (wantNames.length < SILENCE_SELF_MIN_ITEMS) {
+    bad.push('执行段只数到 ' + wantNames.length + ' 个调用点（下限 ' + SILENCE_SELF_MIN_ITEMS +
+      '）—— 名单薄成这样通常是锚点挪了位或调用点被成片摘掉，先修尺再谈别的');
+  }
+
+  // 本项排在执行段末尾，对账这一刻自己必然还没出声 —— 名单里排掉自己这一枚，**那一格不算免声豁免**：
+  // 它由段尾那一发守卫（见 `problems.forEach` 之后）量，调用点被摘掉或本项自己提前 return 都会从那里红。
+  var declCount = 0;
+  var orphan = [];
+  var declRe = /^function (check[A-Z][A-Za-z0-9]*)\(/gm;
+  var dm3;
+  while ((dm3 = declRe.exec(selfSrc))) {
+    var dn3 = dm3[1];
+    declCount++;
+    // 声明那一枚本身也算一次 `名字(`，所以"只有一处"等于"全文件没人调它"
+    if (selfSrc.split(dn3 + '(').length - 1 <= 1) orphan.push(dn3);
+  }
+  if (!declCount) {
+    bad.push('整份 check.js 数不到一枚顶格 `function checkXxx(` 声明 —— 账 C 没有名单可对，单独说话（不许读成通过）');
+  }
+  orphan.forEach(function (n) {
+    var om = new RegExp('^function ' + n + '\\(', 'm').exec(selfSrc);
+    var ol = om ? selfSrc.slice(0, om.index).split('\n').length : 0;
+    bad.push('「' + n + '」顶格声明在第 ' + (ol || '读不出') + ' 行，可全文件找不到一处调用它 —— 这一项压根不会跑，' +
+      '而输出与退码里连一句"少了一项"都没有（摘调用点又不改文档那一发由第 9 项接，两把各管一头）');
+  });
+
+  var silent = wantNames.filter(function (n) { return n !== 'checkSilenceGuard' && !spokenItems[n]; });
+  silent.forEach(function (n) {
+    var dm = new RegExp('^function ' + n + '\\(', 'm').exec(selfSrc);
+    var ln = dm ? selfSrc.slice(0, dm.index).split('\n').length : 0;
+    bad.push('「' + n + '」在执行段里接了线，整个跑完却一句 [ok]/[FAIL]/[warn] 都没留下 —— 定义在第 ' +
+      (ln || '读不出') + ' 行；这一项消失了，而末尾照样印「自检通过」');
+  });
+
+  var stray = spokenNames.filter(function (n) { return !seen[n]; });
+  stray.forEach(function (n) {
+    bad.push('「' + n + '」出了 ' + spokenItems[n] + ' 声，却不在执行段的名单里 —— 调用点被挪进条件里／缩进了／改名了，' +
+      '这一项要么不跑要么看人脸色才跑，而输出里连一句「跳过」都没有');
+  });
+
+  if (spokenAnon) {
+    bad.push('有 ' + spokenAnon + ' 声挂不到任何 checkXxx 名下 —— 出声的地方不在某一项的栈上（顶层兜底／回调里），' +
+      '那一族本项对不上账，单独说，不许并进通过');
+  }
+
+  if (bad.length) {
+    fail('执行段里每一项都出声 不成立（' + bad.length + ' 处）：\n      ' + bad.join('\n      ') +
+      '\n      要么让那一项把话说完（真要走捷径也得说一句「跳过」并留出口），要么把调用点接回执行段；' +
+      '不许摘掉本项、也不许放宽那枚下限');
+    return;
+  }
+  pass('执行段 ' + wantNames.length + ' 项全部出声（账 A 走第 9 项那枚口径；账 B 认到 ' + spokenNames.length +
+    ' 名／' + spokenVoices + ' 声；挂不到项名下的 ' + spokenAnon + ' 声；调用点下限 ' + SILENCE_SELF_MIN_ITEMS +
+    '；账 C 顶格声明 ' + declCount + ' 枚全部有人调、孤儿 0；本项自己那一格在段尾量；证人：三本账都不是空的）');
+}
 // ---------------------------------------------------------------------------
 // 执行
 // ---------------------------------------------------------------------------
@@ -6814,10 +12141,32 @@ checkConcurrencyGate();
 checkDarkThemePairing();
 checkScratchDirHygiene();
 checkReleaseLineClaims();
+checkReleaseRetryBackoff();
+checkLivePointers();
+checkTokenPolicy();
+checkCommentStripper();
+checkPushBranchGuard();
+checkAgentsCellClaims();
+checkToolIndexCoverage();
+checkRingRestated();
+checkRuleShape();
+checkLedgerPointers();
+checkCtrlChars();
+checkBuildClaims();
+checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });
 warnings.forEach(function (m) { console.log('  [warn] ' + m); });
 problems.forEach(function (m) { console.log('  [FAIL] ' + m); });
+
+// 第 49 项给自己留的最后一格：它排在执行段末尾，对账那一刻自己还没出声，所以名单里排掉了自己 ——
+// 那一格由这里补上：调用点被摘掉、或它自己被塞进一枚 `return;` 而没留下一句，都从这里红（退码照旧看 problems）。
+if (!spokenItems.checkSilenceGuard) {
+  var self49 = '第 49 项（checkSilenceGuard）跑完一句 [ok]/[FAIL]/[warn] 都没留下，或者压根没被接进执行段 —— ' +
+    '「每一项都出声」这把尺自己哑了，比没有尺更糟：这一轮谁都没被对过账';
+  problems.push(self49);
+  console.log('  [FAIL] ' + self49);
+}
 
 console.log('');
 if (problems.length) {

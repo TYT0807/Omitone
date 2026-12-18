@@ -1,5 +1,5 @@
 /**
- * 本地自愈「医生」的判断层 —— 读运行日志环（200 条）→ 规则判断 → 有界的结论与建议。
+ * 本地自愈「医生」的判断层 —— 读运行日志环→ 规则判断 → 有界的结论与建议。
  *
  * 为什么单独成一个 lib 而不是写在弹窗里：同一份判断要在**三处**用 ——
  * 弹窗的「诊」卡片、上课页她自己开口那一句、以及集成测试（Node 直接 require）。
@@ -31,9 +31,23 @@
   var TITLE_MAX = 26;
   var ADVICE_MAX = 72;
   var EVIDENCE_MAX = 96;
-  var DIGEST_MAX = 900;        // 交给模型解释时的那份摘要（也是"别把 200 条日志原样塞进提示词"）
+  var DIGEST_MAX = 900;        // 交给模型解释时的那份摘要（也是"别把整环日志原样塞进提示词"）
   var DEFAULT_WINDOW_MS = 30 * 60 * 1000;
   var MIN_IDLE_WINDOW_MS = 5 * 60 * 1000;   // 「没看到推进」这条至少要攒满 5 分钟才许说
+  // 窗口之外那一截只补「有界的一句」，不放宽窗口（放宽等于把三小时前的旧账当现在的事讲）
+  var HISTORY_MAX = 3;                      // 更早还见过：最多点名三族
+  var HISTORY_MIN_SEVERITY = 2;             // 提醒级不配占这一行（卡片只有八行）
+
+  // 「哪一枚标签页才是她说的那一页」—— 按钮的落点形状只在这里写一份。
+  // ⚠️ `REMEDY_STUDY_RE` 与 `background.js` 的 `STUDY_URL_RE` 是同一件事的两份写法（AGENTS §2 #18）：
+  //    判断层要同时跑在 content script 的隔离世界与 Node 里（第 35 项 e 格），拿不到后台那份常量，
+  //    所以这里另写一次，由 `tools/audit-diagnose-needles.js` 逐字比 `.source` 钉住不许漂。
+  var REMEDY_STUDY_RE = /\/mycourse\/studentstudy\b/i;
+  var REMEDY_HOME_RE = /\/mycourse\/stu\b|\/mooc2-ans\/mycourse\b/i;
+  // 认**主机名**而不是子串：`evilchaoxing.com` 这种形状不能被算成站点页
+  var REMEDY_SITE_RE = /^[a-z][a-z0-9+.-]*:\/\/([^/]*\.)?chaoxing\.com[:/]/i;
+  // 浏览器自己的页面（弹窗那一枚就是）：重载它对刷课一个字都不做
+  var REMEDY_LOCAL_SCHEME_RE = /^(chrome|chrome-extension|edge|about|file|view-source|devtools|blob):/i;
 
   // 推进类事件：出现这些就说明她真的在往前走（「这段时间没推进」那条要用它当尺）
   var PROGRESS_NEEDLES = [
@@ -42,117 +56,181 @@
     'course home enter chapter', 'discussion reply submitted', 'vote submitted'
   ];
 
+  // 放弃／媒体隔离那一族「哪些名字必须被针住」也写在正典里 —— 第 35 项第 10 判据拿这一枚
+  // 对着 src/page/*.js 真发出去的那句核，守卫脚本里不另抄第二份名单（两份必然分叉）。
+  var GIVEUP_FAMILY = ['media recovery exhausted, element quarantined',
+    'ppt-audio media quarantined, stop flipping',
+    'task point given up (stuck without progress)',
+    'discussion reply keeps failing, give up for now',
+    // 尽头闸是放弃名单**直接造成**的那道换课闸：它拦住时用户看到的症状是
+    // 「这门一直不换」，针掉了医生就只剩一句「没进展」，所以一并钉进名单（批次 374）。
+    'course leave held, not at course end', 'course leave blocked by discussion'];
+
   // ── 规则表 ──────────────────────────────────────────────────────────
   // severity：3=停下活来了 2=这一路走不通 1=可能只是形状 0=正常收尾的话
-  // action：'' = 没有安全的自动动作（只能照建议手动做）；其余三个都是**界面里本来就有的按钮**
+  // action：'' = 没有安全的自动动作（只能照建议手动做）；其余两种都是**界面里本来就有的按钮**
+  // ⚠️ **往这张表加字段之前**先看一把尺：`npm run check` 第 51 项（真源 `tools/audit-rule-shape.js`）钉着这六枚键
+  //   与各自值类 —— 对象值／正则／方法／`null` 一律红。两处消费方快照（e2e 的 `snap()`、集成层 ㊽ 的 `saved`）必须
+  //   按**现行键集动态枚**，否则「比对恒等、还原是空操作」，改脏的规则顺着 require 缓存漏给后面每一场（队列 #206）。
   var RULES = [
     {
       code: 'bridge-lost', severity: 3, action: 'reload',
       needles: ['page script no response after tag injection', 'scope lost, bridge stopped',
         'page change restart failed', 'content startup failed'],
       title: '页面里的脚本没接上',
-      advice: '重新加载扩展，再按 F5 刷新学习通页面 —— 只重载不刷新会全线停'
+      advice: '先点「重载这一页」刷新学习通页面；还不行就自己去 edge://extensions 重载扩展 —— 按钮不做那一发'
     },
     {
       code: 'media-dead', severity: 3, action: 'reload',
       needles: ['media pipeline dead', 'media has no source', 'media error', 'media play failed'],
-      title: '这一节的视频放不出来',
-      advice: '重新加载这一页；还不行就手动点一下播放键，让浏览器认一次用户手势'
+      title: '视频播不出来',
+      advice: '重新加载这一页；仍不行就点一下播放键，补一次用户手势'
+    },
+    // 放弃／媒体隔离这一族的针**取自代码真发出去的那句**（§2 第 22 条）：
+    // 名字由 `tools/audit-diagnose-needles.js` 第 35 项对着 src/page/*.js 的 emitRuntimeLog 逐字核。
+    {
+      code: 'media-giveup', severity: 3, action: 'reload',
+      needles: ['media recovery exhausted, element quarantined', 'ppt-audio media quarantined, stop flipping'],
+      title: '视频反复失败已隔离',
+      advice: '重载这一页清本页隔离；仍被跳过就把这段日志发出来'
+    },
+    {
+      code: 'task-giveup', severity: 2, action: 'reload',
+      needles: ['task point given up (stuck without progress)'],
+      title: '任务点卡住被跳过',
+      // ⚠️ 这一型挂的按钮治不了它自己的抱怨：放弃名单落 localStorage（`_taskGiveUpStoreKey`，24 小时），
+      //    整页重载以后照旧 —— 与上面 `media-giveup` 那份 `WeakMap` 正好相反。所以这句话必须写明
+      //    "重载不清这份名单"，并给出盘上真存在的那一发（手册 §3.6 的控制台入口表里有）。
+      //    由第 35 项判据 13（落点维）对着 `src/page/*.js` 钉住，不许改回含糊写法。
+      advice: '这一处 24 小时内不再尝试；重载不清这份名单，控制台 xxtAI.clearTaskGiveUp() 才放行，或把日志发出来'
+    },
+    {
+      code: 'disc-giveup', severity: 2, action: '',
+      needles: ['discussion reply keeps failing, give up for now'],
+      title: '讨论任务点发不出去',
+      advice: '手动回一次帖；24 小时内不再自动重试'
+    },
+    // 尽头闸（`_courseEndBlock`）那一族：四格各占一条，**不许并成一句「这门卡着」**——
+    // 拦①是目录计数与放弃名单的差值、拦②是站点首页进度、还有一格是根本没读出来（§2 第 12 条）。
+    // 名字逐字抄自 src/page/64-tasks-loop.js 的 emitRuntimeLog（号现读：grep -n "course leave " src/page/64-tasks-loop.js）。
+    {
+      code: 'course-end-held', severity: 2, action: '',
+      needles: ['course leave held, not at course end'],
+      title: '这门走到尽头却没换课',
+      advice: '剩下的多半是刚放弃过的任务点或带闯关锁的章节；24 小时后会自己重试，也可以手动做一次那一节'
+    },
+    {
+      code: 'course-home-need', severity: 2, action: '',
+      needles: ['course leave blocked by course-home unfinished'],
+      title: '课程首页说这门还没刷完',
+      advice: '回课程首页看未完成的任务点：前章没交的作业或考试也算在这里，补齐才会换下一门'
+    },
+    {
+      code: 'course-home-unreadable', severity: 2, action: '',
+      needles: ['course leave blocked by unreadable course home'],
+      title: '课程首页进度读不出来',
+      advice: '刷新课程首页没用：进度是后台自己抓的；重载学习页那一枚才会重新问一次。读不出既不当刷完也不硬换课，所以停在这一门等'
+    },
+    {
+      code: 'disc-leave-blocked', severity: 2, action: '',
+      needles: ['course leave blocked by discussion'],
+      title: '讨论没发出去扣着这门',
+      advice: '手动回一次帖就放行；一直发不出去就等它 24 小时后自己放弃再换'
     },
     {
       code: 'start-stuck', severity: 2, action: 'reload',
       needles: ['media start stuck, no site start control', 'media start stuck, left to human'],
-      title: '视频开头点不亮，要人工搭把手',
-      advice: '亲手点一下「开始」或按 F5；反复出现就关掉 Edge 的「效率模式」（edge://settings/system）'
+      title: '视频开头卡住没动',
+      advice: '点一下「开始」或按 F5；常卡就关掉 Edge「效率模式」'
     },
     {
       code: 'stuck', severity: 3, action: 'reload',
       needles: ['study stuck:'],
-      title: '这一节卡住了，她已停止空转',
-      advice: '重新加载这一页；仍不动就手动点一次下一节'
+      title: '这一节卡住已停转',
+      advice: '重新加载这一页；还不动就手动点一次下一节'
     },
     {
       code: 'captcha-human', severity: 3, action: '',
       needles: ['needs a human', 'stop spending', 'waiting for a human',
         'captcha submit: no strategy worked'],
-      title: '验证码要人工过一次',
-      advice: '手动把那张验证墙点过去，再让她继续 —— 她已经停止为这道题花钱了'
+      title: '验证码要人工处理',
+      advice: '手动过一次验证码再继续，这边已停掉该题请求'
     },
     {
       code: 'displaced', severity: 3, action: '',
       needles: ['study displaced, gave up', 'study displaced, held back'],
-      title: '这一门被站点顶下线了',
-      advice: '同一账号一次只能开一门课：先关掉别的学习通标签页，再回来刷这一门'
+      title: '账号被其它页面顶掉',
+      advice: '同一账号只留一个学习通标签页，关掉多余页再刷这门'
     },
     {
       code: 'foreign-ext', severity: 2, action: '',
       needles: ['检测到其他浏览器扩展注入了页面资源'],
-      title: '有别的扩展在动这一页',
-      advice: '先把其它刷课/脚本类扩展停掉 —— 两家抢同一条视频管线会一起卡住'
+      title: '有其它扩展抢管线',
+      advice: '先停掉其它刷课或脚本类扩展，避免抢占同一视频管线'
     },
     {
       code: 'garbled', severity: 2, action: 'reload',
       needles: ['quiz paused: text stays garbled', 'font decrypt miss', 'font decrypt incomplete'],
-      title: '题目文字是乱码（字体反爬没解开）',
-      advice: '重新加载这一页让字体表重挂一次；反复出现请把这段日志发出来'
+      title: '题干出现乱码',
+      advice: '刷新这一页重挂字体表；仍乱码就把这段日志贴出来'
     },
     {
       code: 'api-missing', severity: 2, action: 'open-settings',
       needles: ['skip quiz because api unavailable', 'skip popup quiz because api unavailable',
         'api connection failed, skip quiz', 'quiz blocked by api, holding unit'],
-      title: '答题没走模型（配置或连接问题）',
-      advice: '到设置里补齐 API 地址与 Key，再按「检测连接」验一次'
+      title: '缺 API 地址或 Key',
+      advice: '去设置里填好 API 地址与 Key，再点「检测 API 连接」确认'
     },
     {
       code: 'llm-fail', severity: 2, action: 'open-settings',
       needles: ['llm_request rejected (permanent)', 'quiz llm rejected permanently, no retry',
         'llm_request direct failed', 'vision request failed', 'llm_request aborted'],
-      title: '问模型失败了',
-      advice: '看余额与模型名是否填对；先换成普通对话模型试一轮'
+      title: '模型请求失败',
+      advice: '核对余额与模型名是否正确，先切到普通对话模型试一轮'
     },
     {
       code: 'watchdog', severity: 2, action: 'reload',
       needles: ['tick watchdog: stuck tick force-released'],
-      title: '有一轮卡死后被强制放开',
-      advice: '单次能自愈；反复出现就重载扩展 + F5，并把这段日志发出来'
+      title: '发生卡死后已强制放行',
+      advice: '单次可自愈；反复出现先点「重载这一页」，仍反复再去 edge://extensions 自己重载扩展（按钮只刷新页面），附上这段日志'
     },
     {
       code: 'quiz-zero', severity: 1, action: 'reload',
       needles: ['quiz scan found 0 questions', 'quiz skipped: no question could be filled'],
-      title: '题抠不出来',
-      advice: '确认这一节真的有题；重新加载这一页再看一次'
+      title: '当前页面没抓到题目',
+      advice: '先确认这一节确实有题目，再刷新这一页重新看一次'
     },
     {
       code: 'wrong-entry', severity: 1, action: '',
       needles: ['study idle declined', 'course home declined', 'study idle: not our page'],
-      title: '这一页不是能刷课的页面',
-      advice: '从课程目录点进章节，或让她换下一门 —— 停在用户中心/门户页她干不了活'
+      title: '当前不是可刷课页面',
+      advice: '从课程目录点进具体章节，别停在门户或个人中心页'
     },
     {
       code: 'switch-budget', severity: 1, action: 'open-settings',
       needles: ['course switch declined: switch budget used up',
         'course switch declined: auto switch is off'],
-      title: '换课被上限或开关挡住了',
-      advice: '设置里放开自动换课（或调高上限），也可以手动挑下一门'
+      title: '自动换课被上限或开关拦住',
+      advice: '设置「任务点」那一栏里开「刷完自动换下一门」；上限没有界面入口，也可手动进下一门，或关掉再打开刷课重新起账'
     },
     {
       code: 'unsupported', severity: 1, action: '',
       needles: ['unsupported task point type, skipped'],
-      title: '有任务点类型她不认识，已跳过',
-      advice: '这类任务点可能要手动做一次；把日志里的类型名反馈出来好加上'
+      title: '遇到未支持任务点已跳过',
+      advice: '这类任务点先手动做一次，把日志里的类型名发出来'
     },
     {
       code: 'keepalive', severity: 0, action: '',
       needles: ['audio keepalive stayed suspended'],
-      title: '保活音轨没起来（缺一次用户手势）',
-      advice: '在页面上随便点一下再开始刷课；不点也不影响正常播放'
+      title: '保活音轨缺用户手势',
+      advice: '在页面上随便点一下再开始刷课，不点也不影响正常播放'
     },
     {
       code: 'all-done', severity: 0, action: '',
       needles: ['no course with unfinished task points', 'course finished, back to user center',
         'course finished, auto switch is off'],
-      title: '没有还有任务点没做完的课了',
-      advice: '这就是刷完了；要把已完成的再刷一遍，去设置里开「已完成任务重学」'
+      title: '当前课程任务已全部完成',
+      advice: '这门课已刷完；想重刷就去设置里开「已完成任务重学」'
     }
   ];
 
@@ -196,6 +274,76 @@
       }
     }
     return false;
+  }
+
+  /**
+   * 「这一枚按钮该落在哪一页」也写在判断层 —— 沙盒实测（批次 375 / t375b-sandbox2 那一轮）：
+   * 弹窗那台沉浸窗口里 `query({active:true, currentWindow:true})` 拿到的就是弹窗自己那一枚
+   * `chrome-extension://…`，于是「重载这一页」当场被 `chrome-extension:` 那道闸挡回来，
+   * 学习页一个字都没动（传给 `tabs.reload` 的 tabId 是空、加载龄只增不减）。
+   * 本文件保持纯函数（第 35 项 e 格）：只吃传进来的数组，一个宿主 API 都不碰。
+   * @param {Array} tabs 每枚 {id:number, url:string}；url 读不到时是空/缺 —— 那一格不许塌进 'none'
+   * @returns {{cell:string, tabId:number, counts:Object, studyCount:number}}
+   *   cell 五格各占各的（AGENTS §2 #12）：
+   *     'study'        有学习页 —— 就重载它
+   *     'course-home'  没有学习页，但有课程首页（换课闸认的就是这一页）
+   *     'any-chaoxing' 只找得到别的站点页（门户 / 个人中心）
+   *     'none'         一枚站点页都没有
+   *     'unreadable'   名单本身读不出（不是数组 / 一枚都读不到地址）
+   */
+  function pickRemedyTarget(tabs) {
+    var counts = { study: 0, home: 0, chaoxing: 0, other: 0, urlless: 0 };
+    if (!Array.isArray(tabs)) return { cell: 'unreadable', tabId: 0, counts: counts, studyCount: 0 };
+    var first = { study: 0, home: 0, chaoxing: 0 };
+    for (var i = 0; i < tabs.length; i += 1) {
+      var t = tabs[i];
+      var id = t && Number(t.id) > 0 ? Number(t.id) : 0;
+      var url = t && typeof t.url === 'string' ? t.url : '';
+      if (!url) { if (id) counts.urlless += 1; continue; }
+      // 浏览器自己的页面（弹窗那一枚就是）先排掉 —— 重载它对刷课一个字都不做，这正是沙盒量到的那一发
+      if (REMEDY_LOCAL_SCHEME_RE.test(url)) { counts.urlless += 1; continue; }
+      // 先认**主机**再认路径：`evilchaoxing.com/mycourse/studentstudy` 不是站点页，不许被当成学习页重载
+      if (!REMEDY_SITE_RE.test(url)) { counts.other += 1; continue; }
+      if (REMEDY_STUDY_RE.test(url)) { counts.study += 1; if (id && !first.study) first.study = id; continue; }
+      if (REMEDY_HOME_RE.test(url)) { counts.home += 1; if (id && !first.home) first.home = id; continue; }
+      counts.chaoxing += 1; if (id && !first.chaoxing) first.chaoxing = id;
+    }
+    // 只有「一枚地址都读不出」才许说 unreadable；混合局里读得出的那几枚已经判过了
+    if (!counts.study && !counts.home && !counts.chaoxing && !counts.other && counts.urlless) {
+      return { cell: 'unreadable', tabId: 0, counts: counts, studyCount: 0 };
+    }
+    var cell = first.study ? 'study' : (first.home ? 'course-home' : (first.chaoxing ? 'any-chaoxing' : 'none'));
+    return {
+      cell: cell,
+      tabId: cell === 'study' ? first.study
+        : (cell === 'course-home' ? first.home : (cell === 'any-chaoxing' ? first.chaoxing : 0)),
+      counts: counts,
+      studyCount: counts.study
+    };
+  }
+
+  /** 窗口之外那一截里，够硬（≥ HISTORY_MIN_SEVERITY）却没被窗口内结论点名的族 —— 有界，最多 HISTORY_MAX 条 */
+  function historyOf(items, since, skipCodes) {
+    var old = items.filter(function (x) { return x.time && x.time < since; });
+    if (!old.length) return [];
+    var out = [];
+    for (var i = 0; i < RULES.length; i += 1) {
+      var rule = RULES[i];
+      if (rule.severity < HISTORY_MIN_SEVERITY) continue;
+      if (skipCodes[rule.code]) continue;      // 窗口内已点过名，不再重复占一行
+      var hit = hitOf(old, rule.needles);
+      if (!hit.count) continue;
+      out.push({
+        code: rule.code, severity: rule.severity,
+        title: clamp(rule.title, TITLE_MAX), advice: clamp(rule.advice, ADVICE_MAX),
+        count: hit.count, lastAt: hit.lastAt
+      });
+    }
+    out.sort(function (a, b) {
+      if (b.severity !== a.severity) return b.severity - a.severity;
+      return b.lastAt - a.lastAt;
+    });
+    return out.slice(0, HISTORY_MAX);
   }
 
   /**
@@ -258,21 +406,32 @@
     if (!found.length && windowMs >= MIN_IDLE_WINDOW_MS && stats.inWindow >= 3 && !stats.progress) {
       found.push({
         code: 'no-progress', severity: 1, action: '', title: '这段时间没看到刷课推进',
-        advice: '看右下角面板是不是暂停了，或者这一页根本不是学习页',
+        advice: '先看右下角面板是否已暂停，或确认当前是否为学习页',
         count: stats.inWindow, lastAt: now, evidence: ''
       });
     }
-    if (!found.length) return { verdict: 'healthy', findings: [], stats: stats };
     found.sort(function (a, b) {
       if (b.severity !== a.severity) return b.severity - a.severity;
       return b.lastAt - a.lastAt;
     });
     // 四态里最容易被压掉的是最后两态：**全是"提醒"级（severity 0）时不许说成"有要处理的"**，
     // 否则界面把"刷完了"渲染成一条警报，而她其实只是报个平安。
-    stats.maxSeverity = found[0].severity;
+    stats.maxSeverity = found.length ? found[0].severity : -1;
+    var top = found.slice(0, MAX_FINDINGS);
+    // ---- 「窗口之外」那一截单独补一句（批次 375 / 沙盒局 A）----
+    // 同一份环：30 分钟窗说「没发现要处理的事」，拉到 60 分钟就点名 displaced:3 / media-dead:3。
+    // 用户那句「刚才明明被顶了，医生却说没事」不是错觉 —— 但**放宽窗口**会把三小时前的旧账
+    // 讲成现在的事，所以窗口不动，只在结论后面补一行有界的「更早还见过」。
+    // 只让**卡片真看得见**那几条免重复：被四条上限挤掉的族，窗口外那一发还得说得出。
+    var skip = {};
+    top.forEach(function (x) { skip[x.code] = 1; });
+    var history = historyOf(all, since, skip);
+    stats.outWindow = all.length - items.length;
+    stats.historyCodes = history.length;
+    if (!top.length) return { verdict: 'healthy', findings: [], stats: stats, history: history };
     return {
-      verdict: found[0].severity >= 1 ? 'issue' : 'note',
-      findings: found.slice(0, MAX_FINDINGS), stats: stats, totalRules: found.length
+      verdict: top[0].severity >= 1 ? 'issue' : 'note',
+      findings: top, stats: stats, totalRules: found.length, history: history
     };
   }
 
@@ -284,7 +443,7 @@
   }
 
   /**
-   * 给"让她用模型解释一句"用的摘要：**只交结论，不交 200 条原话**。
+   * 给"让她用模型解释一句"用的摘要：**只交结论，不交整环原话**。
    * 硬上限 DIGEST_MAX 字符 —— 超了就整条丢，不许截半句留个断句子。
    */
   function buildDigest(result, maxChars) {
@@ -292,7 +451,7 @@
     if (!result || typeof result !== 'object') return '';
     var heads = {
       unknown: '读不出（日志环空或形状不对）',
-      healthy: '没发现问题',
+      healthy: (result.history || []).length ? '这一轮窗口内没发现问题' : '没发现问题',
       note: '只有提醒，没有要处理的（' + ((result.findings || []).length) + ' 条）',
       issue: '有 ' + ((result.findings || []).length) + ' 条要处理'
     };
@@ -304,6 +463,14 @@
       if (used + line.length + 1 > cap) return;   // 整条丢，不截半句
       lines.push(line); used += line.length + 1;
     });
+    // 窗口之外那一句：说清「不是这一轮」，别让它冒充现在正在发生的事
+    var hist = result.history || [];
+    if (hist.length) {
+      var hline = '（不是这一轮）更早还见过：' + hist.map(function (f) {
+        return f.title + ' ' + f.count + ' 次';
+      }).join('、');
+      if (used + hline.length + 1 <= cap) { lines.push(hline); used += hline.length + 1; }
+    }
     return lines.join('\n');
   }
 
@@ -360,18 +527,92 @@
     { id: 'stale-window', stale: true, logs: [
       { time: 1, level: 'error', message: 'study stuck: 下一节点了没反应，已停止空转' }
     ], want: 'healthy', why: '一小时前的旧账不许当现在的结论' },
+    // 放弃／媒体隔离那一族各占一格（文件开头写的「每条规则至少一格自证」）；
+    // 消息一律**逐字抄代码真发出去的那句**（§2 第 22 条），改名字这格当场红。
+    { id: 'mediagiveup', logs: [{ time: 3000, level: 'warn', message: 'media recovery exhausted, element quarantined' }],
+      want: 'issue', code: 'media-giveup', why: '元素被隔离以前医生完全不认' },
+    { id: 'pptgiveup', logs: [{ time: 3000, level: 'warn', message: 'ppt-audio media quarantined, stop flipping' }],
+      want: 'issue', code: 'media-giveup' },
+    // 这一格是用户那句「医生好像没有任何用」的正脸：视频卡住时她以前只会说「没进展」（1 级，
+    // DOCTOR_MIN_SEVERITY=2 让她闭嘴）。放弃名单一出现，要点名的是 2 级的这一条。
+    { id: 'taskgiveup', logs: [
+      { time: 1000, level: 'info', message: 'performance profile' },
+      { time: 2000, level: 'info', message: 'performance profile' },
+      { time: 3000, level: 'warn', message: 'task point given up (stuck without progress)' }
+    ], want: 'issue', code: 'task-giveup', why: '有放弃名单时不许只报「没进展」那一级' },
+    { id: 'discgiveup', logs: [{ time: 3000, level: 'warn', message: 'discussion reply keeps failing, give up for now' }],
+      want: 'issue', code: 'disc-giveup' },
+    // 尽头闸四格各占一格（批次 374 / 队列 #180）：消息带上负载形状，验的是「前缀命中」不是整句相等。
+    { id: 'endheld', logs: [{ time: 3000, level: 'warn', message: 'course leave held, not at course end {"why":"locked-open"}' }],
+      want: 'issue', code: 'course-end-held' },
+    { id: 'homeneed', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by course-home unfinished {"jobs":"3"}' }],
+      want: 'issue', code: 'course-home-need' },
+    { id: 'homeunread', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by unreadable course home {"why":"no-row"}' }],
+      want: 'issue', code: 'course-home-unreadable' },
+    { id: 'discblock', logs: [{ time: 3000, level: 'warn', message: 'course leave blocked by discussion {"blocked":1}' }],
+      want: 'issue', code: 'disc-leave-blocked' },
+    // 还有得做那一发不许报警（批次 374）：这一门自己没刷完、不换课是对的，名字必须与拦住那一发分开
+    { id: 'endwork', logs: [{ time: 3000, level: 'info', message: 'course leave held, work still open {"why":"has-work"}' }], want: 'healthy' },
     { id: 'bounded', logs: (function () {
       var arr = [];
       RULES.forEach(function (r, i) {
         arr.push({ time: 1000 + i, level: 'error', message: r.needles[0] });
       });
       return arr;
-    })(), want: 'issue', maxed: true, why: '全中也只能交 4 条' }
+    })(), want: 'issue', maxed: true, why: '全中也只能交 4 条' },
+    // ---- 窗口之外那一行（批次 375 / 沙盒局 A：30 分钟窗说「没发现要处理的事」，60 分钟窗点名 displaced:3）----
+    // `agoMin` 让同一格 fixture 里能同时摆「这一轮的」和「更早的」——`stale` 那一手是整组两小时前，做不到混窗。
+    { id: 'history-out', logs: [
+      { agoMin: 95, level: 'warn', message: 'study displaced, gave up' }
+    ], want: 'healthy', hasHistory: 'displaced', why: '旧账不进结论，但要说得出「更早还见过」' },
+    { id: 'history-dedup', logs: [
+      { agoMin: 2, level: 'warn', message: 'study displaced, held back' },
+      { agoMin: 95, level: 'warn', message: 'study displaced, gave up' }
+    ], want: 'issue', code: 'displaced', noHistory: 'displaced', why: '窗口内已点名的族不许在历史行里再说一遍' },
+    { id: 'history-soft', logs: [
+      { agoMin: 95, level: 'info', message: 'audio keepalive stayed suspended' }
+    ], want: 'healthy', noHistoryAny: true, why: '提醒级（severity 0）不配占历史那一行' },
+    { id: 'history-maxed', logs: (function () {
+      var arr = [{ agoMin: 3, level: 'info', message: 'study matched job' }];
+      ['media error', 'study displaced, gave up', 'task point given up (stuck without progress)',
+        'api connection failed, skip quiz', 'quiz paused: text stays garbled'].forEach(function (m) {
+        arr.push({ agoMin: 95, level: 'error', message: m });
+      });
+      return arr;
+    })(), want: 'healthy', historyMaxed: true, why: '历史行同样有界（≤ HISTORY_MAX 条）' }
+  ];
+
+  // 按钮落点那一族：吃的是**标签页名单**，不是日志 —— 单独一组，别硬塞进上面 {logs,want} 那个形状。
+  // 每一格都是沙盒里真出现过的形状（t375b-sandbox2 局 B：弹窗那枚 chrome-extension 排在学习页前面）。
+  var TARGET_CASES = [
+    { id: 't-popup-first', tabs: [
+      { id: 43, url: 'chrome-extension://abcdef/popup/popup.html?play=1&open=diag' },
+      { id: 40, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=9&courseId=1' }
+    ], want: 'study', wantTab: 40, why: '弹窗自己那枚排前面也不许选中它' },
+    { id: 't-two-study', tabs: [
+      { id: 11, url: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=1' },
+      { id: 12, url: 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=2' }
+    ], want: 'study', wantTab: 11, studyCount: 2, why: '两枚学习页要数得出来（被顶下线那一族的真成因）' },
+    { id: 't-home', tabs: [
+      { id: 21, url: 'chrome-extension://abcdef/popup/popup.html' },
+      { id: 20, url: 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=7' }
+    ], want: 'course-home', wantTab: 20, why: '没有学习页时退到课程首页（换课闸认这一页）' },
+    { id: 't-any', tabs: [
+      { id: 30, url: 'https://i.mooc.chaoxing.com/space/index?ws=1' }
+    ], want: 'any-chaoxing', wantTab: 30, why: '只剩门户那一枚 —— 说得出来，不含糊成"没找到"' },
+    { id: 't-evil-host', tabs: [
+      { id: 31, url: 'https://evilchaoxing.com/mycourse/studentstudy' },
+      { id: 32, url: 'https://example.com/docs' }
+    ], want: 'none', why: '仿冒主机不算站点页（先认主机再认路径）' },
+    { id: 't-empty', tabs: [], want: 'none', why: '名单确实是空的 —— 不许塌进"读不出"' },
+    { id: 't-urlless', tabs: [{ id: 5 }, { id: 6 }], want: 'unreadable', why: '一枚地址都读不出时单独占一格' },
+    { id: 't-not-array', tabs: null, want: 'unreadable', why: '名单本身读不出 —— 与"没有"分开' }
   ];
 
   /** 把 fixtures 里的小偏移时间换算成"刚刚"（或"两小时前"）——
    *  不换算的话所有条目都落在窗口外，`analyze` 会诚实地说"没发现问题"，
-   *  而自证要的正是"这一格真被看到了"（AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」）。 */
+   *  而自证要的正是"这一格真被看到了"（AGENTS §5「红 0 条的第一嫌疑人是根本没跑到」）。
+   *  `agoMin` 是**绝对**的"多少分钟以前"，用来在同一格里混摆窗口内与窗口外两截。 */
   function materialize(c, now) {
     if (!Array.isArray(c.logs)) return c.logs;
     var base = (c.stale ? now - 2 * 3600 * 1000 : now - 5 * 60 * 1000);
@@ -379,6 +620,8 @@
       if (!e || typeof e !== 'object') return e;
       var clone = {};
       Object.keys(e).forEach(function (k) { clone[k] = e[k]; });
+      var ago = Number(e.agoMin);
+      if (Number.isFinite(ago) && ago >= 0) { clone.time = now - ago * 60000; return clone; }
       var off = Number(e.time);
       clone.time = base + (Number.isFinite(off) ? Math.min(Math.abs(off), 60 * 1000) : 0);
       return clone;
@@ -406,19 +649,50 @@
           problems.push(c.id + '/' + f.code + ': 输出超长（' + f.title.length + '/' + f.advice.length + '/' + f.evidence.length + '）');
         }
       });
+      // 窗口之外那一行的四格（批次 375）：说得出 / 不重复 / 提醒级不占行 / 同样有界
+      var codes = (res.history || []).map(function (x) { return x.code; });
+      if (c.hasHistory && codes.indexOf(c.hasHistory) === -1) {
+        problems.push(c.id + ': 旧账在窗口外，历史那一行该点名 ' + c.hasHistory + '，实得 [' + codes.join(',') + ']');
+      }
+      if (c.noHistory && codes.indexOf(c.noHistory) !== -1) {
+        problems.push(c.id + ': ' + c.noHistory + ' 已在窗口内点名，历史行里不许再说一遍');
+      }
+      if (c.noHistoryAny && codes.length) {
+        problems.push(c.id + ': 提醒级旧账不该占历史行，实得 [' + codes.join(',') + ']');
+      }
+      if (c.historyMaxed && (res.history || []).length !== HISTORY_MAX) {
+        problems.push(c.id + ': 历史行的上限没生效，交出 ' + (res.history || []).length + ' 条（上限 ' + HISTORY_MAX + '）');
+      }
+    });
+    // 按钮落点那一族：五格各占各的，选错一枚就是「按钮点了个空」（沙盒局 B 实测那一发）
+    TARGET_CASES.forEach(function (c) {
+      var got = pickRemedyTarget(c.tabs);
+      if (got.cell !== c.want) {
+        problems.push(c.id + ': 落点期望 ' + c.want + '，实得 ' + got.cell);
+        return;
+      }
+      if (c.wantTab !== undefined && got.tabId !== c.wantTab) {
+        problems.push(c.id + ': 期望交出的 tabId 是 ' + c.wantTab + '，实得 ' + got.tabId);
+      }
+      if (c.studyCount !== undefined && got.studyCount !== c.studyCount) {
+        problems.push(c.id + ': 学习页枚数期望 ' + c.studyCount + '，实得 ' + got.studyCount);
+      }
     });
     var d = buildDigest({ verdict: 'issue', findings: [{ title: '甲', count: 2, lastAt: now, advice: '乙' }] });
     if (d.indexOf('甲') === -1 || d.length > DIGEST_MAX) problems.push('digest: 摘要形状不对');
     if (buildDigest(null) !== '') problems.push('digest: 空输入要交空串');
-    return { ok: !problems.length, total: SELF_CASES.length + 2, problems: problems };
+    return { ok: !problems.length, total: SELF_CASES.length + TARGET_CASES.length + 2, problems: problems };
   }
 
   return {
     analyze: analyze,
     buildDigest: buildDigest,
     selfCheck: selfCheck,
+    pickRemedyTarget: pickRemedyTarget,
     RULES: RULES,
     PROGRESS_NEEDLES: PROGRESS_NEEDLES,
-    LIMITS: { MAX_FINDINGS: MAX_FINDINGS, TITLE_MAX: TITLE_MAX, ADVICE_MAX: ADVICE_MAX, EVIDENCE_MAX: EVIDENCE_MAX, DIGEST_MAX: DIGEST_MAX }
+    GIVEUP_FAMILY: GIVEUP_FAMILY,
+    LIMITS: { MAX_FINDINGS: MAX_FINDINGS, TITLE_MAX: TITLE_MAX, ADVICE_MAX: ADVICE_MAX, EVIDENCE_MAX: EVIDENCE_MAX,
+      DIGEST_MAX: DIGEST_MAX, HISTORY_MAX: HISTORY_MAX, HISTORY_MIN_SEVERITY: HISTORY_MIN_SEVERITY }
   };
 });

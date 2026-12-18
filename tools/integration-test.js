@@ -23,6 +23,21 @@ var vm = require('vm'), sourceFp = require('./source-fingerprint.js');   // 批�
 
 var ROOT = path.join(__dirname, '..');
 
+// 剥注释只有一把尺（批次 332 / 队列 #134）：真源是 tools/strip-comments.js。
+// 本文件原先躺着六份副本（五份 `+2` 正则 + 一份字符版），它们在两条纪律上各有缺口：
+//   ① 块注释配对必须先过字符串／模板串／正则字面量（`url(//cdn`、`'a//*b'` 那一族）；
+//   ② 逐行剥成等长、位置不动（AGENTS §5「静态 grep 方法体时，注释也照样进证据」要的正是这两条）。
+// 真源取不到就停下来，不许退回另一把尺 —— 那等于静态判据悄悄换了口径（同本文件 STORE_RING_MAX 读不回就抛那一格）。
+var commentStrip = (function () {
+  try { return require('./strip-comments.js'); } catch (e) { return null; }
+})();
+
+function stripComments(src) {
+  var s = String(src == null ? '' : src);
+  if (!commentStrip) throw new Error('剥注释真源 tools/strip-comments.js 取不到 —— 静态判据不许拿另一把尺继续（批次 332 / 队列 #134）');
+  return commentStrip.strip(s);
+}
+
 function readProductConstant(src, name) {
   var hit = src.match(new RegExp('\\b' + name + '\\s*=\\s*([\\d\\s*]+)\\s*;'));
   if (!hit) return NaN;
@@ -30,6 +45,11 @@ function readProductConstant(src, name) {
   if (!parts.every(function (part) { return /^\d+$/.test(part); })) return NaN;
   return parts.reduce(function (value, part) { return value * Number(part); }, 1);
 }
+
+// 日志环的格数只有一份真源：从模块原文读回来，测试台不许再抄一个数字（队列 #131）。
+var LOG_STORE_SOURCE = fs.readFileSync(path.join(ROOT, 'runtime-log-store.js'), 'utf8');
+var STORE_RING_MAX = readProductConstant(LOG_STORE_SOURCE, 'RING_MAX');
+if (!(STORE_RING_MAX > 0)) throw new Error('runtime-log-store.js 的 RING_MAX 读不回来，日志回执桩不许按默认格数继续');
 
 var failures = [];
 var checks = 0;
@@ -305,7 +325,7 @@ function createHarness(options) {
           // 本层只模拟日志回执；真正 Worker 并发/超时行为由 omitone-regression.cjs 验证。
           var logs = Array.isArray(store.runtimeLogs) ? store.runtimeLogs : [];
           logs.push(JSON.parse(JSON.stringify(message.payload)));
-          store.runtimeLogs = logs.slice(-200);
+          store.runtimeLogs = logs.slice(-STORE_RING_MAX);
           return respond({ success: true });
         }
         if (message.type === 'get_config') {
@@ -2566,7 +2586,7 @@ async function testThinkingLevels() {
     hold.call(holdApp, holdDoc, [{}, {}]);
     var firstCount = holds.length;
     hold.call(holdApp, holdDoc, [{}, {}]);
-    check('同一卷子只说一次（否则 200 条日志环被它冲成复读机）',
+    check('同一卷子只说一次（否则日志环被它冲成复读机）',
       firstCount === 1 && holds.length === 1 && String(holds[0].line).indexOf('quiz hold') >= 0,
       '说的话语数=' + holds.length + '，首条=' + JSON.stringify(holds[0] || ''));
     hold.call(holdApp, { quizKey: 'k2' }, [{}]);
@@ -2864,7 +2884,7 @@ async function testInjectionWatchdogOwnershipGuard() {
   check('报错那条带得上判据的输入（everSawLog / docConnected / href），下一份日志能自证',
     dog.indexOf('everSawLog') >= 0 && dog.indexOf('docConnected') >= 0 && dog.indexOf('href') >= 0);
   // ⚠️ 这里**故意没有**"日志流最近有新条目就算活着"那种判据 —— 运行日志是**跨文档共享**的
-  //   200 条环形缓冲，别的框架、别的标签页、刷新前那份旧实例都在往里写。
+  //   那圈环形缓冲（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`），别的框架、别的标签页、刷新前那份旧实例都在往里写。
   //   上面三条守卫锁住的就是这一点：说话的前提是"这一份实例还握着这一页"，不是"流里有没有动静"。
 }
 
@@ -3787,6 +3807,16 @@ async function testOcsDiscoveryWindow() {
   check('④`study finished on page` 带着「凭什么说做完了」：附件数 + 实际等了多久',
     /'study finished on page'[\s\S]{0,200}attachments:\s*discovery\.seen[\s\S]{0,80}waitedMs:/.test(runnerBody),
     runnerBody.slice(runnerBody.indexOf('study finished on page'), runnerBody.indexOf('study finished on page') + 220).replace(/\s+/g, ' '));
+  // 上面那一格只扫 `_ensureOcsStudyRunner` 的体，而**没有可读 `#iframe` 的那一类页**走的是
+  // style 那一支、自己另有一句收尾日志。字段不齐时倍速问价对账与本地医生的规则表在这一支
+  // 上结构性看不见（判断栏 #30 裁定的「缺口 2」）。
+  var styleFinishAt = style.indexOf("'study finished on page'");
+  check('④style 那一支的收尾日志同样带「凭什么说做完了」：附件数 + 实际等了多久',
+    /'study finished on page'[\s\S]{0,220}attachments:\s*attachments\.length[\s\S]{0,80}waitedMs:/.test(style),
+    (styleFinishAt < 0 ? '(这一支压根没有那句收尾日志)' : style.slice(styleFinishAt, styleFinishAt + 240).replace(/\s+/g, ' ')));
+  check('④style 那一支的 `waitedMs` 起点真记过账（紧挨开窗口那一处赋值，没写就是拿 `Date.now() - undefined` 冒充读数）',
+    /_ocsSearchDeadline = now \+ waitTimeout;[\s\S]{0,240}this\._ocsSearchStartedAt = now;/.test(style),
+    JSON.stringify({ startAtHit: style.indexOf('_ocsSearchStartedAt = now') }));
 
   check('④窗口口径只有一份：style runner 也走 `_taskDiscoveryWindowMs`，不再自带公式',
     style.indexOf('this._taskDiscoveryWindowMs(') >= 0 && !/Math\.min\(3 \+/.test(style),
@@ -5231,7 +5261,7 @@ async function testSeekDeferUntilSeekable() {
   // ---- ⑫ 现场实测（2026-11-18，同一门鉴赏课连刷两支）：一支 `tried/reverted` 双双为真、
   //      另一支**一次都没试**（整支按 1x 白播 22 分钟），而盘上零证据 —— 那四个出口既不写日志
   //      也不登记。现在每一格出口按媒体钥匙留一笔账，探针读得回来。这一族**不发日志**：
-  //      `_trySeekToEnd` 每 1500 毫秒就来一拍，说话会把 200 条的证据窗吃光（AGENTS §2 #16(b)）。
+  //      `_trySeekToEnd` 每 1500 毫秒就来一拍，说话会把整圈证据窗吃光（AGENTS §2 #16(b)）。
   logs.length = 0;
   var a12 = mkApp(), v12 = mkVideo({ duration: DUR, ranges: [[0, DUR]] });
   a12.app._captchaActive = true;
@@ -5490,9 +5520,9 @@ async function testSeekDeferUntilSeekable() {
   // ㉔ 跨轮的记账不许被"换章节 / 换一门"的复位抹掉（批次 86 那一族）
   var stateSrc = read('src/page/10-config-state.js');
   var resetBody = bodyOf(stateSrc, '_resetRuntimeState');
-  var wiped24 = ['_seekTriedKeys', '_seekRevertedKeys', '_seekSiteKeys', '_seekSkipLedger', '_seekDeferKeys', '_courseGuard']
+  var wiped24 = ['_seekTriedKeys', '_seekRevertedKeys', '_seekSiteKeys', '_seekSkipLedger', '_seekDeferKeys', '_courseGuard', '_playedOutKeys']
     .filter(function (n) { return resetBody.indexOf(n) >= 0; });
-  check('㉔ 六本拖拽账（含批次 173 新加的课程格）都不在 `_resetRuntimeState` 里：它们是**跨拍累积**才生效的（复位一次就把"这一支已经试过了"忘掉，'
+  check('㉔ 七本拖拽账（含批次 173 新加的课程格、队列 #101 新加的播到尾格）都不在 `_resetRuntimeState` 里：它们是**跨拍累积**才生效的（复位一次就把"这一支已经试过了"忘掉，'
     + '下一拍又去拽一遍，正是批次 86 那一族"看起来在勤快地跑、其实永远数不到阈值"）',
     resetBody.length > 200 && wiped24.length === 0,
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped24 }));
@@ -6411,12 +6441,6 @@ async function testCanonicalMultipleAnswerOrEmpty() {
   //    `letterBound` 于是读出两种字母类（F/H）→ 按「一个体里两种上界＝读不出」判成 0 →
   //    ① 当场红并触发整段提前 return，②-⑦ 一条都没执行 —— 而「没执行」在报告里和「通过」长得一样。
   //    注释是给人看的，不许进断言的证据；剥成等长空格、位置不动，`buildFrom` 仍拿原文拼函数。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var codeOf = function (body) { return stripComments(body); };
   // 字母上界不写死成 'F' / 'H'：那两处字面量改了而测试还按旧的跑，就是一条假绿。
   // 一个方法体里出现两种上界也当读不出处理（宁可没有结论，也不要一个错位的结论）。
@@ -6604,12 +6628,6 @@ async function testPopupQuizLocalComboGroup() {
   };
   // 静态判据一律先剥注释（同一族坑第二次）：本批那两句注释里**原样抄了**真源的正则与形状，
   // 拿原文数 `[A-F]` 会把注释也算成一处上界。
-  var stripComments = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
   var codeOf = function (body) { return stripComments(body); };
   var letterBound = function (body) {
     var re = /\[A-([A-Z])/g, seen = {}, m;
@@ -6783,12 +6801,7 @@ async function testCourseHomeProbeSignals() {
     var m = src.match(new RegExp('var ' + name + ' = ([^;\\n]+);'));
     return m ? evalNum(m[1]) : null;
   };
-  var codeOf = function (src) {
-    var out = String(src).replace(/\/\*[\s\S]*?\*\//g, function (m) { return m.replace(/[^\n]/g, ' '); });
-    return out.replace(/(^|[^:])\/\/[^\n]*/g, function (m, prefix) {
-      return prefix + new Array(m.length - prefix.length + 2).join(' ');
-    });
-  };
+  var codeOf = function (src) { return stripComments(src); };
 
   // ---- 后台判据那一族：常量 + 四个顶层函数原样搬进一个闭包里跑 ----
   var varsAt = bg.indexOf('var COURSE_HOME_BASE');
@@ -7510,6 +7523,236 @@ async function testPetChatRequest() {
       verbatim: verbatim, cells: metaCells, said: sentMeta.map(function (m) { return m === null ? '(不说话)' : String(m.sentence).slice(0, 18); }) }));
 }
 
+/** 宠物气泡：屏幕上那一句与证格里那一句必须是**同一份**（批次 389 / 队列 #194）。
+ *
+ *  为什么要单独立一格：气泡有一刀封顶（`pagePetBubbleText`），而归因格 `dataset.sayLine`
+ *  以前存的是**截断前**那一份 —— 于是"取证照的是她说了什么，不是用户看见了什么"。
+ *  台词池最长一枚只有 25 字（实测，见 HANDOVER 批次 389），永远咬不到那一刀；
+ *  能咬到的只有医生那条自由文本路（模型回话另有 `DOCTOR_ASK_MAX_CHARS` 那道封顶），而它在真浏览器里才走得通。
+ *  批次 396（队列 #193 裁「气泡单独分档」）之后通用档之外还有一枚医生档：这一台把**两档的声明原样抄进
+ *  测试台作用域**再跑，断言里一个档位数字都不写死 —— 抄数就是再造一枚没人维护的指针（队列 #205 立的正是这一族的尺）。
+ *  这一层把 `pagePetSay` / `pagePetSayFrom` 从 content.js **原样取出来真调用**，
+ *  所以这一格是秒级、确定性的，不靠时机（真浏览器那一格在 `tools/browser-e2e.js` ③-ter）。
+ */
+async function testPetBubbleVisibility() {
+  console.log('\n宠物气泡：屏幕上那一句 == 证格里那一句（批次 389 / 队列 #194）');
+
+  var read = function (rel) {
+    return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var cTxt = read('content.js');
+
+  // 顶层函数抓取器：与 `testPetChatRequest` 那一台同一套取法（花括号配对），
+  // 真源只有这一份切法 —— 另写一份就是改了切法只有一边跟着变（§4「掩码函数只许有一份」同族）。
+  var topFn = function (src, name) {
+    var at = src.indexOf('function ' + name + '(');
+    if (at < 0) return null;
+    var depth = 0;
+    for (var i = src.indexOf('{', at); i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(at, i + 1); }
+    }
+    return null;
+  };
+
+  var fnBubble = topFn(cTxt, 'pagePetBubbleText');
+  var fnSaid = topFn(cTxt, 'pagePetSaid');
+  var fnSay = topFn(cTxt, 'pagePetSay');
+  var fnSayFrom = topFn(cTxt, 'pagePetSayFrom');
+  var fnCap = topFn(cTxt, 'petBubbleCap');
+  // 两档的**声明行**原样抄回（不是把值抄进断言）：0 处命中＝被删或改名，多处＝认不出哪一枚才算数，
+  // 两种都不许退回"拿记忆里的 60／78 继续跑"（AGENTS §2 #12）。
+  var declOf = function (name) {
+    var hits = cTxt.split('\n').filter(function (l) {
+      return new RegExp('^\\s*(const|let|var)\\s+' + name + '\\s*=').test(l);
+    });
+    return hits.length === 1 ? hits[0].trim() : null;
+  };
+  var DECL_GEN = declOf('PET_BUBBLE_MAX');
+  var DECL_DOC = declOf('PET_BUBBLE_DOCTOR_MAX');
+  var GEN_CAP = Number(((DECL_GEN || '').match(/=\s*(\d+)/) || [])[1]);
+  var DOC_CAP = Number(((DECL_DOC || '').match(/=\s*(\d+)/) || [])[1]);
+  check('① 几件都从 content.js 原样取出真跑（pagePetBubbleText / pagePetSaid / pagePetSay / pagePetSayFrom / ' +
+    'petBubbleCap），两档的声明也各原样抄回一枚 —— 取不出就整段不跑，那种「没执行」和「通过」在报告里长得一模一样（AGENTS §5）',
+    !!fnBubble && !!fnSaid && !!fnSay && !!fnSayFrom && !!fnCap && Number.isInteger(GEN_CAP) && GEN_CAP > 0 &&
+    Number.isInteger(DOC_CAP) && DOC_CAP > 0,
+    JSON.stringify({ bubble: !!fnBubble, said: !!fnSaid, say: !!fnSay, sayFrom: !!fnSayFrom, cap: !!fnCap,
+      gen: DECL_GEN, doc: DECL_DOC }));
+  if (!fnBubble || !fnSaid || !fnSay || !fnSayFrom || !fnCap || !Number.isInteger(GEN_CAP) || !Number.isInteger(DOC_CAP)) return;
+  check('①-a 分档真的分了：医生档那一档必须**比通用档宽**（队列 #193 裁的就是这一句）—— ' +
+    '两档相等或医生档更窄时，后面那些格全都在量同一把刀，"单独分档"其实没落地',
+    DOC_CAP > GEN_CAP, JSON.stringify({ gen: GEN_CAP, doc: DOC_CAP }));
+
+  var make;
+  try {
+    make = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + fnSayFrom + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom, bubbleText:pagePetBubbleText, capOf:petBubbleCap, lastLine:function(){return pagePetLastLine;}};');
+  } catch (eMk) {
+    check('①-b 那一台立不起来（把几件拼进同一个作用域时炸了）', false, String(eMk && eMk.message));
+    return;
+  }
+
+  // 夹具照着 content.js 读死的那几格搭：`els.bubble` 收 textContent、`host.dataset` 收归因、
+  // `els.card || els.wrap` 要能 `getBoundingClientRect`（贴边判据读它），`window.innerWidth` 读它。
+  var mk = function () {
+    var calls = { add: [], remove: [], toggle: [] };
+    var bubble = {
+      textContent: '',
+      classList: {
+        add: function (c) { calls.add.push(c); },
+        remove: function (c) { calls.remove.push(c); },
+        toggle: function (c) { calls.toggle.push(c); }
+      }
+    };
+    var host = { isConnected: true, dataset: {} };
+    var wrap = { getBoundingClientRect: function () { return { left: 10, width: 100 }; } };
+    var pet = { els: { bubble: bubble, wrap: wrap, card: null }, host: host };
+    var api = make(pet, { innerWidth: 800 }, function () { return 1; }, function () {});
+    return { api: api, bubble: bubble, host: host, calls: calls, pagePet: pet };
+  };
+
+  // 长句：真长度不手抄，让断言只认关系（同一份 / 被咬短 / 前缀＋省略号）
+  // ⚠️ 这一句必须**长过气泡上限**，否则 ② 量的是"没咬到"那一档、恒绿 —— 与 tools/browser-e2e.js
+  //    的 `DOCTOR_LONG_REPLY` 同一句（两层量同一个形状，别一边长一边短）。
+  var LONG = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。' +
+    '建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
+  var full = '体检：' + LONG;
+  check('前提：这一句真长过**最宽那一档**（整句 ' + full.length + ' 字，医生档 ' + DOC_CAP + '）—— ' +
+    '短于此的话 ② 与 ⑨ 量的都是"没咬到"那一档，恒绿',
+    full.length > DOC_CAP && full.length > GEN_CAP, JSON.stringify({ fullLen: full.length, gen: GEN_CAP, doc: DOC_CAP }));
+  var t1 = mk();
+  var said1 = t1.api.sayFrom('diagnose', full, 4600, '', '', '');
+  check('② 长回话：归因格记的那一句 == 气泡里真落字的那一句（逐字相同），且这一句**真被上限咬短了**、' +
+    '咬短那一份仍是整句的前缀加省略号 —— 三条一起才叫「取证 == 用户看见」，只比长度或只比前缀都放得过关',
+    !!said1 && t1.host.dataset.sayLine === t1.bubble.textContent &&
+    t1.bubble.textContent.length > 0 && t1.bubble.textContent.length < full.length &&
+    t1.bubble.textContent === full.slice(0, t1.bubble.textContent.length - 1) + '…',
+    JSON.stringify({ fullLen: full.length, sayLineLen: t1.host.dataset.sayLine.length,
+      bubbleLen: t1.bubble.textContent.length, bubble: t1.bubble.textContent,
+      sayLine: t1.host.dataset.sayLine }));
+  check('②-b 没传档位时，取证格里落的**就是通用档那一枚**（`sayCap` 与 `sayLine` 同一拍覆写）—— ' +
+    '只钉可见文本的话，"档位算了却没处读"这一格现场量不回来：屏幕上短短一句，分不清是没分档还是档被改小',
+    t1.host.dataset.sayCap === String(GEN_CAP),
+    JSON.stringify({ sayCap: t1.host.dataset.sayCap, gen: GEN_CAP }));
+  check('③ 长回话：气泡真亮着（`show` 类加了）、「她刚才开口了」那一格也落了 —— 归因格不许在没开口时先记',
+    t1.calls.add.indexOf('show') >= 0 && !!t1.host.dataset.saidAt,
+    JSON.stringify({ added: t1.calls.add, saidAt: t1.host.dataset.saidAt }));
+  check('④ 防重复用的那一格仍存**整句**（`pagePetLastLine` 是行为输入，不是证据）—— ' +
+    '把它一起截断会让「刚说过就别再说」拿半句去比，那正好把这一格修成另一处缺陷',
+    t1.api.lastLine() === full && t1.host.dataset.sayLine !== full,
+    JSON.stringify({ lastLineLen: t1.api.lastLine().length, sayLineLen: t1.host.dataset.sayLine.length }));
+
+  // 短句：上限不许咬到它，两格照旧同一份（这一格挡的是"为了长句把短句也改坏"）
+  var SHORT = '刚见面，请多指教';
+  var t2 = mk();
+  t2.api.sayFrom('greet', SHORT, 2600, '', '', '');
+  check('⑤ 短句一个字都没被动过：两格逐字相同、没有省略号、归因格点名的就是这一句',
+    t2.host.dataset.sayLine === t2.bubble.textContent && t2.host.dataset.sayLine === SHORT &&
+    t2.bubble.textContent.indexOf('…') < 0,
+    JSON.stringify({ sayLine: t2.host.dataset.sayLine, bubble: t2.bubble.textContent }));
+
+  // 空句／没开口：不许留一份上一句的归因（批次 61 那一族的反向面）
+  var t3 = mk();
+  t3.api.sayFrom('idle', '上一句', 2600, '', '', '');
+  var saidEmpty = t3.api.sayFrom('idle', '', 2600, '', '', '');
+  check('⑥ 空句她不开口，也**不覆写**归因格与气泡（写着"气泡没亮也登记"更坏：探针会把上一句当这一句）',
+    saidEmpty === '' && t3.host.dataset.sayLine === '上一句' && t3.bubble.textContent === '上一句',
+    JSON.stringify({ saidEmpty: saidEmpty, sayLine: t3.host.dataset.sayLine, bubble: t3.bubble.textContent }));
+
+  // 上限那一眼：纯函数对**边界长度**的说法（60 不咬、61 咬），但不把 57/60 写进断言 ——
+  // 只量"跨过那一刀前后行为不同"，刀口挪了这两格照样说得清。
+  var bAt = mk().api.bubbleText(new Array(GEN_CAP + 1).join('字'));   // 恰好通用档那一档
+  var bOver = mk().api.bubbleText(new Array(GEN_CAP + 2).join('字'));  // 再多一个字
+  check('⑦ 通用档那一刀的两边各量一次：恰好这一档原样出来、多一个字才咬短（咬短那一份比原文短且以省略号收尾）—— ' +
+    '两格一起才说明"刀还在原位"，只量一边会被"上限改成 200"这类改动骗过去；档位值从盘上抄回，断言里不写死',
+    bAt.length === GEN_CAP && bAt.indexOf('…') < 0 && bOver.length < GEN_CAP + 1 && bOver.slice(-1) === '…',
+    JSON.stringify({ gen: GEN_CAP, lenAt: bAt.length, lenOver: bOver.length, tail: bOver.slice(-1) }));
+
+  // 下面三格是批次 396 / 队列 #193 补的：医生档真宽、档位逐句覆写、档位读不出退回通用档而不是"不截"。
+  var t9 = mk();
+  var said9 = t9.api.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP);
+  check('⑨ 同一句走医生档：咬短那一份**比通用档宽**、档位落进取证格，而且通用档那一份是它的前缀 —— ' +
+    '分档只许多给字，不许换内容（换了就是第二份可见文本真源，队列 #194 那条同源又被拆开）',
+    !!said9 && t9.bubble.textContent.slice(-1) === '…' &&
+    t9.bubble.textContent.length > t1.bubble.textContent.length &&
+    t9.host.dataset.sayCap === String(DOC_CAP) &&
+    t9.bubble.textContent.slice(0, -1).indexOf(t1.bubble.textContent.slice(0, -1)) === 0,
+    JSON.stringify({ doc: DOC_CAP, gen: GEN_CAP, docLen: t9.bubble.textContent.length,
+      genLen: t1.bubble.textContent.length, sayCap: t9.host.dataset.sayCap }));
+  var t10 = mk();
+  t10.api.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP);
+  var docCapSeen = t10.host.dataset.sayCap;
+  t10.api.sayFrom('idle', full, 2600, '', '', '');
+  check('⑩ 档位与归因格一样**逐句覆写**：医生档那一句之后紧接一句通用档，取证格必须跟着回落到通用档 —— ' +
+    '留着上一句的档位，探针就把"通用档那一句"读成"医生档又走过一次"（批次 61 同一族）',
+    docCapSeen === String(DOC_CAP) && t10.host.dataset.sayCap === String(GEN_CAP) &&
+    t10.bubble.textContent.length < t9.bubble.textContent.length &&
+    t10.bubble.textContent.length === t1.bubble.textContent.length &&
+    t10.bubble.textContent === t1.bubble.textContent,
+    JSON.stringify({ docCapSeen: docCapSeen, now: t10.host.dataset.sayCap,
+      bubbleLen: t10.bubble.textContent.length, gen: GEN_CAP }));
+  var bad = [undefined, 0, '', 'abc', null];
+  var badOut = bad.map(function (v) {
+    var t = mk();
+    t.api.sayFrom('diagnose', full, 4600, '', '', '', v);
+    return { arg: typeof v + ':' + String(v), len: t.bubble.textContent.length,
+      bubble: t.bubble.textContent, cap: t.host.dataset.sayCap, capOf: t.api.capOf(v) };
+  });
+  check('⑪ 档位"读不出"不许实现成"不截"：没传 / 传 0 / 传空串 / 传一串认不出是数的东西 / 传 null —— ' +
+    '五样都退回通用档，气泡仍被咬到那一档、取证格仍落通用档（AGENTS §2 #12 与 #14 同一形状）',
+    badOut.every(function (o) { return o.bubble === t1.bubble.textContent && o.cap === String(GEN_CAP) && o.capOf === GEN_CAP; }),
+    JSON.stringify({ gen: GEN_CAP, got: badOut }));
+
+  // 反向自证（§5「注入必须改到真实状态」的测试台版本）：把归因格改回"存截断前那一份"，
+  var t5 = mk();
+  t5.api.sayFrom('diagnose', full, 4600, '', '', '');   // 先按正典说一遍：此刻两格是同一份
+  // ② 那格的判据必须当场不成立。摘的只改**测试台手里那一串副本**，盘上正典一个字没动。
+  var brokenSrc = fnSayFrom.replace(
+    'pagePet.host.dataset.sayLine = pagePetBubbleText(text, max)',
+    'pagePet.host.dataset.sayLine = text');
+  check('⑧-a 反向自证的前提：归因格那一行真在取出来的那一段里（摘不到就说明取法漂了，这一格会假绿）',
+    brokenSrc !== fnSayFrom, JSON.stringify({ len: brokenSrc.length }));
+  var apiBroken = null;
+  try {
+    apiBroken = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + brokenSrc + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom};')(t5.pagePet, { innerWidth: 800 },
+      function () { return 1; }, function () {});
+  } catch (eB) { apiBroken = null; }
+  check('⑧ 反向自证：同一枚夹具先按正典说一遍、再按"存截断前那一份"说一遍 —— 后者让归因格与气泡当场分家' +
+    '（归因格变成整句、气泡仍是咬短那一份），② 那格的判据因此红得起来',
+    !!apiBroken && apiBroken.sayFrom('diagnose', full, 4600, '', '', '') === full &&
+    t5.host.dataset.sayLine === full && t5.bubble.textContent !== full &&
+    t5.host.dataset.sayLine !== t5.bubble.textContent,
+    JSON.stringify({ sayLineLen: t5.host.dataset.sayLine.length,
+      bubbleLen: t5.bubble.textContent.length, bubble: t5.bubble.textContent }));
+
+  // ⑫ 档位取证格那一行整发摘掉 → 现场只剩字符数，"没分档"与"档被改小"同形（§2 #12）。
+  var noCapSrc = fnSayFrom.replace('pagePet.host.dataset.sayCap = String(petBubbleCap(max));\n', '');
+  var t12 = mk();
+  var api12 = null;
+  try {
+    api12 = new Function('pagePet', 'window', 'setTimeout', 'clearTimeout',
+      'var pagePetSayTimer=null, pagePetLastLine="", pagePetRecentLines=[], PAGE_PET_RECENT_LINES=3;\n' +
+      DECL_GEN + '\n' + DECL_DOC + '\n' +
+      fnCap + '\n' + fnSaid + '\n' + fnSay + '\n' + noCapSrc + '\n' + fnBubble +
+      '\nreturn {sayFrom:pagePetSayFrom};')(t12.pagePet, { innerWidth: 800 },
+      function () { return 1; }, function () {});
+  } catch (e12) { api12 = null; }
+  check('⑫ 反向自证：摘掉档位覆写那一行之后再说一句医生档 —— 气泡仍按医生档咬短（可见面没变），' +
+    '取证格却再也读不回档位（②-b／⑨ 那两格的判据当场不成立）。这一格钉的是"那行真在承重"，' +
+    '不是"那行在文件里"（§5 判据自指）',
+    !!api12 && noCapSrc !== fnSayFrom && api12.sayFrom('diagnose', full, 4600, '', '', '', DOC_CAP) === full &&
+    t12.bubble.textContent === t9.bubble.textContent && t12.host.dataset.sayCap === undefined,
+    JSON.stringify({ hasRow: noCapSrc !== fnSayFrom, bubbleLen: t12.bubble.textContent.length,
+      doc: DOC_CAP, sayCap: String(t12.host.dataset.sayCap) }));
+}
+
 async function testLocalDoctor() {
   console.log('\n[27] 本地自愈「医生」：判断层四态与有界 + 页面/弹窗两侧接线 + 联网搜索那一发带不带（批次 130 / 任务 #183）');
 
@@ -7671,6 +7914,30 @@ async function testLocalDoctor() {
     JSON.stringify({ full: dgLines.length, cut: dgCut.split('\n').length, capTwo: capTwo,
       cutLen: dgCut.length, fullLen: dgFull.length, unknown: dgUnknown, nul: D.buildDigest(null) }));
 
+  // ---- ⑦′ 窗口之外那一行（批次 375 / 沙盒局 A：同一份环，30 分钟说「没发现要处理的事」，60 分钟点名 displaced:3）----
+  // 放宽窗口会把三小时前的旧账讲成现在的事，所以判据层选的是「窗口不动 + 补一行有界的更早还见过」。
+  var histRules = D.RULES.filter(function (r) { return r.severity >= L.HISTORY_MIN_SEVERITY && r.needles.length; }).slice(0, L.HISTORY_MAX + 1);
+  var histLogs = [];
+  histRules.forEach(function (r, i) { histLogs.push(log(r.needles[0], 'error', T0 - (180 + i) * 60000)); });
+  var rHistOut = D.analyze(histLogs, { now: T0 });                                   // 全在窗口外
+  var rHistMix = D.analyze(histLogs.concat([log(histRules[0].needles[0], 'error', T0)]), { now: T0 }); // 一条在窗口内
+  var dgHistOut = D.buildDigest(rHistOut);
+  var dgHistMix = D.buildDigest(rHistMix);
+  var dgNoHist = D.buildDigest(D.analyze([log(D.PROGRESS_NEEDLES[0], 'info', T0), log('page idle', 'info', T0)], { now: T0 }));
+  var histTitles = (rHistOut.history || []).map(function (x) { return x.title; });
+  check('⑦′ 旧账那一行**有界且不改口**：窗口外挑 ' + histRules.length + ' 族硬伤（severity ≥ ' + L.HISTORY_MIN_SEVERITY +
+    ' 从 LIMITS 读回来），交回的 history 恰好不超过 HISTORY_MAX=' + L.HISTORY_MAX + ' 条；摘要里点名「更早还见过」并写明' +
+    '「不是这一轮」，健康那一格改口成「这一轮窗口内没发现问题」而不是「没发现问题」；窗口内已点名的族不许在历史行再说一遍；' +
+    '**没有旧账时那三个字一个字都不许出现**（漏了这格就是永远说「更早还见过：无」）',
+    histRules.length >= L.HISTORY_MAX + 1 && rHistOut.history.length === L.HISTORY_MAX &&
+      dgHistOut.indexOf('更早还见过') >= 0 && dgHistOut.indexOf('不是这一轮') >= 0 &&
+      dgHistOut.indexOf('这一轮窗口内没发现问题') >= 0 && dgHistOut.length <= L.DIGEST_MAX &&
+      rHistMix.history.filter(function (x) { return x.code === histRules[0].code; }).length === 0 &&
+      dgNoHist.indexOf('更早还见过') === -1 && dgNoHist.indexOf('这一轮') === -1,
+    JSON.stringify({ rules: histRules.map(function (r) { return r.code; }), histOut: rHistOut.history.map(function (x) { return x.code; }),
+      mixHist: rHistMix.history.map(function (x) { return x.code; }), titles: histTitles,
+      hasLine: dgHistOut.indexOf('更早还见过') >= 0, dgLen: dgHistOut.length, clean: dgNoHist.slice(0, 40) }));
+
   // ---- ⑧ 判断层自带的自证 ----
   var caseCount = (diagSrc.match(/\{ id: '/g) || []).length;
   var sc = D.selfCheck();
@@ -7697,6 +7964,76 @@ async function testLocalDoctor() {
     !!actionBody && !!acts.length && actMissing.length === 0 && actExtra.length === 0 && dupCode.length === 0,
     JSON.stringify({ acts: acts, kinds: kinds, missing: actMissing, extra: actExtra, dup: dupCode }));
 
+  // ---- ⑨′ 「重载这一页」到底重载了谁（批次 375 / 沙盒局 B 实测）----
+  // 旧写法是 query({active:true,currentWindow:true})：在宠物那台窗口里拿到的就是弹窗自己那一枚
+  // chrome-extension://，日志印的是「传给 chrome.tabs.reload 的 tabId=[]」、学习页 performance.now 从 6289 涨到 20424 ——
+  // 按钮等于点了个空，回执还写着「动作已交出去」。
+  var fiveCells = ['study', 'course-home', 'any-chaoxing', 'none', 'unreadable'];
+  var reloadWired = actionBody.indexOf('pickRemedyTarget(') >= 0 &&
+    /chrome\.tabs\.query\(\s*\{\s*\}\s*\)/.test(actionBody) &&
+    /chrome\.tabs\.reload\(/.test(actionBody) &&
+    actionBody.indexOf('currentWindow: true') < 0;
+  var cellBranches = fiveCells.filter(function (c) { return actionBody.indexOf('"' + c + '"') >= 0; });
+  // open-settings 那一发：宠物那台是沉浸窗口，#apiKey 整块 display:none —— 沙盒量到 offsetParent:false
+  // 却照样回「已跳到 API 那一栏」，卡片抬头变成「动作已交出去」。诚实做法是**另开一栏**并说清真做了什么。
+  var settingsHonest = actionBody.indexOf('offsetParent') >= 0 &&
+    /getClientRects\(\)/.test(actionBody) && /chrome\.tabs\.create\(/.test(actionBody);
+  check('⑨′ 重载那一发的落点由**判断层**选：函数体里出现 `pickRemedyTarget(` 与 `chrome.tabs.query({})`，' +
+    '且旧的 `currentWindow: true` 已不在（在宠物窗口里那一线挑中的是弹窗自己）；五格 ' + fiveCells.join('/') +
+    ' 在出口里各有分支（读到 ' + cellBranches.length + ' 格），认不出的落点单独回一句「这一格我认不出」，' +
+    '不许塌进「没找到」—— 沙盒局 B 那一枚死按钮就是这么来的',
+    typeof D.pickRemedyTarget === 'function' && !!actionBody && reloadWired &&
+      cellBranches.length === fiveCells.length,
+    JSON.stringify({ hasBody: !!actionBody, reloadWired: reloadWired, branches: cellBranches,
+      missing: fiveCells.filter(function (c) { return cellBranches.indexOf(c) < 0; }),
+      stillActiveQuery: actionBody.indexOf('currentWindow: true') >= 0 }));
+  check('⑨′b 「去设置里补」要先量可见性再回执：函数体里既量 `offsetParent`/`getClientRects()`，' +
+    '又在看不见时 `chrome.tabs.create(` 真开一栏设置页 —— 元素存在 ≠ 跳得过去，' +
+    '对着隐藏的输入框回「已跳到 API 那一栏」就是一句谎（AGENTS §2 #16：静音≠忘记，谎话比不说更糟）',
+    settingsHonest,
+    JSON.stringify({ offsetParent: actionBody.indexOf('offsetParent') >= 0,
+      rects: /getClientRects\(\)/.test(actionBody), tabsCreate: /chrome\.tabs\.create\(/.test(actionBody) }));
+
+  // ---- ⑨″ 按钮字样表与规则表对齐（旧写法是二元三元式：第三种 action 会被画成「去设置里补」）----
+  var labelText = (petSrc.match(/var DIAG_ACTION_LABEL = \{([\s\S]*?)\}/) || [])[1] || '';
+  var labelKeys = [];
+  labelText.replace(/"?([a-z][a-z-]*)"?\s*:/g, function (m, k) { labelKeys.push(k); return m; });
+  var labelMissing = acts.filter(function (a) { return labelKeys.indexOf(a) < 0; });
+  var labelExtra = labelKeys.filter(function (k) { return acts.indexOf(k) < 0; });
+  var btnFromTable = /DIAG_ACTION_LABEL\[\s*f\.action\s*\]/.test(petSrc) &&
+    petSrc.indexOf('f.action === "reload" ?') < 0;
+  check('⑨″ 卡片上按钮的字样只认 pet.js 那张表：表里的键集合与规则表里出现的 action **双向相等**（' +
+    acts.join(',') + ' 对 ' + labelKeys.join(',') + '），字样由 `DIAG_ACTION_LABEL[f.action]` 取，' +
+    '写死的二元三元式已不在 —— 表取不到字样时那一行只印建议、不画按钮（一枚没有动作的死按钮比没有按钮更害人）',
+    labelText !== '' && !!acts.length && labelMissing.length === 0 && labelExtra.length === 0 && btnFromTable,
+    JSON.stringify({ table: labelText.trim().slice(0, 60), acts: acts, keys: labelKeys,
+      missing: labelMissing, extra: labelExtra, fromTable: btnFromTable,
+      stillTernary: petSrc.indexOf('f.action === "reload" ?') >= 0 }));
+
+  // ---- ⑨‴ 落点五格在判断层真能分开（不是只在源码里写了五个词）----
+  var shapeRead = [
+    { tabs: [{ id: 11, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=9&enc=x' }], want: 'study' },
+    { tabs: [{ id: 12, url: 'http://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=1' }], want: 'course-home' },
+    { tabs: [{ id: 13, url: 'http://i.mooc.chaoxing.com/space/index?t=1' }], want: 'any-chaoxing' },
+    { tabs: [{ id: 14, url: 'https://example.com/' }, { id: 15, url: 'chrome-extension://abc/popup/popup.html' }], want: 'none' },
+    { tabs: [{ id: 16 }, { id: 17 }], want: 'unreadable' },
+    { tabs: [], want: 'none' },
+    { tabs: null, want: 'unreadable' }
+  ];
+  var shapeGot = shapeRead.map(function (s) { return D.pickRemedyTarget(s.tabs).cell; });
+  var shapeBad = shapeRead.filter(function (s, i) { return shapeGot[i] !== s.want; }).length;
+  var twoStudy = D.pickRemedyTarget([
+    { id: 21, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1' },
+    { id: 22, url: 'http://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=2' }
+  ]);
+  check('⑨‴ 喂' + shapeRead.length + ' 种真实形状（沙盒里都出现过）：五格各回各的名字，红 ' + shapeBad + ' 格。' +
+    '其中「地址整个读不出」必须落 `unreadable` 而不是 `none`（AGENTS §2 #12：读不出与没有是两个词），' +
+    '弹窗自己那一枚 `chrome-extension://` 不许当落点；两枚学习页时 studyCount 要报出 2 —— 那正是「被顶下线」的成因',
+    shapeBad === 0 && twoStudy.cell === 'study' && twoStudy.studyCount === 2 && twoStudy.tabId === 21 &&
+      fiveCells.filter(function (c) { return shapeGot.indexOf(c) >= 0; }).length === fiveCells.length,
+    JSON.stringify({ want: shapeRead.map(function (s) { return s.want; }), got: shapeGot,
+      two: { cell: twoStudy.cell, count: twoStudy.studyCount, tabId: twoStudy.tabId } }));
+
   // ---- ⑩ 规则只有一份 ----
   check('⑩ 规则表全盘只有一份：content.js 与 popup/pet.js 里 `var RULES =` 各 0 处，两处都经 `OmitoneDiagnose` 取 —— ' +
     '抄到界面上必然分叉（同台词池那条教训）',
@@ -7705,6 +8042,27 @@ async function testLocalDoctor() {
     JSON.stringify({ contentHasRules: contentSrc.indexOf('var RULES =') >= 0,
       petHasRules: petSrc.indexOf('var RULES =') >= 0,
       petUsesLib: petSrc.indexOf('OmitoneDiagnose') >= 0, contentUsesLib: contentSrc.indexOf('OmitoneDiagnose') >= 0 }));
+
+  // ---- ⑩′ 卡片那一侧的三件接线（批次 375 / 沙盒局 B 量的就是这三件）----
+  // 沙盒读数：`重新读日志次数=0`、`传给 chrome.tabs.reload 的 tabId=[]`、抬头照样印「其中有过推进的记录」。
+  // 三件都在渲染层，判据层自测绿不代表界面接上了 —— 所以这里比的是**盘上真代码**，不是话术。
+  var clickBody = fnText(petSrc, 'diagLog && diagLog.addEventListener("click", async function (ev) {');
+  var renderBody = fnText(petSrc, 'function renderDiag(res) {');
+  var runBody = fnText(petSrc, 'async function runDiag(isRecheck) {');
+  check('⑩′ 做完动作那一发要自己收三件尾：① 卡片复检一次（`runDiag(true)`，别留给用户手动「再查一次」）、' +
+    '② 回执在复检重画之后还留在卡上（`diagActNote` 由渲染层印，手动「再查一次」时清空）、' +
+    '③「其中有过推进的记录」由 `stats.progress` 决定，不是硬写；旧账那一行从 `res.history` 画出来。' +
+    '三段函数体任一段取不到就单独报「没取到」，不许让这一格以「通过」的样子过去（AGENTS §5）',
+    !!clickBody && !!renderBody && !!runBody &&
+      /runDiag\(true\)/.test(clickBody) && clickBody.indexOf('diagActNote =') >= 0 &&
+      /s\.progress \? "，其中有过推进的记录。"/.test(renderBody) &&
+      renderBody.indexOf('res.history') >= 0 && renderBody.indexOf('diagActNote') >= 0 &&
+      runBody.indexOf('if (!isRecheck) diagActNote = ""') >= 0,
+    JSON.stringify({ click: !!clickBody, render: !!renderBody, run: !!runBody,
+      recheck: /runDiag\(true\)/.test(clickBody), noteInClick: clickBody.indexOf('diagActNote =') >= 0,
+      progressGate: /s\.progress \? "，其中有过推进的记录。"/.test(renderBody),
+      histRow: renderBody.indexOf('res.history') >= 0, noteRow: renderBody.indexOf('diagActNote') >= 0,
+      noteCleared: runBody.indexOf('if (!isRecheck) diagActNote = ""') >= 0 }));
 
   // ---- ⑪⑫ 账本键与解释链路 ----
   var popLogKey = (popSrc.match(/const RUNTIME_LOGS_KEY = "([^"]+)"/) || [])[1];
@@ -7753,7 +8111,8 @@ async function testLocalDoctor() {
   // 医生块里引用到块外的名字：问模型那一发要 configs / apiFetch / normalizeApiKey /
   // PROMPT（提示词唯一真源）与三家渠道的 URL 构造器 —— 桩在 mkDoctor 里给。
   var names = ['chrome', 'self', 'pagePet', 'petGameModule', 'pagePetSayFrom', 'Date', 'setTimeout', 'clearTimeout', 'document',
-    'configs', 'apiFetch', 'normalizeApiKey', 'PROMPT', 'buildOpenAICompatibleUrl', 'buildClaudeApiUrl', 'buildGeminiApiUrl'];
+    'configs', 'apiFetch', 'normalizeApiKey', 'PROMPT', 'buildOpenAICompatibleUrl', 'buildClaudeApiUrl', 'buildGeminiApiUrl',
+    'appendRuntimeLog'];
   try {
     DoctorFactory = Reflect.construct(Function, names.concat([dBlock +
       '\n    return { note: doctorNote, speak: doctorDeliver, analyzeNow: doctorAnalyze, roleOn: pagePetRoleOn, ' +
@@ -7881,6 +8240,9 @@ async function testLocalDoctor() {
     // fetchCalls 记账，让「没填 Key 一步都不发」有账可查
     var cfg = o.cfg || { apiType: 'openai', apiKey: '', model: '', apiUrl: '' };
     var fetchCalls = [];
+    // 医生的话落进运行日志环那一发（批次 396 / 队列 #193 的另一半）：块外名字，必须注入桩，
+    // 否则整块构造得了、一开口就 ReferenceError；记账无条件发生，「记了哪一级、带了哪些格」由盘上调用点说话
+    var logs = [];
     // 记账必须无条件发生：桩由调用方换掉时，「一步都没发」那格就变成没人数的假账
     // body 也要记下 —— 「这一发到底带没带 tools」只能从发出去的字节里读，不能由测试自己宣称
     var apiFetchStub = function (url, opts) {
@@ -7896,7 +8258,7 @@ async function testLocalDoctor() {
     if (!o.noWs) selfStub.OmitoneWebSearch = o.wsFake ? o.wsFake : WS;
     var api = DoctorFactory.call(null, chrome, selfStub, pagePet,
       function () { return { ART: { ROLES: roles } }; },
-      function (nme, line) { says.push({ name: nme, line: String(line) }); return o.blockSay ? '' : String(line); },
+      function (nme, line, ms, period, band, fam, max) { says.push({ name: nme, line: String(line), ms: ms, max: max }); return o.blockSay ? '' : String(line); },
       { now: function () { return clock.t; } },
       function (fn, ms) { timers.push({ fn: fn, ms: ms }); return timers.length; },
       function (id) { if (id) timers[id - 1] = null; }, doc,
@@ -7905,10 +8267,11 @@ async function testLocalDoctor() {
       { PET_DOCTOR_SYSTEM: 'stub-system' },
       function (u) { return String(u || '') + '/openai'; },
       function (u) { return String(u || '') + '/claude'; },
-      function (u, m, k) { return String(u || '') + '/gemini'; });
+      function (u, m, k) { return String(u || '') + '/gemini'; },
+      function (lvl, msg, meta) { logs.push({ level: String(lvl), msg: String(msg), meta: meta }); });
     return { api: api, says: says, clock: clock, img: img, pagePet: pagePet, roleProp: roleProp,
       timers: timers, listeners: listeners, writes: writes, gets: gets, baseSrc: baseSrc, wrap: wrap, doc: doc,
-      cfg: cfg, fetchCalls: fetchCalls };
+      cfg: cfg, fetchCalls: fetchCalls, logs: logs };
   };
   var hardNeedle = sev3.needles[0];
   // 换码那几格必须挑**同一等级**的另一条：等级低一格的结论在排序里永远排到第二，
@@ -8192,6 +8555,35 @@ async function testLocalDoctor() {
     JSON.stringify({ asks: hNoKey.api.asks(), calls: hNoKey.fetchCalls.length,
       line: hNoKey.says[0] && hNoKey.says[0].line }));
 
+  // ---- ㉚-b 医生说过的那一句翻得回来，且用的确实是医生那一档（批次 396 / 队列 #193）----
+  // 这一格分两根钉：① **调用点真把档位与停留传出去**（只钉 content.js 里那行字的话，把参数挪到
+  //   别处照样绿 —— 盘上量到的形状是 `pagePetSayFrom(..., DOCTOR_SAY_MS, ..., PET_BUBBLE_DOCTOR_MAX)`）；
+  //   ② **落账那一发带的是整句**（气泡截断、日志不截，否则「查看日志」这一半就是空话）。
+  // 两档的值仍从 content.js 读回来，测试台不写死。
+  var DOC_CAP_PAGE = constOf(contentSrc, 'PET_BUBBLE_DOCTOR_MAX');
+  var SAY_MS_PAGE = constOf(contentSrc, 'DOCTOR_SAY_MS');
+  var saidCell = hNoKey.says[0] || {};
+  var saidLog = hNoKey.logs.filter(function (l) { return l.msg === 'doctor said'; });
+  check('㉚-b 医生开口那一发：传出去的是医生那一档与该档的停留，且日志环里留下一条**带整句**的账' +
+    '（等级必须是 info —— `doctorNote` 只重跑 warn/error，医生自己的话不许回头当体检输入，AGENTS §2 #16(b)）',
+    Number.isInteger(DOC_CAP_PAGE) && Number.isInteger(SAY_MS_PAGE) && saidCell.max === DOC_CAP_PAGE &&
+      saidCell.ms === SAY_MS_PAGE && saidLog.length === 1 && saidLog[0].level === 'info' &&
+      saidLog[0].meta && String(saidLog[0].meta.full) === String(saidCell.line).replace(/^体检：/, '') &&
+      Number(saidLog[0].meta.bubbleCap) === DOC_CAP_PAGE && Number(saidLog[0].meta.answerChars) > 0,
+    JSON.stringify({ docCap: DOC_CAP_PAGE, sayMs: SAY_MS_PAGE, gotMax: saidCell.max, gotMs: saidCell.ms,
+      logs: hNoKey.logs.map(function (l) { return l.level + ':' + l.msg; }),
+      meta: saidLog[0] && saidLog[0].meta ? Object.keys(saidLog[0].meta) : null }));
+  var hBlocked = mkDoctor({ storeVal: 1, blockSay: true });
+  hBlocked.api.note('error', hardNeedle);
+  await flush();
+  check('㉚-c 气泡被挡住（`pagePetSayFrom` 交回空串）时**不落账也不装死**：`doctor said` 那一条 0 处，' +
+    '而收尾那一格仍记 `bubble-blocked` —— 说出去才算说过，没开口却留一条"医生说了"比不记更坏',
+    hBlocked.says.length === 1 &&
+      hBlocked.logs.filter(function (l) { return l.msg === 'doctor said'; }).length === 0 &&
+      hBlocked.api.skip() === 'bubble-blocked',
+    JSON.stringify({ says: hBlocked.says.length, skip: hBlocked.api.skip(),
+      logs: hBlocked.logs.map(function (l) { return l.level + ':' + l.msg; }) }));
+
   // ==================== 联网搜索接进「她自己体检」（任务 #183）====================
   // 三处花钱的出口（弹窗聊天 / 让她解释 / 医生）里，**只有弹窗在 [26] 测到**的话，
   // manifest 漏登记 `libs/web-search.js` 这一族就永远没人报警：症状是"她从来不搜"，
@@ -8304,6 +8696,312 @@ async function testLocalDoctor() {
     bodyWsOffKeys === 'model,messages,temperature,max_tokens' &&
       hWsOff.api.wsCell() === 'off' && wsHasTools(hWsOff) === false && hWsOff.api.asks() === 1,
     JSON.stringify({ keys: bodyWsOffKeys, cell: hWsOff.api.wsCell(), asks: hWsOff.api.asks() }));
+
+  // ── ㊹-㊽ 沙盒侧「会变化的故障流」随机抽查（批次 343 / 队列 #139）───────────
+  // 用户原话：「沙盒最好也设置一些会变化的不固定的问题，丢给吉祥物当医生随机抽查，
+  // 要确保这玩意有用」。固定夹具只会背下写它那天想到的形状，所以这里每轮换一种流。
+  // ⚠️ 断言一律写成**性质**（对任何种子都成立）—— 随机带来的是覆盖面，不是 flake；
+  //    种子印在每格证据里，红一发就能 `OMITONE_DOC_SEED=<那枚>` 原样重放。
+  var needleAudit = null;
+  try { needleAudit = require('./audit-diagnose-needles.js'); } catch (eAudit) { needleAudit = null; }
+  var noiseNames = [];
+  var poolWhy = needleAudit ? '' : '第 35 项那把尺 require 不动 —— 噪声池没有原料，抽查不许悄悄算过';
+  if (needleAudit) {
+    try {
+      // 复用审计那把尺的取法（同一套 skipOneArg / spanLiterals），不抄第二份扫描器（AGENTS §2 #4）
+      var emitDump = needleAudit.emitNameTexts(needleAudit.sourceFiles().map(function (f) {
+        return { f: f, src: fs.readFileSync(f, 'utf8') };
+      }));
+      var allNeedles = [];
+      D.RULES.forEach(function (r) { (r.needles || []).forEach(function (k) { allNeedles.push(k); }); });
+      var poolSeen = Object.create(null);
+      emitDump.texts.forEach(function (t) {
+        var s = String(t).replace(/\s+/g, ' ').trim();
+        if (!s || poolSeen[s] || s.length < 12 || s.length > 110) return;
+        for (var qi = 0; qi < allNeedles.length; qi++) if (s.indexOf(allNeedles[qi]) !== -1) return;
+        poolSeen[s] = 1; noiseNames.push(s);
+      });
+      if (!noiseNames.length) poolWhy = '噪声池空 —— 源码里的名字全被针命中了？这把抽查没内容';
+    } catch (ePool) { poolWhy = '噪声池取失败: ' + String((ePool && ePool.message) || ePool); }
+  }
+  var SEED = Number(process.env.OMITONE_DOC_SEED || (Date.now() % 2147483647)) || 1;
+  var rndState = SEED;
+  var rnd = function (n) {
+    if (!(n > 0)) return 0;
+    rndState = (Math.imul(rndState, 1103515245) + 12345) & 0x7fffffff;   // imul：普通乘法会掉低 5 位以上
+    return rndState % n;
+  };
+  // 说出去那句的前缀**从页面源码读回来**（e2e 的 DOC_TRUTH 契约同一条），测试台不写死第二个形状
+  var SAY_PREFIX = (contentSrc.match(/\('diagnose',\s*'([^']+)'\s*\+/) || [])[1] || '体检：';
+
+  check('㊹ 随机抽查的原料拿得回来：噪声池（代码真发出去、却没有任何针命中的名字）有货，' +
+    '且规则表每一条都挑得出针 —— 拿不到原料时下面四格全成「没跑到」，而症状与「都通过」一模一样',
+    !poolWhy && D.RULES.every(function (r) { return (r.needles || []).length > 0; }),
+    JSON.stringify({ pool: noiseNames.length, rules: D.RULES.length, seed: SEED, why: poolWhy }));
+  if (poolWhy) return;
+
+  // 造一条流：随机长度、随机位置、随机等级，故障那一句用**真 needle**，其余全是真发过的噪声名
+  var mkStream = function (faultLast) {
+    var rule = D.RULES[rnd(D.RULES.length)];
+    var needle = rule.needles[rnd(rule.needles.length)];
+    var len = 4 + rnd(9);
+    var hitAt = faultLast ? len - 1 : rnd(len);
+    var lines = [];
+    for (var j = 0; j < len; j++) {
+      var isHit = j === hitAt;
+      lines.push({
+        time: T0 + j * 1000,
+        level: isHit ? (rnd(2) ? 'warn' : 'error') : (rnd(3) ? 'info' : 'warn'),
+        message: isHit ? needle : noiseNames[rnd(noiseNames.length)]
+      });
+    }
+    return { rule: rule, needle: needle, lines: lines,
+      now: T0 + (len - 1) * 1000 + 500 };
+  };
+
+  // ---- ㊺ 性质：命中哪条规则就该点名哪条，输出有界，排序不许倒挂 ----
+  var N_STREAM = 30;
+  var sBad = [];
+  for (var si = 0; si < N_STREAM; si++) {
+    var st = mkStream(false);
+    var rs = D.analyze(st.lines, { now: st.now, windowMs: 30 * 60 * 1000 });
+    var codes = (rs.findings || []).map(function (f) { return f.code; });
+    if (codes.indexOf(st.rule.code) < 0) {
+      sBad.push('第 ' + si + ' 发该点名 ' + st.rule.code + '，实得 ' + (codes.join('/') || '空') +
+        '（针「' + st.needle + '」）');
+      continue;
+    }
+    if ((rs.findings || []).length > D.LIMITS.MAX_FINDINGS) {
+      sBad.push('第 ' + si + ' 发交出的结论条数超上限');
+    }
+    (rs.findings || []).forEach(function (f) {
+      if (String(f.title || '').length > D.LIMITS.TITLE_MAX ||
+          String(f.advice || '').length > D.LIMITS.ADVICE_MAX ||
+          String(f.evidence || '').length > D.LIMITS.EVIDENCE_MAX) {
+        sBad.push('第 ' + si + ' 发/' + f.code + ' 输出没被有界住');
+      }
+    });
+    for (var fj = 1; fj < (rs.findings || []).length; fj++) {
+      if (Number(rs.findings[fj - 1].severity) < Number(rs.findings[fj].severity)) {
+        sBad.push('第 ' + si + ' 发排序倒挂：' + rs.findings[fj - 1].code + '(' +
+          rs.findings[fj - 1].severity + ') 排在 ' + rs.findings[fj].code + '(' + rs.findings[fj].severity + ') 前面');
+      }
+    }
+  }
+  check('㊺ 随机 ' + N_STREAM + ' 条故障流（每流 4-12 行、故障句随机位置随机等级）：判断层每条都点名到' +
+    '该点的那条规则、结论不超上限、标题/取证/建议都在界内、 severity 高的不许排到后面 —— ' +
+    '这是「确保这玩意有用」那一问的正面格',
+    sBad.length === 0, JSON.stringify({ seed: SEED, streams: N_STREAM, bad: sBad.slice(0, 6) }));
+
+  // ---- ㊻ 假警报那一面：纯噪声流不许编出结论 ----
+  var nBad = [];
+  for (var zi = 0; zi < 12; zi++) {
+    var nLen = 4 + rnd(10);
+    var nLines = [];
+    for (var zj = 0; zj < nLen; zj++) {
+      nLines.push({ time: T0 + zj * 1000, level: rnd(2) ? 'info' : 'warn',
+        message: noiseNames[rnd(noiseNames.length)] });
+    }
+    var nr = D.analyze(nLines, { now: T0 + (nLen - 1) * 1000 + 500, windowMs: 30 * 60 * 1000 });
+    // 「这段时间没推进」是唯一允许的空穴（它本来就靠"没有推进字样"成立）；除此之外不许凭空点名某条规则
+    var invented = (nr.findings || []).filter(function (f) { return f.code !== 'no-progress'; });
+    if (invented.length) nBad.push('第 ' + zi + ' 发凭噪声编出：' + invented.map(function (f) { return f.code; }).join('/'));
+  }
+  check('㊻ 假警报对照：纯噪声流（全是代码真发过、却没有针命中的名字）不许编出结论 —— ' +
+    '抽查若只测"命中"，就会把"什么都敢说是毛病"测漏（AGENTS §5 会误报的守卫和没有守卫一样害人）',
+    nBad.length === 0, JSON.stringify({ seed: SEED, streams: 12, bad: nBad.slice(0, 6) }));
+
+  // ---- ㊼ 走页面那一侧：她开不开口 = 最硬那条 severity 对不对得上门槛 ----
+  // 随机流喂进**真医生块**（note → doctorAnalyze → doctorDeliver），断言的是"她真说了那句话"，
+  // 不是判断层自己交了一张表 —— 用户问的是「好像没有任何用」，只有这一格答得住。
+  var dBad = [];
+  var dSpoke = 0, dQuiet = 0;
+  for (var di = 0; di < 14; di++) {
+    var ds = mkStream(true);                                   // 故障句放最后一行：后面不再有 warn 撞冷却
+    var dh = mkDoctor({ storeVal: 1 });
+    for (var dj = 0; dj < ds.lines.length; dj++) {
+      dh.clock.t = T0 + dj * 25000;                            // 每行隔 25 秒：躲开 20 秒判断节流
+      dh.api.note(ds.lines[dj].level, ds.lines[dj].message);
+    }
+    await flush();
+    var expect = Number(ds.rule.severity) >= Number(MIN_SEV);
+    var spoke = dh.says.length > 0;
+    if (spoke) dSpoke++; else dQuiet++;
+    if (spoke !== expect) {
+      dBad.push(ds.rule.code + '(sev ' + ds.rule.severity + ' vs 门槛 ' + MIN_SEV + ')：' +
+        '期望 ' + (expect ? '开口' : '闭嘴') + '，实得 ' + (spoke ? '开口' : '闭嘴/' + dh.api.skip()));
+    } else if (spoke && dh.says[0].line !== SAY_PREFIX + ds.rule.title) {
+      dBad.push(ds.rule.code + '：说的话不是那条结论 —— 实得「' + dh.says[0].line + '」');
+    }
+  }
+  // 放弃／媒体隔离那一族：本轮新立的针，逐条都要让她真开口（#139 的验收面）
+  // ⚠️ 每一发都要先 flush 一拍再读 `says` —— 说那句话是 `void doctorDeliver(res)`，
+  //    不等待时「还没说到」与「没话说」同形（本文件 7846 那行注释立的规矩，这一格先踩过）
+  var famBad = [];
+  var famRules = [];
+  for (var fi = 0; fi < (D.GIVEUP_FAMILY || []).length; fi++) {
+    var famName = D.GIVEUP_FAMILY[fi];
+    var famRule = D.RULES.filter(function (r) {
+      return (r.needles || []).some(function (k) { return famName.indexOf(k) !== -1; });
+    })[0];
+    if (!famRule) { famBad.push('「' + famName + '」没有规则针它'); continue; }
+    famRules.push(famRule.code);
+    var fh = mkDoctor({ storeVal: 1 });
+    fh.clock.t = T0;
+    fh.api.note('info', noiseNames[rnd(noiseNames.length)]);
+    fh.clock.t = T0 + 25000;
+    fh.api.note('warn', famName);
+    await flush();
+    if (fh.says.length !== 1 || fh.says[0].line !== SAY_PREFIX + famRule.title) {
+      famBad.push('「' + famName + '」→ ' + famRule.code + '(sev ' + famRule.severity + ')：' +
+        (fh.says.length ? '说的是「' + fh.says[0].line + '」' : '一个字都没说/' + fh.api.skip()));
+    }
+  }
+  check('㊼ 随机 ' + 14 + ' 条流走**页面那一整块**（note→判断→开口）：她开不开口正好等于' +
+    '「最硬那条 severity ≥ 从 content.js 读回来的门槛 ' + MIN_SEV + '」，说的那句就是那条结论；' +
+    '另加放弃／媒体隔离一族 ' + (D.GIVEUP_FAMILY || []).length + ' 条逐个点名（本轮 #139 立的针）—— ' +
+    '「我原先设定的本地自愈医生好像没有任何用」这一问，只有这一格答得住',
+    dBad.length === 0 && famBad.length === 0 && famRules.length === (D.GIVEUP_FAMILY || []).length,
+    JSON.stringify({ seed: SEED, spoke: dSpoke, quiet: dQuiet, streamBad: dBad.slice(0, 4),
+      family: famRules, familyBad: famBad, minSev: MIN_SEV }));
+
+  // ---- ㊽ 反向验证（承重闸）：摘掉一族里的针 → 她当场哑火，装回去 → 又开口 ----
+  // 「摘掉某条规则会红」不许只在交接词里宣称：这一格自己摘、自己验、自己装回去。
+  var revBad = [];
+  var famCopy = (D.GIVEUP_FAMILY || []).slice();
+  // 快照按**现行键集动态枚**（批次 403 / 队列 #206）：旧那一版只存 `code/needles` 两枚键，
+  // 规则表加字段那一轮它在集成层连还原都不还原 —— 射程由 `tools/audit-rule-shape.js`（check 第 51 项）钉着。
+  var saved = D.RULES.map(function (r) {
+    var o = Object.create(null), src = r || {};
+    Object.keys(src).forEach(function (k) { o[k] = Array.isArray(src[k]) ? src[k].slice() : src[k]; });
+    return o;
+  });
+  try {
+    for (var ri = 0; ri < famCopy.length; ri++) {
+      var nameR = famCopy[ri];
+      var ruleR = null, ruleIx = -1;
+      for (var rr = 0; rr < D.RULES.length; rr++) {
+        if ((D.RULES[rr].needles || []).some(function (k) { return nameR.indexOf(k) !== -1; })) { ruleR = D.RULES[rr]; ruleIx = rr; break; }
+      }
+      if (!ruleR) { revBad.push(nameR + '：本来就没人针（㊼ 会先响，这里再记一笔）'); continue; }
+      ruleR.needles = ['__摘掉之后这条规则一辈子不命中__'];
+      var rh = mkDoctor({ storeVal: 1 });
+      rh.clock.t = T0;
+      rh.api.note('warn', nameR);
+      await flush();
+      var goneQuiet = rh.says.length === 0;
+      var whyQuiet = rh.api.skip();
+      ruleR.needles = saved[ruleIx].needles.slice();   // 按**下标**回捞：同一条 code 出现两枚时 filter 会拿错那一份
+      var bh = mkDoctor({ storeVal: 1 });
+      bh.clock.t = T0;
+      bh.api.note('warn', nameR);
+      await flush();
+      var backLoud = bh.says.length === 1;
+      if (!goneQuiet) revBad.push(nameR + '：摘掉针以后她照样开口 —— 说明这格测的是别处，不是这条针');
+      if (!backLoud) revBad.push(nameR + '：针装回去以后她不说了 —— 装回去那一手没生效（挡她的闸：' + whyQuiet + '）');
+    }
+  } finally {
+    // 无论哪一发红，规则表都要按**盘上那份**装回去（改了正典没还原，下一格测的就是假的）
+    saved.forEach(function (s, i) {
+      var r = D.RULES[i];
+      if (!r || typeof r !== "object") return;                       // 那一枚整个没了 —— 交给 restored 那一句报，不在这里凭空造对象
+      Object.keys(r).forEach(function (k) { if (!(k in s)) delete r[k]; });
+      Object.keys(s).forEach(function (k) { r[k] = Array.isArray(s[k]) ? s[k].slice() : s[k]; });
+    });
+  }
+  // 还原复量也按**现行键集**逐枚比 —— 只比 code 与 needles 那一版，加字段那一轮恒等看不见。
+  var restored = D.RULES.length === saved.length && D.RULES.every(function (r, ix) {
+    var s = saved[ix], ks = Object.keys(s);
+    if (!r || Object.keys(r).length !== ks.length) return false;
+    return ks.every(function (k) { return JSON.stringify(r[k]) === JSON.stringify(s[k]); });
+  });
+
+  check('㊽ 反向验证（承重）：把放弃／媒体隔离一族的针逐条摘掉 → 她**当场一个字都不说**，' +
+    '装回去 → 又开口；摘了还说得测的是别处，装了还哑的这格本身坏了。还原复量按现行键集逐枚比，不是只比 code 与 needles。' +
+    '这就是「要确保这玩意有用」的机器凭据，不是交接词里的一句宣称',
+    revBad.length === 0 && restored,
+    JSON.stringify({ seed: SEED, family: famCopy.length, bad: revBad.slice(0, 4), restored: restored }));
+
+  // ---- ㊾ 尽头闸那一族**四格分开点名**（批次 374 / 队列 #180）----
+  // 症状是同一句「这门怎么一直不换」，成因却是四件事：目录尽头被放弃名单/闯关锁按住、
+  // 站点首页进度没满、首页进度**根本没读出来**、讨论回帖没发出去。§2 第 12 条要求读不出单独占一格，
+  // 所以断言的是**四条结论互不相同** —— 并成一句就等于医生也没看见差在哪。
+  var vetoBad = [];
+  var vetoTitles = [];
+  var vetoCases = [
+    ['course leave held, not at course end {"why":"locked-open","lockedGate":13}', 'course-end-held'],
+    ['course leave blocked by course-home unfinished {"jobs":"3"}', 'course-home-need'],
+    ['course leave blocked by unreadable course home {"why":"no-row"}', 'course-home-unreadable'],
+    ['course leave blocked by discussion {"blocked":1}', 'disc-leave-blocked']
+  ];
+  for (var vci = 0; vci < vetoCases.length; vci++) {
+    var vc = vetoCases[vci];
+    var vRule = D.RULES.filter(function (r) {
+      return (r.needles || []).some(function (k) { return vc[0].indexOf(k) !== -1; });
+    })[0];
+    if (!vRule) { vetoBad.push(vc[0].slice(0, 34) + '：没有规则针它'); continue; }
+    if (vRule.code !== vc[1]) { vetoBad.push(vc[0].slice(0, 34) + '：点名 ' + vRule.code + '，期望 ' + vc[1]); continue; }
+    if (!(Number(vRule.severity) >= Number(MIN_SEV))) {
+      vetoBad.push(vRule.code + '：severity ' + vRule.severity + ' 低于门槛 ' + MIN_SEV + ' —— 针立了她也闭嘴');
+      continue;
+    }
+    var vh = mkDoctor({ storeVal: 1 });
+    vh.clock.t = T0;
+    vh.api.note('warn', vc[0]);
+    await flush();
+    if (vh.says.length !== 1 || vh.says[0].line !== SAY_PREFIX + vRule.title) {
+      vetoBad.push(vRule.code + '：' + (vh.says.length ? '说的是「' + vh.says[0].line + '」' : '一个字都没说/' + vh.api.skip()));
+      continue;
+    }
+    vetoTitles.push(vRule.title);
+  }
+  if (new Set(vetoTitles).size !== vetoCases.length) vetoBad.push('四格结论撞了：' + vetoTitles.join(' / '));
+  check('㊾ 尽头闸那一族' + vetoCases.length + ' 格分开点名（标题不许撞）：目录尽头按住／课程首页没满／' +
+    '首页读不出／讨论没发出去，走的是**真医生块**（note→判断→开口），说的是各自那句结论 —— ' +
+    '「这门一直不换」从一句糊话变成四条可分别处置的话',
+    vetoBad.length === 0 && vetoTitles.length === vetoCases.length,
+    JSON.stringify({ codes: vetoCases.map(function (v) { return v[1]; }), titles: vetoTitles, bad: vetoBad.slice(0, 4), minSev: MIN_SEV }));
+
+  // ---- ㊿ 放行那一枚**既不算毛病、也不算真前进**（批次 374 / 队列 #180）----
+  // 现场证据：批次 373 那门课拦①被放弃名单放行后**仍然没换课**（13 枚闯关锁照旧拦住）。
+  // 所以这一枚只许不出声，不许塞进 PROGRESS_NEEDLES —— 一旦算成推进，「这段时间没推进」那把尺
+  // 就正好在最需要它的时候闭嘴（§2 第 13 条：防空转的记账只在"事情真前进"的证据前才让路）。
+  var pvBad = [];
+  var pvNoise = [];
+  for (var pvi = 0; pvi < 4; pvi++) pvNoise.push({ time: T0 + pvi * 100000, level: 'info', message: 'performance profile' });
+  var pvWaive = { time: T0 + 400000, level: 'info', message: 'course leave active-left waived by give-up list {"activeLeft":2}' };
+  var pvHeld = { time: T0 + 400000, level: 'warn', message: 'course leave held, not at course end {"why":"locked-open"}' };
+  var pvNow = T0 + 420000, pvWin = 3600000;
+  var pvCodes = function (r) { return r.findings.map(function (x) { return x.code; }).join(',') || '-'; };
+  var pvQuiet = D.analyze(pvNoise.concat([pvWaive]), { now: pvNow, windowMs: pvWin });
+  if (pvQuiet.findings.some(function (x) { return x.code !== 'no-progress'; })) {
+    pvBad.push('放行那一枚被当成了毛病：' + pvCodes(pvQuiet));
+  }
+  if (pvQuiet.verdict !== 'issue' || pvCodes(pvQuiet) !== 'no-progress') {
+    pvBad.push('放行被算成了真前进（实得 ' + pvQuiet.verdict + '/' + pvCodes(pvQuiet) + '，期望 no-progress）—— 防空转那把尺被吞');
+  }
+  var pvLoud = D.analyze(pvNoise.concat([pvHeld]), { now: pvNow, windowMs: pvWin });
+  if (pvLoud.findings.filter(function (x) { return x.code === 'course-end-held'; }).length !== 1) {
+    pvBad.push('同一批日志换成拦住那一枚却没点 course-end-held（实得 ' + pvCodes(pvLoud) + '）—— 这格没在比这两枚');
+  }
+  // 第三张脸：同一批日志换成**还有得做**那一发，既不许点成结构拦、也不许因此闭嘴（只留 no-progress）
+  var pvWork = { time: T0 + 400000, level: 'info', message: 'course leave held, work still open {"why":"has-work"}' };
+  var pvNormal = D.analyze(pvNoise.concat([pvWork]), { now: pvNow, windowMs: pvWin });
+  if (pvNormal.findings.some(function (x) { return x.code === 'course-end-held'; })) {
+    pvBad.push('还有得做那一发被点成「走到尽头却没换课」（实得 ' + pvCodes(pvNormal) + '）—— 常态与结构拦必须分名');
+  }
+  if (pvNormal.verdict !== 'issue' || pvCodes(pvNormal) !== 'no-progress') {
+    pvBad.push('还有得做那一发把「这段时间没推进」那把尺挤掉了（实得 ' + pvNormal.verdict + '/' + pvCodes(pvNormal) + '）');
+  }
+  if (D.PROGRESS_NEEDLES.some(function (k) { return 'course leave active-left waived by give-up list'.indexOf(k) !== -1; })) {
+    pvBad.push('PROGRESS_NEEDLES 里混进了放行那一枚 —— 它不该算推进');
+  }
+  check('㊿ 放行那一枚双面都不许站错边：不点成毛病、也不许挤掉「这段时间没推进」那把尺（' + D.PROGRESS_NEEDLES.length +
+    ' 枚推进字样里没有它）；对照是同一时间轴换成拦住那一枚必须点 course-end-held —— 批次 373 现场正是放行后仍没换课',
+    pvBad.length === 0,
+    JSON.stringify({ progress: D.PROGRESS_NEEDLES.length, quiet: pvQuiet.verdict + '/' + pvCodes(pvQuiet),
+      loud: pvLoud.verdict + '/' + pvCodes(pvLoud), bad: pvBad.slice(0, 3) }));
+
 }
 
 async function testPreviewChannelNotice() {
@@ -8684,7 +9382,7 @@ async function testFillAnswerSeparatorTolerance() {
   note.call(ctx, {}, 3, ['甲///乙///丙'], 'loose-count-off:///');
   note.call(ctx, {}, 4, ['甲'], 'none');
   var lastTwo = logs.slice(1);
-  check('⑧「拆不出来」按「题号 + 框数 + 段数 + 分隔符」记账：同一形状第二轮复读一条都不许出，换个形状才算新事（200 条环被同一句话吃满是真事）',
+  check('⑧「拆不出来」按「题号 + 框数 + 段数 + 分隔符」记账：同一形状第二轮复读一条都不许出，换个形状才算新事（整圈环被同一句话吃满是真事）',
     oncePerKey === 1 && logs.length === 3,
     JSON.stringify({ afterTwice: oncePerKey, total: logs.length }));
   // ⚠️ 三格都先 `logs[i] &&` 再读 `.meta`：直接 `lastTwo[1].meta` 在生产被改坏、日志少一条时
@@ -9010,7 +9708,7 @@ async function testNinetyAdvanceBoundToSeek() {
   var vOff2 = mkMedia({ src: 'bound-off-2' });
   shouldAdvance.call(appOff, vOff2);
   var heldKeysOff = appOff._ninetyHeldBackKeys ? Object.keys(appOff._ninetyHeldBackKeys).length : 'none';
-  check('⑦ 同一支媒体重复巡检只说一次（每 1500 毫秒就来一拍，说个不停会把 200 条证据窗吃光，AGENTS §2 #16(b)）；换一支才算新事',
+  check('⑦ 同一支媒体重复巡检只说一次（每 1500 毫秒就来一拍，说个不停会把整圈证据窗吃光，AGENTS §2 #16(b)）；换一支才算新事',
     afterRepeat === 1 && logs.length === 2 && heldKeysOff === 2,
     JSON.stringify({ afterRepeat: afterRepeat, total: logs.length, keys: heldKeysOff }));
 
@@ -9403,7 +10101,7 @@ async function testRateAskBound() {
   var asksMade = roundWrites[roundWrites.length - 1];
   var writesPastBound = roundWrites.slice(askBound).map(function (n) { return n - roundWrites[askBound - 1]; });
   check('② 连问 ' + askBound + ' 发问不出之后**一次都不再写播放器**，而 warn 恰好一句'
-    + '（不许退化成每 1.5 秒和站点对打一次，也不许三发各说一句把 200 条环吃空）',
+    + '（不许退化成每 1.5 秒和站点对打一次，也不许三发各说一句把整圈环吃空）',
     asksMade === askBound && writesPastBound.every(function (d) { return d === 0; })
       && roundWarns[roundWarns.length - 1] === 1,
     JSON.stringify({ asks: asksMade, past: writesPastBound, warns: roundWarns[roundWarns.length - 1], bound: askBound }));
@@ -10172,27 +10870,6 @@ async function testWebSearchGate() {
   };
   // 剥注释必须**等长**、而且**不许把字符串里的 `//`（https://）当注释**（AGENTS §5：
   // 剥完行数不变、几句真代码仍在原处，才算"剥"这一手自己在承重）。
-  var stripComments = function (src) {
-    var s = String(src || ''), out = '', i = 0;
-    while (i < s.length) {
-      var c = s.charAt(i), d = s.charAt(i + 1);
-      if (c === '/' && d === '/') {
-        while (i < s.length && s.charAt(i) !== '\n') { out += ' '; i++; }
-      } else if (c === '/' && d === '*') {
-        out += '  '; i += 2;
-        while (i < s.length && !(s.charAt(i) === '*' && s.charAt(i + 1) === '/')) { out += s.charAt(i) === '\n' ? '\n' : ' '; i++; }
-        out += '  '; i += 2;
-      } else if (c === '"' || c === "'" || c === '`') {
-        out += c; i++;
-        while (i < s.length && s.charAt(i) !== c) {
-          if (s.charAt(i) === '\\') { out += s.charAt(i); i++; }
-          out += s.charAt(i); i++;
-        }
-        if (i < s.length) { out += s.charAt(i); i++; }
-      } else { out += c; i++; }
-    }
-    return out;
-  };
   var topFn = function (src, name) {
     var at = String(src || '').indexOf('function ' + name + '(');
     if (at < 0) return null;
@@ -10564,7 +11241,13 @@ async function testVoteEndedParkPersistent() {
   var giveUpMap = buildFrom(loop, '_taskGiveUpMap', { localStorage: ls });
   var giveUpTtl = readProductConstant(read('src/page/00-shell-constants.js'), 'TASK_GIVEUP_TTL_MS');
   var isGivenUp = buildFrom(loop, '_isTaskGivenUp', { localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl });
-  var markGivenUp = buildFrom(loop, '_markTaskGivenUp', { localStorage: ls });
+  // 队列 #138 第二件：写侧现在会回收过期项，回收那一发是要说话的 —— 收集器留在建函数之前，
+  // 让后面每一发 markGivenUp 都走同一张嘴（各自 new 一份会把"说过几次"这件事测歪）。
+  var giveupPruneLogs = [];
+  var giveupPruneSay = function (level, message, meta) { giveupPruneLogs.push({ level: level, message: message, meta: meta }); };
+  var markGivenUp = buildFrom(loop, '_markTaskGivenUp', {
+    localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: giveupPruneSay
+  });
 
   var mkStore = function () {
     var box = { data: Object.create(null) };
@@ -10714,13 +11397,15 @@ async function testVoteEndedParkPersistent() {
   var closedSaid = lastSaid('vote survey closed');
   check('④ 第 ' + MAX + ' 发认成「已结束」时，证据交给**已有的** 24 小时跳过名单：键是 `job:<jobid>`、'
     + 'reason 点名 vote-ended、attempts 等于预算，而且两句话并存 —— 30 分钟那句照旧说（还没落盘之前它是真话），'
-    + '新那句必须讲清 24 小时 + 两个恢复出口（AGENTS §2 #7：跳过必须留日志且可恢复）',
+    + '新那句必须讲清 24 小时 + **只有一个立刻出口**（控制台那一发），并且当场否认弹窗那枚开关管不到这本账'
+    + '（AGENTS §2 #7：跳过必须留日志且可恢复；#190：那枚开关根本不读这本账，把它写成出路等于让用户白按）',
     Object.keys(map4).length === 1 && !!park4 && park4.reason === 'vote-ended' &&
       Number(park4.attempts) === MAX && String(park4.name || '').length > 0 &&
       saidOf('vote survey closed, parked 24h') === 1 && saidOf('vote survey closed') === MAX &&
       !!parkedSaid && parkedSaid.meta.key === EXPECT_KEY && Number(parkedSaid.meta.tries) === MAX &&
       /24 小时/.test(parkedSaid.meta.hint) && /clearTaskGiveUp/.test(parkedSaid.meta.hint) &&
-      /已完成任务重学/.test(parkedSaid.meta.hint) &&
+      /已完成任务重学[^。]{0,12}管不到/.test(String(parkedSaid.meta.hint)) &&
+      !/弹窗「已完成任务重学」[或与]/.test(String(parkedSaid.meta.hint)) &&
       !!closedSaid && closedSaid.meta.retryInMs === ENDED,
     JSON.stringify({
       keys: Object.keys(map4), rec: park4, closedCount: saidOf('vote survey closed'),
@@ -10988,18 +11673,24 @@ async function testMediaRecoveryExhaustion() {
     JSON.stringify({ healthyReload: healthyReload, n: app._mediaReloadKeys[healthy.key].n,
       fourthHealthy: fourthHealthy, badReload: badReload, healthyLoads: healthy.loads }));
 
-  var firstAt = app._taskGiveUpMap()[readerKey].at;
+  // 裸读 `map[key].at` 会把「生产写不进盘」实现成崩溃而不是红 —— 那条断言就此没有证人（§5 批次 112）。
+  var map177a = app._taskGiveUpMap();
+  var has177a = Object.prototype.hasOwnProperty.call(map177a, readerKey);
+  var firstAt = has177a ? map177a[readerKey].at : '(记录没落盘)';
   var warnCount = logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).length;
   app._quarantineDeadMedia(bad, { job: job, reloadTimes: 3, currentTime: 99 });
-  var secondAt = app._taskGiveUpMap()[readerKey].at;
+  var map177b = app._taskGiveUpMap();
+  var has177b = Object.prototype.hasOwnProperty.call(map177b, readerKey);
+  var secondAt = has177b ? map177b[readerKey].at : '(记录没落盘)';
   var noKey = mkMedia('no-key-177', 'VIDEO', 2);
   app._quarantineDeadMedia(noKey, { reloadTimes: 3 });
   var noKeyLog = logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).pop();
-  check('177-6：重复耗尽不刷新放弃时刻、不重复说话，空任务键单独报 no-key',
-    firstAt === secondAt &&
+  check('177-6：重复耗尽不刷新放弃时刻、记录真落盘、不重复说话，空任务键单独报 no-key',
+    has177a && has177b && firstAt === secondAt &&
     logs.filter(function (line) { return line.message === 'media recovery exhausted, element quarantined'; }).length === warnCount + 1 &&
     noKeyLog && noKeyLog.meta.giveUp === 'no-key' && !app._taskGiveUpMap()[''],
-    JSON.stringify({ firstAt: firstAt, secondAt: secondAt, noKey: noKeyLog && noKeyLog.meta.giveUp }));
+    JSON.stringify({ hasFirst: has177a, hasSecond: has177b, firstAt: firstAt, secondAt: secondAt,
+      noKey: noKeyLog && noKeyLog.meta.giveUp }));
 
   app._clearTaskGiveUp();
   var resetReload = app._reloadMediaInPlace(bad, 'reset');
@@ -11328,7 +12019,12 @@ async function testQuizSubmitNeverAccepted() {
   };
   var giveUpMapFn = buildFrom(loop, '_taskGiveUpMap', { localStorage: fakeLS });
   var isGivenUpFn = buildFrom(loop, '_isTaskGivenUp', { TASK_GIVEUP_TTL_MS: TTL });
-  var markGivenUpFn = buildFrom(loop, '_markTaskGivenUp', { localStorage: fakeLS });
+  // 队列 #138 第二件：写侧回收过期项时会说一句话，这里接住它（不接就是 ReferenceError 顶掉整段）。
+  var giveupPruneLogs = [];
+  var giveupPruneSay = function (level, message, meta) { giveupPruneLogs.push({ level: level, message: message, meta: meta }); };
+  var markGivenUpFn = buildFrom(loop, '_markTaskGivenUp', {
+    localStorage: fakeLS, TASK_GIVEUP_TTL_MS: TTL, emitRuntimeLog: giveupPruneSay
+  });
   var forceSkipFn = buildFrom(quiz, '_setQuizForceSkip', {});
   var givenUpJobIdFn = buildFrom(quiz, '_getQuizGiveUpJobId', {});
   var domCtl = { sel: [], button: { clicked: 0, click: function () { this.clicked++; } } };
@@ -12545,6 +13241,7 @@ async function testCourseEndBlocksUnfinishedWork() {
   };
 
   var isEndFn = buildFrom(loop, '_isCourseAtEnd');
+  var blockFn = buildFrom(loop, '_courseEndBlock');
   var leaveFn = buildFrom(loop, '_leaveFinishedCourse', {
     emitRuntimeLog: function (level, message, meta) { logs.push({ level: level, message: message, meta: meta || null }); },
     location: { search: '' }
@@ -12554,10 +13251,12 @@ async function testCourseEndBlocksUnfinishedWork() {
   var workTypeFn = buildFrom(detect, '_getAttachmentWorkType');
   check('44-0 取出尽头判据、换课出口与附件仲裁三件真源',
     typeof isEndFn === 'function' && typeof leaveFn === 'function' &&
-    typeof kindFn === 'function' && typeof workTypeFn === 'function',
-    JSON.stringify({ isEnd: typeof isEndFn, leave: typeof leaveFn, kind: typeof kindFn, workType: typeof workTypeFn }));
+    typeof kindFn === 'function' && typeof workTypeFn === 'function' &&
+    typeof blockFn === 'function',
+    JSON.stringify({ isEnd: typeof isEndFn, leave: typeof leaveFn, kind: typeof kindFn, workType: typeof workTypeFn, block: typeof blockFn }));
   if (typeof isEndFn !== 'function' || typeof leaveFn !== 'function' ||
-      typeof kindFn !== 'function' || typeof workTypeFn !== 'function') return;
+      typeof kindFn !== 'function' || typeof workTypeFn !== 'function' ||
+      typeof blockFn !== 'function') return;
 
   var scan = { ready: true, leaves: 2, unfinished: 0, activeLeft: 0, courseId: '900000377' };
   var runCase = function (attachments) {
@@ -12568,6 +13267,7 @@ async function testCourseEndBlocksUnfinishedWork() {
       _kindFromAttachment: kindFn,
       _getAttachmentWorkType: workTypeFn,
       _catalogCourseScan: function () { return scan; },
+      _courseEndBlock: blockFn,
       _isCourseAtEnd: isEndFn,
       _courseHomeVeto: function () { return { state: 'unknown' }; },
       _courseSwitchAt: 0,
@@ -13000,6 +13700,42 @@ async function testCourseHomeVeto() {
   check('50-B 探针还没答 → pending（这一拍不导航）；读不出 → unreadable（不冒充没有未交卷）',
     pending.state === 'pending' && fail.state === 'unreadable' && asked === 1,
     JSON.stringify({ pending: pending, fail: fail, asked: asked }));
+
+  // ---- 批次 385 / 队列 #191：「答过而名单里没有这一门」那一格的永久性与可达面 ----
+  // 永久性质（两种答案形状各占一格，都不再问第二发）与「这一格在盘上只有一条来路」是两件事，
+  // 必须分开钉：只钉前者，下一次有人给 force 那一发放宽成多枚、或把回抄键改了形，
+  // 永久格会**从不可达变成可达**，而前者那把尺照样绿（AGENTS §2 #12：两格不合并）。
+  var asked2 = 0;
+  var app2 = {
+    _courseProbeCache: { scope: 'current', answered: true, ok: true, rows: {} },
+    _askCourseProbe: function () { asked2++; }
+  };
+  var noRow = fn.call(app2, scan, 2000);
+  app2._courseProbeCache = { scope: 'current', answered: true, ok: false, rows: {}, why: '后台没给答案' };
+  var failWhy = fn.call(app2, scan, 2000);
+  check('50-C 答过而名单里没有这一门 → 「读不出」且**不再问第二发**；两种答案形状各点名各的因（`no-row` / 上游 `why`）',
+    noRow.state === 'unreadable' && noRow.why === 'no-row' &&
+    failWhy.state === 'unreadable' && failWhy.why === '后台没给答案' && asked2 === 0,
+    JSON.stringify({ noRow: noRow, failWhy: failWhy, asked: asked2 }));
+
+  var bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8').replace(/\r\n/g, '\n');
+  var oneWay = [
+    { name: 'force 那一发只送一枚，送的就是算 key 的那两个变量', re: /_askCourseProbe\(now, \[\{ courseId: cid, clazzId: clazz \}\], true\)/g },
+    { name: '出门那条只带课号与班号（与 key 同源）', re: /list\.push\(\{ cid: String\(card\.courseId\), clazz: String\(card\.clazzId\) \}\)/g },
+    { name: '回抄进缓存的键与算 key 的键同形', re: /map\[String\(r\.cid\) \+ ':' \+ String\(r\.clazz \|\| ''\)\] = r/g },
+    { name: '否决算 key 用的就是那一对', re: /var key = cid \+ ':' \+ clazz;/g }
+  ];
+  var missing = [];
+  oneWay.forEach(function (m) {
+    var hits = loop.match(m.re) || [];
+    if (hits.length !== 1) missing.push(m.name + '（命中 ' + hits.length + ' 次，应 1 次）');
+  });
+  // 上限从后台真源读，不从测试里抄数字（同 ⑦ 那条规矩）
+  var limitM = bgSrc.match(/var COURSE_PROBE_LIMIT\s*=\s*(\d+)/);
+  if (!limitM) missing.push('后台那一轮上限 `COURSE_PROBE_LIMIT` 读不出来');
+  else if (Number(limitM[1]) < 1) missing.push('后台那一轮上限读成 ' + limitM[1] + '（≤0 会把这一枚裁掉，`no-row` 从此可达）');
+  check('50-D 「答过却没有这一门」那一格在盘上只有一条来路，而那条路被四枚钉着（单发 / 键三处同形 / 上限裁不掉这一枚）—— 扫不到就指名扫不到，不许读成通过',
+    missing.length === 0, JSON.stringify({ missing: missing, limit: limitM ? limitM[1] : null }));
 }
 
 async function testCatalogUnfinishedCount() {
@@ -13277,6 +14013,9 @@ async function testCourseLeaveUnreadable() {
     return {
       _discussionPendingInfo: function () { return { blocked: 0 }; },
       _catalogCourseScan: function () { return { courseId: '900000001', leaves: 15, unfinished: 12, activeLeft: NaN, index: index || null }; },
+      // 本段测的是「课程首页探针」那一层，尽头判据由 `_courseEndBlock` 自己那一格（[69]）钉，
+      // 所以这里照旧桩成"到尽头了"（旧代码桩的是 `_isCourseAtEnd`，委托改造后桩点跟着挪一格）。
+      _courseEndBlock: function () { return { cell: '' }; },
       _isCourseAtEnd: function () { return true; },
       _courseHomeVeto: function () { return { state: state, why: 'probe-fail', row: { jobs: '18/26' } }; },
       _courseSwitchAt: 0,
@@ -13334,16 +14073,25 @@ async function testCourseAtEndByIndex() {
   var at = loop.indexOf('_isCourseAtEnd: function');
   var start = at >= 0 ? loop.indexOf('function', at) : -1;
   var end = start >= 0 ? loop.indexOf('\n    },', start) : -1;
-  if (start < 0 || end <= start) {
-    check('55-0 取出课程尽头判定', false, JSON.stringify({ start: start, end: end }));
+  var blockIdx = loop.indexOf('_courseEndBlock: function');
+  var blockStart = blockIdx >= 0 ? loop.indexOf('function', blockIdx) : -1;
+  var blockEnd = blockStart >= 0 ? loop.indexOf('\n    },', blockStart) : -1;
+  if (start < 0 || end <= start || blockStart < 0 || blockEnd <= blockStart) {
+    check('55-0 取出课程尽头判定（只剩归因格的一行委托）', false,
+      JSON.stringify({ start: start, end: end, blockStart: blockStart, blockEnd: blockEnd }));
     return;
   }
   var fn = Reflect.construct(Function, ['return (' + loop.slice(start, end) + '\n    })'])();
-  check('55-0 取出课程尽头判定', typeof fn === 'function', JSON.stringify({ fn: typeof fn }));
-  if (typeof fn !== 'function') return;
+  var blockFn = Reflect.construct(Function, ['return (' + loop.slice(blockStart, blockEnd) + '\n    })'])();
+  check('55-0 取出课程尽头判定（只剩归因格的一行委托）',
+    typeof fn === 'function' && typeof blockFn === 'function' &&
+    loop.slice(start, end).indexOf('_courseEndBlock(scan).cell') > 0,
+    JSON.stringify({ fn: typeof fn, block: typeof blockFn }));
+  if (typeof fn !== 'function' || typeof blockFn !== 'function') return;
 
   function app(attachments) {
     return {
+      _courseEndBlock: blockFn,
       _getChaoxingAttachments: function () { return attachments || []; },
       _kindFromAttachment: function (a) { return a && a.kind; },
       _getAttachmentWorkType: function (a) { return a && a.workType; }
@@ -13714,7 +14462,7 @@ async function testQuizSubmitRecoveryWiring() {
   check('271-J0 窗口那一族能随分类器一起取出来真跑，且窗口时长从源码读回来（断言里不许抄那个毫秒数）',
     typeof panel === 'function' && HOLD_MS > 0,
     JSON.stringify({ extract: pcJ.err || 'ok', at: pcJ.at, holdMs: HOLD_MS,
-      guards: (content.match(/!paperPanelHolds\(level\)/g) || []).length }));
+      guards: (content.match(/!paperPanelHolds\(level(?:, msg)?\)|!noJobHeldByPaper\(level, msg\)/g) || []).length }));
 
   var pJ1 = mkPanel();
   var openExam = pJ1 ? pJ1('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' }) : null;
@@ -13807,6 +14555,255 @@ async function testQuizSubmitRecoveryWiring() {
     !!jClock.finLine && jClock.finLine.named === true && jClock.finLine.task === '测验任务完成' &&
     !!jClock.afterFin && jClock.afterFin.named === true,
     JSON.stringify({ net: jClock.netLine, afterNet: jClock.afterNet, fin: jClock.finLine, afterFin: jClock.afterFin }));
+
+  /* ---- 批次 291（队列 #99）：作业整卷在路上时，「暂时没活」这一族连兜底那句也不许抢面板 ----
+   * 用户报的症状（2026-12-04 点单）：写作业时右下角仍显示「等待任务识别」。
+   * 机制按真序列回放钉死（`.workbuddy/probe299b.js`，一次性探针、跑完即删）：作业走的正是整卷那一发
+   * （`_paperTierFromTitle()` 认「作业」也归 exam 档，`src/page/70-quiz-flow.js:2710`），**窗开得到**；
+   * 但 `study no runnable job` 是 **warn**（`src/page/62-tasks-run.js:730`）且自带 20 秒节流
+   * （同一文件 :728 那段的原话），而批次 271-J 那道窗以前**只问等级**（warn 一律放行，§2 #16c），
+   * 于是每 20 秒把「正在问 AI 答案」盖回万金油「等待任务识别」，还把灯点亮成「注意」。
+   * ⚠️ 只静音「等待任务识别」那一格不够 —— 被跳过的 warn 会顺着 `else if` 落到兜底「有情况」，
+   *    等于换个说法继续抢面板（本轮第一版实测到的正是第二格），所以兜底那一格也过同一道窗。
+   * ⚠️ 静音只圈这一族：别的 warn 照旧说话、error 永远说话（§2 #16c）；批次 60 那句
+   *    `every candidate frame was rejected` 站在**说话**那一侧（它有自己的具体句子，不是万金油）。 */
+  var NOJOB_LINES = [
+    ['warn', 'study no runnable job', { attachments: 0, searchedCount: 0 }],
+    ['warn', 'search job: attachments exist but no runnable job', { attachments: 3, emptyForMs: 70000 }],
+    ['warn', 'search job: no main document', {}],
+    ['info', 'search job: no attachments and no synthetic job', {}]
+  ];
+  var p291a = mkPanel();
+  var open291 = sayTo(p291a, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var held291 = NOJOB_LINES.map(function (l) { return sayTo(p291a, l[0], l[1], l[2]); });
+  check('291-A 作业整卷开窗后，「暂时没活」这一族四格（含两条 warn）都不再点名面板，也不落到兜底「有情况」',
+    open291.named === true && held291.length === NOJOB_LINES.length &&
+    held291.every(function (r) { return !!r && r.named === false; }) &&
+    held291.every(function (r) { return r.task !== '等待任务识别' && r.task !== '有情况' && r.task !== '任务点挑不出做哪个'; }),
+    JSON.stringify({ open: open291, held: held291 }));
+
+  // 对照：静音是按**窗**不是按**消息**。没有窗时同一批消息必须各自说真话 ——
+  // 摘掉「先开窗」这一发，红的应当只有本条（§5 一处注入只破一格的判据）。
+  var p291b = mkPanel();
+  var bare291 = NOJOB_LINES.map(function (l) { return sayTo(p291b, l[0], l[1], l[2]); });
+  check('291-B 没有窗时同一批消息照旧各自点名面板：静音只属于窗口，不是把这一族从界面上删掉',
+    bare291.every(function (r) { return !!r && r.named === true; }) &&
+    bare291[0].task === '等待任务识别' && bare291[1].task === '任务点挑不出做哪个' &&
+    bare291[2].task === '等待任务识别' && bare291[3].task === '等待任务识别',
+    JSON.stringify(bare291));
+
+  // §2 #16c「静音不等于忘记，同页该留的声音要点名保住」—— 窗里只按住这一族。
+  var p291c = mkPanel();
+  sayTo(p291c, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var speakApi = sayTo(p291c, 'warn', 'api connection failed', { error: '超时' });
+  var speakFrame = sayTo(p291c, 'warn', 'every candidate frame was rejected', { frames: 4, attachments: 2 });
+  var speakBegin = sayTo(p291c, 'warn', 'study begin attachments:0', { attachments: 0 });
+  check('291-C 窗开着也挡不住该留的话：API 不可用、逐帧都被挡回、扫描这三句照旧点名面板（批次 60 那句不许并进来）',
+    speakApi.named === true && speakApi.task === 'API 不可用，跳过答题' &&
+    speakFrame.named === true && speakFrame.task === '这一节的帧挑不出活' &&
+    speakBegin.named === true && speakBegin.task === '扫描任务点',
+    JSON.stringify({ api: speakApi, frame: speakFrame, begin: speakBegin }));
+
+  // error 级的同一句永远要说话（§2 #16c）：这里断的是「它仍然点名面板」，不是它落在哪一格字样上。
+  // ⚠️ 顺带记一格史实：这一句落进的是「等待任务识别」那一格（批次 60 就排在那儿），
+  //    所以 `state` 读回来是 `wait` 而不是 `error` —— 那是**改动之前就在**的次序，不是本轮带进来的，
+  //    且生产里 `study no runnable job` 只有 warn 一级（`src/page/62-tasks-run.js:730`），本轮不动它。
+  var p291d = mkPanel();
+  sayTo(p291d, 'info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+  var errIdle = sayTo(p291d, 'error', 'study no runnable job', { attachments: 0 });
+  check('291-D error 级的同一句不许被窗按住：它照旧点名面板（灯落哪一格按史实记进取证，不当判据）',
+    errIdle.named === true && errIdle.task === '等待任务识别',
+    JSON.stringify(errIdle));
+
+  // 时间用假钟：等到真墙过 60 秒既跑不动，也测不出「到点重新说话」这一格。
+  var realNow291 = Date.now;
+  var T291 = 1780000000000;
+  var clk291 = T291;
+  Date.now = function () { return clk291; };
+  var j291 = null;
+  try {
+    var p291e = mkPanel();
+    p291e('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    var insideWarn = sayTo(p291e, 'warn', 'study no runnable job', { attachments: 0 });
+    var insideFamilyNew = sayTo(p291e, 'warn', 'search job: some wording added later', {});
+    // 这一格是**兜底那道闸的阴性对照**：不在这一族里的 warn 必须照旧落到「有情况」——
+    // 哪天有人把窗写成「整段 warn 都按住」，红的就是这里（§2 #16c 与 §5「会误报的守卫」）。
+    var insideUnknown = sayTo(p291e, 'warn', 'a warning nobody has ever named', {});
+    clk291 = T291 + HOLD_MS + 1;
+    var lateWarn = sayTo(p291e, 'warn', 'study no runnable job', { attachments: 0 });
+    var lateFamilyNew = sayTo(p291e, 'warn', 'search job: some wording added later', {});
+    j291 = { insideWarn: insideWarn, insideFamilyNew: insideFamilyNew, insideUnknown: insideUnknown,
+      lateWarn: lateWarn, lateFamilyNew: lateFamilyNew };
+  } catch (e291) {
+    j291 = { threw: String(e291 && e291.message) };
+  } finally {
+    Date.now = realNow291;
+  }
+  check('291-E 窗里按住这一族、放行别的 warn，且到点整族重新说话（不是永久静音）',
+    !!j291 && !j291.threw && j291.insideWarn.named === false && j291.insideFamilyNew.named === false &&
+    j291.insideUnknown.named === true && j291.insideUnknown.task === '有情况' &&
+    j291.lateWarn.named === true && j291.lateWarn.task === '等待任务识别' &&
+    j291.lateFamilyNew.named === true && j291.lateFamilyNew.task === '等待任务识别',
+    JSON.stringify({ inside: j291.insideWarn, insideFamilyNew: j291.insideFamilyNew,
+      insideUnknown: j291.insideUnknown, late: j291.lateWarn,
+      lateFamilyNew: j291.lateFamilyNew, threw: j291.threw || '', holdMs: HOLD_MS }));
+
+  // 单源尺：这一族的名字只许写一份（面板分支与静音判据共用 `NO_RUNNABLE_JOB_RE`），
+  // 且兜底那一格必须真的带着闸 —— 两处各写一份字面量的话，漂移后症状与没改之前一模一样、没有一条测试会红（§2 #18）。
+  // ⚠️ 掩码只剥行注释：needle 不落在带 `//` 的字符串里（正则字面量本身没有斜杠斜杠），所以够用；
+  //    写反了会量到注释里那两处引述，读成「抄了两份」。
+  // ⚠️ 数的是**带字面量的代码行**，不是出现次数 —— 那一行里 `study no runnable job` 与
+  //    `no runnable job` 两个分支都含它，按次数比会得到一句听上去像结论的假话。
+  var code291 = content.split(/\r?\n/).map(function (l) {
+    var cut = l.indexOf('//');
+    return cut >= 0 ? l.slice(0, cut) : l;
+  });
+  var spellLines = code291.filter(function (l) { return l.indexOf('no runnable job') >= 0; }).length;
+  var reDecl = (code291.join('\n').match(/NO_RUNNABLE_JOB_RE\s*=/g) || []).length;
+  var reUse = (code291.join('\n').match(/NO_RUNNABLE_JOB_RE\.test/g) || []).length;
+  var fallbackGuarded = /else if \(level === 'warn' && !noJobHeldByPaper\(level, msg\)\)/.test(content);
+  var holdSites = (content.match(/!paperPanelHolds\(level, msg\)/g) || []).length;
+  var jobSites = (content.match(/!noJobHeldByPaper\(level, msg\)/g) || []).length;
+  check('291-F 这一族只有一份真源：字面量只落在尺那一行、兜底那一格带着闸、静音点全走同一对参数',
+    spellLines === 1 && reDecl === 1 && reUse >= 2 && fallbackGuarded && holdSites >= 6 && jobSites >= 1,
+    JSON.stringify({ spellLines: spellLines, decl: reDecl, use: reUse,
+      fallbackGuarded: fallbackGuarded, holdSites: holdSites, jobSites: jobSites }));
+
+  /* ---- 批次 344（队列 #141）：章节测验的卷子在路上时，「等待任务识别」那句是反话 ----
+   * 用户原话（2026-12-09 点单，排进队尾）：「写考试试卷的时候一直是『等待任务识别 正在等待可执行任务』，
+   * 我觉得这个不太好」。现场只读取证（2026-12-10 用户自己的实战窗口 CDP 9334，装在刷课页
+   * `studentstudy` 本身上；章节号／课程号／扩展 ID 都记在 gitignore 的 `notes/field-141-quiz-paper-window.md`，
+   * 公开面不抄现场号）：环内 9 发 `llm_request direct`
+   * **9 条全是 `paperKind:"quiz"`**，每发之后 **9／10 秒**就来一发 `search job: every candidate
+   * frame was rejected` warn 命中 `NO_RUNNABLE_JOB_RE` —— 而宽窗从 1954 那道 `paperKind:'exam'`
+   * 门**结构性开不了**。板上另一假设「两发卷面日志间隔真超过 60 秒」**不成立**（全部 ≤10s）。
+   * ⚠️ 修法按格拆：窄窗**只**按住「暂时没活」那一族，进度那四格照旧点名 —— 批次 271-J 那句
+   *    「章节测验长在刷课页上，视频字样是真话」的理由被逐格保留，不是被这一轮推翻。 */
+  var p344a = mkPanel();
+  var open344 = sayTo(p344a, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var held344 = NOJOB_LINES.map(function (l) { return sayTo(p344a, l[0], l[1], l[2]); });
+  check('344-A 章节测验的卷子开窄窗：现场那 9／9 发全是 quiz 档，「暂时没活」四格不再点名面板、也不落到兜底「有情况」',
+    !!p344a && open344.named === true && open344.task === '正在答这份卷子' &&
+    open344.detail.indexOf('章节测验的卷子') >= 0 &&
+    held344.length === NOJOB_LINES.length &&
+    held344.every(function (r) { return !!r && r.named === false; }) &&
+    held344.every(function (r) { return r.task !== '等待任务识别' && r.task !== '有情况' && r.task !== '任务点挑不出做哪个'; }),
+    JSON.stringify({ open: open344, held: held344 }));
+
+  // ⚠️ 这一格是整轮最贵的一格：把窄窗写成「什么都按住」，红的就是这里（不是 344-A）。
+  var p344b = mkPanel();
+  sayTo(p344b, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var qPlay = sayTo(p344b, 'info', 'media pending, delay completion', { currentTime: 505, duration: 1399 });
+  var qNoEl = sayTo(p344b, 'info', 'media pending, waiting for element', {});
+  var qBegin = sayTo(p344b, 'info', 'study begin attachments:1', { attachments: 1 });
+  var qCard = sayTo(p344b, 'info', 'chapter changed to a new node', {});
+  check('344-B 窄窗只窄：进度那四句（播放中／没挂上／扫描／切卡片）在测验档窗里照旧点名面板，271-J 的理由逐格留着',
+    !!p344b && qPlay.named === true && qPlay.task === '视频播放中' &&
+    qNoEl.named === true && qNoEl.task === '视频还没挂上' &&
+    qBegin.named === true && qBegin.task === '扫描任务点' &&
+    qCard.named === true && qCard.task === '章节/任务卡片切换中',
+    JSON.stringify({ play: qPlay, noEl: qNoEl, begin: qBegin, card: qCard }));
+
+  var p344c = mkPanel();
+  sayTo(p344c, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+  var cErr = sayTo(p344c, 'error', 'study no runnable job', { attachments: 0 });
+  var cUnknown = sayTo(p344c, 'warn', 'a warning nobody has ever named', {});
+  var cApi = sayTo(p344c, 'warn', 'api connection failed', { error: '超时' });
+  var cFrame = sayTo(p344c, 'warn', 'every candidate frame was rejected', { frames: 4, attachments: 2 });
+  check('344-C 窄窗里该留的话照旧：error 级的同一句仍说「等待任务识别」（不是被按住后换成「异常运行」）、没名过的 warn（兜底「有情况」）、API 不可用、逐帧被挡回',
+    !!p344c && cErr.named === true && cErr.task === '等待任务识别' &&
+    cUnknown.named === true && cUnknown.task === '有情况' &&
+    cApi.named === true && cApi.task === 'API 不可用，跳过答题' &&
+    cFrame.named === true && cFrame.task === '这一节的帧挑不出活',
+    JSON.stringify({ err: cErr, unknown: cUnknown, api: cApi, frame: cFrame }));
+
+  // §2 #18：卷面类型读不出时不许猜成「有卷子在路上」—— 窄窗也一样，宁可照旧。
+  var p344d = mkPanel();
+  sayTo(p344d, 'info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: '' });
+  var dBlank = sayTo(p344d, 'warn', 'study no runnable job', { attachments: 0 });
+  var p344e = mkPanel();
+  sayTo(p344e, 'info', 'llm_request direct', { questionCount: 6, kind: 'popup-or-legacy', paperKind: 'quiz' });
+  var dLegacy = sayTo(p344e, 'warn', 'study no runnable job', { attachments: 0 });
+  check('344-D 窄窗的开闸处与宽窗同规矩：卷面类型读不出、不是卷子那两格都不开窗，同一句 warn 照旧点名',
+    !!p344d && !!p344e && dBlank.named === true && dBlank.task === '等待任务识别' &&
+    dLegacy.named === true && dLegacy.task === '等待任务识别',
+    JSON.stringify({ blank: dBlank, legacy: dLegacy }));
+
+  /* 时间用假钟：等真墙过 60 秒既跑不动，也测不出「续期」与「到点」这两格（271-J4 同一手法）。
+   * ⚠️ 每组自己 `mkPanel()` —— 窄窗格 `paperQuizJobLiveUntil` 同样是闭包里的可变状态。 */
+  var realNow344 = Date.now;
+  var T344 = 1780000000000;
+  var clk344 = T344;
+  Date.now = function () { return clk344; };
+  var k344 = null;
+  try {
+    var pNoQ = mkPanel();
+    pNoQ('info', 'llm request chunk', { chunk: 1, total: 2, questions: 3, at: '1-3', kinds: '单选题', askedTotal: 6 });
+    var qChunkAlone = sayTo(pNoQ, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQExt = mkPanel();
+    pQExt('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    clk344 = T344 + HOLD_MS - 1000;
+    pQExt('info', 'llm request chunk', { chunk: 2, total: 3, questions: 3, at: '4-6', kinds: '填空题', askedTotal: 6 });
+    clk344 = T344 + HOLD_MS + 400;
+    var qExtended = sayTo(pQExt, 'warn', 'study no runnable job', { attachments: 0 });
+    var qExtendedBegin = sayTo(pQExt, 'info', 'study begin attachments:1', { attachments: 1 });
+    var pQExp = mkPanel();
+    clk344 = T344;
+    pQExp('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    clk344 = T344 + HOLD_MS + 1;
+    var qExpired = sayTo(pQExp, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQNet = mkPanel();
+    clk344 = T344;
+    pQNet('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    var qNetLine = sayTo(pQNet, 'info', 'quiz submit network', { ok: true, status: 200 });
+    var qAfterNet = sayTo(pQNet, 'warn', 'study no runnable job', { attachments: 0 });
+    var pQFin = mkPanel();
+    pQFin('info', 'llm_request direct', { questionCount: 6, kind: 'paper', paperKind: 'quiz' });
+    sayTo(pQFin, 'info', 'quiz submit finished', {});
+    var qAfterFin = sayTo(pQFin, 'warn', 'study no runnable job', { attachments: 0 });
+    k344 = { alone: qChunkAlone, extended: qExtended, extendedBegin: qExtendedBegin,
+      expired: qExpired, netLine: qNetLine, afterNet: qAfterNet, afterFin: qAfterFin };
+  } catch (e344) {
+    k344 = { threw: String(e344 && e344.message) };
+  } finally {
+    Date.now = realNow344;
+  }
+  check('344-E 窄窗的时间账：chunk 只续不开的窗、续上就压住、到点重新说话（不是永久静音）',
+    !!k344 && !k344.threw && k344.alone.named === true && k344.alone.task === '等待任务识别' &&
+    k344.extended.named === false && k344.extendedBegin.named === true &&
+    k344.expired.named === true && k344.expired.task === '等待任务识别',
+    JSON.stringify({ alone: k344.alone, extended: k344.extended,
+      extendedBegin: k344.extendedBegin, expired: k344.expired, threw: k344.threw || '' }));
+
+  check('344-F 交卷那一发把两枚窗一起关掉：测验档也关（卷子交完了，之后说「扫描任务点」是真话）',
+    !!k344 && !k344.threw && k344.netLine.named === false &&
+    k344.afterNet.named === true && k344.afterNet.task === '等待任务识别' &&
+    k344.afterFin.named === true && k344.afterFin.task === '等待任务识别',
+    JSON.stringify({ net: k344.netLine, afterNet: k344.afterNet, afterFin: k344.afterFin }));
+
+  // 源码形状尺（291-F 同一族）：窄窗的赋值**只许有四枚** —— 开闸 1、续期 1、关窗 2。
+  // 有人把「续期」写成「开闸」时，开闸数变 2、带闸那枚变 0，红的就是这里；
+  // 有人只给宽窗补关窗、漏掉窄窗时，关窗数停在 1。断言里不抄行号（AGENTS §4）。
+  // ⚠️ 声明那一行（`let paperQuizJobLiveUntil = 0;`）不算「交卷关窗」—— 按 `= 0;` 数会把开窗口
+  //    多算一发，读起来像「有人多关了一次窗」。
+  var qSets = code291.filter(function (l) {
+    return l.indexOf('paperQuizJobLiveUntil =') >= 0 && !/^\s*let\s/.test(l);
+  });
+  var qGated = qSets.filter(function (l) {
+    return /^\s*if \(Number\(paperQuizJobLiveUntil\) > Date\.now\(\)\) paperQuizJobLiveUntil = Date\.now\(\) \+ PAPER_PANEL_HOLD_MS;?\s*$/.test(l);
+  }).length;
+  var qOpen = qSets.filter(function (l) { return l.indexOf('= Date.now() + PAPER_PANEL_HOLD_MS') >= 0; }).length - qGated;
+  var qZero = qSets.filter(function (l) { return /= 0;?\s*$/.test(l); }).length;
+  var qGate = code291.filter(function (l) {
+    return /else if \(data\.kind === 'paper' && data\.paperKind === 'quiz'\)/.test(l);
+  }).length;
+  var wideZero = code291.filter(function (l) {
+    return /^\s*paperPanelLiveUntil = 0;?\s*$/.test(l);
+  }).length;
+  check('344-G 窄窗的形状：开闸只整卷那一发（测验档走 else if）、续期带闸、交卷两枚窗各关两处、一份都不许多',
+    qOpen === 1 && qGated === 1 && qZero === 2 && qGate === 1 && wideZero === 2,
+    JSON.stringify({ sets: qSets.length, open: qOpen, gated: qGated, zero: qZero,
+      quizGate: qGate, wideZero: wideZero, lines: qSets.map(function (l) { return l.trim(); }) }));
 
   /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
    * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，
@@ -13953,7 +14950,14 @@ async function testQuizSubmitRecoveryWiring() {
     setItem: function (k, v) { markStore[k] = String(v); },
     getItem: function (k) { return Object.prototype.hasOwnProperty.call(markStore, k) ? markStore[k] : null; }
   };
-  var markTaskFn = method(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS });
+  // 队列 #138 第二件：写侧现在会回收过期项，那一发要说话、也要问 TTL —— 两枚都不注入就是
+  // ReferenceError 顶掉整段（这段是 fail-fast 之外的 check，红法不一样，宁可先接住）。
+  var markTaskLogs = [];
+  var markTaskSay = function (level, message, meta) { markTaskLogs.push({ level: level, message: message, meta: meta }); };
+  var giveUpTtlB1 = readProductConstant(fs.readFileSync(path.join(ROOT, 'src/page/00-shell-constants.js'), 'utf8'), 'TASK_GIVEUP_TTL_MS');
+  var markTaskFn = method(loopSrc, '_markTaskGivenUp', {
+    localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtlB1, emitRuntimeLog: markTaskSay
+  });
   var markTaskApp = { _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } };
   var markTaskOk = typeof markTaskFn === 'function' ? markTaskFn.call(markTaskApp, 'job:9', { leaf: 'cur9' }) : false;
   var savedGiveUp = {};
@@ -13962,7 +14966,9 @@ async function testQuizSubmitRecoveryWiring() {
     markTaskOk === true && !!savedGiveUp['job:9'] && savedGiveUp['job:9'].leaf === 'cur9',
     JSON.stringify({ ok: markTaskOk, saved: savedGiveUp }));
   var failLS = { setItem: function () { throw new Error('quota'); }, getItem: function () { return null; } };
-  var failMarkFn = method(loopSrc, '_markTaskGivenUp', { localStorage: failLS });
+  var failMarkFn = method(loopSrc, '_markTaskGivenUp', {
+    localStorage: failLS, TASK_GIVEUP_TTL_MS: giveUpTtlB1, emitRuntimeLog: markTaskSay
+  });
   var failMarkOk = typeof failMarkFn === 'function'
     ? failMarkFn.call({ _taskGiveUpStoreKey: 'giveup-test', _taskGiveUpMap: function () { return {}; } }, 'job:9', {})
     : true;
@@ -14075,7 +15081,7 @@ async function testCourseHomeDiscussionCell() {
 }
 
 async function testPlayheadRewindAttribution() {
-  console.log('\n[61] 播放头回拨归因尺：六种成因各占一格、换支那格一个字不说，且整尺不动手（队列 #69，批次 269）');
+  console.log('\n[61] 播放头回拨归因尺：六种成因各占一格、换支那格一个字不说；除 `site` 那一档动手写回之外整尺不动手（队列 #69 立尺 / #146 动手，批次 269）');
 
   var read = function (rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -14084,6 +15090,27 @@ async function testPlayheadRewindAttribution() {
   var shell = read('src/page/10-config-state.js');
 
   // 与 [22] 同一套取本体的尺（async 一起认，见那里的注释）
+  // ⚠️ 负向判据（"本体内不许出现某个名字"）一律在**剥掉注释**的本体上比 ——
+  //    方法体里的注释天然会提到隔壁那个方法（"这一格由 `_finishCurrentMedia` 写"），
+  //    拿原文比会把一句解释读成一次动手（AGENTS §5「静态 grep 方法体时，注释也照样进证据」）。
+  //    剥完必须还剩真代码，否则"0 命中"可能只是把整段剥没了（⑯ 里带这一格自证）。
+  var codeOf = function (body) {
+    return body.split('\n').filter(function (line) {
+      var t = line.trim();
+      return t.indexOf('*') !== 0 && t.indexOf('/*') !== 0;
+    }).map(function (line) {
+      var inS = false, inD = false, i = 0;
+      for (; i < line.length; i++) {
+        var c = line.charCodeAt(i);
+        if (inS) { if (c === 92) i++; else if (c === 39) inS = false; continue; }
+        if (inD) { if (c === 92) i++; else if (c === 34) inD = false; continue; }
+        if (c === 39) { inS = true; continue; }
+        if (c === 34) { inD = true; continue; }
+        if (c === 47 && line.charCodeAt(i + 1) === 47) return line.slice(0, i);
+      }
+      return line;
+    }).join('\n');
+  };
   var boundsOf = function (src, name) {
     var at = src.indexOf(name + ': function');
     if (at < 0) at = src.indexOf(name + ': async function');
@@ -14115,11 +15142,16 @@ async function testPlayheadRewindAttribution() {
   var inj = { emitRuntimeLog: say, Date: FakeDate };
 
   var observe = buildFrom(media, '_observePlayheadRewind', inj);
+  var revive = buildFrom(media, '_revivePlayheadToMax', inj);
   var token = buildFrom(media, '_mediaNodeToken', {});
   var mark = buildFrom(media, '_markTimeWrite', inj);
   var evict = buildFrom(media, '_evictOldestKeys', {});
   var getKey = buildFrom(media, '_getMediaSeekKey', {});
   var stablePath = buildFrom(media, '_mediaStablePath', {});
+  // 门禁读数现在要算「距上次记过了几秒」，所以它也得拿假时钟（否则那一格的秒数跟着墙钟漂，断言钉不住）
+  var gate = buildFrom(media, '_seekGateReadout', inj);
+  var noteOut = buildFrom(media, '_noteMediaPlayedOut', inj);
+  var finishMedia = buildFrom(media, '_finishCurrentMedia', inj);
   var resetState = buildFrom(shell, '_resetRuntimeState', inj);
   // 五档数全部从源码读回来，测试里一份都不许写死（生产改了数而断言照旧跑 = 假绿）
   var slack = firstNum(media, /_PLAYHEAD_BACK_SLACK:\s*([\d.]+)/);
@@ -14127,12 +15159,18 @@ async function testPlayheadRewindAttribution() {
   var writeWin = firstNum(media, /_PLAYHEAD_WRITE_WINDOW_MS:\s*(\d+)/);
   var logWin = firstNum(media, /_PLAYHEAD_REWIND_LOG_MS:\s*(\d+)/);
   var cap = firstNum(media, /_PLAYHEAD_LEDGER_CAP:\s*(\d+)/);
+  var outCap = firstNum(media, /_PLAYED_OUT_CAP:\s*(\d+)/);
+  // #146 动手那一格的三枚尺同样只从源码读回来（写死一份，生产改了数断言照旧跑 = 假绿）
+  var restMin = firstNum(media, /_PLAYHEAD_RESTORE_MIN_MS:\s*(\d+)/);
+  var restTries = firstNum(media, /_PLAYHEAD_RESTORE_MAX_TRIES:\s*(\d+)/);
+  var restMargin = firstNum(media, /_PLAYHEAD_RESTORE_END_MARGIN:\s*([\d.]+)/);
 
-  check('① 六件本体都取得出来、五档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
-    [observe, token, mark, evict, getKey, stablePath, resetState].every(function (f) { return typeof f === 'function'; }) &&
-    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0,
-    JSON.stringify({ observe: typeof observe, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap }));
-  if (!observe || !token || !mark || !evict || !getKey || !stablePath || !resetState) return;
+  check('① 本体十一件都取得出来、九档数都读得回来（取不出来时后面每一条都是「没执行」，而「没执行」和「通过」在报告里长得一模一样）',
+    [observe, revive, token, mark, evict, getKey, stablePath, resetState, gate, noteOut, finishMedia].every(function (f) { return typeof f === 'function'; }) &&
+    slack > 0 && maxGap > 0 && writeWin > 0 && logWin > 0 && cap > 0 && outCap > 0 &&
+    restMin > 0 && restTries > 0 && restMargin >= 0,
+    JSON.stringify({ observe: typeof observe, revive: typeof revive, token: typeof token, mark: typeof mark, evict: typeof evict, key: typeof getKey, stable: typeof stablePath, reset: typeof resetState, gate: typeof gate, noteOut: typeof noteOut, finish: typeof finishMedia, slack: slack, maxGap: maxGap, writeWin: writeWin, logWin: logWin, cap: cap, outCap: outCap, restMin: restMin, restTries: restTries, restMargin: restMargin }));
+  if (!observe || !revive || !token || !mark || !evict || !getKey || !stablePath || !resetState || !gate || !noteOut || !finishMedia) return;
 
   var SRC_A = 'https://ananas.chaoxing.com/video/910000001/at_1700000000000.mp4';
   var SRC_B = 'https://ananas.chaoxing.com/video/910000002/at_1700000000000.mp4';
@@ -14151,14 +15189,22 @@ async function testPlayheadRewindAttribution() {
     return {
       _getMediaSeekKey: getKey, _mediaStablePath: stablePath,
       _mediaNodeToken: token, _markTimeWrite: mark, _evictOldestKeys: evict,
-      _observePlayheadRewind: observe,
+      _observePlayheadRewind: observe, _seekGateReadout: gate,
+      _revivePlayheadToMax: revive,
       _lastChapterKey: chapter === undefined ? 'CH_1' : chapter,
       _activeJobId: '',
       // 五档数挂在 app 上（生产也是），假对象没有它们时 `Number(undefined)` = NaN，
       // 于是尺每一拍都在「回量不够」那一格早退 —— 报出来的是「一条都不说」，真相是夹具缺字段。
       _PLAYHEAD_BACK_SLACK: slack, _PLAYHEAD_SAMPLE_MAX_MS: maxGap,
       _PLAYHEAD_WRITE_WINDOW_MS: writeWin, _PLAYHEAD_REWIND_LOG_MS: logWin,
-      _PLAYHEAD_LEDGER_CAP: cap
+      _PLAYHEAD_LEDGER_CAP: cap,
+      // ⑱ 的播到尾账：钥匙、淘汰、假时钟全部走真源。假 app 缺这两样时 `_noteMediaPlayedOut`
+      // 会在 `Number(undefined)` 那一格把封顶读成 NaN，账照旧长但淘汰永不发生 —— 红得莫名其妙。
+      _PLAYED_OUT_CAP: outCap, _noteMediaPlayedOut: noteOut,
+      // 假 app 缺这三枚同样不会报错，只会让「间隔／上限／收尾线」三格静默失效（NaN 比大小
+      // 恒为 false）—— 那正是「夹具缺字段冒充判据通过」那一族，所以 㒒㒓 各钉一档。
+      _PLAYHEAD_RESTORE_MIN_MS: restMin, _PLAYHEAD_RESTORE_MAX_TRIES: restTries,
+      _PLAYHEAD_RESTORE_END_MARGIN: restMargin
     };
   };
   // 读数帮手：夹具本身缺格时要交一个明显不是合法读数的值，而不是把整段断言抛死
@@ -14235,7 +15281,7 @@ async function testPlayheadRewindAttribution() {
   beat(aSite, mSite, 1180);
   var site = beat(aSite, mSite, 940);
   var metaOf = function (l) { return (l && l.meta) || {}; };
-  check('③ 六种成因分得开：ours／unknown／chapter／remount／site 各叫各的名，other-clip 一条都不出（换支每节都发生，说话会把 200 条证据窗吃光）',
+  check('③ 六种成因分得开：ours／unknown／chapter／remount／site 各叫各的名，other-clip 一条都不出（换支每节都发生，说话会把整圈证据窗吃光）',
     ours && ours.level === 'warn' && metaOf(ours).cause === 'ours' &&
     metaOf(unk).cause === 'unknown' && metaOf(unk).clip === '(no-key)' &&
     rewindLogs().length - clipCountBefore === 3 && String(clipSample.key || '').indexOf('910000002') >= 0 &&
@@ -14359,24 +15405,367 @@ async function testPlayheadRewindAttribution() {
     return allLines.slice(at, at + 2).join(' ').indexOf('_markTimeWrite') < 0;
   });
   check('⑪ 尺挂在 `_isActiveMediaPending` 里（现场两种页形都走这一格），且 40 片段里每一处 currentTime 写点都登记了自己（漏一处 = 那一族的回拨永远被归给站点）',
-    pendingBody.indexOf('this._observePlayheadRewind(') >= 0 && writerLines.length >= 4 && unmarked.length === 0,
+    pendingBody.indexOf('this._observePlayheadRewind(') >= 0 && writerLines.length >= 5 && unmarked.length === 0,
     JSON.stringify({ hook: pendingBody.indexOf('this._observePlayheadRewind(') >= 0, writers: writerLines.length, unmarked: unmarked.length }));
 
-  // ---- ⑫ 只诊断不动手（AGENTS §2 #17/#12 的机器版边界：尺多做一个动作就是越界）----
+  // ---- ⑫ 归因尺本体只诊断不动手（AGENTS §2 #17/#12 的机器版边界：尺多做一个动作就是越界）----
+  // ⚠️ 12-11 起这一句只覆盖归因尺本体：`site` 那一档的动手搬去了隔壁 `_revivePlayheadToMax`，
+  //    由 ㉑㒓 单独钉「只有 site 动手」与「动手有上限」—— 搬邻居不等于放宽尺（⑯ 同族）。
   var obsBody = bodyOf(media, '_observePlayheadRewind');
-  var clean = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
+  var clean = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit', '_markTimeWrite(']
     .filter(function (needle) { return obsBody.indexOf(needle) >= 0; });
-  check('⑫ 归因尺整段不碰播放器、不写任何一笔动作账：只读 currentTime／不新增延时（尺一旦开始动手，"少动手"就变成"永不试"）',
+  check('⑫ 归因尺本体不碰播放器、不写任何一笔动作账、也不登记自己动过手（动手住在隔壁 `_revivePlayheadToMax`，那一格由 ㉑ 单独钉）',
     clean.length === 0 && obsBody.indexOf('emitRuntimeLog(') >= 0 && obsBody.indexOf('setTimeout') < 0,
     JSON.stringify({ dirty: clean.join(','), says: obsBody.indexOf('emitRuntimeLog(') >= 0, delay: obsBody.indexOf('setTimeout') >= 0 }));
 
-  // ---- ⑬ 复位函数里不许出现这三格的名字（行为断言之外的第二把尺：防止有人顺手加清账）----
+  // ---- ⑬ 复位函数里不许出现这五格的名字（行为断言之外的第二把尺：防止有人顺手加清账）----
   var resetBody = bodyOf(shell, '_resetRuntimeState');
-  var wiped = ['_playheadSample', '_playheadRewindAt', '_lastTimeWrite', '_mediaNodeIds']
+  var wiped = ['_playheadSample', '_playheadRewindAt', '_lastTimeWrite', '_mediaNodeIds', '_playheadMaxSeen']
     .filter(function (name) { return resetBody.indexOf(name) >= 0; });
-  check('⑬ `_resetRuntimeState` 本体里没有这四格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"）',
+  check('⑬ `_resetRuntimeState` 本体里没有这五格的名字（⑩ 证的是当下的行为，这一格证的是"以后也别在这里清"；已见最大被抹掉 = 换节那一拍正好把动手的依据弄没）',
     resetBody.length > 200 && wiped.length === 0,
     JSON.stringify({ resetLen: resetBody.length, wiped: wiped.join(',') }));
+
+  // ---- ⑭ 被节流压掉的那几发成因要读得回来（队列 #87 的本尊）----
+  // 场景照现场回拨风暴摆：第一发说话，窗口内再压掉一发 remount（节点被站点重建）与一发 site；
+  // 窗口到点下一发说话时，压掉的账必须随载荷一并交出，交完清零重新数。
+  logs.length = 0;
+  var a14 = mkApp(), m14 = mkMedia({ t: 1180 });
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 第一发：site，说话（此前账上没有压掉的）
+  var firstMeta14 = metaOf(rewindLogs()[0] || {});
+  beat(a14, m14, 1180);                       // 拉回高位（前进，不算回拨）
+  var mAlt14 = mkMedia({ t: 940 });           // 同一支、另一枚节点 → remount
+  beat(a14, mAlt14, 940);                     // 压掉一发 remount
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 压掉一发 site
+  var midCount14 = rewindLogs().length;
+  nowMs += logWin + 1000;
+  beat(a14, m14, 1180, 0);
+  var last14 = beat(a14, m14, 940);           // 窗口到点 → 说话，并交出压掉的那两发
+  var lastMeta14 = metaOf(last14 || {});
+  check('⑭ 节流压掉的两发读得回来：第一发说话时 throttled 是 0；窗口内两发全被压住（日志不涨）；到点那发把「压了 2 发、remount:1 site:1」随载荷交出，cause 仍是当发自己的 site（压掉的成因当场消失 = #87 原样）',
+    firstMeta14.throttled === 0 && midCount14 === 1 && lastMeta14.cause === 'site' &&
+    lastMeta14.throttled === 2 && lastMeta14.throttledCauses === 'remount:1 site:1',
+    JSON.stringify({ first: { throttled: firstMeta14.throttled }, mid: midCount14, last: { cause: lastMeta14.cause, throttled: lastMeta14.throttled, throttledCauses: lastMeta14.throttledCauses } }));
+
+  // ---- ⑮ 交出之后账清零重新数；账上读得出总账与各档；富条目过淘汰尺不坏 ----
+  beat(a14, m14, 1180);
+  beat(a14, m14, 940);                        // 又一发：刚交完账，窗口内 → 压掉，从 0 数起
+  var bucket14 = a14._getMediaSeekKey(m14);
+  var entry14 = a14._playheadRewindAt[bucket14 || '(no-key)'];
+  var richApp = mkApp(), richKey = richApp._getMediaSeekKey(m14) || '(no-key)';
+  richApp._playheadRewindAt = Object.create(null);
+  for (var i15 = 0; i15 < cap; i15++) {
+    nowMs += 10;
+    richApp._playheadRewindAt[richKey + '#' + i15] = { at: nowMs, n: i15, drops: { site: i15 } };
+  }
+  richApp._playheadRewindAt[richKey] = { at: nowMs + 10, n: 3, drops: { site: 2, remount: 1 } };
+  richApp._evictOldestKeys(richApp._playheadRewindAt, cap);
+  var richEntry = richApp._playheadRewindAt[richKey];
+  check('⑮ 交出之后账从 0 重新数（n=1、只记了刚压掉的 site）；带 n/drops 的富条目过 `_evictOldestKeys` 不被误裁也不破账（淘汰只看 at，#87 加字段不许把封顶那把尺弄坏）',
+    entry14 && entry14.n === 1 && entry14.drops && entry14.drops.site === 1 && !entry14.drops.remount &&
+    richEntry && richEntry.n === 3 && richEntry.drops.site === 2 && richEntry.drops.remount === 1 &&
+    Object.keys(richApp._playheadRewindAt).length <= cap,
+    JSON.stringify({ entry: entry14 ? { n: entry14.n, drops: entry14.drops } : null, rich: richEntry ? { n: richEntry.n, drops: richEntry.drops, kept: Object.keys(richApp._playheadRewindAt).length } : null }));
+
+  // ---- ⑯ 门禁读数那一格**只读**（静态：动作者的名字与写账的形状都不许出现在助手本体里）----
+  // 为什么单独一格：`_seekGateReadout` 读的就是 ⑫ 禁在归因尺里的那几本账 —— 邻居只是把代码搬了个家。
+  // 所以判据要落在助手本体上：它一旦开始写账、爬文档、或替站点宣布，⑫ 那句话就成了假话。
+  var gateBody = bodyOf(media, '_seekGateReadout');
+  // ⚠️ 九枚针在**剥掉注释**的本体上比：`_seekGateReadout` 里的说明天然会点名
+  //    `_finishCurrentMedia` / `_noteMediaPlayedOut`（"这一格由它写"），拿原文比就是把一句解释读成一次动手。
+  var gateCode = codeOf(gateBody);
+  var gateWrites = (gateCode.match(/this\.(_seek\w+|_courseGuard\w*|_playhead\w+|_playedOut\w*|_lastTimeWrite|configs)\s*=[^=]/g) || []);
+  var gateAct = ['_trySeekToEnd', '_siteSeekCondition', '_siteSaysNoDrag', '_courseGuardHit', '_noteCourseGuard',
+    '_persistCourseGuard', '_writeSessionLedger', '_readSessionLedger', '_noteSeekSkip', '_evictOldestKeys',
+    '_noteMediaPlayedOut', '_finishCurrentMedia', '_isMediaQuarantined',
+    '.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', 'setTimeout', 'emitRuntimeLog(']
+    .filter(function (needle) { return gateCode.indexOf(needle) >= 0; });
+  // 「剥」这一手自己也要有证人：本体确有注释被剥掉（否则上面那格退化成原文比对，下次加注释又会假红），
+  // 而剥完仍留着真代码（把整段剥没了同样得到"0 命中"那种最坏的绿）。
+  var gateStripped = gateBody.length - gateCode.length;
+  var gateCodeKeeps = gateCode.indexOf('this._seekSkipLedger') >= 0 && gateCode.indexOf("'enable:' +") >= 0 &&
+    gateCode.indexOf('this._playedOutKeys') >= 0;
+  // ⑫ 那九枚针在新那一发调用之后仍须一条都不命中（把尺搬去隔壁不算修好，搬来了也不算越界）
+  var obsStill = ['.currentTime =', '.play(', '.pause(', '.load(', '.muted', '.playbackRate', '_seekTriedKeys', '_seekRevertedKeys', '_courseGuardHit']
+    .filter(function (needle) { return codeOf(bodyOf(media, '_observePlayheadRewind')).indexOf(needle) >= 0; });
+  check('⑯ 门禁读数助手一个字都不写、一句话都不说、一次都不动手（写账／爬文档／出日志任一出现即越界，按剥掉注释的本体比），且归因尺本体在挂了这一发之后仍不碰那九枚针',
+    gateBody.length > 200 && gateStripped > 0 && gateCodeKeeps && gateWrites.length === 0 && gateAct.length === 0 && obsStill.length === 0,
+    JSON.stringify({ len: gateBody.length, stripped: gateStripped, kept: gateCodeKeeps, writes: gateWrites.join(','), acts: gateAct.join(','), observer: obsStill.join(',') }));
+
+  // ---- ⑰ 现场那一发 remount 的门禁读数：五格各占各的，「没缓存」不许读成「没标语／没说过」----
+  // 现场缺的正是这一格：`writeAgeMs:-1` 只说"我们没写过"，分不出「一次性预算还没花」与「被某道闸挡过」。
+  logs.length = 0;
+  var a17 = mkApp(), m17 = mkMedia({ t: 1180 });
+  beat(a17, m17, 1180);
+  var bareGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
+  // 只读的实证（不是看代码猜）：助手跑完之后，那四本账在假 app 上**仍然不存在**
+  var stillClean = [a17._seekTriedKeys, a17._seekRevertedKeys, a17._seekSkipLedger, a17._seekSiteKeys, a17._seekDeferKeys, a17._playedOutKeys]
+    .every(function (x) { return x === undefined; });
+  // 填上账再问：每格都要在句子里说得出自己的档
+  var key17 = a17._getMediaSeekKey(m17);
+  a17.configs = { enableSeek: true };
+  a17._seekTriedKeys = Object.create(null);
+  a17._seekTriedKeys[key17] = 1;
+  a17._seekSkipLedger = Object.create(null);
+  a17._seekSkipLedger[key17] = { n: 3, reasons: { 'near-end': 2, probing: 1 }, last: 'near-end' };
+  a17._seekSiteKeys = Object.create(null);
+  a17._seekSiteKeys[key17] = { state: 'forbidden', at: nowMs };
+  a17._courseGuard = { course: 'C|Z', cell: { seek: { n: 1, at: nowMs, srcs: ['banner'] }, speed: null }, said: {}, warnAt: 0 };
+  // 第十格：这一支记过的「播到尾」两笔（`at` 只影响秒数，断言只钉形状与 `x2`，不钉会随节拍漂移的读数）
+  a17._playedOutKeys = Object.create(null);
+  a17._playedOutKeys[key17] = { at: nowMs, via: 'near-end', ratio: 0.93, n: 2 };
+  // 越过 ⑭ 那格管着的节流窗口才让下一发说话（否则读回来的是 undefined，红的会是夹具自己）
+  beat(a17, m17, 1180, logWin + 1000);
+  var richGate = metaOf(beat(a17, m17, 940) || {}).seekGate;
+  // 认不出是哪一支（钥匙为空）：相关格交 -1 / no-key，不许塌成「没花过预算」那种结论
+  logs.length = 0;
+  var a17b = mkApp(), m17b = mkMedia({ t: 1180, noSrc: true });
+  beat(a17b, m17b, 1180);
+  var noKeyGate = metaOf(beat(a17b, m17b, 940) || {}).seekGate;
+  var need17 = ['enable:-1', 'spent:0', 'rev:0', 'defer:0', 'site:unasked', 'guard:unloaded', 'skip:none', 'end:0', 'last:-', 'out:none'];
+  var need17b = ['enable:1', 'spent:1', 'site:forbidden', 'guard:1:banner', 'skip:near-end:2', 'end:1', 'last:near-end', 'out:near-end@', 'x2'];
+  check('⑰ 回拨那一发把门禁现状带出去了：空账上十格各说各的（`unasked`／`unloaded`／`none` 都不许读成"没有"），且助手跑完那六本账依然不存在（只读是量出来的，不是注释里说的）；填上账后 spent:1／site:forbidden／guard:1:banner／end:1／out:near-end@…x2 逐格对上；认不出这一支时交 -1 与 no-key',
+    typeof bareGate === 'string' && stillClean &&
+    need17.every(function (x) { return bareGate.indexOf(x) >= 0; }) &&
+    need17b.every(function (x) { return String(richGate).indexOf(x) >= 0; }) &&
+    String(noKeyGate).indexOf('spent:-1') >= 0 && String(noKeyGate).indexOf('site:no-key') >= 0,
+    JSON.stringify({ bare: bareGate, clean: stillClean, rich: richGate, noKey: noKeyGate }));
+
+  // ---- ⑱ 播到尾那本账（队列 #101）：首笔只落账不说话，第 2 笔起才点名，认不出的一律不记 ----
+  // 为什么要有这本账：现场量到 17 支视频全是 `site:forbidden` + `skip` 一格没有 —— 「照旧白播」是既成事实，
+  // 而「这一支到底到过尾没有」在盘上是零证据，只能靠"标语 + 白播"推。推论不许当读数（§2 #12）。
+  // ⛔ 这一族**只许多记一笔**，不许多一发动手（§2 #17）：所以格子读的是"有没有碰播放器 / 有没有多跳一次"。
+  var mkFinishApp = function () {
+    var a = mkApp();
+    var calls = { clear: 0, next: 0 };
+    a._isMediaQuarantined = function () { return false; };
+    a._clearCheckInterval = function () { calls.clear++; };
+    a.nextUnit = function () { calls.next++; };
+    a._videoCount = 1;
+    a._currentVideoIndex = 0;
+    return { app: a, calls: calls };
+  };
+  var outLogs = function () {
+    return logs.filter(function (l) { return l.message === 'media played out again'; });
+  };
+  // (a) 第一笔：只落账，一句话都不说，收尾照旧走 nextUnit
+  logs.length = 0;
+  var f1 = mkFinishApp();
+  var m18 = mkMedia({ t: 1790 });
+  var k18 = f1.app._getMediaSeekKey(m18);
+  finishMedia.call(f1.app, 'near-end', m18);
+  var firstRow = (f1.app._playedOutKeys || {})[k18];
+  var firstSilent = outLogs().length === 0;
+  // 收尾那一跳的账要在**第一笔之后**就抓：(b)(d) 还会在同一枚假 app 上再收尾两次，
+  // 拿最终的 `calls.next` 比"1 次"是把三轮的账读成一轮（第一版就红在这里：next:3）。
+  var next1 = f1.calls.next;
+  var clear1 = f1.calls.clear;
+  // (b) 第二笔（换了收尾路径）：点名一次，取证格全是读回来的
+  nowMs += 30000;
+  m18.currentTime = 1795;
+  finishMedia.call(f1.app, 'guard', m18);
+  var second = outLogs();
+  var secondMeta = second.length === 1 ? second[0].meta : null;
+  // 门禁那第十格读的是**当下这本账**（`_noteMediaPlayedOut` 先落笔、`_seekGateReadout` 后读），
+  // 所以它是这一笔的 `guard@0s`，不是上一笔的 `near-end@30s` —— 上一笔由 prevVia/prevAgeSec 那两格交。
+  var gateOutCell = secondMeta && typeof secondMeta.seekGate === 'string'
+    ? (secondMeta.seekGate.match(/out:[^\s]*/) || [''])[0] : '';
+  // (c) 认不出是哪一支（无 src、无 jobid）：**一个字都不写进账**（把"不知道"记一格，下一轮会被读成"那支播过尾"）
+  logs.length = 0;
+  var f2 = mkFinishApp();
+  var m18c = mkMedia({ t: 900, noSrc: true });
+  finishMedia.call(f2.app, 'ended', m18c);
+  var noKeyRow = f2.app._playedOutKeys === undefined ? 'absent' : Object.keys(f2.app._playedOutKeys).length;
+  // 立刻抓「这一趟说了几句」：(d) 还会往同一个 `logs` 里追加真话，晚读就把"没说话"读成"说了一句"
+  var noKeyLogs = outLogs().length;
+  // (d) 同一支的第三笔仍只出一句（账按钥匙走，`n` 往上加，话不重复刷屏）
+  logs.length = 0;
+  finishMedia.call(f1.app, 'near-end', m18);
+  var third = outLogs();
+  // (e) 封顶：塞过 `_PLAYED_OUT_CAP` 条要按最旧淘汰，且不许把别的账牵连进来
+  var f3 = mkApp();
+  for (var i18 = 0; i18 < outCap + 3; i18++) {
+    nowMs += 1;
+    var mm = mkMedia({ src: 'https://ananas.chaoxing.com/video/91000' + (10000 + i18) + '/at_1700000000000.mp4' });
+    f3._noteMediaPlayedOut(mm, 'near-end');
+  }
+  var outSize = f3._playedOutKeys ? Object.keys(f3._playedOutKeys).length : -1;
+  // (f) 助手自己不动手：`_noteMediaPlayedOut` 本体不许碰播放器、不许出日志、不许读标语
+  var outBody = bodyOf(media, '_noteMediaPlayedOut');
+  var outAct = ['.currentTime =', '.play(', '.pause(', '.load(', '.playbackRate', 'setTimeout', 'emitRuntimeLog(',
+    '_seekSiteCondition', '_courseGuardHit', '_trySeekToEnd', 'document.'].filter(function (x) { return outBody.indexOf(x) >= 0; });
+  check('⑱ 播到尾账：首笔只落账不说话（`n` 从 1 数起、收尾照旧跳一次巡检照旧清），第 2 笔起点名一句并交出 prevVia/prevAgeSec/ratio/seekGate，'
+    + '第 3 笔仍只一句且三轮收尾各跳一次（记账不许顶掉尾巴）；认不出这一支（无 src 无 jobid）时账里一个字都不写、那一趟也一个字都不说；'
+    + '过 `_PLAYED_OUT_CAP` 条按最旧淘汰；助手本体一次都不动手',
+    firstRow && firstRow.n === 1 && firstRow.via === 'near-end' && firstSilent && next1 === 1 && clear1 === 1 &&
+    secondMeta && secondMeta.n === 2 && secondMeta.prevVia === 'near-end' && secondMeta.prevAgeSec === 30 &&
+    secondMeta.ratio >= 0.99 && typeof secondMeta.seekGate === 'string' && gateOutCell === 'out:guard@0sx2' &&
+    noKeyRow === 'absent' && noKeyLogs === 0 &&
+    third.length === 1 && third[0].meta.n === 3 && f1.calls.next === 3 && f1.calls.clear === 3 &&
+    outSize === outCap && outAct.length === 0,
+    JSON.stringify({ first: firstRow, silent: firstSilent, next1: next1, clear1: clear1, second: secondMeta,
+      gateOut: gateOutCell, noKey: noKeyRow, noKeyLogs: noKeyLogs, third: third.length, nextAll: f1.calls.next,
+      clearAll: f1.calls.clear, size: outSize, cap: outCap, act: outAct.join(',') }));
+
+  // ================= 队列 #146：`cause:site` 那一档从此多一次动手 =================
+  // 现场那发 `cause:"site"`（14.8 秒被拽回去）今天只落一句 warn；用户裁「读到就写回已见最大位置」。
+  // 这一族的尺全在盘上现读（`firstNum`），断言里一枚毫秒数都不写死。
+
+  // ---- ⑲ 真路径：站点拽回 → 写回这一支已见最大，且读数与登记同时在场 ----
+  logs.length = 0;
+  var a19 = mkApp(), m19 = mkMedia({ t: 300, src: 'https://ananas.chaoxing.com/video/910000146/at_1700000000000.mp4' });
+  beat(a19, m19, 300);
+  beat(a19, m19, 900);                        // 前进：已见最大抬到 900
+  var log19 = beat(a19, m19, 60);             // 站点把它拽回 60 → 同一支同一节点同一节 → site
+  var meta19 = metaOf(log19);
+  var wrote19 = a19._lastTimeWrite || {};
+  check('⑲ `cause:site` 那一发当场写回已见最大：日志里的 `seenMax` 就是落点、`revive` 是 done、`reviveTries` 数到 1、`reviveLast`/`reviveAgeMs` 同拍读得回，播放头真回到了 ' + Math.round(900) + '，且那一发登记带了 `rev:site`（不登记 = 下一拍把站点的手认成我们的手）',
+    meta19.cause === 'site' && meta19.revive === 'done' && meta19.seenMax === 900 &&
+    meta19.reviveTries === 1 && meta19.reviveLast === 'done' && meta19.reviveAgeMs === 0 &&
+    Number(m19.currentTime) === 900 && Number(wrote19.to) === 900 && wrote19.rev === 'site',
+    JSON.stringify({ cause: meta19.cause, revive: meta19.revive, seenMax: meta19.seenMax, tries: meta19.reviveTries,
+      last: meta19.reviveLast, age: meta19.reviveAgeMs, head: m19.currentTime, wrote: { to: wrote19.to, rev: wrote19.rev } }));
+
+  // ---- ⑳ 我们写回之后紧接着又被拽：成因仍是 site，且间隔那把尺先挡一手 ----
+  // 这一格是本轮最容易写坏的地方：`_markTimeWrite` 一登记，`ours` 就把我们自己的写回当成
+  // "是我们把播放头放低的"。窗口内的回拨全被记成 ours 之后，`throttledCauses` 那本账就会
+  // 把站点拽的那几发从 site 挪到 ours —— 计数被自己的动手吃掉（现场看不到，只在账上串档）。
+  logs.length = 0;
+  var key19 = a19._getMediaSeekKey(m19) || '(no-key)';
+  beat(a19, m19, 30);                         // 距上一次写回 1.5 秒：窗口内、间隔未到 → 只落账不说话
+  var headSpaced20 = Number(m19.currentTime);
+  var quiet20 = logs.length;
+  // 账要趁说话那一发把它清掉之前读：交回时节流本会整格复位（⑮ 钉的就是这件事），事后读必然是空
+  var dropsSpaced20 = ((a19._playheadRewindAt || {})[key19] || {}).drops || {};
+  nowMs += logWin + 1000;                     // 过节流窗口（顺带越过 restMin）→ 下一发自己说话
+  var log20 = beat(a19, m19, 20);
+  var meta20 = metaOf(log20);
+  check('⑳ 写回之后它又掉下来：间隔未到那一发**只落账不动手**（头仍留在被拽到的 30、日志零条），账上记的是 site:1 而不是 ours:1（把头写高不可能把它写低）；到点那一发 cause 仍是 site、`reviveWriteMs` 在场、头回到 ' + Math.round(900),
+    headSpaced20 === 30 && quiet20 === 0 && dropsSpaced20.site === 1 && !dropsSpaced20.ours &&
+    meta20.cause === 'site' && meta20.throttled === 1 && meta20.throttledCauses === 'site:1' &&
+    meta20.revive === 'done' && meta20.reviveTries === 2 && Number(m19.currentTime) === 900 &&
+    meta20.reviveWriteMs >= 0,
+    JSON.stringify({ headSpaced: headSpaced20, logsAfterSpaced: quiet20, dropsSpaced: dropsSpaced20,
+      cause: meta20.cause, throttled: meta20.throttled, causes: meta20.throttledCauses,
+      revive: meta20.revive, tries: meta20.reviveTries, writeAgeMs: meta20.writeAgeMs,
+      reviveWriteMs: meta20.reviveWriteMs, head: m19.currentTime, seenMax: meta20.seenMax }));
+
+  // ---- ㉑ 另外四档一个字都不碰播放器（写回不许外溢）----
+  var quiet21 = [];
+  var probe21 = function (label, prep, useAltNode) {
+    logs.length = 0;
+    var app = mkApp(), el = mkMedia({ t: 900, src: SRC_A });
+    nowMs += logWin + 1000;
+    app._observePlayheadRewind(el, 'pending');     // 先立高位样本（900）
+    prep(app, el);
+    nowMs += 2000;
+    var target = useAltNode ? mkMedia({ t: 100, src: SRC_A }) : el;   // 同一支、另一枚节点
+    if (!useAltNode) target.currentTime = 100;
+    app._observePlayheadRewind(target, 'pending');
+    var meta = metaOf(rewindLogs()[0]);
+    var head = Number(target.currentTime);
+    if (!meta || meta.cause !== label || meta.revive !== 'off' || head !== 100) {
+      quiet21.push(label + '→' + (meta ? meta.cause + '/' + meta.revive + '/' + head : 'nolog'));
+    }
+  };
+  probe21('ours', function (app, el) { app._markTimeWrite(el, 900, nowMs); });   // 我们主动放过位置
+  probe21('unknown', function (app, el) { delete el.currentSrc; });              // 认不出这一支是谁
+  probe21('chapter', function (app, el) { app._lastChapterKey = 'CH_OTHER'; });  // 换节
+  probe21('remount', function () {}, true);                                      // 站点重建了播放器
+  check('㉑ ours／unknown／chapter／remount 四档各占各的、`revive` 全是 off、播放头一律留在被拽到的 100（把写回推广到别的成因＝拿我们的手替站点说话，AGENTS §2 #12）',
+    quiet21.length === 0, JSON.stringify({ shape: quiet21.join(' | ') }));
+
+  // ---- 㒒 动手那一格的每一档"不做"都单独占一格（含一张表不恒真的阴性对照）----
+  var bad22 = [];
+  var cmp22 = function (bag, label, want, got) {
+    if (String(got) !== String(want)) bag.push(label + '：应读 ' + want + '，实读 ' + got);
+  };
+  var app22 = mkApp();
+  var m22 = mkMedia({ t: 100, src: SRC_A });
+  var tok22 = app22._mediaNodeToken(m22);
+  var mNoCur22 = mkMedia({ throwing: true });
+  var tokNoCur22 = app22._mediaNodeToken(mNoCur22);
+  var mErr22 = mkMedia({ t: 100, src: SRC_A });
+  Object.defineProperty(mErr22, 'currentTime', {
+    get: function () { return 100; },
+    set: function () { throw new Error('ReadOnlyError'); },
+    configurable: true
+  });
+  var tokErr22 = app22._mediaNodeToken(mErr22);
+  var row22 = function (o) {
+    var r = { t: 900, at: nowMs, node: tok22, dur: 1800, tries: 0, lastAt: 0, lastResult: '', lastTo: 0 };
+    for (var k in o) r[k] = o[k];
+    app22._playheadMaxSeen = Object.create(null);
+    app22._playheadMaxSeen.K = r;
+    return r;
+  };
+  row22(); cmp22(bad22, 'kind 不点名', 'off', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, ''));
+  row22(); cmp22(bad22, '成因不是 site', 'off', app22._revivePlayheadToMax(m22, 'K', 'chapter', nowMs, 'site'));
+  app22._playheadMaxSeen = Object.create(null);
+  cmp22(bad22, '账上没这一支', 'no-max', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 0 }); cmp22(bad22, '最大是 0', 'no-max', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ at: nowMs - maxGap - 1 }); cmp22(bad22, '样本过期', 'stale', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tok22 + 77 }); cmp22(bad22, '节点换了', 'other-node', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tokNoCur22 }); cmp22(bad22, '现头读不出', 'no-cur', app22._revivePlayheadToMax(mNoCur22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 100 + slack / 2 }); cmp22(bad22, '差值不够一尺', 'tiny', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ t: 1800 - restMargin / 2 }); cmp22(bad22, '贴到收尾线', 'near-end', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ lastAt: nowMs - 1000 }); cmp22(bad22, '距上次太近', 'spaced', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ tries: restTries }); cmp22(bad22, '次数花完', 'cap', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  row22({ node: tokErr22 }); cmp22(bad22, '赋值抛了', 'err', app22._revivePlayheadToMax(mErr22, 'K', 'site', nowMs, 'site'));
+  var rowDone22 = row22();
+  var gotDone22 = app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site');
+  cmp22(bad22, '该动手时', 'done', gotDone22);
+  cmp22(bad22, '动手落在已见最大', '900', String(m22.currentTime));
+  cmp22(bad22, '动手记了tries', '1', String(rowDone22.tries));
+  cmp22(bad22, '动手记了lastResult', 'done', String(rowDone22.lastResult));
+  // 阴性对照：同一张表拿错的期望喂它必须报红，且「次数没花完」那一行不许读成 cap
+  // （否则上面那一串可能只是恒真 —— 表自己不会发现自己瞎了）。
+  var neg22 = [];
+  m22.currentTime = 100;                      // 把头按回低位：这一行要红在"次数没花完"，不许顺带红在 tiny
+  row22({ tries: 0 });
+  cmp22(neg22, '故意拿 cap 比新鲜行', 'cap', app22._revivePlayheadToMax(m22, 'K', 'site', nowMs, 'site'));
+  var negWorks22 = neg22.length === 1;
+
+  check('㒒 动手那一格十档各占各的（off／no-max／stale／other-node／no-cur／tiny／near-end／spaced／cap／err），该动手时真写到位并把 tries 与 lastResult 记上；阴性对照一格：拿 cap 的期望比"次数没花完"那一行必须报红（表不恒真）',
+    bad22.length === 0 && negWorks22,
+    JSON.stringify({ mismatched: bad22.join(' / '), negative: neg22.join(' / ') }));
+
+  // ---- 㒓 上限与封顶：同一支最多动手 restTries 次，账本身过淘汰尺 ----
+  var app23 = mkApp(), m23 = mkMedia({ t: 100, src: SRC_A }), tok23 = app23._mediaNodeToken(m23);
+  app23._playheadMaxSeen = Object.create(null);
+  app23._playheadMaxSeen.K = { t: 900, at: nowMs, node: tok23, dur: 1800, tries: 0, lastAt: 0, lastResult: '', lastTo: 0 };
+  var seq23 = [];
+  for (var i23 = 0; i23 < restTries + 2; i23++) {
+    m23.currentTime = 100;                     // 站点每次都拽回同一个低位
+    var step23 = nowMs + i23 * (restMin + 1000);
+    app23._playheadMaxSeen.K.at = step23;      // 只测上限：样本新鲜度那一格由 㒒 单独管
+    seq23.push(app23._revivePlayheadToMax(m23, 'K', 'site', step23, 'site'));
+  }
+  var acts23 = seq23.filter(function (x) { return x === 'done'; }).length;
+  var afterCap23 = seq23.slice(restTries);
+  // 已见最大那本账也过同一把封顶尺（不封顶 = 长会话里每支都留一行，内存跟着课程数涨）
+  var app24 = mkApp();
+  app24._PLAYHEAD_LEDGER_CAP = 4;
+  for (var i24 = 0; i24 < 6; i24++) {
+    var m24 = mkMedia({ t: 100 + i24, src: 'https://ananas.chaoxing.com/video/9100002' + i24 + '/at_1700000000000.mp4' });
+    nowMs += 1200;
+    app24._observePlayheadRewind(m24, 'pending');
+  }
+  var maxLedgerSize24 = app24._playheadMaxSeen ? Object.keys(app24._playheadMaxSeen).length : -1;
+  // 静态：动手只此一处、且写完就登记（`⑪` 管全书写点，这一格管这一族自己别再长第二处）
+  var reviveCode = codeOf(bodyOf(media, '_revivePlayheadToMax'));
+  var writes23 = (reviveCode.match(/\.currentTime\s*=[^=]/g) || []).length;
+  var dirty23 = ['.play(', '.pause(', '.load(', '.muted', '.playbackRate', 'setTimeout', 'emitRuntimeLog(',
+    '_seekRevertedKeys', '_seekTriedKeys', '_courseGuardHit', '_noteSeekSkip'].filter(function (n) { return reviveCode.indexOf(n) >= 0; });
+  var maxEvictInObs = bodyOf(media, '_observePlayheadRewind').indexOf('_evictOldestKeys(maxLedger, Number(this._PLAYHEAD_LEDGER_CAP))') >= 0;
+
+  check('㒓 同一支最多动手 ' + restTries + ' 次（第 ' + (restTries + 1) + ' 次起只读成 cap，一次都不多写）；已见最大那本账过 `_PLAYHEAD_LEDGER_CAP` 封顶（6 支只留 4 行）；动手格本体只有一处 currentTime 且紧跟登记，其余动作者的名字一个都不出现（按剥掉注释的本体比）',
+    acts23 === restTries && afterCap23.length === 2 && afterCap23.every(function (x) { return x === 'cap'; }) &&
+    maxLedgerSize24 > 0 && maxLedgerSize24 <= 4 && writes23 === 1 && dirty23.length === 0 && maxEvictInObs,
+    JSON.stringify({ seq: seq23.join(','), acts: acts23, capTries: restTries, ledgerSize: maxLedgerSize24,
+      ledgerCap: app24._PLAYHEAD_LEDGER_CAP, writes: writes23, dirty: dirty23.join(',') }));
 }
 
 /**
@@ -14388,7 +15777,7 @@ async function testPlayheadRewindAttribution() {
  *   ⑨–⑮ 页面那四件（问／判／说／接线）—— 两个地板的毫秒数全部从 `00-shell-constants.js` 读回来比。
  */
 async function testSameCourseExamMutex() {
-  console.log('\n[62] 同课「刷课 + 考试」：四态各占一格、只读不动手、问到过没用必须说话（队列 #78）');
+  console.log('\n[62] 同课「刷课 + 考试」：四态各占一格、只读不动手、问到过没用必须说话（队列 #78）；#123 治那句 warn 的频次');
 
   var read = function (rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -14398,6 +15787,8 @@ async function testSameCourseExamMutex() {
   var loop = read('src/page/64-tasks-loop.js');
   var cTxt = read('content.js');
   var quiz = read('src/page/70-quiz-flow.js');
+  // 队列 #123：频次门的课程身份**只沿用**这把尺，真源在 `40-media.js`，所以要把它读回来对
+  var mediaTxt = read('src/page/40-media.js');
 
   var boundsOf = function (src, name) {
     var at = src.indexOf(name + ': function');
@@ -14577,10 +15968,13 @@ async function testSameCourseExamMutex() {
     ASKS.push({ type: type, settle: settle });
     return p;
   };
-  var mkApp = function (cache) {
+  var mkApp = function (cache, guardId) {
     return {
       _sameCourseExamCache: cache || null,
       _withTimeout: function (p) { return p; },
+      // 队列 #123：`_syncSameCourseExam` 现在先问「这一枚文档认不认得出自己是哪门课」。
+      // 这把尺的真源在 `src/page/40-media.js`，测试台只喂它的**取值**，不另写一份判定（§2 #23）。
+      _courseGuardId: function () { return guardId === undefined ? '990001|77001' : String(guardId); },
       _syncSameCourseExam: fSync, _askSameCourseExam: fAsk,
       _sameCourseExamCell: fCell, _saySameCourseExam: fSay
     };
@@ -14775,6 +16169,78 @@ async function testSameCourseExamMutex() {
     bgRoute.indexOf('sameCourseExamVerdict(') >= 0 && bgRoute.indexOf('chrome.tabs, \'create\'') < 0 &&
     bgRoute.indexOf('reload') < 0,
     JSON.stringify({ page: loop.indexOf("bridgeSend('same_course_exam')") >= 0, cMs: cMs, ask: ASK, cRouteLen: cRoute.length, bgRouteLen: bgRoute.length, bgRouteHasGuard: bgRoute.indexOf('invalid_payload') >= 0 }));
+
+  // ---- ⑯ 队列 #123：认不出自己属于哪门课的文档 —— 一问、一说、一账都不许有 ----
+  // 现场读数（36 分钟 14 发同名 warn，约 150 秒一发）：学习页与用户中心 `space/index` 各按
+  // **自己那一份** `SAME_EXAM_SAY_MS` 地板喊一遍，两枚文档叠起来就是双倍灌水。
+  // ⚠️ 阳性对照要让那一格**本来就有的话说**（答案新鲜不再重问、说话地板已过、格名 `same-course`）——
+  //    否则"没日志"读的是"本来就没什么可说"，门坏了也照样绿（§5 断言"绿"有两种：走到了 / 根本没走到）。
+  var speakable = function () {
+    return cacheOf({ cell: 'same-course', blocks: true, examTabs: 2, sameTabs: 1, halfKnown: 0,
+      at: fakeNow - Math.floor(FRESH / 2), saidCell: 'no-exam', saidAt: fakeNow - SAY - 1000 });
+  };
+  LOGS.length = 0;
+  var blindMark = ASKS.length;
+  var appBlind = mkApp(speakable(), '');
+  var blindRef = appBlind._sameCourseExamCache;
+  fSync.call(appBlind, fakeNow);
+  var blindLogs = LOGS.slice(0);
+  var blindAsks = ASKS.length - blindMark;
+  LOGS.length = 0;
+  var seenMark = ASKS.length;
+  var appSeen = mkApp(speakable());
+  fSync.call(appSeen, fakeNow);
+  var seenLogs = LOGS.slice(0);
+  var seenAsks = ASKS.length - seenMark;
+  // 另一族形状：压根没缓存。门开着要问那一发；门关着连那格缓存都不许造（造了就是把"没说"记成"正在问"）。
+  var appBlindNull = mkApp(null, '');
+  var blindNullMark = ASKS.length;
+  fSync.call(appBlindNull, fakeNow);
+  var blindNullAsks = ASKS.length - blindNullMark;
+  LOGS.length = 0;
+  var appSeenNull = mkApp(null);
+  var seenNullMark = ASKS.length;
+  fSync.call(appSeenNull, fakeNow);
+  var seenNullAsks = ASKS.length - seenNullMark;
+  var seenNullLogs = LOGS.slice(0);
+  if (ASKS[seenNullMark]) ASKS[seenNullMark].settle.res({ success: true, cell: 'no-exam', examTabs: 0, sameTabs: 0, halfKnown: 0 });
+  await flush();
+  check('⑯ 队列 #123 的频次门只认已有那把课程身份尺：认不出自己属于哪门课的文档**不问、不说、账也不记**' +
+    '（' + blindAsks + ' 问 / ' + blindLogs.length + ' 句 / 空缓存那一路 ' + blindNullAsks + ' 问），' +
+    '而身份齐的**同一份缓存**照旧要说那一句、没缓存时照旧要问那一发 —— 没有这组阳性对照，' +
+    '"门挡住了灌水"与"整族被关死"两种读数逐字相同',
+    blindAsks === 0 && blindLogs.length === 0 && appBlind._sameCourseExamCache === blindRef &&
+    appBlind._sameCourseExamCache.saidCell === 'no-exam' &&
+    seenAsks === 0 && seenLogs.length === 1 && seenLogs[0].level === 'warn' &&
+    seenLogs[0].message === 'same-course exam open elsewhere' &&
+    seenLogs[0].meta.sameTabs === 1 && appSeen._sameCourseExamCache.saidCell === 'same-course' &&
+    blindNullAsks === 0 && appBlindNull._sameCourseExamCache === null &&
+    seenNullAsks === 1 && seenNullLogs.length === 0,
+    JSON.stringify({ blindAsks: blindAsks, blindLogs: blindLogs.map(function (l) { return l.message; }).join('|'),
+      blindSaidCell: appBlind._sameCourseExamCache.saidCell, blindSameRef: appBlind._sameCourseExamCache === blindRef,
+      seenAsks: seenAsks, seenLogs: seenLogs.map(function (l) { return l.message; }).join('|'),
+      seenSaidCell: appSeen._sameCourseExamCache.saidCell,
+      blindNullAsks: blindNullAsks, blindNullCache: appBlindNull._sameCourseExamCache,
+      seenNullAsks: seenNullAsks, seenNullLogs: seenNullLogs.length }));
+
+  // ---- ⑰ 这道门的身份只许沿用那一把尺（§2 #23：同一件事的基准只许有一份定义）----
+  var syncBody123 = bodyOf(loop, '_syncSameCourseExam');
+  var gateAt123 = syncBody123.indexOf('this._courseGuardId()');
+  var askAt123 = syncBody123.indexOf('this._askSameCourseExam');
+  var ownId123 = ['_currentStudyParams', 'courseid', 'clazzid', 'location.href', 'URLSearchParams']
+    .filter(function (n) { return syncBody123.indexOf(n) >= 0; });
+  var guardDefs = [];
+  fs.readdirSync(path.join(ROOT, 'src/page')).forEach(function (f) {
+    if (!/\.js$/.test(f)) return;
+    if (read('src/page/' + f).indexOf('_courseGuardId: function') >= 0) guardDefs.push(f);
+  });
+  var guardBody123 = bodyOf(mediaTxt, '_courseGuardId');
+  check('⑰ 频次门的课程身份**只沿用** `src/page/40-media.js` 的 `_courseGuardId()`（全库 ' + guardDefs.length + ' 处定义）：' +
+    '本方法体里不许自己再解一遍课班号 —— 同一件事两份定义必然漂移，漂移之后"这一枚文档认不认得出自己"读回来是假的；' +
+    '门要排在问与说**之前**（排在后面等于把灌水留着只删一句话），且那把尺认不出时交空串而不是合法读数（§2 #12）',
+    gateAt123 >= 0 && askAt123 >= 0 && gateAt123 < askAt123 && guardDefs.length === 1 &&
+    ownId123.length === 0 && guardBody123.length > 60 && guardBody123.indexOf("return ''") >= 0,
+    JSON.stringify({ gateAt: gateAt123, askAt: askAt123, defs: guardDefs.join(','), ownId: ownId123.join(','), guardLen: guardBody123.length }));
 }
 
 // ---------------------------------------------------------------------------
@@ -15287,6 +16753,1827 @@ async function testPartialSubmitHoldBounded() {
     JSON.stringify({ threw: oddThrew, out: oddOut }));
 }
 
+async function testAutoplayMuteSingleDoor() {
+  console.log('\n[65] 自动播放被拦时的静音兜底收成唯一一道门（队列 #80）');
+
+  var mediaSrc = fs.readFileSync(path.join(ROOT, 'src/page/40-media.js'), 'utf8').replace(/\r\n/g, '\n');
+  var stateSrc = fs.readFileSync(path.join(ROOT, 'src/page/10-config-state.js'), 'utf8').replace(/\r\n/g, '\n');
+  var contentSrc = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 这一族的文档块里真有「全 src/page/ 里写 `元素.muted` 的地方只有本文件这一处」那句话，
+  // 不剥就把教学文字数成一次真静音。
+  // 定义按 `\n    名字: ` 找，再往后找 `function` —— 不能按 `: function` 找：
+  // `_playChaoxingMediaJob: async function` 那种写法会 0 命中，整段尺就成了恒绿的空尺。
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+  var PHRASE = 'media autoplay blocked, muted retry ok';
+  var WRITE_RE = /[A-Za-z_$][A-Za-z0-9_$]*\.muted\s*=\s*[^;\n]+/g;
+  // 与上面同一把尺的非全局版本：`.test()` 配 `/g` 会带上 lastIndex，循环里第二次问就不是同一条尺了。
+  var WRITE_ONE = /[A-Za-z_$][A-Za-z0-9_$]*\.muted\s*=\s*[^;\n]+/;
+
+  var mute = bounds(mediaSrc, '_muteForAutoplayRetry');
+  var note = bounds(mediaSrc, '_noteAutoplayMuted');
+  check('① 兜底助手与记账那两格都取得出来（取不到就是整段没上盘，红的是尺不是行为）',
+    mute.start >= 0 && note.start >= 0,
+    JSON.stringify({ mute: [mute.start, mute.end], note: [note.start, note.end] }));
+  if (mute.start < 0 || note.start < 0) return;
+
+  // ---- ②③ 「静音只有一道门」：把整个 src/page/ 的 `.muted` 写点数一遍 ----
+  var sliceFiles = fs.readdirSync(path.join(ROOT, 'src/page')).filter(function (f) { return /\.js$/.test(f); });
+  var writeSites = [];
+  sliceFiles.forEach(function (f) {
+    var code = stripComments(fs.readFileSync(path.join(ROOT, 'src/page', f), 'utf8').replace(/\r\n/g, '\n'));
+    (code.match(WRITE_RE) || []).forEach(function (hit) { writeSites.push({ file: f, text: hit.trim() }); });
+  });
+  var muteOn = writeSites.filter(function (w) { return /\.muted\s*=\s*true\b/.test(w.text); });
+  var helperOwnsIt = stripComments(mute.body).indexOf('media.muted = true') >= 0;
+  check('② 把静音**打开**的写点全仓只许一处，且它坐在助手体内 —— 少了这把尺，新增一条兜底路径就悄悄多一处静音，' +
+    '而「这一支是哪一路静音的」永远读不回来（现场只剩「第一支没声音」那一句症状）',
+    muteOn.length === 1 && muteOn[0].file === '40-media.js' && helperOwnsIt,
+    JSON.stringify({ on: muteOn, insideHelper: helperOwnsIt }));
+  check('③ 全 `src/page/` 的 `.muted` 写点只许两格：助手那一发 `true` 与退役开关那一行 `merged.muted = false`（配置字段，不是元素）—— ' +
+    '#47 把插件静音开关退役之后，任何第三处都算越界',
+    writeSites.length === 2 && writeSites.some(function (w) {
+      return w.file === '00-shell-constants.js' && /^merged\.muted\s*=\s*false$/.test(w.text);
+    }) && stripComments(contentSrc).match(WRITE_RE) === null,
+    JSON.stringify({ all: writeSites, content: (stripComments(contentSrc).match(WRITE_RE) || []).length }));
+
+  check('④ 那句日志名在 `src/page/` 只出现一次、且它在记账函数体内；弹窗面板那一支按同一句认（事实要看得见，出处要读得回）',
+    (stripComments(mediaSrc).match(new RegExp(PHRASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length === 1 &&
+    note.body.indexOf(PHRASE) >= 0 && mute.body.indexOf(PHRASE) < 0 &&
+    (stripComments(contentSrc).match(/autoplay blocked, muted retry ok/g) || []).length === 1,
+    JSON.stringify({ emit: (stripComments(mediaSrc).match(/autoplay blocked, muted retry ok/g) || []).length,
+      panel: (stripComments(contentSrc).match(/autoplay blocked, muted retry ok/g) || []).length }));
+
+  var callers = ['_playChaoxingMediaJob', '_startSlideMedia', '_reloadMediaInPlace', '_tryResumePlayback', '_handleVideoPause'];
+  var offGrid = [];
+  callers.forEach(function (name) {
+    var box = bounds(mediaSrc, name);
+    var code = stripComments(box.body);
+    var callAt = Math.max(code.indexOf('this._muteForAutoplayRetry('), code.indexOf('self._muteForAutoplayRetry('));
+    var playAt = code.indexOf('.play(');
+    if (box.start < 0 || callAt < 0 || callAt < playAt || WRITE_ONE.test(code)) {
+      offGrid.push({ name: name, hooked: callAt, firstPlay: playAt, ownMute: WRITE_ONE.test(code) });
+    }
+  });
+  check('⑤ 五个会撞自动播放的调用点**都从这道门走**，且各自都在自己那一发 `.play()` 失败之后才进门、体内不再自己写 `.muted`',
+    offGrid.length === 0, JSON.stringify({ checked: callers.length, offGrid: offGrid }));
+
+  var stateCode = stripComments(stateSrc);
+  var resetBox = bounds(stateCode, '_resetRuntimeState');
+  var noteCode = stripComments(note.body);
+  var declHits = (stateCode.match(/_autoplayMutedEls/g) || []).length;
+  check('⑥ 去重那本账（`_autoplayMutedEls`）只声明一次、只在记账函数里被摸，且**不进 `_resetRuntimeState`** —— ' +
+    '复位会把同一句重新刷一遍，而静音是元素身上的既成事实（§2 #13 反面对：跨轮记账不许被同轮动作清零）。' +
+    '计数先剥注释：片段头部的「本段的状态字段」清单也带这个名字，那是目录不是声明（§5「落进断言的只能是代码」）',
+    declHits === 1 &&
+    noteCode.indexOf('_autoplayMutedEls') >= 0 &&
+    stripComments(mediaSrc.slice(0, note.start)).indexOf('_autoplayMutedEls') < 0 &&
+    stripComments(mediaSrc.slice(note.end)).indexOf('_autoplayMutedEls') < 0 &&
+    resetBox.start >= 0 && resetBox.body.indexOf('_autoplayMutedEls') < 0,
+    JSON.stringify({ decl: declHits, declRaw: (stateSrc.match(/_autoplayMutedEls/g) || []).length,
+      mediaHits: (mediaSrc.match(/_autoplayMutedEls/g) || []).length, resetFound: resetBox.start >= 0 }));
+
+  // ---- 行为那一半：在 node 里真跑这两格（§7.7：集成层跑的是磁盘那份，不是推的） ----
+  var pairs = [];
+  var mkPair = function (opts) {
+    var logs = [];
+    var logger = function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); };
+    // 助手自己那一份 logger 用来证明「说话只有记账一处」：助手若绕过记账直接开口，这里就多一条。
+    var direct = { count: 0 };
+    var noteFn = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + note.body + '\n    })'])(logger);
+    var muteFn = Reflect.construct(Function, ['emitRuntimeLog',
+      'return (' + mute.body + '\n    })'])(function () { direct.count += 1; });
+    var app = {
+      _autoplayMutedEls: null,
+      _isMediaQuarantined: function () { return !!(opts && opts.quarantined); },
+      _noteAutoplayMuted: noteFn,
+      _muteForAutoplayRetry: muteFn
+    };
+    var pair = { app: app, logs: logs, direct: direct };
+    pairs.push(pair);
+    return pair;
+  };
+  var mkMedia = function (mode, value) {
+    var el = { muted: false, playCalls: 0 };
+    el.play = function () {
+      el.playCalls += 1;
+      if (mode === 'throw') { throw new TypeError('The play() request was interrupted'); }
+      if (mode === 'reject') { return Promise.reject({ name: 'NotSupportedError', message: 'no source type' }); }
+      if (mode === 'sync') { return value; }
+      return Promise.resolve(value);
+    };
+    return el;
+  };
+
+  var p1 = mkPair();
+  var el1 = mkMedia('ok', 'RESOLVED-VALUE');
+  var pending = p1.app._muteForAutoplayRetry.call(p1.app, el1, 'slide-media', 'x.mp4');
+  check('⑦ 兜底当场已经把元素静音并重播一次，但在 `play()` 回话之前**一个字都不说** —— ' +
+    '`_startSlideMedia` / `_reloadMediaInPlace` / `_tryResumePlayback` / `_handleVideoPause` 这四处都不 await，' +
+    '提前打「静音之后已经播起来了」等于凭空造一条断言（§2 #2）',
+    p1.logs.length === 0 && el1.muted === true && el1.playCalls === 1 && pending && typeof pending.then === 'function',
+    JSON.stringify({ says: p1.logs.length, muted: el1.muted, playCalls: el1.playCalls }));
+
+  var pass = await pending;
+  check('⑧ 播成之后恰好说一句，带 `via` 与 `name`（谁按的静音要读得回来），并把 `play()` 的 resolve 值原样交回调用方',
+    p1.logs.length === 1 && p1.logs[0].level === 'warn' && p1.logs[0].message === PHRASE &&
+    p1.logs[0].meta.via === 'slide-media' && p1.logs[0].meta.name === 'x.mp4' && pass === 'RESOLVED-VALUE',
+    JSON.stringify({ says: p1.logs, passed: pass }));
+
+  var el1again = await p1.app._muteForAutoplayRetry.call(p1.app, el1, 'pause-resume');
+  check('⑨ 同一支第二次**不再占日志**（`_handleVideoPause` 在隐藏标签页里约每秒一拍，不节流就把整圈环冲满），' +
+    '但静音与重播照做 —— 只减说话，不减动手',
+    p1.logs.length === 1 && el1.playCalls === 2 && el1.muted === true && el1again === 'RESOLVED-VALUE',
+    JSON.stringify({ says: p1.logs.length, playCalls: el1.playCalls, muted: el1.muted, passed: el1again }));
+
+  var el2 = mkMedia('ok');
+  await p1.app._muteForAutoplayRetry.call(p1.app, el2, 'job-media', 'y.mp4');
+  check('⑩ 换一支重新说话（记账按元素走，不按"这轮兜过没有"走）：两支各一句，`via` 各说各的',
+    p1.logs.length === 2 && p1.logs[1].meta.via === 'job-media' && p1.logs[1].meta.name === 'y.mp4' &&
+    el2.playCalls === 1,
+    JSON.stringify({ says: p1.logs.length, vias: p1.logs.map(function (e) { return e.meta && e.meta.via; }) }));
+
+  var p2 = mkPair({ quarantined: true });
+  var elQ = mkMedia('ok');
+  var qVal = await p2.app._muteForAutoplayRetry.call(p2.app, elQ, 'reload');
+  check('⑪ 被隔离的那一支**不认领**（那句 warn 会让面板显示「视频播放中」，而它压根没在刷），但静音与重播照做、值照交回',
+    p2.logs.length === 0 && elQ.muted === true && elQ.playCalls === 1 && qVal === undefined,
+    JSON.stringify({ says: p2.logs.length, muted: elQ.muted, playCalls: elQ.playCalls }));
+
+  var p3 = mkPair();
+  var elT = mkMedia('throw');
+  var threwMsg = '';
+  try {
+    await p3.app._muteForAutoplayRetry.call(p3.app, elT, 'resume', 'manual');
+  } catch (eSync) {
+    threwMsg = String(eSync && eSync.message || '');
+  }
+  check('⑫ `play()` 同步抛时把**原始错误**原样 reject（`e.name` / `e.message` 都不许吞），且一句话都不说 —— ' +
+    '批次 95 的音源修复那一支要靠错误身份判格式不支持，吞掉它就顺手删了那条路（§2 #2 挂起与吞错两头的另一头）',
+    threwMsg === 'The play() request was interrupted' && p3.logs.length === 0,
+    JSON.stringify({ msg: threwMsg, says: p3.logs.length }));
+
+  var p4 = mkPair();
+  var elR = mkMedia('reject');
+  var rejectedName = '';
+  try {
+    await p4.app._muteForAutoplayRetry.call(p4.app, elR, 'slide-media');
+  } catch (eRej) {
+    rejectedName = String(eRej && eRej.name || '');
+  }
+  check('⑬ 重播那一发被拒（NotSupportedError 那一族）时错误对象**逐字段传出去**、不说话 —— ' +
+    '"没播起来"不许被记成"我们静音救活了"，否则面板那句是假的',
+    rejectedName === 'NotSupportedError' && p4.logs.length === 0,
+    JSON.stringify({ name: rejectedName, says: p4.logs.length }));
+
+  var p5 = mkPair();
+  var elS = mkMedia('sync', 'NOT-A-PROMISE');
+  var syncVal = null;
+  var syncThrew = '';
+  try {
+    syncVal = await p5.app._muteForAutoplayRetry.call(p5.app, elS, 'job-media', 'z.mp4');
+  } catch (eShape) {
+    syncThrew = String(eShape && eShape.message || eShape);
+  }
+  var directTotal = pairs.reduce(function (n, x) { return n + x.direct.count; }, 0);
+  check('⑭ `play()` 返回**不是 promise**（有的浏览器/桩就这么交回来）时既不抛也照说一句，值原样交回 —— ' +
+    '把这一格实现成"当场下结论"或"什么都不说"都是同一族错（§2 #14）',
+    syncThrew === '' && syncVal === 'NOT-A-PROMISE' && p5.logs.length === 1,
+    JSON.stringify({ threw: syncThrew, val: syncVal, says: p5.logs.length }));
+  check('⑮ 说话只有一处：助手自己**从不**直接调 `emitRuntimeLog`（五趟真跑下来直接出口计数为 0）—— ' +
+    '两处各写一遍就会互相打脸，且去重那本账管不到助手自己那一发',
+    directTotal === 0, JSON.stringify({ direct: directTotal, pairs: pairs.length }));
+}
+
+async function testCardSwitchHeldSpeaking() {
+  console.log('\n[66] 卡片切换的宽限窗不再沉默，且两句话共用同一份完成依据（批次 284 / 队列 #85）');
+
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var loopSrc = readSlice('64-tasks-loop.js');
+  var stateSrc = readSlice('10-config-state.js');
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 本轮两处改动的旁边就躺着解释性注释，不剥会把「以前一个字都不说」那句数成一次真沉默。
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+
+  var loopCode = stripComments(loopSrc);
+  var stateCode = stripComments(stateSrc);
+  var sw = bounds(loopCode, '_switchToNextLearningCard');
+  var resetBox = bounds(stateCode, '_resetRuntimeState');
+  var evBox = bounds(stripComments(readSlice('60-tasks-detect.js')), '_skipCompletedEvidence');
+  check('ⓐ 三个函数体都取得出来（取不到就是整段没上盘，红的是尺不是行为）',
+    sw.start >= 0 && resetBox.start >= 0 && evBox.start >= 0,
+    JSON.stringify({ sw: [sw.start, sw.end], reset: resetBox.start, ev: evBox.start }));
+  if (sw.start < 0 || resetBox.start < 0 || evBox.start < 0) return;
+
+  var swBody = sw.body;
+  var HELD = 'learning card switch held';
+  var SWITCHED = 'switch learning card before next unit';
+  var heldAt = swBody.indexOf("'" + HELD + "'");
+  var firstReturnTrue = swBody.indexOf('return true');
+  check('ⓑ 宽限窗那一支现在会说话，且说话排在那一发 `return true` **之前** —— ' +
+    '顺序倒了等于把「什么都不说」挪个位置（§2 #14「还不知道」不许实现成这一拍不说话）',
+    heldAt >= 0 && firstReturnTrue >= 0 && heldAt < firstReturnTrue,
+    JSON.stringify({ heldAt: heldAt, returnTrue: firstReturnTrue }));
+
+  // 「宽限窗说话」那一整块：从 `var holdKey =` 起到这一发 `return true` 止。
+  // （不能从 emit 那一行往前切 —— 限流的 if 与去重键都排在 emit **之前**，
+  //  从 emit 行往回切一格就把它们漏在块外，ⓓⓔⓚ 三格会一起读到空。）
+  var holdStart = swBody.indexOf('var holdKey =');
+  var holdBlock = holdStart >= 0 && firstReturnTrue > holdStart
+    ? swBody.slice(holdStart, firstReturnTrue)
+    : '';
+  var floorMatch = holdBlock.match(/>=\s*(\d{3,})/);
+  var HOLD_FLOOR = floorMatch ? Number(floorMatch[1]) : -1;
+  check('ⓒ 那一句话带 `reason`／`heldMs`／`leftMs` 三格，并通过 `Object.assign` 合入取证函数 —— ' +
+    '「谁挡的、已经过了多久、还要等多久」三样缺一样，下一轮就只能在日志里推',
+    /reason:\s*reason \|\| ''/.test(holdBlock) && /heldMs:\s*heldMs/.test(holdBlock) &&
+    /leftMs:\s*Math\.max\(0,\s*graceMs - heldMs\)/.test(holdBlock) &&
+    holdBlock.indexOf('Object.assign') >= 0 &&
+    holdBlock.indexOf('this._skipCompletedEvidence()') >= 0,
+    JSON.stringify({ block: holdBlock.replace(/\s+/g, ' ').slice(0, 220) }));
+
+  check('ⓓ 限流地板那个数**从源码读回来**、不许测试里写死（读回来是 ' + HOLD_FLOOR + ' 毫秒），且必须是个能用的正数',
+    HOLD_FLOOR > 0 && HOLD_FLOOR === Number((holdBlock.match(/>=\s*(\d{3,})/) || [])[1]),
+    JSON.stringify({ floor: HOLD_FLOOR, raw: (holdBlock.match(/>=\s*(\d{3,})/) || [])[0] }));
+
+  var keyLine = (holdBlock.match(/var holdKey = ([^\n]+)/) || [])[1] || '';
+  check('ⓔ 去重键由「上一次切换时刻 + 谁发起」两半拼成 —— 少任何一半都分不清是同一扇窗还是新窗' +
+    '（时刻变了不说 = 换了一节还闭嘴；发起者不带上 = 两个上游互相顶掉对方的那一句）',
+    keyLine.indexOf('_lastLearningTabSwitchAt') >= 0 && /reason/.test(keyLine) &&
+    swBody.indexOf('this._cardSwitchHoldKey !== holdKey') >= 0,
+    JSON.stringify({ keyLine: keyLine.trim() }));
+
+  var switchIdx = swBody.indexOf("'" + SWITCHED + "'");
+  var clickIdx = swBody.indexOf('.click()');
+  var evBeforeClick = swBody.indexOf('this._skipCompletedEvidence()');
+  check('ⓕ 成功那一支也合入同一份取证，且**取证据这一步排在 `click()` 之前** —— ' +
+    '切完之后 DOM 已是下一张卡，那时再问就是拿对岸的读数给旧页发证（§2 #18 同一件事必须先收敛成一个来源）',
+    switchIdx >= 0 && clickIdx >= 0 && evBeforeClick >= 0 && evBeforeClick < clickIdx &&
+    swBody.slice(switchIdx).indexOf('Object.assign') >= 0,
+    JSON.stringify({ ev: evBeforeClick, click: clickIdx, log: switchIdx }));
+
+  check('ⓖ 这一族只许有 `this._skipCompletedEvidence()` 一处取证据：64 片段里不再内联第二份 ' +
+    '`this._completionEvidence ||`，两句话的说话处也各只有一处',
+    (loopCode.match(/this\._completionEvidence/g) || []).length === 0 &&
+    (loopCode.match(new RegExp("'" + HELD + "'", 'g')) || []).length === 1 &&
+    (loopCode.match(new RegExp("'" + SWITCHED + "'", 'g')) || []).length === 1,
+    JSON.stringify({ inlineEvidence: (loopCode.match(/this\._completionEvidence/g) || []).length,
+      held: (loopCode.match(new RegExp("'" + HELD + "'", 'g')) || []).length,
+      switched: (loopCode.match(new RegExp("'" + SWITCHED + "'", 'g')) || []).length }));
+
+  var holdFields = ['_cardSwitchHoldKey', '_cardSwitchHoldAt'];
+  var fieldCensus = holdFields.map(function (n) {
+    return { name: n,
+      decl: (stateCode.match(new RegExp('^ {4}' + n + ':', 'gm')) || []).length,
+      reset: (resetBox.body.match(new RegExp('this\\.' + n + ' =', 'g')) || []).length };
+  });
+  check('ⓨ 两枚节流字段各只声明一次、且都在 `_resetRuntimeState` 里复位 —— ' +
+    '这是**日志节流**账（切完一节应当能重新说话），不是 §2 #13 那族跨轮防空转记账',
+    fieldCensus.every(function (f) { return f.decl === 1 && f.reset === 1; }) &&
+    stateCode.indexOf('_cardSwitchHoldKey: \'\',') >= 0 && stateCode.indexOf('_cardSwitchHoldAt: 0,') >= 0,
+    JSON.stringify(fieldCensus));
+
+  // ---- 行为那一半：在 node 里真跑（§7.7：集成层跑的是磁盘那一份，不是推的） ----
+  // 卡片桩把点击分成「点卡片」与「点可点子元素」两格，取证桩顺手记下
+  // 「收集依据那一刻已经点过几下」—— 「取证在点之前」由这两格相减给出，
+  // 不靠源码字符位置单独定案（ⓕ 是静态那层，ⓛ 是行为那层，各测各的）。
+  var mkApp = function (opts) {
+    var logs = [];
+    var app = {
+      configs: { stepSwitchGraceMs: 7000, stepSwitchInitDelayMs: 1 },
+      _lastLearningTabSwitchAt: opts.switchAt,
+      _cardSwitchHoldKey: opts.holdKey || '',
+      _cardSwitchHoldAt: opts.holdAt === undefined ? 0 : opts.holdAt,
+      _getActiveLearningCardIndex: function () { return 0; },
+      _findFallbackNextLearningCardIndex: function () { return -1; },
+      _getLearningCardText: function () { return '第二张卡'; },
+      _clearMediaPendingState: function () {},
+      _resetRuntimeState: function () { app.resetCalls += 1; },
+      _initCellData: function () {},
+      play: function () {},
+      resetCalls: 0, cardClicks: 0, childClicks: 0, evidenceAt: -2, evidenceCalls: 0
+    };
+    app.cards = [];
+    for (var i = 0; i < (opts.cardCount || 0); i++) {
+      var child = { click: function () { app.childClicks += 1; } };
+      var card = { index: i, click: function () { app.cardClicks += 1; } };
+      if (opts.subEl) card.querySelector = function () { return child; };
+      app.cards.push(card);
+    }
+    app._getLearningCards = function () { return app.cards; };
+    app._skipCompletedEvidence = function () {
+      app.evidenceCalls += 1;
+      app.evidenceAt = app.cardClicks + app.childClicks;
+      return { by: 'all-tasks-finished', tasks: 4, unfinished: 0, catalogMark: 'icon_Completed' };
+    };
+    app.__logs = logs;
+    var fn = Reflect.construct(Function, ['scaledMs', 'emitRuntimeLog',
+      'return (' + swBody + '\n    })'])(function (x) { return Number(x) || 0; },
+      function (level, message, meta) { logs.push({ level: level, message: message, meta: meta }); });
+    app.__run = function (reason) { return fn.call(app, reason); };
+    return app;
+  };
+
+  var now = Date.now();
+  var a = mkApp({ switchAt: now - 1200, cardCount: 3 });
+  var heldReturn = a.__run('skip-completed');
+  var firstLog = a.__logs[0];
+  check('ⓗ 真跑：宽限窗内交回 true 并出一句 ' + HELD + '，`reason`／`heldMs`／`leftMs`／`by` 四格都读得回来、' +
+    '`leftMs` 还是正数 —— 「还要等多久」说不出来就等于没修',
+    heldReturn === true && a.__logs.length === 1 && firstLog.level === 'info' &&
+    firstLog.meta.reason === 'skip-completed' && firstLog.meta.heldMs >= 1000 &&
+    firstLog.meta.leftMs > 0 && firstLog.meta.leftMs <= 7000 - 1000 && firstLog.meta.by === 'all-tasks-finished',
+    JSON.stringify({ ret: heldReturn, says: a.__logs.length, meta: firstLog && firstLog.meta }));
+
+  a._cardSwitchHoldAt = 0;
+  a.__run('skip-completed');
+  check('ⓘ 去重键独立承重：把地板那一半摘掉（`_cardSwitchHoldAt` 归零）后**同一扇窗同一个发起者**仍只 1 句 —— ' +
+    '这一格不是"靠地板兜住"，摘的是地板、红的应当是话变多',
+    a.__logs.length === 1, JSON.stringify({ says: a.__logs.length }));
+
+  var b = mkApp({ switchAt: now - 1200, cardCount: 3 });
+  b.__run('skip-completed');
+  b.__run('idle-section');
+  check('ⓙ 地板那一半也独立承重：换一个发起者（键不同了）但地板未到，仍只 1 句 —— ' +
+    '这一格摘的是键，红的应当同样是"话变多"（两半各摘一次，缺任何一半都测不出来）',
+    b.__logs.length === 1, JSON.stringify({ says: b.__logs.length }));
+
+  var c = mkApp({ switchAt: now - 1200, cardCount: 3, holdKey: 'x|other', holdAt: now - HOLD_FLOOR - 1 });
+  c.__run('idle-section');
+  check('ⓚ 地板到点 + 新发起者 → 再说一句：限流不许做成"这一族永远只说一句"，' +
+    '那等于把 §2 #14 那一族换成永久静音',
+    c.__logs.length === 1 && c.__logs[0].meta.reason === 'idle-section',
+    JSON.stringify({ says: c.__logs.length, key: c._cardSwitchHoldKey }));
+
+  var d = mkApp({ switchAt: 0, cardCount: 3 });
+  var dRet = d.__run('skip-completed');
+  check('ⓛ 真跑：过了宽限窗那一发**先收集依据再点**（取证时已发生的点击数为 0），点后出一句带同一份依据的话',
+    dRet === true && d.evidenceCalls === 1 && d.evidenceAt === 0 && d.cardClicks === 1 &&
+    d.__logs.length === 1 && d.__logs[0].message === SWITCHED && d.__logs[0].meta.by === 'all-tasks-finished' &&
+    d.__logs[0].meta.from === 1 && d.__logs[0].meta.to === 2 && d.__logs[0].meta.unfinished === 0,
+    JSON.stringify({ clicks: d.cardClicks, evidenceAt: d.evidenceAt, calls: d.evidenceCalls,
+      meta: d.__logs[0] && d.__logs[0].meta }));
+
+  var e = mkApp({ switchAt: 0, cardCount: 3, subEl: true });
+  var eRet = e.__run('next-unit');
+  check('ⓜ 卡片自带可点子元素时点的是子元素（卡片本身 0 下）—— 桩打在**动作**上，' +
+    '不把整句生产方法换成计数器（§5「桩要打在动作上」）',
+    eRet === true && e.childClicks === 1 && e.cardClicks === 0,
+    JSON.stringify({ child: e.childClicks, card: e.cardClicks }));
+
+  var single = mkApp({ switchAt: 0, cardCount: 1 });
+  var sRet = single.__run('skip-completed');
+  check('ⓝ 单卡页这一族**一个字都不说**也不取证（直接交 false）—— 它的出口是 `_skipIfCompleted` ' +
+    '那句 `skip completed`，新话不许接管那一格（§2 #16 c 同族：同页该留的声音要点名保住）',
+    sRet === false && single.__logs.length === 0 && single.evidenceCalls === 0,
+    JSON.stringify({ ret: sRet, says: single.__logs.length, evidence: single.evidenceCalls }));
+
+  // ---- 取证函数自己：什么都读不到时既不抛、也不交出对象（本轮两句话都靠它） ----
+  var mkBlind = function () {
+    var app = {
+      _collectVisibleTaskFrames: function () { throw new TypeError('no frames'); },
+      _diagnoseQuestionScan: function () { throw new TypeError('no diag'); },
+      _studyProgressKey: function () { return 'k1'; },
+      _getCurrentTitle: function () { return 't1'; },
+      _catalogItemForChapter: function () { throw new TypeError('no catalog'); },
+      _catalogUnfinishedCount: function () { throw new TypeError('no count'); }
+    };
+    return { app: app, fn: Reflect.construct(Function,
+      ['return (' + evBox.body + '\n    })'])() };
+  };
+  var blind = mkBlind();
+  var blindThrew = '';
+  var ev0 = null;
+  try {
+    ev0 = blind.fn.call(blind.app);
+  } catch (eBlind) {
+    blindThrew = String(eBlind && eBlind.message || eBlind);
+  }
+  var evKeys = ev0 ? Object.keys(ev0) : [];
+  var objVals = ev0 ? evKeys.filter(function (k) {
+    return ev0[k] && typeof ev0[k] === 'object';
+  }) : ['(取不出)'];
+  check('ⓞ 取证函数在每样读数都拿不到时**既不抛也不交对象**：交回的是全标量、`by` 落在 `unknown` —— ' +
+    '它现在喂两句日志，一旦自己抛出就把整拍顶掉（§2 #1 跨域裸读那一族最难查的正是这种静默打断）',
+    blindThrew === '' && objVals.length === 0 && ev0 && ev0.by === 'unknown' &&
+    ev0.tasks === 0 && ev0.unfinished === 0 && typeof ev0.retryLeftMs === 'number',
+    JSON.stringify({ threw: blindThrew, objects: objVals, keys: evKeys.length }));
+}
+
+async function testRateEpochAbandon() {
+  console.log('\n[67] 倍速探测的 epoch 判据有了唯一写入点，在途探测随换任务点真作废（批次 285 / 队列 #86）');
+
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  // 注释不许进证据（§5「静态 grep 方法体时，注释也照样进证据」）：剥成等长空格、位置不动。
+  // 本轮写入点那一行旁边就躺着解释性注释，不剥会把注释里提到的写法数成一次真赋值。
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    var start = at >= 0 ? src.indexOf('function', at) : -1;
+    var end = start >= 0 ? src.indexOf('\n    },', start) : -1;
+    return { start: start, end: end, body: start >= 0 && end > start ? src.slice(start, end) : '' };
+  };
+
+  var mediaCode = stripComments(readSlice('40-media.js'));
+  var stateCode = stripComments(readSlice('10-config-state.js'));
+  var resetBox = bounds(mediaCode, '_resetRateDetection');
+  var schedBox = bounds(mediaCode, '_scheduleMaxRateDetection');
+  var runtimeBox = bounds(stateCode, '_resetRuntimeState');
+
+  check('ⓐ 唯一写入点落在 `_resetRateDetection` 里，形制是「只加一」而不是复位成 0，'
+    + '读不回这一行就还是队列 #86 那个「全仓 0 个写入点、判据永远比对 0 与 0」的死形',
+    resetBox.start >= 0 && /this\._rateEpoch = \(this\._rateEpoch \|\| 0\) \+ 1;/.test(resetBox.body),
+    JSON.stringify({ at: resetBox.start, hasBump: /this\._rateEpoch/.test(resetBox.body) }));
+  if (resetBox.start < 0 || schedBox.start < 0) return;
+
+  var sliceNames = fs.readdirSync(path.join(ROOT, 'src/page')).filter(function (n) { return /\.js$/.test(n); });
+  var allAssign = 0, zeroAssign = 0, where = [];
+  sliceNames.forEach(function (n) {
+    var code = stripComments(readSlice(n));
+    var a = (code.match(/this\._rateEpoch =/g) || []).length;
+    var z = (code.match(/this\._rateEpoch = 0/g) || []).length;
+    allAssign += a; zeroAssign += z;
+    if (a || z) where.push(n + ' ' + a + '/' + z);
+  });
+  check('ⓑ 全仓只增不清：src/page 各片段剥注释后 `this._rateEpoch =` 赋值恰好 1 处（就是 ⓐ 那一行）、'
+    + '复位成 0 的赋值 0 处，`_resetRuntimeState` 里也一枚都没有 —— 复位会把 epoch-0 的旧在途回调放行，'
+    + '等于白修（AGENTS §2 #13 增量代号同族）',
+    allAssign === 1 && zeroAssign === 0 && runtimeBox.body.indexOf('this._rateEpoch') < 0,
+    JSON.stringify({ assign: allAssign, zero: zeroAssign, where: where, inRuntimeReset: runtimeBox.body.indexOf('this._rateEpoch') }));
+
+  var guardCount = (schedBox.body.match(/\(self\._rateEpoch \|\| 0\) !== epoch/g) || []).length;
+  check('ⓒ 三处 epoch 守卫仍在 `_scheduleMaxRateDetection` 里（`.then` 一处、`.catch` 一处、暂停等待的定时器一处），'
+    + '写入点接上之后它们才开始承重，少了任何一处都有一条「旧代号的回调」还能说话',
+    guardCount === 3,
+    JSON.stringify({ guards: guardCount }));
+
+  var condClear = (schedBox.body.match(/if \(self\._rateDetectVideo === video\) self\._rateDetectVideo = null;/g) || []).length;
+  var bareClear = (schedBox.body.match(/(^|\n)\s*self\._rateDetectVideo = null;/g) || []).length;
+  check('ⓓ 暂停等待放弃那一支改成**只清自己这支**的登记（条件清法，与 `.then`/`.catch` 两处同一口径），'
+    + '整段裸清只剩 runDetect 开头隔离那一处 —— 换任务点后新视频已经登记，无条件置空会把新那支一并抹掉',
+    condClear === 3 && bareClear === 1,
+    JSON.stringify({ conditional: condClear, bare: bareClear }));
+
+  var declCount = (stateCode.match(/^\s*_rateEpoch: 0,/m) || []).length;
+  check('ⓔ 字段在 `10-config-state.js` 里恰好声明一次，初值 0（声明表漏了它，`npm run check` 第 15 项会点名；'
+    + '这里钉的是「恰好一枚」，两份声明就是两个真相）',
+    declCount === 1,
+    JSON.stringify({ decl: declCount }));
+
+  var calls = [];
+  var re = /this\._resetRateDetection\(\)/g;
+  var m;
+  while ((m = re.exec(mediaCode))) calls.push({ at: m.index, follow: mediaCode.slice(m.index, m.index + 160) });
+  check('ⓚ 两个调用点（换任务点、loadedmetadata）后面都**紧跟着一发 `_ensurePlaybackRate`**，'
+    + '拨 epoch 的唯一入口是「作废 + 立刻重排」成对出现的，哪天有人单独调 reset 而不重排，'
+    + '那一支媒体就静默掉回 1x，本格当场红',
+    calls.length === 2 && calls.every(function (c) { return c.follow.indexOf('_ensurePlaybackRate(') >= 0; }),
+    JSON.stringify(calls));
+
+  // ---- 行为那一半：在 node 里真跑（§7.7：集成层跑的是磁盘那一份） ----
+  var logs67 = [];
+  var say67 = function (level, message, meta) { logs67.push({ level: level, message: String(message || ''), meta: meta }); };
+  var spoke67 = function (prefix) {
+    return logs67.filter(function (mm) { return mm.message.indexOf(prefix) === 0; });
+  };
+  var pausedTimers67 = [];
+  var fakeSetInterval67 = function (fn, ms) {
+    var id = pausedTimers67.length + 1;
+    pausedTimers67.push({ id: id, fn: fn, ms: ms, cleared: false });
+    return id;
+  };
+  var fakeClearInterval67 = function (id) {
+    for (var z = 0; z < pausedTimers67.length; z++) if (pausedTimers67[z].id === id) pausedTimers67[z].cleared = true;
+  };
+  var mediaRaw = readSlice('40-media.js');
+  var clampFn = Reflect.construct(Function, ['return (' +
+    (function () {
+      var b = bounds(mediaCode, '_clampAutoRate');
+      return b.body;
+    })() + '\n    })'])();
+  var menuFn = Reflect.construct(Function, ['textOf', 'return (' +
+    bounds(mediaCode, '_readRateMenuMax').body + '\n    })'])(
+    function (el) { return String((el && (el.textContent || el.innerText)) || ''); });
+  var schedFn = Reflect.construct(Function, ['emitRuntimeLog', 'setInterval', 'clearInterval', 'return (' +
+    schedBox.body + '\n    })'])(
+    say67, fakeSetInterval67, fakeClearInterval67);
+  // `_detectMaxPlaybackRate` 是 async 方法（体内有 `return await`），bounds 从 `function` 关键字切，
+  // async 两个字留在切点之前 —— 包装时要补回去，否则 Function 构造器当场 SyntaxError（§5 同族：红 0 条先问跑没跑到）
+  var detectFn = Reflect.construct(Function, ['emitRuntimeLog', 'return (async ' +
+    bounds(mediaCode, '_detectMaxPlaybackRate').body + '\n    })'])(say67);
+  var resetFn = Reflect.construct(Function, ['return (' + resetBox.body + '\n    })'])();
+
+  var mkVideo67 = function (opt) {
+    opt = opt || {};
+    return {
+      tagName: 'VIDEO',
+      paused: opt.paused === true,
+      closest: function () { return null; },
+      ownerDocument: { querySelectorAll: function () { return opt.menuCells || []; } }
+    };
+  };
+  var mkApp67 = function () {
+    var app = {
+      configs: {}, _detectedMaxRate: 0, _rateDetectVideo: null, _rateDetectBusy: false,
+      _rateEpoch: 0, _videoEl: null, _rateLockedBy: '', _rateUnknownVideo: null, _rateUnknownTries: 0,
+      applyCalls: [], guardClears: 0
+    };
+    // 隔离谓词与本族无关（epoch 行为不经过它），钉成恒 false 并在这里说清，别让读者以为它在承重
+    app._isMediaQuarantined = function () { return false; };
+    app._getVideoEl = function () { return app._videoEl; };
+    app._ensurePlaybackRate = function (v, r) { app.applyCalls.push({ reason: String(r || '') }); };
+    app._clearCourseGuard = function () { app.guardClears += 1; };
+    app._resetRateDetection = function () { return resetFn.call(app); };
+    app._scheduleMaxRateDetection = function (v) { return schedFn.call(app, v); };
+    app._detectMaxPlaybackRate = function (v) { return detectFn.call(app, v); };
+    app._readRateMenuMax = function (v) { return menuFn.call(app, v); };
+    app._clampAutoRate = function (r) { return clampFn.call(app, r); };
+    return app;
+  };
+  async function flush67() {
+    for (var i = 0; i < 8; i++) await new Promise(function (r) { setTimeout(r, 0); });
+  }
+
+  // ⓯ 正面：全新 app、菜单列出 2.0x，schedule 一发就该量到并说话、落档、交回应用那一发
+  var vPos = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  var appPos = mkApp67();
+  appPos._scheduleMaxRateDetection(vPos);
+  await flush67();
+  check('⓯ 正面（epoch 守卫不许把新鲜探测也按死）：菜单 2.0x 一次量到，`_detectedMaxRate` 2、'
+    + '`auto playback rate detected` 恰一句、应用那一发带着 `auto-rate` 理由，busy 归位',
+    Number(appPos._detectedMaxRate) === 2 && spoke67('auto playback rate detected').length === 1 &&
+    appPos.applyCalls.length === 1 && appPos.applyCalls[0].reason === 'auto-rate' &&
+    appPos._rateDetectBusy === false,
+    JSON.stringify({ detected: appPos._detectedMaxRate, says: spoke67('auto playback rate detected').length,
+      applies: appPos.applyCalls, busy: appPos._rateDetectBusy }));
+
+  // ⓰ 在途作废：探测悬着没回话时换任务点，旧代号的回话不许再写、不许再说话
+  var vStale = mkVideo67({});
+  var appStale = mkApp67();
+  var deferred = null;
+  appStale._detectMaxPlaybackRate = function () {
+    deferred = {};
+    deferred.promise = new Promise(function (res) { deferred.resolve = res; });
+    return deferred.promise;
+  };
+  appStale._scheduleMaxRateDetection(vStale);
+  await flush67();
+  var pendingAtReset = deferred && appStale._rateDetectBusy === true;
+  // logs67 是整段共用的（§5 同段夹具共用收集器的老形状），断言只许看「这一格有没有多出一句」
+  var saysBefore67 = spoke67('auto playback rate detected').length;
+  appStale._resetRateDetection();
+  var epochAfterReset = appStale._rateEpoch;
+  deferred.resolve(2.5);
+  await flush67();
+  check('⓰ 在途作废：探测悬着时 `_resetRateDetection` 把 epoch 拨到 1，迟到的回话（2.5）不再写 '
+    + '`_detectedMaxRate`、不再说「量到了」、也不往任何视频上应用，但 busy 照旧归位（不泄漏）',
+    pendingAtReset === true && epochAfterReset === 1 && Number(appStale._detectedMaxRate) === 0 &&
+    spoke67('auto playback rate detected').length === saysBefore67 && appStale.applyCalls.length === 0 &&
+    appStale._rateDetectBusy === false,
+    JSON.stringify({ pendingAtReset: pendingAtReset, epoch: epochAfterReset, detected: appStale._detectedMaxRate,
+      says: spoke67('auto playback rate detected').length, saysBefore: saysBefore67,
+      applies: appStale.applyCalls.length, busy: appStale._rateDetectBusy }));
+
+  // ⓱ 作废之后的新探测照常（只作废旧代号，不许把这一支媒体永久按死）
+  // 上一格把 `_detectMaxPlaybackRate` 换成了悬置桩，这里先接回真方法再排 —— 桩的 promise 没人 resolve，
+  // 不接回这一格红的是「桩没回话」，不是「作废把媒体按死」（§5「注入要按只破那一格写」同族）。
+  // ⓰ 的迟到回话在注入树里会真写这一枚共享 app，所以说话/应用两栏都取**本格前后差**，不取绝对值。
+  var vNext = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  appStale._detectMaxPlaybackRate = function (v) { return detectFn.call(appStale, v); };
+  var saysBeforeT67 = spoke67('auto playback rate detected').length;
+  var appliesBeforeT67 = appStale.applyCalls.length;
+  appStale._scheduleMaxRateDetection(vNext);
+  await flush67();
+  check('⓱ 作废只认代号不认终身：同一个 app 在 reset 之后重新排的那一发照常量到 2、恰好多说一句、恰好多应用一次（两栏取本格前后差）',
+    Number(appStale._detectedMaxRate) === 2 && spoke67('auto playback rate detected').length === saysBeforeT67 + 1 &&
+    appStale.applyCalls.length === appliesBeforeT67 + 1,
+    JSON.stringify({ detected: appStale._detectedMaxRate, says: spoke67('auto playback rate detected').length,
+      saysBefore: saysBeforeT67, applies: appStale.applyCalls.length, appliesBefore: appliesBeforeT67 }));
+
+  // ⓲ 暂停等待那一支：旧代号的 timer 到点要自己收摊，且不许把新视频的登记一并抹掉
+  var vOld = mkVideo67({ paused: true, menuCells: [{ textContent: '2.0x' }] });
+  var vNew = mkVideo67({ menuCells: [{ textContent: '2.0x' }, { textContent: '1.0x' }] });
+  var appC = mkApp67();
+  appC._scheduleMaxRateDetection(vOld);
+  var oldTimer = null;
+  for (var z = pausedTimers67.length - 1; z >= 0; z--) if (!pausedTimers67[z].cleared) { oldTimer = pausedTimers67[z]; break; }
+  appC._resetRateDetection();
+  appC._scheduleMaxRateDetection(vNew);
+  await flush67();
+  var saysAfterNew = spoke67('auto playback rate detected').length;
+  oldTimer.fn();
+  check('⓲ 暂停等待的旧 timer 到点自己收摊：interval 被清、busy 归位、新视频的登记原样留着'
+    + '（无条件置空正是本轮一并修掉的那半），收摊这一下也不许多说一句',
+    oldTimer && oldTimer.cleared === true && appC._rateDetectBusy === false &&
+    appC._rateDetectVideo === vNew && spoke67('auto playback rate detected').length === saysAfterNew,
+    JSON.stringify({ cleared: oldTimer && oldTimer.cleared, busy: appC._rateDetectBusy,
+      pointerIsNew: appC._rateDetectVideo === vNew,
+      says: spoke67('auto playback rate detected').length, saysAfterNew: saysAfterNew }));
+}
+
+async function testMediaFaultGraceAndGiveUpPrune() {
+  console.log('\n[68] 一次网络抖动不再把视频判成「不会」，放弃名单写侧自回收（批次 341 / 队列 #138）');
+  // 片段自己读，段内助手自己配（§5「read 是段内局部量」：跨段抄 idioms 会把整段顶掉）。
+  var readSlice = function (name) {
+    return fs.readFileSync(path.join(ROOT, 'src/page', name), 'utf8').replace(/\r\n/g, '\n');
+  };
+  var loopSrc = readSlice('64-tasks-loop.js');
+  var mediaSrc = readSlice('40-media.js');
+  var consSrc = readSlice('00-shell-constants.js');
+  var detectSrc = readSlice('60-tasks-detect.js');
+  var libsSrc = fs.readFileSync(path.join(ROOT, 'libs/runtime-policy.js'), 'utf8').replace(/\r\n/g, '\n');
+  var bounds = function (src, name) {
+    var at = src.indexOf('\n    ' + name + ': ');
+    if (at < 0) return { start: -1, end: -1 };
+    var fnAt = src.indexOf('function', at);
+    if (fnAt < 0) return { start: -1, end: -1 };
+    var start = src.slice(fnAt - 6, fnAt) === 'async ' ? fnAt - 6 : fnAt;
+    return { start: start, end: src.indexOf('\n    },', start) };
+  };
+  var body = function (src, name) {
+    var r = bounds(src, name);
+    return (r.start < 0 || r.end <= r.start) ? '' : src.slice(r.start, r.end);
+  };
+  // 注释不许进证据（§5）：静态 needle 一律先在剥过注释的文本上数。
+  var code = function (src, name) { return stripComments(body(src, name)); };
+  var build = function (src, name, inj) {
+    var text = body(src, name);
+    if (!text) return null;
+    var keys = Object.keys(inj || {});
+    var made = Reflect.construct(Function, keys.concat(['return (' + text + '\n    })']));
+    return made.apply(null, keys.map(function (k) { return inj[k]; }));
+  };
+  // 配置里的默认值写成 `NAME: 数字,`，readProductConstant 只认 `var NAME = ...;`，量不到这一族。
+  var confNum = function (src, name) {
+    var m = new RegExp('\\b' + name + ':\\s*(\\d+)\\s*,').exec(src);
+    return m ? Number(m[1]) : -1;
+  };
+  var giveUpTtl = readProductConstant(consSrc, 'TASK_GIVEUP_TTL_MS');
+  var graceMs = confNum(consSrc, 'documentSkipTimeoutMs');
+  var says = [];
+  var say = function (level, name, payload) { says.push({ level: level, name: name, payload: payload }); };
+  var spoke = function (name) { return says.filter(function (r) { return r.name === name; }); };
+  var quiet = function () { says.length = 0; };
+  var GRACE_LOG = 'task point stuck on a media fault, grace started';
+  var RETRY_LOG = 'task point stuck, will retry';
+  var GIVEUP_LOG = 'task point given up (stuck without progress)';
+  var PRUNE_LOG = 'give-up list pruned';
+  var STORE_KEY = 'omitone:task-giveup';
+  var store = Object.create(null);
+  var storeBoom = false;
+  var fakeLS = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem: function (k, v) { if (storeBoom) { throw new Error('QuotaExceededError'); } store[k] = String(v); },
+    removeItem: function (k) { delete store[k]; }
+  };
+  var disk = function () { try { return JSON.parse(store[STORE_KEY] || '{}'); } catch (e) { return null; } };
+  var seed = function (obj) { store[STORE_KEY] = JSON.stringify(obj); };
+
+  var fErr = build(mediaSrc, '_mediaErrorCode', {});
+  var fFault = build(mediaSrc, '_jobMediaFault', {});
+  var fSnap = build(loopSrc, '_taskProgressSnapshot', {});
+  var fCell = build(loopSrc, '_mediaFaultCell', {});
+  var fGrace = build(loopSrc, '_mediaFaultGrace', {});
+  var fKey = build(loopSrc, '_taskPointKey', {});
+  var fMap = build(loopSrc, '_taskGiveUpMap', { localStorage: fakeLS });
+  var fAlive = build(loopSrc, '_isTaskGivenUp', { TASK_GIVEUP_TTL_MS: giveUpTtl });
+  var fMark = build(loopSrc, '_markTaskGivenUp', { localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say });
+  var fClear = build(loopSrc, '_clearTaskGiveUp', { localStorage: fakeLS });
+  var fCount = build(loopSrc, '_countTaskIncomplete', { emitRuntimeLog: say });
+  var kit = {
+    _mediaErrorCode: fErr, _jobMediaFault: fFault, _taskProgressSnapshot: fSnap, _mediaFaultCell: fCell,
+    _mediaFaultGrace: fGrace, _taskPointKey: fKey, _taskGiveUpMap: fMap, _isTaskGivenUp: fAlive,
+    _markTaskGivenUp: fMark, _clearTaskGiveUp: fClear, _countTaskIncomplete: fCount
+  };
+  var unbuilt = Object.keys(kit).filter(function (n) { return !kit[n]; });
+  check('68-0 十一件套都能从片段里切出来，两把常数都读得回（切不出等于改名而断言恒绿）',
+    unbuilt.length === 0 && giveUpTtl > 0 && graceMs > 0,
+    JSON.stringify({ unbuilt: unbuilt, ttl: giveUpTtl, graceMs: graceMs }));
+  if (unbuilt.length || giveUpTtl <= 0 || graceMs <= 0) return;
+
+  var mkMedia = function (o) {
+    var m = { currentTime: 12, duration: 600, readyState: 4, networkState: 1, error: null };
+    var src = o || {};
+    for (var k in src) { if (Object.prototype.hasOwnProperty.call(src, k)) m[k] = src[k]; }
+    return m;
+  };
+  // 'unreadable' 那一格唯一可达路径：readyState 的 getter 自己抛（快照只读 currentTime，门照旧开着）。
+  var mkDeadMedia = function () {
+    var m = mkMedia();
+    Object.defineProperty(m, 'readyState', {
+      configurable: true,
+      get: function () { throw new Error('detached'); }
+    });
+    return m;
+  };
+  var mkDoc = function (media, scroll, boomQs) {
+    var s = scroll || { scrollHeight: 800, clientHeight: 600, scrollTop: 40 };
+    return {
+      querySelector: function () { if (boomQs) { throw new Error('cross-origin'); } return media || null; },
+      scrollingElement: s, documentElement: s
+    };
+  };
+  var mkJob = function (id, doc, otherInfo) {
+    return {
+      jobid: id, name: '队列138-' + id, doc: doc,
+      attachment: { property: { module: 'insertvideo' }, otherInfo: otherInfo || '' }
+    };
+  };
+  var mkApp = function (opt) {
+    opt = opt || {};
+    var cfg = { taskGiveUpAttempts: opt.attempts || 4 };
+    if (opt.graceMs !== undefined) cfg.documentSkipTimeoutMs = opt.graceMs;
+    return {
+      configs: cfg, _taskAttempts: Object.create(null), _taskProgress: null, _taskFaultSince: null,
+      _taskGiveUpStoreKey: STORE_KEY,
+      _mediaErrorCode: fErr, _jobMediaFault: fFault, _taskProgressSnapshot: fSnap, _mediaFaultCell: fCell,
+      _mediaFaultGrace: fGrace, _taskPointKey: fKey, _taskGiveUpMap: fMap, _isTaskGivenUp: fAlive,
+      _markTaskGivenUp: fMark, _clearTaskGiveUp: fClear,
+      _safeJsonParse: function (raw, dflt) { try { return JSON.parse(raw); } catch (e) { return dflt; } },
+      _scanForeignExtensionArtifacts: function () { return { state: 'none', ids: [] }; },
+      _noteForeignExtensionHint: function () {}
+    };
+  };
+  var app0 = mkApp();
+  var cellOf = function (app, job) { return fCell.call(app, job); };
+  var faultOf = function (app, job) { return fFault.call(app, job); };
+  var resetStore = function () { storeBoom = false; for (var kk in store) { delete store[kk]; } };
+
+  // —— A：`_jobMediaFault` 五格各占一格，纯只读 ——
+  check('68-A1 没有文档（null／undefined／无 doc 键）都交空串而不抛',
+    faultOf(app0, null) === '' && faultOf(app0, undefined) === '' &&
+    faultOf(app0, { jobid: 'A1' }) === '' && faultOf(app0, { doc: {} }) === '',
+    JSON.stringify([faultOf(app0, null), faultOf(app0, { jobid: 'A1' }), faultOf(app0, { doc: {} })]));
+  check('68-A2 文档里压根没有媒体元素交空串（这一格是「不是媒体」，不是「坏了」）',
+    faultOf(app0, mkJob('A2', mkDoc(null))) === '',
+    'got: ' + faultOf(app0, mkJob('A2', mkDoc(null))));
+  var brokenAll = [1, 2, 3, 4].map(function (c) {
+    return faultOf(app0, mkJob('A3' + c, mkDoc(mkMedia({ error: { code: c } }))));
+  }).join(',');
+  check('68-A3 error.code 一到四（ABORT／NETWORK／DECODE／SRC）都读成 broken',
+    brokenAll === 'broken,broken,broken,broken', 'codes: ' + brokenAll);
+  var noSrcBoth = [
+    faultOf(app0, mkJob('A4a', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 3 })))),
+    faultOf(app0, mkJob('A4b', mkDoc(mkMedia({ readyState: 0, duration: NaN, networkState: 3 }))))
+  ].join(',');
+  check('68-A4 挂不上源（readyState 0 且时长不是正数，0 与 NaN 都算）读成 no-source',
+    noSrcBoth === 'no-source,no-source', 'both: ' + noSrcBoth);
+  var loadingBoth = [
+    faultOf(app0, mkJob('A5a', mkDoc(mkMedia({ readyState: 0, duration: 300, networkState: 2 })))),
+    faultOf(app0, mkJob('A5b', mkDoc(mkMedia({ readyState: 2, duration: 300, networkState: 2 }))))
+  ].join(',');
+  check('68-A5 还在取流（networkState 2）读成 loading，时长已知的 readyState 0 不落 no-source',
+    loadingBoth === 'loading,loading', 'both: ' + loadingBoth);
+  check('68-A6 健康的媒体交空串 —— 这一格必须开闸放行，不许顺手按住',
+    faultOf(app0, mkJob('A6', mkDoc(mkMedia()))) === '',
+    'got: ' + faultOf(app0, mkJob('A6', mkDoc(mkMedia()))));
+  check('68-A7 顺序不能倒：解码器死了优先于「没源」与「还在取流」（broken 最硬）',
+    faultOf(app0, mkJob('A7', mkDoc(mkMedia({ error: { code: 2 }, readyState: 0, duration: 0, networkState: 2 })))) === 'broken',
+    'got: ' + faultOf(app0, mkJob('A7', mkDoc(mkMedia({ error: { code: 2 }, readyState: 0, duration: 0, networkState: 2 })))));
+  check('68-A8 「没源」优先于「还在取流」（readyState 0 + 时长 0 + networkState 2）',
+    faultOf(app0, mkJob('A8', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 2 })))) === 'no-source',
+    'got: ' + faultOf(app0, mkJob('A8', mkDoc(mkMedia({ readyState: 0, duration: 0, networkState: 2 })))));
+  var deadSay = 0;
+  try {
+    deadSay = faultOf(app0, mkJob('A9', mkDoc(mkDeadMedia())));
+  } catch (e) { deadSay = 'THREW:' + e.message; }
+  check('68-A9 元素被摘走（读 readyState 就抛）读成 unreadable，异常不外溢打断这一拍',
+    deadSay === 'unreadable', 'got: ' + deadSay);
+  check('68-A10 error.code 越界（9）不算 broken，落回它真实的形状 no-source',
+    faultOf(app0, mkJob('A10', mkDoc(mkMedia({ error: { code: 9 }, readyState: 0, duration: 0 })))) === 'no-source',
+    'got: ' + faultOf(app0, mkJob('A10', mkDoc(mkMedia({ error: { code: 9 }, readyState: 0, duration: 0 })))));
+  var faultCode = code(mediaSrc, '_jobMediaFault');
+  var impure = ['localStorage', 'emitRuntimeLog', '_taskFaultSince', '_taskAttempts', '.play(', '.pause(', '.setAttribute(', '.src =', 'querySelectorAll(']
+    .filter(function (needle) { return faultCode.indexOf(needle) >= 0; });
+  check('68-A11 探伤是纯只读：不写盘、不说话、不动播放器、不碰那三本账（只许减少动手）',
+    impure.length === 0 && faultCode.indexOf('querySelector(') >= 0,
+    JSON.stringify({ offenders: impure, hasQuery: faultCode.indexOf('querySelector(') >= 0 }));
+  var pendingCode = code(mediaSrc, '_isActiveMediaPending');
+  var shapeExpr = 'Number(media.readyState) === 0 && !(Number(media.duration) > 0)';
+  check('68-A12 「没源」的形状判据与认领那一份逐字同一句（两处各写一份必然各自漂移）',
+    faultCode.indexOf(shapeExpr) >= 0 && pendingCode.indexOf(shapeExpr) >= 0,
+    JSON.stringify({ inFault: faultCode.indexOf(shapeExpr), inPending: pendingCode.indexOf(shapeExpr) }));
+
+  // —— B：`_mediaFaultCell` 那道门 ——
+  check('68-B1 没有文档的活（刷新前那一族）落 not-media，门不开',
+    cellOf(app0, mkJob('B1', null)) === 'not-media' && cellOf(app0, { jobid: 'B1b', name: 'x' }) === 'not-media',
+    JSON.stringify([cellOf(app0, mkJob('B1', null)), cellOf(app0, { jobid: 'B1b', name: 'x' })]));
+  var scrollDoc = mkDoc(null, { scrollHeight: 3000, clientHeight: 600, scrollTop: 120 });
+  check('68-B2 翻页类任务点（没有媒体、能滚 2400）落 not-media —— 宽限窗不许管它',
+    cellOf(app0, mkJob('B2', scrollDoc)) === 'not-media',
+    'snap: ' + fSnap.call(app0, mkJob('B2', scrollDoc)));
+  check('68-B3 既没媒体也滚不动（一屏装得下）落 not-media',
+    cellOf(app0, mkJob('B3', mkDoc(null, { scrollHeight: 600, clientHeight: 600, scrollTop: 0 }))) === 'not-media',
+    'got: ' + cellOf(app0, mkJob('B3', mkDoc(null, { scrollHeight: 600, clientHeight: 600, scrollTop: 0 }))));
+  check('68-B4 媒体健康时交空串（不是 not-media）—— 门开着，由它去把旧账删掉',
+    cellOf(app0, mkJob('B4', mkDoc(mkMedia()))) === '',
+    'got: ' + JSON.stringify(cellOf(app0, mkJob('B4', mkDoc(mkMedia())))));
+  check('68-B5 解码器死了这一格从门里读回 broken',
+    cellOf(app0, mkJob('B5', mkDoc(mkMedia({ error: { code: 4 } })))) === 'broken',
+    'got: ' + cellOf(app0, mkJob('B5', mkDoc(mkMedia({ error: { code: 4 } })))));
+  check('68-B6 摘走的元素从门里读回 unreadable',
+    cellOf(app0, mkJob('B6', mkDoc(mkDeadMedia()))) === 'unreadable',
+    'got: ' + cellOf(app0, mkJob('B6', mkDoc(mkDeadMedia()))));
+  check('68-B7 querySelector 自己抛（跨域那一族）仍落 not-media —— 门只认 media: 前缀，读不出不许当故障',
+    cellOf(app0, mkJob('B7', mkDoc(mkMedia(), null, true))) === 'not-media',
+    'got: ' + cellOf(app0, mkJob('B7', mkDoc(mkMedia(), null, true))));
+
+  // —— C：`_mediaFaultGrace` 的账 ——
+  var appC = mkApp();
+  var keyC = 'job:C1';
+  fGrace.call(appC, keyC, 'broken');
+  var armed = Number(appC._taskFaultSince[keyC] || 0) > 0;
+  var rC1 = fGrace.call(appC, keyC, '');
+  check('68-C1 空串那一格把时间戳交回（健康的一拍负责清账），并说不许按住',
+    armed && rC1.held === false && !Object.prototype.hasOwnProperty.call(appC._taskFaultSince, keyC),
+    JSON.stringify({ armed: armed, held: rC1.held, still: Object.prototype.hasOwnProperty.call(appC._taskFaultSince, keyC) }));
+  var rC2 = fGrace.call(mkApp(), 'job:C2', 'broken');
+  check('68-C2 窗口沿用现成配置键 documentSkipTimeoutMs 的读数，没为宽限窗新开一枚',
+    rC2.windowMs === graceMs && code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0,
+    JSON.stringify({ cell: rC2.windowMs, source: graceMs }));
+  var appC3 = mkApp();
+  var rC3 = fGrace.call(appC3, 'job:C3', 'unreadable');
+  check('68-C3 unreadable 既不拨表也不按住 —— 「读不出」不许白送一段宽限',
+    rC3.held === false && rC3.first === false && !Object.prototype.hasOwnProperty.call(appC3._taskFaultSince || {}, 'job:C3'),
+    JSON.stringify({ held: rC3.held, first: rC3.first, book: Object.keys(appC3._taskFaultSince || {}) }));
+  var appC4 = mkApp();
+  var rC4 = fGrace.call(appC4, 'job:C4', 'broken');
+  check('68-C4 抖动第一拍：held 且 first（只在这一拍出日志），时间戳落在盘上',
+    rC4.held === true && rC4.first === true && rC4.ageMs === 0 && Number(appC4._taskFaultSince['job:C4']) > 0,
+    JSON.stringify({ held: rC4.held, first: rC4.first, ageMs: rC4.ageMs }));
+  var rC5 = fGrace.call(appC4, 'job:C4', 'broken');
+  check('68-C5 同一枚第二拍仍在窗内：held 但不再 first（日志不重复刷）',
+    rC5.held === true && rC5.first === false,
+    JSON.stringify({ held: rC5.held, first: rC5.first, ageMs: rC5.ageMs }));
+  var appC6 = mkApp();
+  var staleAt = Date.now() - (graceMs + 5000);
+  appC6._taskFaultSince = Object.create(null);
+  appC6._taskFaultSince['job:C6'] = staleAt;
+  var rC6 = fGrace.call(appC6, 'job:C6', 'broken');
+  check('68-C6 到点了交 held=false，且时间戳留着（清掉它等于把计数无限往后推）',
+    rC6.held === false && rC6.first === false && rC6.ageMs > graceMs && appC6._taskFaultSince['job:C6'] === staleAt,
+    JSON.stringify({ held: rC6.held, ageMs: rC6.ageMs, kept: appC6._taskFaultSince['job:C6'] === staleAt }));
+  var rC7 = fGrace.call(mkApp({ graceMs: 500 }), 'job:C7', 'broken');
+  check('68-C7 窗口有下限 1000 毫秒（配成 500 也不许变成「当场就到期」）',
+    rC7.windowMs === 1000 && rC7.held === true,
+    JSON.stringify({ windowMs: rC7.windowMs, held: rC7.held }));
+  var rC8 = fGrace.call(mkApp(), 'job:C8', 'broken');
+  check('68-C8 配置里没这一枚时兜底值等于源码默认（不是拍的常数）',
+    rC8.windowMs === graceMs && graceMs === 120000,
+    JSON.stringify({ windowMs: rC8.windowMs, source: graceMs }));
+  var appC9 = mkApp();
+  fGrace.call(appC9, 'job:C9a', 'broken');
+  var c9b = fGrace.call(appC9, 'job:C9b', 'no-source');
+  check('68-C9 两枚任务点各记各的账（一枚卡住不许替另一枚免掉动手）',
+    c9b.first === true && Object.keys(appC9._taskFaultSince).length === 2,
+    JSON.stringify({ keys: Object.keys(appC9._taskFaultSince), firstB: c9b.first }));
+
+  // —— D：`_countTaskIncomplete` 不再把抖动数成「不会」 ——
+  quiet();
+  var appD1 = mkApp();
+  fCount.call(appD1, mkJob('D1', mkDoc(mkMedia())), 'stuck-no-progress');
+  check('68-D1 媒体好好的：照常计数，原话一个字不改（凭空多出的话就是假证据）',
+    appD1._taskAttempts['job:D1'] === 1 && spoke(RETRY_LOG).length === 1 &&
+    spoke(RETRY_LOG)[0].payload.reason === 'stuck-no-progress' && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD1._taskAttempts['job:D1'], reason: spoke(RETRY_LOG)[0] ? spoke(RETRY_LOG)[0].payload.reason : '(没有重试日志)', grace: spoke(GRACE_LOG).length }));
+  quiet();
+  var appD2 = mkApp();
+  var jobD2 = mkJob('D2', mkDoc(mkMedia({ error: { code: 2 } })));
+  fCount.call(appD2, jobD2, 'stuck-no-progress');
+  var g2 = spoke(GRACE_LOG);
+  check('68-D2 第一次网络抖动：不加计数，只说一句宽限开始，并带上故障格与窗口',
+    (appD2._taskAttempts['job:D2'] || 0) === 0 && g2.length === 1 &&
+    g2[0].payload.cell === 'broken' && g2[0].payload.windowMs === graceMs && spoke(RETRY_LOG).length === 0,
+    JSON.stringify({ attempts: appD2._taskAttempts['job:D2'] || 0, grace: g2.length, cell: g2[0] && g2[0].payload.cell, retry: spoke(RETRY_LOG).length }));
+  quiet();
+  fCount.call(appD2, jobD2, 'stuck-no-progress');
+  check('68-D3 窗内第二拍：不再重复说话，也仍不计数（日志不是心跳）',
+    (appD2._taskAttempts['job:D2'] || 0) === 0 && spoke(GRACE_LOG).length === 0 && spoke(RETRY_LOG).length === 0,
+    JSON.stringify({ attempts: appD2._taskAttempts['job:D2'] || 0, grace: spoke(GRACE_LOG).length, retry: spoke(RETRY_LOG).length }));
+  quiet();
+  var appD4 = mkApp();
+  appD4._taskFaultSince = Object.create(null);
+  appD4._taskFaultSince['job:D4'] = Date.now() - (graceMs + 5000);
+  fCount.call(appD4, mkJob('D4', mkDoc(mkMedia())), 'stuck-no-progress');
+  var staleKept = Object.prototype.hasOwnProperty.call(appD4._taskFaultSince, 'job:D4');
+  fCount.call(appD4, mkJob('D4', mkDoc(mkMedia({ error: { code: 2 } }))), 'stuck-no-progress');
+  check('68-D4 旧时刻必须被健康那一拍清掉：否则下一次抖动直接读成过期、宽限形同不存在',
+    staleKept === false && spoke(GRACE_LOG).length === 1 && (appD4._taskAttempts['job:D4'] || 0) === 1,
+    JSON.stringify({ staleKept: staleKept, grace: spoke(GRACE_LOG).length, attempts: appD4._taskAttempts['job:D4'] }));
+  quiet();
+  var appD5 = mkApp();
+  appD5._taskFaultSince = Object.create(null);
+  appD5._taskFaultSince['job:D5'] = Date.now() - (graceMs + 5000);
+  fCount.call(appD5, mkJob('D5', mkDoc(mkMedia({ error: { code: 2 } }))), 'stuck-no-progress');
+  var r5 = spoke(RETRY_LOG);
+  check('68-D5 宽限到点才加计数，并把「到期」补进原话（谁挡的读得回来）',
+    appD5._taskAttempts['job:D5'] === 1 && r5.length === 1 &&
+    /,media-fault-grace-expired$/.test(r5[0].payload.reason) && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD5._taskAttempts['job:D5'], reason: r5[0] && r5[0].payload.reason }));
+  quiet();
+  var appD6 = mkApp();
+  fCount.call(appD6, mkJob('D6', null), 'stuck-no-progress');
+  check('68-D6 没有文档的活（e2e 那页的形状）照旧计数且不带任何故障后缀',
+    appD6._taskAttempts['job:D6'] === 1 && spoke(RETRY_LOG)[0].payload.reason === 'stuck-no-progress' && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD6._taskAttempts['job:D6'], reason: spoke(RETRY_LOG)[0] && spoke(RETRY_LOG)[0].payload.reason }));
+  quiet();
+  var appD7 = mkApp();
+  fCount.call(appD7, mkJob('D7', mkDoc(mkDeadMedia())), 'stuck-no-progress');
+  var r7 = spoke(RETRY_LOG);
+  check('68-D7 读不出的那一格：加计数但点名 media-unreadable，且不拨宽限（读不出不是卡住）',
+    appD7._taskAttempts['job:D7'] === 1 && r7.length === 1 && /,media-unreadable$/.test(r7[0].payload.reason) && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ attempts: appD7._taskAttempts['job:D7'], reason: r7[0] && r7[0].payload.reason, grace: spoke(GRACE_LOG).length }));
+  quiet();
+  var appD8 = mkApp();
+  var jobD8 = mkJob('D8', mkDoc(mkMedia()), 'x nodeId_888 y');
+  for (var i8 = 0; i8 < 4; i8++) { fCount.call(appD8, jobD8, 'stuck-no-progress'); }
+  var w8 = spoke(GIVEUP_LOG);
+  var rec8 = disk()['job:D8'];
+  check('68-D8 四次真的没进展才放弃，名单落盘带 leaf，且没被宽限误挡一次',
+    w8.length === 1 && w8[0].payload.attempts === 4 && !!rec8 && rec8.leaf === 'cur888' &&
+    rec8.reason === 'stuck-no-progress' && w8[0].payload.foreign === undefined && spoke(GRACE_LOG).length === 0,
+    JSON.stringify({ gives: w8.length, attempts: w8[0] && w8[0].payload.attempts, rec: rec8 || null, grace: spoke(GRACE_LOG).length }));
+  quiet();
+  appD8._taskFaultSince = { 'job:D8': Date.now() };
+  fClear.call(appD8);
+  check('68-D9 控制台 clearTaskGiveUp 把三本账一起交回（只清名单等于宽限窗还堵着）',
+    appD8._taskFaultSince === null && Object.keys(appD8._taskAttempts).length === 0 && appD8._taskProgress === null,
+    JSON.stringify({ fault: appD8._taskFaultSince, attempts: Object.keys(appD8._taskAttempts).length, progress: appD8._taskProgress === null }));
+  var detectCode = stripComments(detectSrc);
+  var posAttempts = detectCode.indexOf('delete self._taskAttempts[jobKey]');
+  var posProgress = detectCode.indexOf('delete self._taskProgress[jobKey]');
+  var posFault = detectCode.indexOf('delete self._taskFaultSince[jobKey]');
+  check('68-D10 完成那一支真的把故障时间戳一起交回（三条 delete 挨在一起，缺第三行就是假过期）',
+    posAttempts >= 0 && posProgress >= 0 && posFault >= 0 &&
+    Math.abs(posFault - posAttempts) < 400 && Math.abs(posFault - posProgress) < 400,
+    JSON.stringify({ attempts: posAttempts, progress: posProgress, fault: posFault }));
+  var countCode = code(loopSrc, '_countTaskIncomplete');
+  var posGraceCall = countCode.indexOf('_mediaFaultGrace(');
+  var posBump = countCode.indexOf('this._taskAttempts[key] = (');
+  check('68-D11 判据顺序钉住：先问宽限，再动计数（反了就是抖动照旧烧额度）',
+    posGraceCall >= 0 && posBump >= 0 && posGraceCall < posBump,
+    JSON.stringify({ graceAt: posGraceCall, bumpAt: posBump }));
+
+  // —— E：`_markTaskGivenUp` 写侧自回收 ——
+  resetStore();
+  quiet();
+  var nowE = Date.now();
+  seed({
+    'job:old': { at: nowE - giveUpTtl - 1000, name: '过期', reason: 'r', attempts: 4, leaf: 'cur1' },
+    'job:fresh': { at: nowE - 1000, name: '新的', reason: 'r', attempts: 4, leaf: 'cur2' },
+    'job:noAt': { name: '没时刻' },
+    'job:zeroAt': { at: 0, name: '零时刻' },
+    'job:NaNAt': { at: 'abc', name: '读不出的时刻' }
+  });
+  var eOk = fMark.call(app0, 'job:brand', { name: '本轮', reason: 'r', attempts: 4, leaf: 'cur9' });
+  var afterE = disk();
+  var plE = spoke(PRUNE_LOG);
+  check('68-E1 写一枚新的就把过期的清掉：盘上留着新鲜的与本轮这枚，过期的那枚没了',
+    eOk === true && !!afterE['job:fresh'] && !!afterE['job:brand'] && !afterE['job:old'],
+    JSON.stringify({ ok: eOk, keys: Object.keys(afterE).sort().join(',') }));
+  check('68-E2 时刻读不出的三种形状（没写／为零／非数字）一并回收 —— 它们永远算不出「还在 24 小时内」',
+    !afterE['job:noAt'] && !afterE['job:zeroAt'] && !afterE['job:NaNAt'],
+    'keys: ' + Object.keys(afterE).sort().join(','));
+  check('68-E3 回收话只说一句，掉的与留下的都对得上盘上那份',
+    plE.length === 1 && plE[0].payload.dropped === 4 && plE[0].payload.kept === Object.keys(afterE).length,
+    JSON.stringify({ says: plE.length, pl: plE[0] ? plE[0].payload : null, disk: Object.keys(afterE).length }));
+  resetStore();
+  quiet();
+  seed({ 'job:keep': { at: Date.now() - 1000, name: '还在窗内', reason: 'r', attempts: 4, leaf: '' } });
+  fMark.call(app0, 'job:new2', { name: '另一枚', reason: 'r', attempts: 4, leaf: '' });
+  check('68-E4 没有过期项时一个字都不说（回收日志不许变成每写必报的噪声）',
+    spoke(PRUNE_LOG).length === 0 && Object.keys(disk()).length === 2,
+    JSON.stringify({ says: spoke(PRUNE_LOG).length, keys: Object.keys(disk()).sort().join(',') }));
+  resetStore();
+  quiet();
+  seed({ 'job:solo': { at: Date.now() - 1000, name: '独苗', reason: 'r', attempts: 4, leaf: '' } });
+  var blobBefore = store[STORE_KEY];
+  storeBoom = true;
+  var eFail = fMark.call(app0, 'job:boom', { name: '写不进去', reason: 'r', attempts: 4, leaf: '' });
+  storeBoom = false;
+  check('68-E5 存储写不进去（配额／隐身）返回 false 且盘上那份逐字节没动 —— 调用方据此不回执',
+    eFail === false && store[STORE_KEY] === blobBefore && spoke(PRUNE_LOG).length === 0,
+    JSON.stringify({ ok: eFail, same: store[STORE_KEY] === blobBefore, keys: Object.keys(disk()).join(',') }));
+  resetStore();
+  quiet();
+  seed({
+    'job:old6': { at: Date.now() - giveUpTtl - 1, name: '过期', reason: 'r', attempts: 4, leaf: '' },
+    'job:fresh6': { at: Date.now() - 2000, name: '新鲜', reason: 'r', attempts: 4, leaf: '' }
+  });
+  fMark.call(app0, 'job:new6', { name: '本轮', reason: 'r', attempts: 4, leaf: '' });
+  var aliveTriple = [fAlive.call(app0, 'job:new6'), fAlive.call(app0, 'job:old6'), fAlive.call(app0, 'job:fresh6')].join('|');
+  check('68-E6 回收之后读侧与盘上完全一致（新写的算放弃、被清的与没写的都不算）',
+    aliveTriple === 'true|false|true',
+    'alive: ' + aliveTriple + ' disk: ' + Object.keys(disk()).sort().join(','));
+  var markCode = code(loopSrc, '_markTaskGivenUp');
+  check('68-E7 回收这一手确实坐在写侧那一句里（读侧清账救不了只增不减）',
+    markCode.indexOf('dropped') >= 0 && markCode.indexOf('TASK_GIVEUP_TTL_MS') >= 0 && markCode.indexOf(PRUNE_LOG) >= 0,
+    JSON.stringify({ dropped: markCode.indexOf('dropped'), ttl: markCode.indexOf('TASK_GIVEUP_TTL_MS'), log: markCode.indexOf(PRUNE_LOG) }));
+  var posLoop = markCode.indexOf('for (var mapKey in map)');
+  var posWrite = markCode.indexOf('map[key] = {');
+  check('68-E8 顺序钉住：先写这一枚再扫账（先扫会把本轮额度当过期清掉，leaf 那一行也跟着漂）',
+    posWrite >= 0 && posLoop > posWrite,
+    JSON.stringify({ writeAt: posWrite, loopAt: posLoop }));
+
+  // —— F：单一归属 ——
+  var owners = fs.readdirSync(path.join(ROOT, 'src/page'))
+    .filter(function (n) { return /\.js$/.test(n) && stripComments(readSlice(n)).indexOf('_taskFaultSince') >= 0; })
+    .sort().join(',');
+  check('68-F1 那本时间戳账只有一个记账人加一个交回人（再多一处就是第二份口径）',
+    owners === '60-tasks-detect.js,64-tasks-loop.js',
+    'owners: ' + owners);
+  var cellCode = code(loopSrc, '_mediaFaultCell');
+  check('68-F2 not-media 这一格两侧都写着：门里产出、门外消费（只有一边写等于门是假的）',
+    cellCode.indexOf("'not-media'") >= 0 && countCode.indexOf("'not-media'") >= 0,
+    JSON.stringify({ producer: cellCode.indexOf("'not-media'"), consumer: countCode.indexOf("'not-media'") }));
+  check('68-F3 宽限窗没有新立配置键（那枚键名读不出，且代码只读现成那一枚）',
+    confNum(consSrc, 'taskMediaFaultGraceMs') === -1 &&
+    code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0 &&
+    libsSrc.indexOf('taskMediaFaultGraceMs') < 0,
+    JSON.stringify({
+      newKey: confNum(consSrc, 'taskMediaFaultGraceMs'),
+      usesExisting: code(loopSrc, '_mediaFaultGrace').indexOf('documentSkipTimeoutMs') >= 0,
+      inPolicy: libsSrc.indexOf('taskMediaFaultGraceMs')
+    }));
+
+  // —— G：读侧回收（队列 #138 第二件）——
+  // 「写进 24 小时名单」早就有机检，**「视频后来好了却再也放不出来」以前一格都没有**。
+  // 现场那句「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」断的就是这一族：
+  // 名单有两把锁（记录 + 元素级隔离），只放记录的那一半等于没放。
+  var REL_LOG = 'task point released from give-up list';
+  var fSeek = build(mediaSrc, '_getMediaSeekKey', {});
+  var fPath = build(mediaSrc, '_mediaStablePath', {});
+  var fUnq = build(mediaSrc, '_unquarantineMedia', {});
+  var fRel = build(loopSrc, '_releaseTaskGiveUp', { localStorage: fakeLS, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say });
+  var fRelIf = build(loopSrc, '_releaseGivenUpIfRecovered', {});
+  // 「读不出」与「写不进」是三种不同的现场，各自要一枚独立的袋子（共用 `store` 就分不开谁挡的）。
+  var mkLS = function (opt) {
+    var o = opt || {};
+    var bag = Object.create(null);
+    return {
+      bag: bag,
+      getItem: function (k) { if (o.getBoom) { throw new Error('SecurityError'); } return Object.prototype.hasOwnProperty.call(bag, k) ? bag[k] : null; },
+      setItem: function (k, v) { if (o.setBoom) { throw new Error('QuotaExceededError'); } if (o.lie) { return; } bag[k] = String(v); },
+      removeItem: function (k) { delete bag[k]; }
+    };
+  };
+  var lsBoom = mkLS({ getBoom: true });
+  var lsSet = mkLS({ setBoom: true });
+  var lsLie = mkLS({ lie: true });
+  var injRel = function (ls) { return { localStorage: ls, TASK_GIVEUP_TTL_MS: giveUpTtl, emitRuntimeLog: say }; };
+  var fRelBoom = build(loopSrc, '_releaseTaskGiveUp', injRel(lsBoom));
+  var fRelSet = build(loopSrc, '_releaseTaskGiveUp', injRel(lsSet));
+  var fRelLie = build(loopSrc, '_releaseTaskGiveUp', injRel(lsLie));
+  var gUnbuilt = ['_getMediaSeekKey', '_mediaStablePath', '_unquarantineMedia', '_releaseTaskGiveUp', '_releaseGivenUpIfRecovered']
+    .filter(function (n) { return !build(n === '_releaseTaskGiveUp' ? loopSrc : (n === '_releaseGivenUpIfRecovered' ? loopSrc : mediaSrc), n, {}); });
+  check('68-G0 读侧回收那五件套都能从片段里切出来（切不出等于改名，而下面的格子会恒绿）',
+    gUnbuilt.length === 0 && !!fRel && !!fRelBoom && !!fRelSet && !!fRelLie,
+    JSON.stringify({ unbuilt: gUnbuilt }));
+  if (gUnbuilt.length || !fRel || !fRelBoom || !fRelSet || !fRelLie) return;
+
+  var mkG = function (opt) {
+    var o = opt || {};
+    var app = mkApp({});
+    app._getMediaSeekKey = fSeek;
+    app._mediaStablePath = fPath;
+    app._unquarantineMedia = fUnq;
+    app._releaseTaskGiveUp = o.rel || fRel;
+    app._releaseGivenUpIfRecovered = fRelIf;
+    app._mediaQuarantine = o.noMap ? undefined : new WeakMap();
+    app._mediaReloadKeys = Object.create(null);
+    app._taskGiveUpLogged = Object.create(null);
+    app._givenUpMediaPaused = Object.create(null);
+    app._taskFaultSince = Object.create(null);
+    if (o.mapBoom) {
+      app._taskGiveUpMap = function () { throw new Error('SecurityError'); };
+    }
+    return app;
+  };
+  var mkMediaG = function (o) {
+    var m = mkMedia(o);
+    m.currentSrc = 'https://s1.cldisk.com/vod/a/b.mp4?at_=1700000000000&ak_=k&ad_=x';
+    m.__plays = 0;
+    m.__pauses = 0;
+    m.play = function () { m.__plays++; };
+    m.pause = function () { m.__pauses++; };
+    return m;
+  };
+  var STABLE = 'https://s1.cldisk.com/vod/a/b.mp4';
+  var nowMs = function () { return Date.now(); };
+  var rec = function (over) {
+    var r = { name: '队列138-视频', reason: 'media-recovery-exhausted', attempts: 4, at: nowMs() - 120 * 60000 };
+    var o = over || {};
+    for (var k in o) { if (Object.prototype.hasOwnProperty.call(o, k)) r[k] = o[k]; }
+    return r;
+  };
+
+  // —— G1/G2/G3：第二把锁 ——
+  var g1 = mkG();
+  var m1 = mkMediaG();
+  g1._mediaQuarantine.set(m1, { job: { jobid: 'G1' }, quarantined: nowMs(), at: nowMs() });
+  var k1 = fSeek.call(g1, m1);
+  g1._mediaReloadKeys[k1] = 3;
+  var unq1 = fUnq.call(g1, m1);
+  check('68-G1 解除隔离同时删两本账（只删 WeakMap 那一本，下一拍重载计数还是「试过 3 次」）',
+    unq1 === true && !g1._mediaQuarantine.get(m1) && !Object.prototype.hasOwnProperty.call(g1._mediaReloadKeys, k1) &&
+    k1 === STABLE && fPath.call(g1, m1.currentSrc) === STABLE,
+    JSON.stringify({ unq: unq1, stillInMap: !!g1._mediaQuarantine.get(m1), reloadKeys: Object.keys(g1._mediaReloadKeys), key: k1 }));
+  var g2 = mkG({ noMap: true });
+  var m2 = mkMediaG();
+  var g2c = mkG();
+  var unq2 = [fUnq.call(g2, m2), fUnq.call(g2, null), fUnq.call(g2c, m2)].join(',');
+  check('68-G2 三种「没在隔离」一律交 false，且绝不为了解封而凭空造一本 WeakMap',
+    unq2 === 'false,false,false' && g2._mediaQuarantine === undefined && Object.keys(g2._mediaReloadKeys).length === 0,
+    JSON.stringify({ cells: unq2, conjured: g2._mediaQuarantine !== undefined, touched: Object.keys(g2._mediaReloadKeys).length }));
+  var unqCode = code(mediaSrc, '_unquarantineMedia');
+  check('68-G3 解封这一手不碰站点那本账（`_seekRevertedKeys` 在方法里 0 处，整片里找得到——否则这是一条空守卫）',
+    unqCode.indexOf('_seekRevertedKeys') < 0 && stripComments(mediaSrc).indexOf('_seekRevertedKeys') >= 0,
+    JSON.stringify({ inMethod: unqCode.indexOf('_seekRevertedKeys'), inSlice: stripComments(mediaSrc).indexOf('_seekRevertedKeys') >= 0 }));
+
+  // —— G4～G7：`_releaseTaskGiveUp` 的五个格子 ——
+  resetStore();
+  var raw4 = JSON.stringify({ 'k4': rec() });
+  lsBoom.bag[STORE_KEY] = raw4;
+  quiet();
+  var g4 = mkG({ rel: fRelBoom });
+  var cell4 = [fRelBoom.call(g4, ''), fRelBoom.call(g4, null)].join(',');
+  check('68-G4 「没有钥匙」排在读存储之前（顺序倒了：拿不到钥匙被读成「存储读不出」，而现场根本没问）',
+    cell4 === 'no-key,no-key' && lsBoom.bag[STORE_KEY] === raw4 && Object.keys(lsBoom.bag).length === 1,
+    JSON.stringify({ cells: cell4, untouched: lsBoom.bag[STORE_KEY] === raw4, bagKeys: Object.keys(lsBoom.bag) }));
+  resetStore();
+  seed({ 'k5': rec(), 'n5': rec({ at: nowMs() - 60000 }) });
+  var before5 = store[STORE_KEY];
+  quiet();
+  var g5 = mkG();
+  var cell5 = fRel.call(g5, 'k5x', mkMediaG(), { jobid: 'j5' });
+  check('68-G5 名单里没这一枚记成 not-listed，盘上那份逐字没动、一句话都不说',
+    cell5 === 'not-listed' && store[STORE_KEY] === before5 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: cell5, same: store[STORE_KEY] === before5, logs: spoke(REL_LOG).length }));
+  resetStore();
+  lsBoom.bag[STORE_KEY] = JSON.stringify({ 'k6': rec() });
+  var g6 = mkG({ rel: fRelBoom });
+  var cell6a = fRelBoom.call(g6, 'k6', mkMediaG(), {});
+  resetStore();
+  store[STORE_KEY] = '{';
+  var g6b = mkG();
+  var cell6b = fRel.call(g6b, 'k6', mkMediaG(), {});
+  check('68-G6 「读不出」有两种脸（getItem 抛 / JSON 坏），都不写盘、都不放人（§2 #12 不许塌进 released）',
+    cell6a === 'unreadable' && cell6b === 'unreadable' && Object.keys(lsBoom.bag).length === 1 && store[STORE_KEY] === '{' &&
+    spoke(REL_LOG).length === 0,
+    JSON.stringify({ threw: cell6a, corrupt: cell6b, bag: Object.keys(lsBoom.bag), raw: store[STORE_KEY] }));
+  resetStore();
+  lsSet.bag[STORE_KEY] = JSON.stringify({ 'k7': rec() });
+  var g7 = mkG({ rel: fRelSet });
+  g7._taskAttempts.k7 = 4;
+  g7._taskFaultSince.k7 = nowMs();
+  g7._taskGiveUpLogged.j7 = true;
+  g7._givenUpMediaPaused.k7 = nowMs();
+  quiet();
+  var cell7a = fRelSet.call(g7, 'k7', mkMediaG(), { jobid: 'j7' });
+  var books7 = [g7._taskAttempts.k7, g7._taskFaultSince.k7, g7._taskGiveUpLogged.j7, g7._givenUpMediaPaused.k7].every(function (v) { return v !== undefined; });
+  resetStore();
+  lsLie.bag[STORE_KEY] = JSON.stringify({ 'k7b': rec() });
+  var g7b = mkG({ rel: fRelLie });
+  g7b._taskGiveUpLogged.j7b = true;
+  quiet();
+  var cell7b = fRelLie.call(g7b, 'k7b', mkMediaG(), { jobid: 'j7b' });
+  check('68-G7 「写了但没落盘」有两种脸（配额抛 / setItem 说谎），两格都叫 still-listed 且那四本账一个字不动',
+    cell7a === 'still-listed' && cell7b === 'still-listed' && books7 &&
+    !!g7b._taskGiveUpLogged.j7b && spoke(REL_LOG).length === 0,
+    JSON.stringify({ quota: cell7a, lying: cell7b, booksKept: books7, loggedKept: !!g7b._taskGiveUpLogged.j7b, logs: spoke(REL_LOG).length }));
+
+  // —— G8/G9/G10/G11：真放出来那一格 ——
+  resetStore();
+  seed({
+    'k8': rec(),
+    fresh8: rec({ at: nowMs() - 60000 }),
+    stale8: rec({ at: nowMs() - giveUpTtl - 120000 })
+  });
+  quiet();
+  var g8 = mkG();
+  var cell8 = fRel.call(g8, 'k8', mkMediaG(), { jobid: 'j8' });
+  var d8 = disk();
+  check('68-G8 released 由读回来那一份证明（本轮钥匙没了、新鲜邻居留着、过期邻居顺手清掉）',
+    cell8 === 'released' && !Object.prototype.hasOwnProperty.call(d8, 'k8') &&
+    !!d8.fresh8 && !Object.prototype.hasOwnProperty.call(d8, 'stale8'),
+    JSON.stringify({ cell: cell8, keys: Object.keys(d8) }));
+  var g9 = mkG();
+  resetStore();
+  seed({ 'k9': rec(), other9: rec({ at: nowMs() - 60000 }) });
+  g9._taskAttempts.k9 = 4;
+  g9._taskFaultSince.k9 = nowMs();
+  g9._taskGiveUpLogged = { j9: true, other: true };
+  g9._givenUpMediaPaused = { k9: nowMs(), other: 1 };
+  quiet();
+  var cell9 = fRel.call(g9, 'k9', mkMediaG(), { jobid: 'j9' });
+  var shape9 = !g9._taskAttempts.k9 && !g9._taskFaultSince.k9 && !g9._taskGiveUpLogged.j9 && !g9._givenUpMediaPaused.k9 &&
+    !!g9._taskGiveUpLogged.other && g9._givenUpMediaPaused.other === 1;
+  check('68-G9 两本「只报一次 / 30 秒一次」的账钥匙形状不同（拿同一枚清两本，另一本永久按住那句话）',
+    cell9 === 'released' && shape9,
+    JSON.stringify({ cell: cell9, attempts: !!g9._taskAttempts.k9, fault: !!g9._taskFaultSince.k9, logged: !!g9._taskGiveUpLogged.j9, paused: !!g9._givenUpMediaPaused.k9, neighbours: [!!g9._taskGiveUpLogged.other, g9._givenUpMediaPaused.other] }));
+  var g10 = mkG();
+  var m10 = mkMediaG();
+  resetStore();
+  seed({ 'k10': rec({ name: '队列138-第十格' }) });
+  g10._mediaQuarantine.set(m10, { quarantined: nowMs(), at: nowMs() });
+  g10._mediaReloadKeys[STABLE] = 3;
+  quiet();
+  fRel.call(g10, 'k10', m10, { jobid: 'j10' });
+  var said10 = spoke(REL_LOG)[0] || {};
+  var p10 = said10.payload || {};
+  check('68-G10 放人那句的四个读数都来自记录本身（不是现编的），并把隔离那一格如实报成 true',
+    p10.reason === 'media-recovery-exhausted' && p10.attempts === 4 && p10.ageMinutes === 120 &&
+    p10.unquarantined === true && p10.name === '队列138-第十格',
+    JSON.stringify(p10));
+  quiet();
+  var again11 = fRel.call(g10, 'k10', m10, { jobid: 'j10' });
+  check('68-G11 同一枚钥匙再问一次记成 not-listed 且不再说话（放两次等于把「已释放」刷进日志环）',
+    again11 === 'not-listed' && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: again11, logs: spoke(REL_LOG).length }));
+
+  // —— G12～G18：探针 `_releaseGivenUpIfRecovered` ——
+  var probeCode = code(loopSrc, '_releaseGivenUpIfRecovered');
+  var g12 = mkG();
+  resetStore();
+  seed({ 'k12': rec() });
+  var m12 = mkMediaG();
+  g12._mediaQuarantine.set(m12, { quarantined: nowMs(), at: nowMs() });
+  quiet();
+  var cell12 = fRelIf.call(g12, 'k12', mkDoc(m12), { jobid: 'j12' });
+  check('68-G12 探针全程不碰播放器（写侧那半会 pause，回收这一路多一次动作就是替站点按下暂停键）',
+    cell12 === 'released' && m12.__plays === 0 && m12.__pauses === 0 &&
+    probeCode.indexOf('.play(') < 0 && probeCode.indexOf('_clearMediaPendingState') < 0 &&
+    probeCode.indexOf('_quarantineDeadMedia') < 0,
+    JSON.stringify({ cell: cell12, plays: m12.__plays, pauses: m12.__pauses, play: probeCode.indexOf('.play('), clear: probeCode.indexOf('_clearMediaPendingState') }));
+  var g13 = mkG();
+  resetStore();
+  seed({ 'k13': rec() });
+  quiet();
+  var cells13 = [
+    fRelIf.call(g13, '', mkDoc(mkMediaG()), {}),
+    fRelIf.call(g13, 'absent13', mkDoc(mkMediaG()), {}),
+    fRelIf.call(g13, 'k13', null, {}),
+    fRelIf.call(g13, 'k13', mkDoc(null), {})
+  ].join(',');
+  var d13 = disk();
+  check('68-G13 四道早退各占一格（no-key/not-listed/no-doc/media-absent），谁都不许提前写成 released',
+    cells13 === 'no-key,not-listed,no-doc,media-absent' && !!d13.k13 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cells: cells13, stillListed: !!d13.k13, logs: spoke(REL_LOG).length }));
+  var g14 = mkG();
+  resetStore();
+  seed({ 'k14': rec({ reason: 'submit-hung' }) });
+  quiet();
+  var cell14 = fRelIf.call(g14, 'k14', mkDoc(mkMediaG()), {});
+  check('68-G14 只有媒体成因的记录才翻得动（弹题/投票/平台跳过的放弃，一支能播的视频推翻不了）',
+    cell14 === 'not-media-record' && !!disk().k14 && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cell: cell14, stillListed: !!disk().k14, logs: spoke(REL_LOG).length }));
+  var g15 = mkG();
+  resetStore();
+  seed({ 'k15': rec() });
+  var m15 = mkMediaG({ readyState: 0, duration: 0, networkState: 3 });
+  quiet();
+  var cell15 = fRelIf.call(g15, 'k15', mkDoc(m15), {});
+  var fault15 = fFault.call(g15, mkJob('G15', mkDoc(m15)));
+  check('68-G15 顺序钉住：readyState<1 排在读门牌之前，所以「挂不上源」在探针里被 not-ready 挡住（不是漏了一格）',
+    cell15 === 'not-ready' && fault15 === 'no-source' && probeCode.indexOf("'still-' + cell") > probeCode.indexOf('readyState') &&
+    spoke(REL_LOG).length === 0,
+    JSON.stringify({ probe: cell15, door: fault15, gateFirst: probeCode.indexOf("'still-' + cell") > probeCode.indexOf('readyState') }));
+  var g16 = mkG();
+  resetStore();
+  seed({ 'k16a': rec(), 'k16b': rec() });
+  quiet();
+  var cells16 = [
+    fRelIf.call(g16, 'k16a', mkDoc(mkMediaG({ error: { code: 4 } })), {}),
+    fRelIf.call(g16, 'k16b', mkDoc(mkMediaG({ readyState: 2, duration: 300, networkState: 2 })), {})
+  ].join(',');
+  var d16 = disk();
+  check('68-G16 还在坏 / 还在加载各占一格（still-broken、still-loading），记录照旧留着',
+    cells16 === 'still-broken,still-loading' && !!d16.k16a && !!d16.k16b && spoke(REL_LOG).length === 0,
+    JSON.stringify({ cells: cells16, kept: [!!d16.k16a, !!d16.k16b] }));
+  var g17 = mkG();
+  resetStore();
+  seed({ 'k17': rec() });
+  quiet();
+  var cell17a = fRelIf.call(g17, 'k17', mkDoc(mkDeadMedia()), {});
+  var g17b = mkG({ mapBoom: true });
+  var cell17b = [fRelIf.call(g17b, '', mkDoc(mkMediaG()), {}), fRelIf.call(g17b, 'k17', mkDoc(mkMediaG()), {})].join(',');
+  check('68-G17 字段自己抛之后由外层兜成 unreadable（不是 still-unreadable）；同一份坏账下「没钥匙」仍与「读不出」分得开',
+    cell17a === 'unreadable' && cell17b === 'no-key,unreadable' && spoke(REL_LOG).length === 0,
+    JSON.stringify({ throwing: cell17a, keyVsRead: cell17b }));
+  var g18 = mkG();
+  var m18 = mkMediaG();
+  resetStore();
+  seed({ 'k18': rec() });
+  g18._mediaQuarantine.set(m18, { quarantined: nowMs(), at: nowMs() });
+  g18._mediaReloadKeys[STABLE] = 3;
+  g18._taskAttempts.k18 = 4;
+  g18._taskGiveUpLogged.j18 = true;
+  quiet();
+  var cell18 = fRelIf.call(g18, 'k18', mkDoc(m18), { jobid: 'j18' });
+  check('68-G18 端到端：媒体健康之后两把锁一起松开，_isTaskGivenUp 从此读回 false（这就是用户那句「点开始它还会重新暂停」的正解）',
+    cell18 === 'released' && !Object.prototype.hasOwnProperty.call(disk(), 'k18') &&
+    fAlive.call(g18, 'k18') === false && !g18._mediaQuarantine.get(m18) &&
+    Object.keys(g18._mediaReloadKeys).length === 0 && !g18._taskGiveUpLogged.j18,
+    JSON.stringify({ cell: cell18, alive: fAlive.call(g18, 'k18'), quarantined: !!g18._mediaQuarantine.get(m18), reload: Object.keys(g18._mediaReloadKeys) }));
+
+  // —— G19/G20：接线与归属 ——
+  var detectCode = stripComments(detectSrc);
+  var atHold = detectCode.indexOf('this._isTaskGivenUp(giveUpTaskKey)');
+  var atProbe = detectCode.indexOf('if (giveUpHolds && this._releaseGivenUpIfRecovered');
+  var atIf = detectCode.indexOf('if (giveUpHolds) {');
+  var probeCalls = detectCode.split('this._releaseGivenUpIfRecovered(').length - 1;
+  check('68-G19 读侧回收只接在「已经按停」之后那一拍（问在 _isTaskGivenUp 与 if (giveUpHolds) 中间，且全场只此一处）',
+    atHold >= 0 && atProbe > atHold && atIf > atProbe && probeCalls === 1,
+    JSON.stringify({ hold: atHold, probe: atProbe, gate: atIf, calls: probeCalls }));
+  var hitsOf = function (needle) {
+    return fs.readdirSync(path.join(ROOT, 'src/page'))
+      .filter(function (n) { return /\.js$/.test(n) && stripComments(readSlice(n)).indexOf(needle) >= 0; })
+      .sort().join(',');
+  };
+  check('68-G20 三只手各只有一个归属人（多一处调用就是第二份口径，而它不报错、只表现成"有时放不出来"）',
+    hitsOf('this._releaseTaskGiveUp(') === '64-tasks-loop.js' &&
+    hitsOf('this._releaseGivenUpIfRecovered(') === '60-tasks-detect.js' &&
+    hitsOf('this._unquarantineMedia(') === '64-tasks-loop.js',
+    JSON.stringify({
+      rel: hitsOf('this._releaseTaskGiveUp('),
+      probe: hitsOf('this._releaseGivenUpIfRecovered('),
+      unq: hitsOf('this._unquarantineMedia(')
+    }));
+  resetStore();
+}
+
+// 队列 #137：把「这一门课为什么还不算到尽头」的九格 + 三格旁证逐格钉住，并钉那一句
+// 原先彻底哑的 `return false`（AGENTS §2 #14 / §5「让『为什么没做』本身变成读得回来的值」）。
+// ⚠️ 断言只读格名与读数，不读判据松紧 —— 本轮承诺的是「只立尺、不改判据」，
+//    所以每一格都同时要求 `_isCourseAtEnd` 的 true/false 与它同判（走偏就红）。
+async function testCourseEndBlockCells() {
+  console.log('\n[69] 课程尽头归因格：拦住那一发现场读得出被谁拦的（队列 #137 立尺，两问未裁）');
+
+  var loop69 = fs.readFileSync(path.join(ROOT, 'src/page/64-tasks-loop.js'), 'utf8').replace(/\r\n/g, '\n');
+  function sliceFn69(name) {
+    var at = loop69.indexOf(name + ': function');
+    var start = at >= 0 ? loop69.indexOf('function', at) : -1;
+    var end = start >= 0 ? loop69.indexOf('\n    },', start) : -1;
+    return end > start ? loop69.slice(start, end) : null;
+  }
+  var bodyBlock = sliceFn69('_courseEndBlock');
+  var bodyAtEnd = sliceFn69('_isCourseAtEnd');
+  var bodyLeave = sliceFn69('_leaveFinishedCourse');
+  if (!bodyBlock || !bodyAtEnd || !bodyLeave) {
+    check('69-0 取出归因格、一行委托与离开闸', false,
+      JSON.stringify({ block: !!bodyBlock, atEnd: !!bodyAtEnd, leave: !!bodyLeave }));
+    return;
+  }
+  var blockFn = Reflect.construct(Function, ['return (' + bodyBlock + '\n    })'])();
+  var atEndFn = Reflect.construct(Function, ['return (' + bodyAtEnd + '\n    })'])();
+  var logs69 = [];
+  var leaveFn = Reflect.construct(Function, ['emitRuntimeLog', 'COURSE_PROBE_DEFER_MS',
+    'return (' + bodyLeave + '\n    })'])(function (level, msg, meta) {
+    logs69.push({ level: level, msg: msg, meta: meta || null });
+  }, 24000);
+  check('69-0 取出归因格、一行委托与离开闸（委托只剩 `.cell === \'\'` 那一句）',
+    typeof blockFn === 'function' && typeof atEndFn === 'function' && typeof leaveFn === 'function' &&
+    bodyAtEnd.indexOf('_courseEndBlock(scan).cell') > 0,
+    JSON.stringify({ block: typeof blockFn, atEnd: typeof atEndFn, leave: typeof leaveFn }));
+  if (typeof blockFn !== 'function' || typeof leaveFn !== 'function') return;
+
+  // 现场形状取自 `src/page/60-tasks-detect.js` 的 `_catalogLeafStates`（counts 六键 + rows）；
+  // 整课计数那一族的 scan 没有 index —— 两种页形各自有格，别拿一种冒充另一种。
+  function mkIdx(o) {
+    return {
+      counts: Object.assign({ 'has-work': 0, conflict: 0, locked: 0, unreadable: 0, completed: 10, 'zero-task': 2 }, o || {}),
+      rows: []
+    };
+  }
+  function mkScan69(o) {
+    return Object.assign({ ready: true, leaves: 15, unfinished: 12, activeLeft: NaN, courseId: '900000001', index: null }, o || {});
+  }
+  function app69(extra) {
+    return Object.assign({
+      _courseEndBlock: blockFn,
+      _getChaoxingAttachments: function () { return []; },
+      _kindFromAttachment: function (a) { return a && a.kind; },
+      _getAttachmentWorkType: function (a) { return a && a.workType; }
+    }, extra || {});
+  }
+  function ask69(scan, extra) {
+    var app = app69(extra);
+    var out = blockFn.call(app, scan);
+    out.agrees = (out.cell === '') === (atEndFn.call(app, scan) === true);
+    return out;
+  }
+  var lockedRow = { state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' };
+
+  var a69 = ask69(mkScan69({ ready: false, leaves: 0 }));
+  check('69-A 目录没扫出叶子，判为 `not-ready`（来错页不是这门刷完了）',
+    a69.cell === 'not-ready' && a69.agrees && a69.leaves === 0 && !!a69.hint, JSON.stringify(a69));
+
+  var b69 = ask69(mkScan69({ index: mkIdx({ 'has-work': 1 }) }));
+  check('69-B 索引里还有可做的小节，判为 `has-work`，`indexCell=ok`',
+    b69.cell === 'has-work' && b69.agrees && b69.hasWork === 1 && b69.indexCell === 'ok', JSON.stringify(b69));
+
+  var c69 = ask69(mkScan69({ index: mkIdx({ conflict: 2 }) }));
+  check('69-C 站点同时说已完成与未完成，判为 `conflict`',
+    c69.cell === 'conflict' && c69.agrees && c69.conflict === 2, JSON.stringify(c69));
+
+  var d69 = ask69(mkScan69({ index: mkIdx({ unreadable: 1 }) }));
+  check('69-D 有小节状态读不出，判为 `leaf-unreadable`（§2 #12「没读到」不许塌进「没得做」）',
+    d69.cell === 'leaf-unreadable' && d69.agrees && d69.leafUnreadable === 1, JSON.stringify(d69));
+
+  var e69 = ask69(mkScan69({
+    activeLeft: 1,
+    index: { counts: mkIdx({ locked: 3 }).counts, rows: [{ state: 'locked', expired: true }] }
+  }));
+  check('69-E 索引说这门没得做、当前叶还写着待完成，判为 `active-left` + `disagree=index-says-zero`（拦①的现场形状）',
+    e69.cell === 'active-left' && e69.agrees && e69.disagree === 'index-says-zero' && e69.activeLeft === 1,
+    JSON.stringify(e69));
+
+  var f69 = ask69(mkScan69({ index: { counts: mkIdx({ locked: 1 }).counts, rows: [lockedRow] } }));
+  check('69-F 闯关锁读不到过期窗口，判为 `locked-open`，站点原话抄进 `lockedTips`（拦②的现场形状）',
+    f69.cell === 'locked-open' && f69.agrees && f69.lockedOpen === 1 && f69.lockedExpired === 0 &&
+    f69.lockedTips.length === 1 && f69.lockedTips[0].indexOf('闯关') > -1, JSON.stringify(f69));
+
+  var longTip69 = '需完成之前闯关任务点，该章节才可解锁'.repeat(6);
+  var g69 = ask69(mkScan69({
+    index: {
+      counts: mkIdx({ locked: 3 }).counts,
+      rows: [lockedRow, { state: 'locked', expired: true },
+        { state: 'locked', expired: false, tip: longTip69 }, { state: 'locked', expired: false, tip: longTip69 }]
+    }
+  }));
+  check('69-G 过期与未过期分开数，标语只抄两枚且各截 60 字（整圈环不许塞一整页站点文案）',
+    g69.cell === 'locked-open' && g69.lockedOpen === 3 && g69.lockedExpired === 1 &&
+    g69.lockedTips.length === 2 &&
+    g69.lockedTips.every(function (t) { return typeof t === 'string' && t.length <= 60; }),
+    JSON.stringify({ open: g69.lockedOpen, expired: g69.lockedExpired, tips: g69.lockedTips.map(function (t) { return t.length; }) }));
+
+  var h69 = ask69(mkScan69({ unfinished: 3, index: null }));
+  check('69-H 没有七态索引、整课未完成没归零，判为 `legacy-unfinished`',
+    h69.cell === 'legacy-unfinished' && h69.agrees && h69.unfinished === 3 && h69.indexCell === 'absent', JSON.stringify(h69));
+
+  var i69 = ask69(mkScan69({ unfinished: undefined, index: null }));
+  check('69-I 整课未完成数读不成数字，判为 `legacy-unreadable`（旧代码那句 `!== 0` 同样拦，只有名字分开）',
+    i69.cell === 'legacy-unreadable' && i69.agrees && i69.unfinished === 'unreadable', JSON.stringify(i69));
+
+  var j69 = ask69(mkScan69({ unfinished: '0', index: null }));
+  check('69-J 整课计数写成字符串 "0" 也进「读不出」那一格，结论照旧是拦',
+    j69.cell === 'legacy-unreadable' && j69.agrees && j69.unfinished === 0, JSON.stringify(j69));
+
+  var k69 = ask69(mkScan69({ unfinished: 0, activeLeft: 2, index: null }));
+  check('69-K 没有索引但当前叶还写着待完成，判为 `active-left`，`disagree` 留空（没索引谈不上分歧）',
+    k69.cell === 'active-left' && k69.agrees && k69.disagree === '' && k69.activeLeft === 2, JSON.stringify(k69));
+
+  var l69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { return [{ kind: 'quiz', workType: 'job' }]; }
+  });
+  check('69-L 目录说没得做了、当前章节还挂必做作业，判为 `quiz-job` + `attach=job`',
+    l69.cell === 'quiz-job' && l69.agrees && l69.attach === 'job', JSON.stringify(l69));
+
+  var m69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { throw new Error('attachments reader exploded'); }
+  });
+  check('69-M 附件清单读不出，判为 `attach=err` 单独占一格（旧代码那个空 catch 把"读不出"当"没有必做题"）',
+    m69.cell === '' && m69.agrees && m69.attach === 'err', JSON.stringify(m69));
+
+  var n69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), { _getChaoxingAttachments: null });
+  check('69-N 压根没有附件读取器，判为 `attach=no-reader`（出厂状态的测试台就是这一格，不许读成"附件都刷完了"）',
+    n69.cell === '' && n69.agrees && n69.attach === 'no-reader', JSON.stringify(n69));
+
+  var o69 = ask69(mkScan69({ unfinished: 0, activeLeft: 0 }), {
+    _getChaoxingAttachments: function () { return [{ kind: 'quiz', workType: 'other' }, { kind: 'video', workType: 'job' }]; }
+  });
+  check('69-O 附件里只有非必做的测验与非作业，判为 `attach=ok` 且放行（常态不该拦）',
+    o69.cell === '' && o69.agrees && o69.attach === 'ok', JSON.stringify(o69));
+
+  var p69 = ask69(mkScan69({ index: { err: 'catalog index exploded' } }));
+  check('69-P 七态索引自己报错，判为 `indexCell=err`，判据退回整课计数那一族（不是"索引说没有"）',
+    p69.indexCell === 'err' && p69.cell === 'legacy-unfinished' && p69.agrees, JSON.stringify(p69));
+
+  var q69 = ask69(mkScan69({
+    index: {
+      counts: mkIdx({ unreadable: 1, completed: 9 }).counts,
+      rows: [{ state: 'unreadable', err: 'node detached' }, { state: 'locked', expired: true }]
+    }
+  }));
+  check('69-Q 索引行里带 err 的条数单独数（`idxErr`），与「读不出」那一格同时在场',
+    q69.idxErr === 1 && q69.leafUnreadable === 1 && q69.cell === 'leaf-unreadable' && q69.agrees,
+    JSON.stringify({ idxErr: q69.idxErr, leafUnreadable: q69.leafUnreadable, cell: q69.cell }));
+
+  // 归因格清单 vs 注释：新加一格而注释没写，下一轮接手的人照注释找就找不到这一格（§5「断言名字里的清单要和谓词一一对应」同族）。
+  var cells69 = [];
+  var lines69 = bodyBlock.split('\n');
+  for (var li69 = 0; li69 < lines69.length; li69++) {
+    if (lines69[li69].indexOf('info.cell =') < 0) continue;
+    var reQ69 = /'([a-z][a-z-]*)'/g;
+    var mq69;
+    while ((mq69 = reQ69.exec(lines69[li69]))) {
+      if (cells69.indexOf(mq69[1]) < 0) cells69.push(mq69[1]);
+    }
+  }
+  var defAt69 = loop69.indexOf('_courseEndBlock: function');
+  var docStart69 = loop69.lastIndexOf('/**', defAt69);
+  var docBlock69 = docStart69 >= 0 ? loop69.slice(docStart69, defAt69) : '';
+  var unlisted69 = cells69.filter(function (x) { return docBlock69.indexOf(x) < 0; });
+  check('69-R 归因格清单与方法上的注释一一对应（旁证三格也得写在注释里）',
+    docBlock69.length > 200 && cells69.length >= 9 && unlisted69.length === 0 &&
+    ['indexCell', 'attach', 'disagree'].every(function (x) { return docBlock69.indexOf(x) > -1; }),
+    JSON.stringify({ cells: cells69, unlisted: unlisted69, docChars: docBlock69.length }));
+
+  var blocked69 = [a69, b69, c69, d69, e69, f69, g69, h69, i69, j69, k69, l69, p69, q69]
+    .filter(function (x) { return !!x.cell; });
+  var thin69 = blocked69.filter(function (x) { return typeof x.hint !== 'string' || x.hint.length < 8; })
+    .map(function (x) { return x.cell; });
+  check('69-S 拦住的那每一格都自带一句能照着办的人话（拦住不许只给一个名字）',
+    blocked69.length >= 9 && thin69.length === 0,
+    JSON.stringify({ blocked: blocked69.length, thin: thin69 }));
+
+  // ---- 静默出口补话：真从 `_leaveFinishedCourse` 里跑，桩只打在 `emitRuntimeLog` 上 ----
+  var heldScan = mkScan69({ index: { counts: mkIdx({ locked: 1 }).counts, rows: [lockedRow] } });
+  var heldApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () { return heldScan; }
+  });
+  logs69.length = 0;
+  var r1 = leaveFn.call(heldApp, 'next-noop');
+  var first69 = logs69[0] || null;
+  check('69-T 拦住了会点名是哪一格（闯关锁这一格走 warn，why/by/读数/hint 齐）',
+    r1 === false && !!first69 && first69.msg === 'course leave held, not at course end' &&
+    first69.level === 'warn' && first69.meta.why === 'locked-open' && first69.meta.by === 'next-noop' &&
+    first69.meta.lockedOpen === 1 && first69.meta.indexCell === 'ok' && first69.meta.leaves === 15 &&
+    typeof first69.meta.hint === 'string' && first69.meta.hint.length > 8,
+    JSON.stringify(first69 && { level: first69.level, msg: first69.msg, meta: first69.meta }));
+  var r2 = leaveFn.call(heldApp, 'next-noop');
+  check('69-U 60 秒内第二发不刷屏（环里只留一条，但结论照旧是拦）',
+    r2 === false && logs69.length === 1 && Number(heldApp._courseEndBlockLogAt) > 0,
+    JSON.stringify({ count: logs69.length }));
+  heldApp._courseEndBlockLogAt = Date.now() - 61000;
+  leaveFn.call(heldApp, 'next-noop');
+  check('69-V 窗口过了再拦会重新说话（节流不是静音 —— 静音就是本轮要修的那件事）',
+    logs69.length === 2, JSON.stringify({ count: logs69.length }));
+  // 按**行**回溯找节流键，不用字符窗：那句日志前面 900 字符里躺着一条注释（原样写着 `_courseEndProbeLogAt`），
+  // 拿字符窗判「用的不是同一枚键」就是把注释当证据（AGENTS §5「静态 grep 方法体时，注释也照样进证据」）。
+  var leaveLines69 = bodyLeave.split('\n');
+  function lineWith69(needle69) {
+    for (var q69 = 0; q69 < leaveLines69.length; q69++) {
+      if (leaveLines69[q69].indexOf(needle69) > -1) return q69;
+    }
+    return -1;
+  }
+  function gateAbove69(from69) {
+    for (var g69 = from69; g69 >= 0; g69--) {
+      var mg69 = leaveLines69[g69].match(/^\s*if \(!this\.(_[A-Za-z]+) \|\|/);
+      if (mg69) return mg69[1];
+    }
+    return '';
+  }
+  var heldLine69 = lineWith69("'course leave held, not at course end'");
+  var probeGate69 = gateAbove69(lineWith69("'course leave despite course-home need, remaining expired'") - 1);
+  var discGate69 = gateAbove69(lineWith69("'course leave blocked by discussion'") - 1);
+  check('69-W 拦住那一发认的是自己那枚节流键，课程首页探针与讨论闸门各占一枚（共用会互相静音）',
+    heldLine69 > 0 && gateAbove69(heldLine69 - 1) === '_courseEndBlockLogAt' &&
+    probeGate69 === '_courseEndProbeLogAt' && discGate69 === '_discussionBlockedLogAt' &&
+    heldLine69 !== lineWith69("'course leave despite course-home need, remaining expired'"),
+    JSON.stringify({ heldGate: gateAbove69(heldLine69 - 1), probeGate: probeGate69, discGate: discGate69 }));
+
+  logs69.length = 0;
+  var workApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () { return mkScan69({ index: mkIdx({ 'has-work': 2 }) }); }
+  });
+  leaveFn.call(workApp, 'tick');
+  check('69-X 「还有得做」走 info 而不是 warn（常态不许淹掉整圈环）',
+    logs69.length === 1 && logs69[0].level === 'info' && logs69[0].msg === 'course leave held, work still open' &&
+    logs69[0].meta.why === 'has-work' &&
+    logs69[0].meta.hasWork === 2, JSON.stringify(logs69[0] && { level: logs69[0].level, meta: logs69[0].meta }));
+
+  logs69.length = 0;
+  var splitApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () {
+      return mkScan69({ activeLeft: 1, index: { counts: mkIdx({ locked: 1 }).counts, rows: [{ state: 'locked', expired: true }] } });
+    }
+  });
+  var r3 = leaveFn.call(splitApp, 'after-stall');
+  var splitMeta = logs69[0] && logs69[0].meta;
+  check('69-Y 索引与站点计数对不上时 `disagree` 随日志一起交回（现场那两拦只有这一格分得开）',
+    r3 === false && logs69.length === 1 && splitMeta.why === 'active-left' &&
+    splitMeta.disagree === 'index-says-zero' && splitMeta.activeLeft === 1 && splitMeta.hasWork === 0,
+    JSON.stringify(splitMeta));
+
+  logs69.length = 0;
+  var doneApp = app69({
+    _discussionPendingInfo: function () { return { blocked: 0 }; },
+    _catalogCourseScan: function () {
+      return mkScan69({ index: { counts: mkIdx({ locked: 2 }).counts, rows: [{ state: 'locked', expired: true }, { state: 'locked', expired: true }] } });
+    },
+    _courseHomeVeto: function () { return { state: 'unknown' }; },
+    _courseSwitchAt: 0,
+    configs: { autoNextCourse: false },
+    _codeRev: function () { return ''; }
+  });
+  var r4 = leaveFn.call(doneApp, 'test');
+  check('69-Z 真到尽头那一发不喊这句（地板日志换回「自动换课没开」，反向对照：尺不是恒响）',
+    r4 === true && logs69.filter(function (x) { return x.msg === 'course leave held, not at course end'; }).length === 0 &&
+    logs69.length === 1 && logs69[0].msg === 'course finished, auto switch is off' &&
+    doneApp._courseEndBlockLogAt === undefined,
+    JSON.stringify(logs69.map(function (x) { return x.msg; })));
+
+  // ---- 批次 373（队列 #137 判据轮）：拦①能被我们自己的放弃名单解释掉，拦②照旧但三格分开 ----
+  var LEAF69 = 'cur705027882';
+  function gateRows69(n) {
+    var g69rows = [];
+    for (var g69i = 0; g69i < n; g69i++) {
+      g69rows.push({ id: 'cur90000000' + g69i, state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' });
+    }
+    return g69rows;
+  }
+  function giveIdx69(rows, counts) {
+    return { counts: Object.assign({ 'has-work': 0, conflict: 0, locked: 0, unreadable: 0, completed: 60, 'zero-task': 1 }, counts || {}), rows: rows };
+  }
+  function givenRow69() { return { id: LEAF69, state: 'zero-task', reason: 'given-up', count: 1 }; }
+  function giveScan69(o) {
+    return mkScan69(Object.assign({ activeLeft: 1, index: giveIdx69([givenRow69()]) }, o || {}));
+  }
+  function askApp69(app, scan) {
+    var out69 = blockFn.call(app, scan);
+    out69.agrees = (out69.cell === '') === (atEndFn.call(app, scan) === true);
+    return out69;
+  }
+  function giveApp69(map, live, chapter) {
+    return app69({
+      _getCurrentChapterId: function () { return chapter === undefined ? '705027882' : chapter; },
+      _taskGiveUpMap: function () { return map || {}; },
+      _isTaskGivenUp: function (k) { return (live || []).indexOf(k) > -1; }
+    });
+  }
+  function askGive69(scan, map, live, chapter) { return askApp69(giveApp69(map, live, chapter), scan); }
+
+  var aa69 = askGive69(giveScan69(), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AA 当前叶那几个待完成全部算得进放弃名单：拦①放行（`cell` 空、`giveUpRelease` 说得出是谁放的）',
+    aa69.giveUpState === 'full' && aa69.giveUpRelease === 'active-left-givenup' && aa69.cell === '' &&
+    aa69.agrees && aa69.disagree === 'index-says-zero' && aa69.giveUpCovered === 1,
+    JSON.stringify({ cell: aa69.cell, st: aa69.giveUpState, rel: aa69.giveUpRelease }));
+
+  var fieldScan69 = giveScan69({ index: giveIdx69([givenRow69()].concat(gateRows69(13)), { locked: 13 }) });
+  var ab69 = askGive69(fieldScan69, { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AB 两拦同根：放行拦①之后拦②照旧拦住，但 `giveUpRelease` 还在（现场那一门从此分得开是谁挡的）',
+    ab69.cell === 'locked-open' && ab69.giveUpRelease === 'active-left-givenup' && ab69.lockedGate === 13 &&
+    ab69.lockedOpen === 13 && ab69.agrees,
+    JSON.stringify({ cell: ab69.cell, rel: ab69.giveUpRelease, gate: ab69.lockedGate }));
+
+  var ac69 = askGive69(giveScan69({ activeLeft: 2 }), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AC 站点说还有 2 枚、我们只认输过 1 枚：`partial` 照旧拦，那句人话里带着 1/2 这本账',
+    ac69.cell === 'active-left' && ac69.giveUpState === 'partial' && ac69.giveUpCovered === 1 &&
+    ac69.giveUpRelease === '' && ac69.agrees && ac69.hint.indexOf('1/2') > -1,
+    JSON.stringify({ cell: ac69.cell, st: ac69.giveUpState, hint: ac69.hint.slice(-40) }));
+
+  var ad69 = askGive69(giveScan69({ index: giveIdx69([{ id: LEAF69, state: 'zero-task', count: 0 }]) }),
+    { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AD 这一叶的"没得做"不是放弃名单说的（站点自己写 0）：`row-not-given-up` 条数够也不放',
+    ad69.giveUpState === 'row-not-given-up' && ad69.cell === 'active-left' && ad69.giveUpRelease === '' && ad69.agrees,
+    JSON.stringify({ st: ad69.giveUpState, cov: ad69.giveUpCovered, cell: ad69.cell }));
+
+  var ae69 = askGive69(giveScan69(), { 'job:88': { leaf: '' } }, ['job:88']);
+  check('69-AE 不带叶归属的活记录（`vote-ended` 那一族）不许冒充覆盖：`giveUpLeft` 单独记，结论照旧是拦',
+    ae69.giveUpCovered === 0 && ae69.giveUpLeft === 1 && ae69.cell === 'active-left' &&
+    ae69.giveUpState === 'partial' && ae69.agrees,
+    JSON.stringify({ cov: ae69.giveUpCovered, left: ae69.giveUpLeft, cell: ae69.cell }));
+
+  // 归属指着**别家叶**那一格：它既不是这一枚的覆盖、也不是这一枚"活着没归属"的账 —— 两头都不许进。
+  var ap69 = askGive69(giveScan69(), { 'job:99': { leaf: 'cur600000001' } }, ['job:99']);
+  check('69-AP 记录挂在别的小节上：既不算这一叶的覆盖也不算这一叶的未归属（拿别家的认输数凑这一门的账就是放行造假）',
+    ap69.giveUpCovered === 0 && ap69.giveUpLeft === 0 && ap69.giveUpState === 'partial' &&
+    ap69.cell === 'active-left' && ap69.giveUpRelease === '' && ap69.agrees,
+    JSON.stringify({ cov: ap69.giveUpCovered, left: ap69.giveUpLeft, cell: ap69.cell }));
+
+  var af69 = askGive69(giveScan69(), { 'job:77': { leaf: LEAF69 } }, ['job:77'], 'https://mooc1.chaoxing.com/x');
+  check('69-AF 章节号读成一串网址、当前叶认不出目录 id：`no-leaf` 单独占一格（认不出不许读成"没有分歧"）',
+    af69.giveUpState === 'no-leaf' && af69.cell === 'active-left' && af69.giveUpCovered === 0 && af69.agrees,
+    JSON.stringify({ st: af69.giveUpState, cell: af69.cell }));
+
+  var ag69 = ask69(giveScan69());
+  check('69-AG 尺不在场（没有 `_taskGiveUpMap`／`_isTaskGivenUp`）读成 `no-reader` 照旧拦 —— 放行只能由盘上那本账证出来',
+    ag69.giveUpState === 'no-reader' && ag69.cell === 'active-left' && ag69.giveUpRelease === '' && ag69.agrees,
+    JSON.stringify({ st: ag69.giveUpState, cell: ag69.cell }));
+
+  var ah69 = askApp69(app69({
+    _getCurrentChapterId: function () { return '705027882'; },
+    _taskGiveUpMap: function () { throw new Error('localStorage exploded'); },
+    _isTaskGivenUp: function () { return true; }
+  }), giveScan69());
+  check('69-AH 放弃名单自己读炸了进 `unreadable`（异常不许塌进"名单是空的"），照旧拦',
+    ah69.giveUpState === 'unreadable' && ah69.cell === 'active-left' && ah69.agrees,
+    JSON.stringify({ st: ah69.giveUpState, cell: ah69.cell }));
+
+  var ai69 = askGive69(mkScan69({ unfinished: 0, activeLeft: 1, index: null }), { 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  check('69-AI 没有七态索引那一族本轮不放宽（那条路上没有"索引说没得做"这句前提）：`no-idx` 照旧拦',
+    ai69.giveUpState === 'no-idx' && ai69.cell === 'active-left' && ai69.giveUpRelease === '' && ai69.agrees,
+    JSON.stringify({ st: ai69.giveUpState, cell: ai69.cell }));
+
+  var aj69 = ask69(mkScan69({
+    index: giveIdx69([
+      { state: 'locked', expired: false, tip: '需完成之前闯关任务点，该章节才可解锁' },
+      { state: 'locked', expired: false, tip: '该章节暂未开放，至 2030-01-01 00:00' },
+      { state: 'locked', expired: false },
+      { state: 'locked', expired: true, tip: '至 2020-01-01 00:00' }
+    ], { locked: 4 }) }));
+  check('69-AJ 未过期的锁按成因分三格（闯关／未到开放时间／读不出）且三格相加等于 `lockedOpen`，已过期那一格不混进来',
+    aj69.lockedGate === 1 && aj69.lockedWindow === 1 && aj69.lockedUnknown === 1 &&
+    aj69.lockedOpen === 3 && aj69.lockedExpired === 1 && aj69.cell === 'locked-open' && aj69.agrees,
+    JSON.stringify({ gate: aj69.lockedGate, win: aj69.lockedWindow, unk: aj69.lockedUnknown, open: aj69.lockedOpen }));
+
+  logs69.length = 0;
+  var ak69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  ak69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  ak69App._catalogCourseScan = function () { return fieldScan69; };
+  var ak69 = leaveFn.call(ak69App, 'next-noop');
+  var ak69Meta = logs69[0] && logs69[0].meta;
+  check('69-AK 拦住那一发把"放行过拦①"与三格锁一起交回（只看日志的人要能一句读完这两拦的关系）',
+    ak69 === false && logs69.length === 1 && ak69Meta.why === 'locked-open' &&
+    ak69Meta.giveUpRelease === 'active-left-givenup' && ak69Meta.giveUpState === 'full' &&
+    ak69Meta.lockedGate === 13 && ak69Meta.lockedWindow === 0 && ak69Meta.lockedUnknown === 0 &&
+    /放弃名单放行掉/.test(String(ak69Meta.hint || '')),
+    JSON.stringify({ why: ak69Meta && ak69Meta.why, rel: ak69Meta && ak69Meta.giveUpRelease }));
+
+  logs69.length = 0;
+  var al69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  var al69Scan = giveScan69();
+  al69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  al69App._catalogCourseScan = function () { return al69Scan; };
+  al69App._courseHomeVeto = function () { return { state: 'unknown' }; };
+  al69App._courseSwitchAt = 0;
+  al69App.configs = { autoNextCourse: false };
+  al69App._codeRev = function () { return ''; };
+  var al69 = leaveFn.call(al69App, 'tick');
+  var waive69 = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; })[0] || null;
+  check('69-AL 真放行那一发单独出声（放行不许只留"换了课"一个痕迹）：by/leaves/activeLeft/covered/hint 齐，且不占用拦住那一句的节流键',
+    al69 === true && !!waive69 && waive69.level === 'info' && waive69.meta.by === 'tick' &&
+    waive69.meta.leaves === 15 && waive69.meta.activeLeft === 1 && waive69.meta.giveUpCovered === 1 &&
+    waive69.meta.giveUpState === 'full' && typeof waive69.meta.hint === 'string' && waive69.meta.hint.length > 8 &&
+    al69App._courseEndBlockLogAt === undefined && Number(al69App._courseEndWaiveLogAt) > 0,
+    JSON.stringify(waive69 && { level: waive69.level, meta: waive69.meta }));
+
+  // ⚠️ 这一格必须**自己量第一发**：上一版只数第二发（`=== 0`），于是把整块出声摘掉那一刀
+  //   照样绿 —— 「没刷屏」和「压根没出声」在盘上是两件事，缺席的证据不能当证据（§2 第 20 条）。
+  var am69App = giveApp69({ 'job:77': { leaf: LEAF69 } }, ['job:77']);
+  var am69Scan = giveScan69();
+  am69App._discussionPendingInfo = function () { return { blocked: 0 }; };
+  am69App._catalogCourseScan = function () { return am69Scan; };
+  am69App._courseHomeVeto = function () { return { state: 'unknown' }; };
+  am69App._courseSwitchAt = 0;
+  am69App.configs = { autoNextCourse: false };
+  am69App._codeRev = function () { return ''; };
+  logs69.length = 0;
+  var am69First = leaveFn.call(am69App, 'tick');
+  var am69FirstWaive = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; }).length;
+  logs69.length = 0;
+  am69App._courseSwitchAt = 0;   // 只动放行那枚键：换课节流键不复位，第二发连「自动换课关着」都不出声，量的就不是这一维
+  var am69Second = leaveFn.call(am69App, 'tick');
+  var am69SecondWaive = logs69.filter(function (x) { return x.msg === 'course leave active-left waived by give-up list'; }).length;
+  check('69-AM 放行那一句第一发真出声、60 秒内第二发不刷屏（节流与摘掉出声是两件事，但结论照旧都是放行）',
+    am69First === true && am69FirstWaive === 1 && am69Second === true && am69SecondWaive === 0 &&
+    logs69.length === 1 && logs69[0].msg === 'course finished, auto switch is off',
+    JSON.stringify({ first: am69FirstWaive, second: am69SecondWaive, msgs: logs69.map(function (x) { return x.msg; }) }));
+
+  var waiveGateLine69 = lineWith69("'course leave active-left waived by give-up list'");
+  check('69-AN 放行那一句认的是自己那枚节流键（与拦住／首页探针／讨论闸门共用任何一枚都会互相静音）',
+    waiveGateLine69 > 0 && gateAbove69(waiveGateLine69 - 1) === '_courseEndWaiveLogAt' &&
+    gateAbove69(waiveGateLine69 - 1) !== gateAbove69(heldLine69 - 1),
+    JSON.stringify({ waiveGate: gateAbove69(waiveGateLine69 - 1), heldGate: gateAbove69(heldLine69 - 1) }));
+
+  var gs69 = [];
+  var gs69Lines = bodyBlock.split('\n');
+  for (var gs69i = 0; gs69i < gs69Lines.length; gs69i++) {
+    // 只认「往这两格里写」那一手（`= 'x'` / `: 'x'`）—— 上一版扫整行，把
+    // `typeof giveMap !== 'object'` 那枚 `'object'` 数成了格子名：尺要扫的是判据词汇，不是引号。
+    var gs69Re = /(?:info\.)?(?:giveUpState|giveUpRelease)\s*(?:=|:)\s*'([a-z][a-z-]*)'/g;
+    var gs69m;
+    while ((gs69m = gs69Re.exec(gs69Lines[gs69i]))) {
+      if (gs69.indexOf(gs69m[1]) < 0) gs69.push(gs69m[1]);
+    }
+  }
+  var gs69Missing = gs69.filter(function (x) { return docBlock69.indexOf(x) < 0; });
+  check('69-AO 放行判据的每一格都写在方法上那段注释里（九格 `giveUpState` + `giveUpRelease`）—— 一格都没扫到不算通过',
+    gs69.length >= 10 && gs69.indexOf('no-idx') > -1 && gs69.indexOf('full') > -1 &&
+    gs69Missing.length === 0 && docBlock69.indexOf('giveUpRelease') > -1,
+    JSON.stringify({ cells: gs69.length, missing: gs69Missing }));
+
+}
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -15329,6 +18616,7 @@ async function main() {
   await testPopupQuizLocalComboGroup();
   await testCourseHomeProbeSignals();
   await testPetChatRequest();
+  await testPetBubbleVisibility();
   await testLocalDoctor();
   await testPreviewChannelNotice();
   await testFillAnswerSeparatorTolerance();
@@ -15369,6 +18657,11 @@ async function main() {
   await testSameCourseExamMutex();
   await testDeclaredQuizTypeAndTickAudit();
   await testPartialSubmitHoldBounded();
+  await testAutoplayMuteSingleDoor();
+  await testCardSwitchHeldSpeaking();
+  await testRateEpochAbandon();
+  await testMediaFaultGraceAndGiveUpPrune();
+  await testCourseEndBlockCells();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——
@@ -15421,3 +18714,4 @@ async function main() {
 }
 
 main();
+

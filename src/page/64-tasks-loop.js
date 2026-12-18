@@ -11,15 +11,15 @@
  * ⚠️ _isJobCompleted 拿不准时必须返回 true（它喂给放弃计数，误判会把必做任务点跳过）
  * 章节内学习卡片（小节）的定位与切换、下一步推进
  *
- * 本段的方法（55 个）：
+ * 本段的方法（60 个）：
  *   _tickProgress、_startTickLoop、_clearTickLoop、_runTick、_tick、_taskGiveUpMap、_taskPointKey、
- *   _isTaskGivenUp、_markTaskGivenUp、_clearTaskGiveUp、_taskGiveUpList、
- *   _isJobCompleted、_taskProgressSnapshot、_countTaskIncomplete、
+ *   _isTaskGivenUp、_markTaskGivenUp、_clearTaskGiveUp、_releaseTaskGiveUp、_releaseGivenUpIfRecovered、_taskGiveUpList、
+ *   _isJobCompleted、_taskProgressSnapshot、_mediaFaultCell、_mediaFaultGrace、_countTaskIncomplete、
  *   _getExplicitActiveLearningCardKey、_detectLearningCardChange、
  *   _getLearningCards、_getLearningCardText、_getActiveLearningCardIndex、
  *   _getCurrentVisibleLearningTaskType、_isAssessmentLearningCard、
  *   _looksLikeVideoLearningCard、_findFallbackNextLearningCardIndex、
- *   _gotoNextUnfinishedCatalogLeaf、_switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_isCourseAtEnd、_courseSwitchBudget、_courseHomeVeto、_leaveFinishedCourse、
+ *   _gotoNextUnfinishedCatalogLeaf、_switchToNextLearningCard、nextUnit、_codeRev、_gotoUrl、_courseEndBlock、_isCourseAtEnd、_courseSwitchBudget、_courseHomeVeto、_leaveFinishedCourse、
  *   _coursePickRequested、_courseHomeUrl、_courseCardEndedByText、_readCourseCards、_pickNextCourseFromUserCenter、
  *   _askStudyTabState、_courseProbeCounts、_courseProbeWeight、_orderBlindByProbe、
  *   _askCourseProbe、_courseProbeDeferred、_displacedStudyPagePlan、_speakDisplacedStudyPage、
@@ -408,7 +408,26 @@
           // 「没有可做的」—— 否则 P2 会反复点回同一枚已放弃的小节（现场 2026-11-28）。
           leaf: String((info && info.leaf) || '').slice(0, 40)
         };
-        localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(map));
+        // 队列 #138 第二件：写侧只覆盖单个键，过期项从不回收 —— 盘上那本账只增不减。
+        // 刚写的那条 at 是当下，必然留在清过的结果里；at 读不出的算过期（没有时刻就无法证明它还活着）。
+        var nowTs = Date.now();
+        var droppedCount = 0;
+        var keptCount = 0;
+        var pruned = Object.create(null);
+        for (var mapKey in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, mapKey)) continue;
+          var atTs = Number((map[mapKey] && map[mapKey].at) || 0);
+          if (atTs > 0 && nowTs - atTs < TASK_GIVEUP_TTL_MS) {
+            pruned[mapKey] = map[mapKey];
+            keptCount++;
+          } else {
+            droppedCount++;
+          }
+        }
+        localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(pruned));
+        if (droppedCount > 0) {
+          emitRuntimeLog('info', 'give-up list pruned', { dropped: droppedCount, kept: keptCount });
+        }
         // 返回“真的落盘了”而不是“函数跑完了”：调用方要靠它决定能不能回执 SW。
         var saved = JSON.parse(localStorage.getItem(this._taskGiveUpStoreKey) || '{}');
         return !!(saved && Object.prototype.hasOwnProperty.call(saved, key));
@@ -422,8 +441,98 @@
       try { localStorage.removeItem(this._taskGiveUpStoreKey); } catch (e) {}
       this._taskAttempts = {};
       this._taskProgress = null;
+      this._taskFaultSince = null;
       this._mediaQuarantine = new WeakMap();
       this._mediaReloadKeys = {};
+    },
+
+    /**
+     * 按**一枚**任务点把放弃记录放出来（`_clearTaskGiveUp` 是全清，代价太大：
+     * 那些真该放弃的防拖拽视频会被重新试一遍）。
+     * 五格各说话：`no-key / not-listed / still-listed / released / unreadable` ——
+     * ⚠️ 写盘的证明是"读回来这一枚不在了"，不是"setItem 没抛"（AGENTS §2 #12）。
+     * ⚠️ 只清这一枚 key 名下的账，全场账一律不碰（§2 #13：跨轮记账不许被顺手抹平）。
+     */
+    _releaseTaskGiveUp: function (key, media, info) {
+      try {
+        if (!key) return 'no-key';
+        var target = String(key);
+        var raw = null;
+        try { raw = localStorage.getItem(this._taskGiveUpStoreKey); } catch (eGet) { return 'unreadable'; }
+        var map = raw ? this._safeJsonParse(raw, null) : {};
+        if (!map || typeof map !== 'object') return 'unreadable';
+
+        var nowTs = Date.now();
+        var removed = null;
+        var kept = Object.create(null);
+        for (var mk in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, mk)) continue;
+          var rec = map[mk] || {};
+          if (mk === target) { removed = rec; continue; }
+          var atTs = Number(rec.at || 0);
+          if (atTs > 0 && nowTs - atTs < TASK_GIVEUP_TTL_MS) kept[mk] = rec;
+        }
+        if (!removed) return 'not-listed';
+
+        try {
+          localStorage.setItem(this._taskGiveUpStoreKey, JSON.stringify(kept));
+        } catch (eSet) {
+          return 'still-listed';
+        }
+        var backRaw = null;
+        try { backRaw = localStorage.getItem(this._taskGiveUpStoreKey); } catch (eBack) { return 'unreadable'; }
+        var back = backRaw ? this._safeJsonParse(backRaw, null) : {};
+        if (!back || typeof back !== 'object') return 'unreadable';
+        if (Object.prototype.hasOwnProperty.call(back, target)) return 'still-listed';
+
+        var meta = info || {};
+        // ⚠️ 那两本「只报一次 / 30 秒一次」的账**各有各的记法**（`60-tasks-detect.js` 里
+        //    日志账用 `jobid||name`，按停账用**任务点钥匙**）。拿同一枚钥匙清两本，
+        //    等于只清掉一本，另一本永久按住那句话 —— 不报错，只表现成"放出来之后不再说话"。
+        var loggedKey = String(meta.jobid || meta.name || target);
+        var pausedKey = String(target || loggedKey);
+        if (this._taskAttempts) delete this._taskAttempts[target];
+        if (this._taskFaultSince) delete this._taskFaultSince[target];
+        if (this._givenUpMediaPaused) delete this._givenUpMediaPaused[pausedKey];
+        if (this._taskGiveUpLogged) delete this._taskGiveUpLogged[loggedKey];
+        var unquarantined = this._unquarantineMedia(media);
+
+        emitRuntimeLog('info', 'task point released from give-up list', {
+          name: String(removed.name || meta.name || '').slice(0, 60),
+          reason: String(removed.reason || '').slice(0, 80),
+          attempts: Number(removed.attempts || 0),
+          ageMinutes: Math.round((nowTs - Number(removed.at || 0)) / 60000),
+          unquarantined: unquarantined
+        });
+        return 'released';
+      } catch (e) {
+        return 'unreadable';
+      }
+    },
+
+    /**
+     * 「这一枚已放弃的任务点，媒体现在是不是好了」—— 好了才放账。
+     * 只读 + 至多一次写：绝不调 `play()`，绝不碰 pending（真去播交给下一拍正常链路）。
+     * ⚠️ 只放**媒体成因**的记录：`submit-hung` / `vote-ended` / 平台跳过这些不是
+     *    "视频能播了"可以翻案的，翻了就是把别的裁决当媒体问题处理。
+     * ⚠️ `_jobMediaFault` 交空串才是健康；`readyState>=1` 这一手只加严不放宽。
+     */
+    _releaseGivenUpIfRecovered: function (key, doc, info) {
+      try {
+        if (!key) return 'no-key';
+        var record = this._taskGiveUpMap()[String(key)];
+        if (!record) return 'not-listed';
+        if (String(record.reason || '').indexOf('media') < 0) return 'not-media-record';
+        if (!doc || typeof doc.querySelector !== 'function') return 'no-doc';
+        var media = doc.querySelector('video, audio');
+        if (!media) return 'media-absent';
+        if (Number(media.readyState) < 1) return 'not-ready';
+        var cell = this._jobMediaFault({ doc: doc });
+        if (cell) return 'still-' + cell;
+        return this._releaseTaskGiveUp(key, media, info);
+      } catch (e) {
+        return 'unreadable';
+      }
     },
 
     _taskGiveUpList: function () {
@@ -496,15 +605,82 @@
     },
 
     /**
+     * 「这一枚卡住的任务点此刻是被媒体本身挡着吗」—— 只对快照带 `media:` 的任务点问。
+     * 门就压在那一格里：_taskProgressSnapshot 只有在文档里真有 video/audio 时才给这个前缀，
+     * 所以滚动类与无文档的任务点结构上走不到探伤，也不可能被它按住。
+     * 交回的是 _jobMediaFault 的五格（空串 = 媒体是健康的）；`not-media` 不是第六种"坏了"，
+     * 它是「这道门没开」，永远不许当成故障去记账，也不许当成健康去清账。
+     */
+    _mediaFaultCell: function (job) {
+      if (String(this._taskProgressSnapshot(job) || '').indexOf('media:') !== 0) return 'not-media';
+      return this._jobMediaFault(job) || '';
+    },
+
+    /**
+     * 媒体故障的宽限窗：同一枚任务点第一次探到故障时记下时刻，窗口内**不计**「没进展」。
+     * 交回 { held, first, ageMs, windowMs }（三格故障之外一律 held:false）。
+     *
+     * 为什么要这一格（队列 #138，现场 2026-12-09）：外层那四次计数只看**整数秒有没有变**，
+     * 一次网络抖动把视频按在原位时约 4 秒就能写进 24 小时放弃名单，表现成用户那句
+     * 「一直暂停前面没有完成的视频，我点开始它还会在识别之后重新暂停」。
+     * ⚠️ **到点不许清时间戳**：清了下一发故障又重新宽限一整窗，等于把计数无限往后推；
+     *    只有「这一轮媒体是健康的」（cell 为空）才删账 —— 宽限有界，坏到底的媒体照样会被放手。
+     * ⚠️ `unreadable` 照旧计数：读不出不等于在等价待，按住它只是把误判换成永久不动（AGENTS §2 #12）。
+     * ⚠️ 窗口复用 documentSkipTimeoutMs，**不新开配置键**（加一个键要动三份默认值 + 界面绑定 + 策略区间）。
+     */
+    _mediaFaultGrace: function (key, cell) {
+      var windowMs = Math.max(1000, Number(this.configs.documentSkipTimeoutMs) || 120000);
+      if (!this._taskFaultSince) this._taskFaultSince = Object.create(null);
+      if (!cell) {
+        delete this._taskFaultSince[key];
+        return { held: false, first: false, ageMs: 0, windowMs: windowMs };
+      }
+      if (cell === 'unreadable') {
+        return { held: false, first: false, ageMs: 0, windowMs: windowMs };
+      }
+      var now = Date.now();
+      var since = Number(this._taskFaultSince[key] || 0);
+      if (!since) {
+        this._taskFaultSince[key] = now;
+        return { held: true, first: true, ageMs: 0, windowMs: windowMs };
+      }
+      var ageMs = now - since;
+      return { held: ageMs < windowMs, first: false, ageMs: ageMs, windowMs: windowMs };
+    },
+
+    /**
      * 记录一次"派发了但没完成"。
      *
      * ⚠️ 调用方必须已经确认"确实卡住"（见 _taskProgressSnapshot 的说明）。
      * 达到上限就记入放弃列表。
+     * ⚠️ 媒体自己正坏着时先走宽限窗，**且必须排在自增之前** —— 计数已经涨上去再按住，
+     *    窗口一过剩下的那一发就直接放弃，宽限等于没给（队列 #138）。
      */
     _countTaskIncomplete: function (job, reason) {
       var key = this._taskPointKey(job);
       if (!key) return;
       if (!this._taskAttempts) this._taskAttempts = Object.create(null);
+
+      var faultCell = this._mediaFaultCell(job);
+      if (faultCell !== 'not-media') {
+        // 门开着就要走这一格 —— 连"媒体这一轮是健康的"也要走，因为它负责把旧账删掉。
+        // 只在故障时才调用，等于让第一次故障留下的时间戳永久生效：第二次抖动直接被判过期。
+        var grace = this._mediaFaultGrace(key, faultCell);
+        if (grace.held) {
+          if (grace.first) {
+            emitRuntimeLog('info', 'task point stuck on a media fault, grace started', {
+              name: String(job.name || '').slice(0, 40),
+              cell: faultCell,
+              windowMs: grace.windowMs
+            });
+          }
+          return;
+        }
+        // 只有真故障才改名：媒体好好的却标一句"宽限到期"，取证里凭空多出一条没发生的事。
+        if (faultCell) {
+          reason = (reason || '') + (faultCell === 'unreadable' ? ',media-unreadable' : ',media-fault-grace-expired');
+        }
+      }
 
       this._taskAttempts[key] = (this._taskAttempts[key] || 0) + 1;
       var attempts = this._taskAttempts[key];
@@ -768,12 +944,37 @@
       if (activeIndex >= 0 && targetIndex === activeIndex) return false;
 
       var now = Date.now();
-      if (this._lastLearningTabSwitchAt && now - this._lastLearningTabSwitchAt < scaledMs(Number(this.configs.stepSwitchGraceMs || 7000))) {
+      var graceMs = scaledMs(Number(this.configs.stepSwitchGraceMs || 7000));
+      if (this._lastLearningTabSwitchAt && now - this._lastLearningTabSwitchAt < graceMs) {
+        // 批次 284（队列 #85 A）：这一支以前**一个字都不说**就交 `true` —— 日志里既没有
+        // `skip completed` 也没有 `switch learning card`，「页面不动」读起来像判据坏了，
+        // 真相只是刚切过、还在宽限窗里（§2 #14「这一拍什么都不说」那一族）。
+        // ⚠️ 限流两条各自承重：这一发**每一拍**都会被 `_skipIfCompleted` 撞进来，
+        //   同一扇窗（上次切换时刻 + 谁发起）只说一次，另加 3 秒地板 —— 不限流就是把日志环刷满。
+        var holdKey = String(this._lastLearningTabSwitchAt) + '|' + String(reason || '');
+        if (this._cardSwitchHoldKey !== holdKey &&
+            (!this._cardSwitchHoldAt || now - this._cardSwitchHoldAt >= 3000)) {
+          this._cardSwitchHoldKey = holdKey;
+          this._cardSwitchHoldAt = now;
+          var heldMs = now - this._lastLearningTabSwitchAt;
+          emitRuntimeLog('info', 'learning card switch held', Object.assign({
+            reason: reason || '',
+            heldMs: heldMs,
+            leftMs: Math.max(0, graceMs - heldMs)
+          }, this._skipCompletedEvidence()));
+        }
         return true;
       }
 
       var nextCard = cards[targetIndex];
       if (!nextCard) return false;
+
+      // 批次 284（队列 #85 B）：「凭什么说这一节做完了」以前只有单卡那一支答得上来
+      //（`skip completed` 带 `by:` + 整套依据），多卡这一支只出 `{reason,from,to,text}` ——
+      // 同一件事两种口径（§2 #18 同族）。复用同一个取证函数，**不许另写第二份**。
+      // ⚠️ 必须点在 `click()` **之前**：切完之后 DOM 已经是下一张卡，那时再问就是拿
+      //   新页的现场给旧页发证（`catalogMark` / `unfinished` 全是对岸的读数）。
+      var switchEvidence = this._skipCompletedEvidence();
 
       this._lastLearningTabSwitchAt = now;
       this._clearMediaPendingState('switch-learning-card');
@@ -781,12 +982,12 @@
       try {
         var clickTarget = nextCard.querySelector ? (nextCard.querySelector('.prev_white, a, [role="option"], [role="button"]') || nextCard) : nextCard;
         try { clickTarget.click(); } catch (clickErr) { nextCard.click(); }
-        emitRuntimeLog('info', 'switch learning card before next unit', {
+        emitRuntimeLog('info', 'switch learning card before next unit', Object.assign({
           reason: reason || '',
           from: activeIndex + 1,
           to: targetIndex + 1,
           text: this._getLearningCardText(nextCard)
-        });
+        }, switchEvidence));
       } catch (e) {
         return false;
       }
@@ -877,33 +1078,198 @@
      * 批次 82-A：这一门课**到尽头**了没有。三条同时成立才算，少一条就退回原来的"卡住了"分支。
      * 只在"想点下一节却点不动"的那一刻被问到 —— 我们从不因为目录说"没剩"就主动跳走。
      */
-    _isCourseAtEnd: function (scan) {
+    /**
+     * 队列 #137：把「这一门课为什么还不算到尽头」变成一个**从页面读得回来的值**。
+     *
+     * 旧 `_isCourseAtEnd` 只交 true/false，而 `_leaveFinishedCourse` 在那道出口直接
+     * `return false`、一句日志都不发 —— 现场「扩展一直在跑、就是永远不换课」只能靠人猜
+     * 被哪一拦挡的（AGENTS §2 #14「不许停在决定不做还不说话」/ §5「让『为什么没做』本身
+     * 变成一个读得回来的值」，做法与批次 61 的 `pagePetActBlock()` 同一族）。
+     *
+     * ⚠️ **批次 342 只立尺，那一轮一格的结论都没动**；判据的两问由作者在 2026-12-13 裁定，
+     *    这一轮落的是裁定后的形状：
+     *  - **拦①（`active-left`）可以放弃名单解释掉**：索引把当前那一叶算成没得做，而站点写在
+     *    同一枚叶上的计数还说有 —— 若这份差值全部算得进我们自己的 24 小时放弃名单，
+     *    就不拿它拦换课（放弃一枚任务点只该换来那一枚的沉默，不该把整门课扣在原地）。
+     *  - **拦②（`locked-open`）照旧拦**，但「闯关锁」不再和「还没到开放时间」混说一句 ——
+     *    前者天生不带日期，等不会自己解开；放行过拦①时还要说得出这一门的锁可能正压在那枚被放弃的任务点上。
+     *    判定次序仍是旧代码的书写次序（谁先拦谁说话），放宽只发生在这一个格子里。
+     *
+     * `cell`：'' / not-ready / has-work / conflict / leaf-unreadable / active-left /
+     *        locked-open / legacy-unfinished / legacy-unreadable / quiz-job
+     * 不拦但各占一格的旁证（§2 #12「读不出」不许塌进「没有」）：
+     *   `indexCell` = ok / absent / err —— absent 走的是整课计数那一族老判据，不是"索引说没有"
+     *   `attach`    = ok / job / err / no-reader —— 旧代码那个空 catch 把"读不出"当"没有必做题"
+     *   `disagree`  = index-says-zero —— 索引说这门没得做了、站点写在当前小节上的计数还说有（拦①的成因）
+     *   `giveUpState` = no-idx / no-need / no-reader / unreadable / no-leaf / row-absent /
+     *        row-not-given-up / partial / full —— 拦①那份差值能不能全部算进放弃名单，**只有 `full` 放行**，
+     *        其余每一格都照旧拦（数得平只证明"至少这么多枚我们认过输"，不证明"就是这几个"）
+     *   `giveUpCovered` / `giveUpLeft` —— 指向当前叶的活放弃记录枚数 / 活着但不带叶归属的枚数
+     *   `giveUpRelease` = '' / active-left-givenup —— 拦①被放行那一格的名字（放行也要说得出是谁放的）
+     *   `lockedGate` / `lockedWindow` / `lockedUnknown` —— 未过期锁定叶按锁的成因分三格，加起来等于 `lockedOpen`
+     */
+    _courseEndBlock: function (scan) {
+      var info = {
+        cell: '', hint: '', leaves: 0, unfinished: 'unreadable', activeLeft: 'unreadable',
+        hasWork: 0, conflict: 0, leafUnreadable: 0, lockedOpen: 0, lockedExpired: 0,
+        lockedTips: [], idxErr: 0, indexCell: 'absent', attach: 'no-reader', disagree: '',
+        giveUpState: 'no-idx', giveUpCovered: 0, giveUpLeft: 0, giveUpRelease: '',
+        lockedGate: 0, lockedWindow: 0, lockedUnknown: 0
+      };
       var s = scan || this._catalogCourseScan();
-      if (!(s && s.ready && s.leaves > 0)) return false;
-      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
-      if (idx) {
-        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，
-        // 都不算尽头；`zero-task` 与「窗口已过」的锁定节不拦。
-        var cnt = idx.counts;
-        if ((cnt['has-work'] || 0) > 0 || (cnt.conflict || 0) > 0 || (cnt.unreadable || 0) > 0) return false;
-        if (Number(s.activeLeft) > 0) return false;
-        var idxRows = idx.rows || [];
-        for (var ri = 0; ri < idxRows.length; ri++) {
-          if (idxRows[ri].state === 'locked' && !idxRows[ri].expired) return false;
-        }
-      } else {
-        if (!(s.unfinished === 0 && !(Number(s.activeLeft) > 0))) return false;
+      if (!(s && s.ready && s.leaves > 0)) {
+        info.cell = 'not-ready';
+        info.hint = '目录还没扫出章节叶子（这一页可能压根不是学习页），到没到尽头无从判断';
+        return info;
       }
-      // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
-      try {
-        var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : [];
-        for (var i = 0; i < attachments.length; i++) {
-          var attachment = attachments[i];
-          if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
-          if (this._getAttachmentWorkType(attachment) === 'job') return false;
+      info.leaves = Number(s.leaves) || 0;
+      var al = Number(s.activeLeft);
+      if (!isNaN(al)) info.activeLeft = al;
+      var unf = Number(s.unfinished);
+      if (!isNaN(unf)) info.unfinished = unf;
+      var idx = s.index && s.index.counts && s.index.rows ? s.index : null;
+      info.indexCell = idx ? 'ok' : (s.index && s.index.err ? 'err' : 'absent');
+      if (idx) {
+        // 七态索引在场时以它为准：还有可做的、读不出的、或未到开放时间的锁定节，都不算尽头；
+        // `zero-task` 与「窗口已过」的锁定节不拦 —— 这两句照旧，只是现在说得出被谁拦的。
+        var cnt = idx.counts;
+        var rows = idx.rows || [];
+        info.hasWork = Number(cnt['has-work'] || 0) || 0;
+        info.conflict = Number(cnt.conflict || 0) || 0;
+        info.leafUnreadable = Number(cnt.unreadable || 0) || 0;
+        info.giveUpState = 'no-need';
+        var curLeafId = '';
+        try {
+          var chpId = typeof this._getCurrentChapterId === 'function' ? String(this._getCurrentChapterId() || '') : '';
+          if (/^\d+$/.test(chpId)) curLeafId = 'cur' + chpId;
+        } catch (eChpId) { curLeafId = ''; }
+        for (var ri = 0; ri < rows.length; ri++) {
+          var row = rows[ri] || {};
+          if (row.err) info.idxErr++;
+          if (row.state !== 'locked') continue;
+          if (row.expired) { info.lockedExpired++; continue; }
+          info.lockedOpen++;
+          // 未过期的锁按"锁的成因"分三格（#137 第二问）：闯关锁天生不带日期，等到什么时候都不会自己解开；
+          // 带「至 + 年月日」而窗口还没过的那种才是"还没到开放时间"；两种都读不出的单独占一格。
+          var lockTip = String(row.tip || '');
+          if (/需完成之前闯关任务点|闯关/.test(lockTip)) info.lockedGate++;
+          else if (/至\s*\d{4}/.test(lockTip)) info.lockedWindow++;
+          else info.lockedUnknown++;
+          if (info.lockedTips.length < 2) info.lockedTips.push(String(row.tip || row.text || '').slice(0, 60));
         }
-      } catch (eAtEndAttachments) {}
-      return true;
+        /**
+         * 拦①那份差值的归属（#137 第一问，作者 2026-12-13 裁定）。放行要两件事同时成立：
+         *   ① 索引里当前那一枚叶自己写着 `reason:'given-up'` —— 是放弃名单把它压成"没得做"的，
+         *      不是站点本来就说 0（`_catalogLeafStates` 里那一处降级是这句话唯一的来源）；
+         *   ② 指向这一枚叶的**活**放弃记录条数 ≥ 站点写在当前叶上的那几个计数。
+         * ⚠️ 只按条数对账，不按任务点身份：记录里的 `leaf` 来自附件 `otherInfo` 的 `nodeId_`，
+         *    站点那一枚是 `input.jobUnfinishCount`，两边没有共用的身份键 —— 数得平只证明
+         *    "至少这么多枚我们认过输"，不证明"就是这几个"。所以只有 `full` 那一格放行，
+         *    其余各格一律照旧拦（§2 #12：拿不准不许塌进"够了"，也不许塌进"没有"）。
+         */
+        if (al > 0) {
+          if (typeof this._taskGiveUpMap !== 'function' || typeof this._isTaskGivenUp !== 'function') {
+            info.giveUpState = 'no-reader';
+          } else {
+            var giveMap = null;
+            try { giveMap = this._taskGiveUpMap() || {}; } catch (eGiveMap) { giveMap = null; }
+            if (!giveMap || typeof giveMap !== 'object') info.giveUpState = 'unreadable';
+            else if (!curLeafId) info.giveUpState = 'no-leaf';
+            else {
+              var curLeafRow = null;
+              for (var gi = 0; gi < rows.length; gi++) {
+                if (rows[gi] && rows[gi].id === curLeafId) { curLeafRow = rows[gi]; break; }
+              }
+              if (!curLeafRow) info.giveUpState = 'row-absent';
+              else if (curLeafRow.reason !== 'given-up') info.giveUpState = 'row-not-given-up';
+              else {
+                info.giveUpState = 'partial';
+                try {
+                  for (var gk in giveMap) {
+                    if (!Object.prototype.hasOwnProperty.call(giveMap, gk)) continue;
+                    var gLeaf = String((giveMap[gk] && giveMap[gk].leaf) || '');
+                    if (gLeaf !== curLeafId && gLeaf) continue;
+                    if (!this._isTaskGivenUp(gk)) continue;
+                    if (gLeaf === curLeafId) info.giveUpCovered++;
+                    else info.giveUpLeft++;
+                  }
+                } catch (eGiveCover) {
+                  info.giveUpState = 'unreadable';
+                  info.giveUpCovered = 0;
+                }
+                if (info.giveUpState === 'partial' && info.giveUpCovered >= al) info.giveUpState = 'full';
+              }
+            }
+          }
+        }
+        var lockHint = '还有 ' + info.lockedOpen + ' 枚小节被锁着且读不到已过期的开放窗口（先按没到尽头处理）：' +
+          '闯关锁 ' + info.lockedGate + ' 枚（天生不带日期，等不会自己解开）、' +
+          '未到开放时间 ' + info.lockedWindow + ' 枚、锁的成因读不出 ' + info.lockedUnknown + ' 枚';
+        if (info.hasWork > 0) {
+          info.cell = 'has-work';
+          info.hint = '目录里还有可做的小节，这一门没到尽头';
+        } else if (info.conflict > 0) {
+          info.cell = 'conflict';
+          info.hint = '有小节同时被站点说成已完成与未完成，先按没到尽头处理';
+        } else if (info.leafUnreadable > 0) {
+          info.cell = 'leaf-unreadable';
+          info.hint = '有小节读不出状态（是没读到，不是没得做），先按没到尽头处理';
+        } else if (al > 0) {
+          info.disagree = 'index-says-zero';
+          if (info.giveUpState === 'full') {
+            // 拦①被我们自己的放弃名单解释掉了：这一格不拦，但要说得出是谁放的（§2 #16 静音≠忘记）。
+            info.giveUpRelease = 'active-left-givenup';
+            if (info.lockedOpen > 0) {
+              info.cell = 'locked-open';
+              info.hint = lockHint + '（这一门剩下的锁很可能正压在那枚刚被放弃名单放行掉的任务点上）';
+            }
+          } else {
+            info.cell = 'active-left';
+            info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0，哪怕索引已把这一叶算成没得做（含已放弃的）；' +
+              '这一轮的差值没能全部算到我们自己的放弃名单上（' + info.giveUpState + '，覆盖 ' +
+              info.giveUpCovered + '/' + al + ' 枚）';
+          }
+        } else if (info.lockedOpen > 0) {
+          info.cell = 'locked-open';
+          info.hint = lockHint;
+        }
+      } else if (s.unfinished !== 0) {
+        // 不是数字 0 的那些形状（NaN／字符串）一律进「读不出」那一格，不许当"还剩得做"，
+        // 也不许当"已经做完"—— 结论照旧是拦，只有名字分开。
+        info.cell = unf > 0 ? 'legacy-unfinished' : 'legacy-unreadable';
+        info.hint = unf > 0
+          ? '这一页没有七态索引，按整课未完成数判：还没归零'
+          : '这一页没有七态索引，且整课未完成数读不出是不是 0，先按没到尽头处理';
+      } else if (al > 0) {
+        info.cell = 'active-left';
+        info.hint = '站点写在当前小节上的「N个待完成任务点」还大于 0';
+      }
+      if (!info.cell) {
+        // 目录只记录章节叶子，当前章节里的必做作业/考试可能仍未交；附件清单与任务点调度同源。
+        try {
+          var attachments = this._getChaoxingAttachments ? this._getChaoxingAttachments() : null;
+          if (!attachments) {
+            info.attach = 'no-reader';
+          } else {
+            info.attach = 'ok';
+            for (var i = 0; i < attachments.length; i++) {
+              var attachment = attachments[i];
+              if (!attachment || this._kindFromAttachment(attachment) !== 'quiz') continue;
+              if (this._getAttachmentWorkType(attachment) === 'job') {
+                info.cell = 'quiz-job';
+                info.attach = 'job';
+                info.hint = '目录说没得做了，但当前章节还挂着必做的作业/考试附件';
+                break;
+              }
+            }
+          }
+        } catch (eAtEndAttachments) { info.attach = 'err'; }
+      }
+      return info;
+    },
+
+    _isCourseAtEnd: function (scan) {
+      return this._courseEndBlock(scan).cell === '';
     },
 
     // 用户中心（课程卡片列表）的地址。现场实测域名是 `i.mooc.chaoxing.com`（2026-11-16，
@@ -1031,7 +1397,63 @@
         }
       } catch (eDiscLeave) {}
       var scan = this._catalogCourseScan();
-      if (!this._isCourseAtEnd(scan)) return false;
+      var endBlock = this._courseEndBlock(scan);
+      if (endBlock.cell) {
+        // 队列 #137：这一发旧代码是彻底哑的（`return false` 不留一句日志），于是现场「一直在跑、
+        // 就是永远不换课」只能靠人猜。现在按格子说话，节流 60 秒（与 `_courseEndProbeLogAt` 同一族）。
+        // 名字留英文，人话在 `hint` —— 面板里那条中文日志名的对账尺射程不含内部英文句。
+        var nowEnd = Date.now();
+        if (!this._courseEndBlockLogAt || nowEnd - this._courseEndBlockLogAt > 60000) {
+          this._courseEndBlockLogAt = nowEnd;
+          // warn 只给「结构上永远不会自己消掉」的那几格；还有得做的那些属于常态，别淹掉环。
+          var endLoud = endBlock.cell === 'not-ready' || endBlock.cell === 'leaf-unreadable' ||
+            endBlock.cell === 'locked-open' || endBlock.cell === 'legacy-unreadable';
+          emitRuntimeLog(endLoud ? 'warn' : 'info', endLoud ? 'course leave held, not at course end' : 'course leave held, work still open', {
+            why: endBlock.cell,
+            by: String(reason || ''),
+            leaves: endBlock.leaves,
+            unfinished: endBlock.unfinished,
+            activeLeft: endBlock.activeLeft,
+            hasWork: endBlock.hasWork,
+            conflict: endBlock.conflict,
+            leafUnreadable: endBlock.leafUnreadable,
+            lockedOpen: endBlock.lockedOpen,
+            lockedExpired: endBlock.lockedExpired,
+            lockedTips: endBlock.lockedTips,
+            indexCell: endBlock.indexCell,
+            attach: endBlock.attach,
+            disagree: endBlock.disagree,
+            giveUpState: endBlock.giveUpState,
+            giveUpCovered: endBlock.giveUpCovered,
+            giveUpLeft: endBlock.giveUpLeft,
+            giveUpRelease: endBlock.giveUpRelease,
+            lockedGate: endBlock.lockedGate,
+            lockedWindow: endBlock.lockedWindow,
+            lockedUnknown: endBlock.lockedUnknown,
+            hint: endBlock.hint
+          });
+        }
+        return false;
+      }
+      if (endBlock.giveUpRelease) {
+        // 放行那一发也要出声：这一门的「当前叶还有几个待完成」是我们自己放弃出来的，
+        // 24 小时后那枚任务点会重新被尝试 —— 不说这一句，事后只看得见"换了课"，看不见"为什么敢换"。
+        var nowWaive = Date.now();
+        if (!this._courseEndWaiveLogAt || nowWaive - this._courseEndWaiveLogAt > 60000) {
+          this._courseEndWaiveLogAt = nowWaive;
+          emitRuntimeLog('info', 'course leave active-left waived by give-up list', {
+            by: String(reason || ''),
+            leaves: endBlock.leaves,
+            activeLeft: endBlock.activeLeft,
+            giveUpState: endBlock.giveUpState,
+            giveUpCovered: endBlock.giveUpCovered,
+            giveUpLeft: endBlock.giveUpLeft,
+            lockedOpen: endBlock.lockedOpen,
+            hint: '当前小节那几个待完成全部躺在我们自己的 24 小时放弃名单里，尽头闸不再拿它拦换课；' +
+              '这一门还会在名单过期后被重新尝试（控制台 xxtAI.clearTaskGiveUp() 可以立刻放出来）'
+          });
+        }
+      }
       var homeVeto = this._courseHomeVeto(scan, Date.now());
       if (homeVeto.state !== 'ok' && homeVeto.state !== 'unknown') {
         /**
@@ -1220,8 +1642,18 @@
      *
      * ⚠️ 本轮**只立尺不做仲裁**：这一族不碰 `_runTick` 的判定顺序（AGENTS §2 #8 高风险），
      *    也不由它停掉刷课。先把状态和一句日志落上盘，"要不要因此按住刷课"要拿现场读数裁。
+     *
+     * ⚠️ 队列 #123（现场量回来的）：这一族**只在「这一枚文档认得出自己属于哪门课」时才问才说**。
+     *    现场 36 分钟里 `same-course exam state unreadable` 说了 14 发（≈ 每 ~150 秒两发，读数见 CHANGELOG 批次 323）。
+     *    成因有两半：**①** 现场那份后台是旧的（meta 里 `why:"unknown_message"`，§7.7 那格已按实测作废重述，尺是 `npm run sw-rev`）—— 重装 + F5 少掉那一半；
+     *    **②** 学习页与用户中心 `space/index` 各按**自己那一份** 300 秒地板问与说（`SAME_EXAM_SAY_MS` 是按文档的账），两枚叠加就是双倍 —— 本门只管 ②。
+     *    来错页那一族本来就没有"这一门课"可判，那句话轮不归它说；它该留的地板声音是
+     *    `study idle declined`（每 120 秒、带当前地址，§2 #16c 点名保住的那一句），**一个字没少**，所以这不是"静音"。
+     *    身份只沿用已有那把尺 `_courseGuardId()`（§2 #23：同一件事只许一份定义）；
+     *    它交空串 = 认不出是哪门课，那一格**不记账、不问、不说**（§2 #12：读不出单独占一格）。
      */
     _syncSameCourseExam: function () {
+      if (!this._courseGuardId()) return;
       var now = Date.now();
       this._askSameCourseExam(now);
       this._saySameCourseExam(now);

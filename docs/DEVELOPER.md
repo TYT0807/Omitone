@@ -68,7 +68,7 @@
 
 ## 1. 功能与验证状态
 
-「自动化验证」列指 `npm run e2e`（真实 Edge + 152 个场景，1718 项断言）覆盖到哪一步。
+「自动化验证」列指 `npm run e2e`（真实 Edge + 175 场景 / 1899 项）覆盖到哪一步。
 **标 ⚠️ 的部分必须到真实课程页人工确认** —— mock 页面无法替代真实平台的编解码、加密字体与任务点结构。
 
 | 功能 | 做什么 | 验证环节 | 自动化验证 |
@@ -163,7 +163,7 @@ xxtAI.reload()          // 重新从 storage 拉配置并显示面板
 | 选择器有命中但容器全被过滤 | `_collectQuestionContainers` 的可见性/文本过滤过严 | 看 `samples[].cls` 实际是什么 |
 | 容器找到了但 `_parseQuestionElement` 全返回 null | 题干与选项都没抠出来 | 补 `titleSelectors` / `_getOptionItems` |
 
-**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 200 条）；
+**完整日志**在 popup →「查看日志」（`chrome.storage.local.runtimeLogs`，最近 1200 条）；
 页面右下角状态浮窗只有约 220 字符摘要，想让它显示新关键字要去 `content.js`
 的 `runtimeLogToStatus` 加映射，否则只进不显。
 
@@ -434,7 +434,7 @@ if (/insertdoc|insertvideo|…/.test(module)) return 'job';  // ④ 只有字段
 | 40 | **「只做多选题，其他的不做，疯狂提交」**（一份卷子交一次、没过、再交一次，反复刷提交） | ⚠️ 这是上一条第一版的**次生故障**，也是本项目最典型的一类：**取舍本身没错，错在没把「本地答案是猜的」当成环路前提推一遍**。链条是闭合的：本地答案是猜的 → 卷子基本过不了及格线 → 平台出现「未达到及格线 / 请重做」→ `_prepareQuizRedoIfNeeded` 清零状态重答重交 → 上限 20 次，而**每一次提交都是真的交上去**。用户看到「只做多选题」是因为每轮只有多选在变（其余题每轮从模型拿回同一批答案） | ① **本地作答只在这份卷子的第一次尝试里生效**：一旦本卷交过卷（提交计数 > 0，sessionStorage 里、换页也在）或这一轮之前已本地答过（`_quizLocalMultiplePapers`），就把多选**交回模型** —— 交过一次还没过，说明「只求填上」这个前提不成立；② **本地作答过的卷子交卷上限从 20 收到 2**（首发 + 一次认真重做），不拿平台的提交次数去赌一个猜出来的答案。代价：重做那一轮会为多选花 token（只求填上的常见情形依旧零 token）。⚠️ **批次 7 之后闸门整条删掉了**：多选默认就问模型，「第一次本地、第二次模型」这个分层不复存在，只剩「模型没落地才补填」；上限 2 现在按**是否真的补填过**计，见 #49 |
 | 41 | **「上面是题目、下面是讨论」时只做讨论、跳过题目，然后卡住不动**（日志反复 `study begin` → 每帧都被拒 → `study finished on page {searchedCount:0}` → 点「下一节」→ 又 `study begin`，附件数一模一样） | ⚠️ 平台**自己的脚本**里有一句 `jobIconDiv.set({'aria-label': '任务点已完成'})`，而 `textOf()` 写的是 `innerText \|\| textContent` —— **可见文本为空时回落 `textContent`，连 `<script>` 源码都算成页面文字**。于是 `_isDocumentFrameFinished` 在脚本注释里读到「任务点已完成」，把整份卷子判成完成 → `workType` 由 `job` 改写成 `finished` → 静默跳过 → 搜不到任务点 → 判本页做完 → 点下一节（平台不让走）→ 空转 | 防线：① `textOf` 回落时跳过 `script/style/noscript/template` 源码；② 静默跳过必须写日志；③ 连续 3 轮「学习进度键」不变就停止点下一节并告警。⚠️ **判「完成」只能看真实可见文本，别吃 `textContent`** |
 | 42 | **一页两个讨论，只发第一个、第二个被跳过**（发完第一个和题目就直接点下一节） | `_findDiscussionTask` 三条路径都只返回**第一个**候选，而调用方 `if (this._isDiscussionDone(task.key)) return false;` 一看「这个发过了」就**整体放弃** —— 排在后面的永远轮不到 | 防线：**在查找阶段就跳过已发过的**（三条路径各补一处），调用方那句只当兜底。⚠️ **「取一个候选」的函数遇到「这个不要」时，应该继续找下一个，而不是让调用方放弃整件事** |
-| 43 | **换到下一份卷子时干等几十秒才开始答题**，且日志被同一对记录刷满 | `_quizRoundFilledCount` / `_quizRoundNoProgressAt` 是**全局**状态：上一份卷子最后一轮 `filled=0`，新卷子第一轮当然也是 0 → 被判成「没有进展」，这一轮一次都不答；那 60 秒里 OCS 每秒重匹配一次，`study matched job` + `quiz round skipped` 各一条，200 条日志缓冲被刷满 | 防线：状态按**卷子 key** 隔离 + 两条日志 10 秒节流。⚠️ **「没进展」这类跨轮比较的状态必须按「哪一份活」隔离**，否则上一份的结尾会污染下一份的开头 |
+| 43 | **换到下一份卷子时干等几十秒才开始答题**，且日志被同一对记录刷满 | `_quizRoundFilledCount` / `_quizRoundNoProgressAt` 是**全局**状态：上一份卷子最后一轮 `filled=0`，新卷子第一轮当然也是 0 → 被判成「没有进展」，这一轮一次都不答；那 60 秒里 OCS 每秒重匹配一次，`study matched job` + `quiz round skipped` 各一条，当时那份 200 条的日志缓冲被刷满（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`，今天已不是这个数） | 防线：状态按**卷子 key** 隔离 + 两条日志 10 秒节流。⚠️ **「没进展」这类跨轮比较的状态必须按「哪一份活」隔离**，否则上一份的结尾会污染下一份的开头 |
 | 44 | **讨论帖下一条回复都没有，日志却写着「已提交、已确认」**（一页挂多个讨论时格外容易发生在第一个） | `_discussionSuccessHint` 第 3 条判据是「编辑区被清空」—— 而**内容压根没填进去**时编辑区本来就是空的（页面刚注入、受控组件把值吞了），一点提交就「确认成功」；同时 `_markDiscussionDone` 是**打开前**写的、失败路径**没有撤销** → 一次失败就静默跳过 24 小时 | 防线：填充**回读确认** + 失败撤标记重试 + 「编辑区被清空」必须以「确实填进去过」为前提。⚠️ 与第 42 条同一类：**判据只看「看起来完成了」，没确认「事情真的发生了」。写「成功/完成」判定时先问：这个信号，失败的时候会不会也成立？** |
 | 45 | **交完卷之后一直卡着不动**（日志反复 `study matched job {"kind":"quiz"}`，既不答题也不往下走，能卡好几分钟） | 两条判据打架：`_handleQuiz` 因 `_quizAnswered` 为真**一字不做**，`_isQuizLearningPending` 又因「提交按钮还挂在页面上」说**还有题** → 调度器每秒把同一份卷子交给它一次，永远不前进 | 防线：`_isQuizLearningPending` 里**自己刚答过就不算 pending**（平台明确要求重做除外）。⚠️ **第三次同类**：两处各自维护「做完了没有」，定义却不同 —— **动这类判定前先找出另一个也在判断同一件事的地方** |
 | 46 | **第一次遇到题目过了，第二次遇到题目不答题**（真实日志：`19:12:17 quiz submit finished` → **1 秒后** `skip completed` + 点「下一节」→ 此后整段没有任何答题记录） | `_isCurrentCompleted()` 把**页面级**文案「任务点已完成」排在**逐任务帧**完成状态之前，而一张卡片挂两份测验时，刚交完那一份就会把这句话渲染出来 —— 另一份一个字没答，整节却被判「做完了」。而 `_handleQuiz` 开头三个「这一轮不答」的原因（冷却 / 上一轮未完 / 已答完）共用一个**静默** return，日志一个字不写，现场只能靠猜 | 防线：① 判据顺序反过来 —— **未完成任务点的证据压过一句文案**，并把依据写进 `_completionEvidence`（`skip completed {by:…}`）；② `quiz held: nothing answered this round {reason:…}`（10 秒节流）；③ `_isQuizPaperChangedInDom()` 兜住 `_quizAnswered` 是页面级、换卷又要靠任务点 id 的那一族形状（新旧 qid **完全不重叠**才判换卷，有交集就保守不动）。⚠️ **第 41 条的亲戚**：「任务点已完成」这类**页面级文字**永远不能单独判「这一节做完了」；**跳过不可逆、多等一轮只是慢一点** |
@@ -488,7 +488,7 @@ if (/insertdoc|insertvideo|…/.test(module)) return 'job';  // ④ 只有字段
 | **某一节的视频从头到尾不动、整节不往下刷，也不报错** | 批次 40。这一族的形状是播放器元素**从来没有挂上源**（`readyState 0 / networkState 3`、拿不到 `duration`、`ended` 永远是 false），而旧的等待判据只在「播完了」那一路收口，于是「媒体还在等」恒真 —— 现场实测整节停摆 12 分钟、日志照常在打（它不是崩溃，恰恰是最看不出来的那一类）。现在这类等待**有界**：最多等 120 秒（和设置里文档等待上限同一把尺 `documentSkipTimeoutMs`），到点放手让这一节继续推进，并落一条 `media has no source, release pending` 的 warn，带 `readyState / networkState / heldMs / src`。看到这条只有两种处理：源地址过期 → 刷新这一页；这一节压根没有能播的视频 → 自己在页面上点一次播放看看 |
 | **视频播到一半再也没声音、进度那一格一动不动，可日志每条都写着 `playing`** | 批次 50，自愈部分批次 62-B 加强。这一族与上一条**正好相反**：`readyState 4`、时长有、`paused` 是 false、`ended` 是 false —— 能播的迹象全在，唯一说真话的是 `error.code`（现场那次是 3，`PIPELINE_ERROR_DECODE`：解码管线死了），`currentTime` 从 628.771 起将近一刻钟一格没动。上一条的有界放手**看不见它**（那条要 `readyState 0`），巡检那 5 发 `play()` 也全白烧（管线死了不给 `play` 事件，配额就永不复位，烧光之后一动不动）。现在三件事：① 认出 `error.code` 就**原地重载**（真的 `load()` + `play()`，而且**排在** `play()` 配额那三道闸之前），按源记账做**有界重试**：最多 3 次、相邻两次间隔不低于 20 秒。第一次回到死掉那一秒（纯网络抖动不该白丢进度）；**第二次起跳过坏包** —— 那个位置就写在 `error.message` 里（`{timestamp=<微秒>}`，换算成秒后往前 12 秒，并按距离结尾 10 秒夹紧），因为现场实测「回到原位再撞同一个坏字节」正是第一次重载花掉唯一机会的方式；② 三次都用尽或压根没救回来 → 与上一条同款**有界放手**，同样最多等 `documentSkipTimeoutMs`，到点落一条 `media pipeline dead, release pending` 的 warn，带 `code / message / 位置 / heldMs / reloaded / reloadTimes`；③ 等待日志的签名多出第三态 `broken<code>`、正文带 `errCode` —— 诊断工具从此不许把死管线说成「在播」。⚠️ 另有一条实测：这一族的源站 `s2.cldisk.com` **不回 CORS 头**，所以「重新拉一份源」那条补救（`_maybeRepairMediaSource`）对它永久无效，只能原地重载 |
 | **右下角写「异常运行 / 视频播放失败」，可视频下一拍照样往前跳** | 批次 44。站点自己的播放器在同一刻调了 `load()` / `pause()`，插件这一下 `play()` 被打断 —— 这**不是**「这个视频看不了」。现在这一族改发 warn `media play interrupted by site player`，面板写「等待中 / 站点播放器打断了一下，正在重新接上」；**真播不了的音源仍然发 error `media play failed`**、面板仍是「异常运行」。分不清就看这一条之后 `currentTime` 走不走：走就是被打断，不走才是真失败 |
-| **日志被同一句 `media pending, delay completion` 刷满，回头查「那一节为什么被跳过」时前面的都没了** | 批次 37。扩展里那份日志是**最近 200 条**的环形缓冲，所以刷屏等于直接缩短证据窗：现场实测 12 分钟 1422 条里 1392 条、最近 200 条里 196 条都是这一句 —— 只留得住约 100 秒。原因是节流的「签名」里混进了**调用方标识**（`reason`），两个调用方交替问同一个视频时签名每秒都变，「签名变了就补一条」这道本意去重的闸被自己绕过。现在签名只剩播放状态（`paused` / `playing`，批次 50 起再加一档 `broken<code>`），`reason` 回到日志正文里当证据，另加 **5 秒下限**挡住平台把状态来回抖几格；30 秒心跳照旧 —— 「看得出 `currentTime` 在走」那只手留着 |
+| **日志被同一句 `media pending, delay completion` 刷满，回头查「那一节为什么被跳过」时前面的都没了** | 批次 37。扩展里那份日志是**环形缓冲**（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`，今天 = 1200 条），所以刷屏等于直接缩短证据窗：批次 37 那一轮容量还是 **200 条**，当时现场实测 12 分钟 1422 条里 1392 条、最近 200 条里 196 条都是这一句 —— 那一刻的证据窗只装得下约 100 秒。原因是节流的「签名」里混进了**调用方标识**（`reason`），两个调用方交替问同一个视频时签名每秒都变，「签名变了就补一条」这道本意去重的闸被自己绕过。现在签名只剩播放状态（`paused` / `playing`，批次 50 起再加一档 `broken<code>`），`reason` 回到日志正文里当证据，另加 **5 秒下限**挡住平台把状态来回抖几格；30 秒心跳照旧 —— 「看得出 `currentTime` 在走」那只手留着 |
 
 > **2026-09 复现：同一条又出现了。** 所以上面那套判据**和真实判分页仍然对不上**。
 > 现在不用猜了 —— `quiz submit wait timeout` 那条日志会把**三道判据各自的结果**打出来
@@ -624,10 +624,10 @@ npm run concat   # 把 src/page/*.js 拼成根目录的 page.js（改了片段�
 npm run concat:check  # 只校验产物与片段一致（npm test 里已含这一步）
 npm run check    # 工程自检：语法 / manifest / 版本一致性 / 编码损坏 / 幽灵调用 / 死方法 / 死代码 / 唯一真源 / 产物与片段一致 / 片段头部一致 / await 可超时 / 选择器大小写一致 / 独立套件挂载
 npm run bench    # 提示词 token 基准（三代对比 + 信息完整性自检）
-npm run itest    # 集成测试：真实 content.js 的答题往返（400 项）
-npm run bgtest   # worker 单测：作用域 / 配置投影 / 授权 / 抓图护栏（126 项）
+npm run itest    # 集成测试（1286 项）：真实 content.js 的答题往返
+npm run bgtest   # worker 单测（149 项）：作用域 / 配置投影 / 授权 / 抓图护栏
 npm test         # 上面四步 + 下面那些秒级独立套件（regression / pet-game / fuzz / log-store / popup-log / acceptance:test）
-npm run e2e      # 真实 Edge 功能交叉检验（152 个场景 / 1718 项）
+npm run e2e      # 真实 Edge 功能交叉检验（175 场景 / 1899 项）
 npm run test:all # npm test + e2e
 npm run regression  # 1.3.0 字体/恢复/日志正确性闸门
 npm run regression:self-test  # 检查闸门与内存故障注入

@@ -20,6 +20,15 @@
  *                       每枚各自读 `typeof chrome.runtime.sendMessage` 与 `chrome.runtime.id`，**不调用**
  *   C verdict           `alive` / `invalidated`（**桥断了**）/ `no-world`（没装或没注入）/
  *                       `no-page` / `unreadable` / `port-down`，纯只读时只许给 `*-suspect`
+ *   D rev               现场那一页跑的 `content.js` 到底是哪一枚**桥戳**（`match` / `stale` /
+ *                       `mixed` / `no-rev` / `disk-unreadable` / `not-asked`），与 C **分家成两根**
+ *
+ * D 那一格是 2026-12-10 现场补的（`.workbuddy/revprobe-344.js` 那次一次性探针）：被动复账连着七趟把
+ * 「现场跑的是不是磁盘那一份 `content.js`」写成「整环 `content bridge ready` 0 发 ⇒ 读不出」，
+ * 而世界枚举本来就在读每一枚上下文 —— 只少问一枚全局量。`tools/sw-loaded-rev.js` 只覆盖
+ * `background.js`（批次 323 立的尺），`content.js` 这一面以前**没有尺**。
+ * ⚠️ D **不参与出口码**：桥能用而戳不同，说的是「磁盘改了没加载」，处置是重载 + F5，
+ *   不是「桥坏了」；把 D 并进 C 的出口码，下一轮就会拿 `stale` 去报桥断（AGENTS §2 #12 同一族）。
  *
  * ⚠️ 「桥断了」的现场形状（不是"旧构建"，那一格已被页面 rev 归因排掉）：
  *   `sendMessage` 仍是 `function`、`chrome.runtime.id` 读回**空串**、真发一条 ping 当场抛
@@ -37,6 +46,30 @@
 'use strict';
 
 var http = require('http');
+var fs = require('fs');
+var path = require('path');
+// 桥戳的形状与落点只许有一份真源：`tools/concat-page.js` 就是写那枚戳的那一发。
+// 这里只借它的正则与文件名，**不在这里再抄一份**（同一族规矩见 tools/README 的「名单只许有一份」）。
+var concatTool = require('./concat-page.js');
+
+/** 读磁盘 `content.js` 首行那枚桥戳：读不出交 `rev:''` 并带上原因，不许退化成「没戳 = 一致」。 */
+function readDiskStamp() {
+  var out = { rev: '', err: '' };
+  var raw;
+  try {
+    raw = fs.readFileSync(concatTool.CONTENT_FILE, 'utf8');
+  } catch (e) {
+    out.err = '读不到文件（' + String((e && e.message) || e).slice(0, 60) + '）';
+    return out;
+  }
+  var m = String(raw).match(concatTool.BRIDGE_STAMP_RE);
+  if (!m) {
+    out.err = '首行不是戳行（形如 `var OMITONE_CODE_REV_BRIDGE = \'…\';`）—— 跑一次 npm run concat';
+    return out;
+  }
+  out.rev = m[1];
+  return out;
+}
 
 var DEFAULT_MATCH = 'mooc1.chaoxing.com/mycourse/studentstudy';
 var FALLBACK_MATCH = 'chaoxing.com';
@@ -212,7 +245,61 @@ function grid(verdict, bridge, note, g) {
   var evidence = summarizeConsoleRecords(g && g.consoleRecords);
   evidence.waitMs = normalizeConsoleWaitMs(g && g.consoleWaitMs);
   evidence.capture = g && g.portOk !== false && g.pageFound && !g.attachErr ? 'enabled' : 'unavailable';
-  return { verdict: verdict, bridge: bridge, note: note, exit: exitFor(verdict), consoleEvidence: evidence };
+  var out = { verdict: verdict, bridge: bridge, note: note, exit: exitFor(verdict), consoleEvidence: evidence };
+  var rev = revCell(g || {});
+  out.rev = rev.rev;
+  out.revNote = rev.note;
+  out.revFix = rev.fix;
+  out.revDetail = rev.detail;
+  return out;
+}
+
+/**
+ * D 那一维：现场那一页跑的 `content.js` 是哪一枚戳。**只看这一维，不改 verdict、不改出口码。**
+ * g 里要的是：`revAsked`（本轮真枚枚问过世界没）、`revVals`（去重后的戳）、`revWorlds`/`revBlank`（枚数）、
+ * `diskRev`（磁盘首行那枚）、`diskErr`（读不出时那句）。
+ * ⚠️ 「没问」与「问了但一枚都没读到」是两格（AGENTS §2 #12）：塌在一起就等于把"调用方没带这一维"
+ *   说成"现场那份没戳"，而后者会叫人去重装扩展。
+ */
+function revCell(g) {
+  var blank = Number(g.revBlank) || 0;
+  var seen = Number(g.revWorlds) || 0;
+  var cnt = '带戳 ' + seen + ' 枚 / 不带戳 ' + blank + ' 枚';
+  if (g.revAsked !== true) {
+    return { rev: 'not-asked', detail: '',
+      note: '桥戳这一维本轮没问（没枚到世界，或调用方没带读数）—— **不许读成"现场没带戳"**。', fix: '' };
+  }
+  if (!g.diskRev) {
+    return { rev: 'disk-unreadable', detail: cnt,
+      note: '磁盘 `content.js` 首行读不出桥戳：' + String(g.diskErr || '(未带原因)') +
+        ' —— 没有基准，现场那一枚什么都证不了（既不说一致也不说旧）。',
+      fix: '先跑一次 `npm run concat` 让戳行落回首行，再重问这一格。' };
+  }
+  var vals = (g.revVals || []).filter(Boolean);
+  if (!vals.length) {
+    return { rev: 'no-rev', detail: cnt + ' / 磁盘 ' + g.diskRev,
+      note: seen === 0 && blank === 0
+        ? '问到了世界却没有一枚带读数 —— 读不出：那几枚上下文可能刚被回收，重试即可，别据此定性。'
+        : blank + ' 枚世界一枚都没读到 `OMITONE_CODE_REV_BRIDGE` —— **读不出**，不许塌进 `stale` 去叫人重装；' +
+          '它也不等于"没注入"，那一格由桥那一维说。',
+      fix: '换一枚确定开着的课程页重问（`--url-match=`），或先 F5 这一枚再问。' };
+  }
+  if (vals.length > 1) {
+    return { rev: 'mixed', detail: vals.slice(0, 4).join(' / ') + ' / 磁盘 ' + g.diskRev,
+      note: '不同世界读出 **2 枚以上**桥戳（' + vals.slice(0, 4).join(' / ') + '）—— 不许挑一枚当答案：' +
+        '那是同一枚后台带着好几份 `content.js`（有的标签页新有的旧），逐页各自量才对。',
+      fix: '用 `--url-match=` 换页各问一发；要全场一致就重载扩展后把每一枚相关页面都 F5。' };
+  }
+  if (vals[0] === g.diskRev) {
+    return { rev: 'match', detail: '现场 ' + vals[0] + ' / 磁盘 ' + g.diskRev,
+      note: '现场那一页跑的 `content.js` 与磁盘那份**逐字同一枚桥戳**（' + vals[0] + '，' + cnt +
+        '）—— 磁盘上的改动已经在这枚页面里加载了。⚠️ 只证 `content.js` 这一份，不证 `page.js`、也不证后台。', fix: '' };
+  }
+  return { rev: 'stale', detail: '现场 ' + vals[0] + ' / 磁盘 ' + g.diskRev + '（' + cnt + '）',
+    note: '现场桥戳 `' + vals[0] + '` **不是**磁盘那枚 `' + g.diskRev + '` —— 这一页跑的是改动之前那一份 ' +
+      '`content.js`。症状"改了却没见效"从此分得开：不是修坏了，是**没加载**。',
+    fix: '在 `chrome://extensions` 里重载这枚扩展，**然后 F5 这一枚页面**（顺序不能反，AGENTS §3.3 第 3 步）' +
+      '；重载与导航都超出探针授权，要先确认。' };
 }
 
 function exitFor(verdict) {
@@ -264,9 +351,12 @@ function oneShot(wsUrl, method, params, timeoutMs) {
   });
 }
 
-// 只读那一发：读 sendMessage 的类型与 runtime.id —— **不调用**
+// 只读那一发：读 sendMessage 的类型、runtime.id、以及桥自己的那枚戳 —— **三样都只读、都不调用**。
+// 第三样用 `typeof` 兜住：子帧世界没跑 content.js 时读一个未声明的标识符会抛 ReferenceError，
+// 而这一发是逐枚世界发的，抛出等于把那枚世界的读数整个吃掉（口径同 content.js 里 `bridgeCode` 那一栏）。
 var READ_BRIDGE = '[typeof (globalThis.chrome && chrome.runtime && chrome.runtime.sendMessage),' +
-  ' String((globalThis.chrome && chrome.runtime && chrome.runtime.id) || "")]';
+  ' String((globalThis.chrome && chrome.runtime && chrome.runtime.id) || ""),' +
+  ' (typeof globalThis.OMITONE_CODE_REV_BRIDGE === "string" ? globalThis.OMITONE_CODE_REV_BRIDGE : "")]';
 // --wake 才发的这一发：只让后台回 startedAt
 var SEND_PING = '(async () => { try { const r = await chrome.runtime.sendMessage({ type: "ping" });' +
   ' return { ok: 1, startedAt: (r && r.startedAt) || "(回包没有 startedAt)" }; }' +
@@ -378,7 +468,11 @@ function probe(opts) {
   var r = { urlMatch: want, wakeAllowed: wake, portOk: true,
     workerListed: 0, extensionPageListed: 0, pageFound: false, matched: 'none',
     worldCount: 0, worldsHaveFn: 0, worldsHaveId: 0, pingTried: false, pingOk: false, pingErr: '',
+    revAsked: false, revVals: [], revWorlds: 0, revBlank: 0, diskRev: '', diskErr: '',
     worlds: [], consoleRecords: [], consoleWaitMs: consoleWaitMs };
+  var disk = readDiskStamp();
+  r.diskRev = disk.rev;
+  r.diskErr = disk.err;
 
   function pickPages(list) {
     return list.filter(function (t) {
@@ -415,8 +509,17 @@ function probe(opts) {
         rows.forEach(function (x) {
           if (x.read && x.read[0] === 'function') r.worldsHaveFn++;
           if (x.read && String(x.read[1] || '') !== '') r.worldsHaveId++;
+          var stamp = x.read ? String(x.read[2] || '') : '';
+          if (stamp) {
+            r.revWorlds++;
+            if (r.revVals.indexOf(stamp) === -1) r.revVals.push(stamp);
+          } else {
+            r.revBlank++;
+          }
           if (x.ping) { r.pingTried = true; if (x.ping.ok === 1) r.pingOk = true; else r.pingErr = String(x.ping.err || ''); }
         });
+        // 「问过了」只认真枚枚发过那一发的轮次：0 枚世界时那一维仍是「没问」，不是「现场没戳」
+        r.revAsked = rows.length > 0;
         return null;
       }, function (e) { r.attachErr = String((e && e.message) || e); });
     })
@@ -541,6 +644,44 @@ var CELLS = [
   { why: '读不出那几格不许给出"没在刷/没装"这种当成结论的话',
     g: { portOk: true, workerListed: 0, pageFound: false },
     want: 'no-page', exit: 2, noteBan: ['扩展没装'] },
+  { why: '桥戳与磁盘同一枚 → match，出口码照旧由桥那一维给（D 不参与出口码）',
+    g: { portOk: true, pageFound: true, worldCount: 3, worldsHaveFn: 3, worldsHaveId: 3, wakeAllowed: false,
+      revAsked: true, revVals: ['aaaaaaaaaa'], revWorlds: 1, revBlank: 2, diskRev: 'aaaaaaaaaa' },
+    want: 'alive-suspect', rev: 'match', exit: 0, revHas: '逐字同一枚桥戳' },
+  { why: '现场戳与磁盘不同 → stale，处置必须说得出「重载 + F5」与「是没加载、不是修坏了」',
+    g: { portOk: true, pageFound: true, worldCount: 11, worldsHaveFn: 11, worldsHaveId: 11, wakeAllowed: false,
+      revAsked: true, revVals: ['84018400c4'], revWorlds: 1, revBlank: 10, diskRev: '02ceaee046' },
+    want: 'alive-suspect', rev: 'stale', exit: 0, revHas: '没加载', revFixHas: 'F5' },
+  { why: '桥能用（ping 答上）而戳是旧的：两轴各说各话，出口码不许被 D 抬成 1',
+    g: { portOk: true, workerListed: 1, pageFound: true, worldCount: 2, worldsHaveFn: 2, worldsHaveId: 2,
+      wakeAllowed: true, pingTried: true, pingOk: true, revAsked: true, revVals: ['1111111111'],
+      revWorlds: 2, revBlank: 0, diskRev: '2222222222' },
+    want: 'alive', rev: 'stale', exit: 0 },
+  { why: '桥断 + 戳旧同时成立时，verdict 仍是 invalidated 且桥那句处置与戳那句处置都在（不许压成一格）',
+    g: { portOk: true, pageFound: true, worldCount: 8, worldsHaveFn: 8, worldsHaveId: 0, wakeAllowed: true,
+      pingTried: true, pingOk: false, pingErr: 'Extension context invalidated.', revAsked: true,
+      revVals: ['3333333333'], revWorlds: 1, revBlank: 7, diskRev: '4444444444' },
+    want: 'invalidated', rev: 'stale', exit: 1, fixHas: 'F5', revFixHas: 'chrome://extensions' },
+  { why: '不同世界读出两枚戳 → mixed，不许挑一枚当答案',
+    g: { portOk: true, pageFound: true, worldCount: 4, worldsHaveFn: 4, worldsHaveId: 4, wakeAllowed: false,
+      revAsked: true, revVals: ['5555555555', '6666666666'], revWorlds: 2, revBlank: 2, diskRev: '5555555555' },
+    want: 'alive-suspect', rev: 'mixed', exit: 0, revHas: '不许挑一枚' },
+  { why: '问了却没有一枚世界带戳 → no-rev 单独占一格（读不出），处置仍要交得出话',
+    g: { portOk: true, pageFound: true, worldCount: 3, worldsHaveFn: 3, worldsHaveId: 3, wakeAllowed: false,
+      revAsked: true, revVals: [], revWorlds: 0, revBlank: 3, diskRev: '7777777777' },
+    want: 'alive-suspect', rev: 'no-rev', exit: 0, revFixHas: 'F5' },
+  { why: '磁盘首行读不出戳 → disk-unreadable：没有基准时现场那一枚什么都证不了',
+    g: { portOk: true, pageFound: true, worldCount: 2, worldsHaveFn: 2, worldsHaveId: 2, wakeAllowed: false,
+      revAsked: true, revVals: ['8888888888'], revWorlds: 1, revBlank: 1, diskRev: '',
+      diskErr: '首行不是戳行' },
+    want: 'alive-suspect', rev: 'disk-unreadable', exit: 0, revHas: '没有基准', revFixHas: 'npm run concat' },
+  { why: '调用方没带这一维 → not-asked，**不许**被读成「现场没带戳」',
+    g: { portOk: true, pageFound: true, worldCount: 2, worldsHaveFn: 2, worldsHaveId: 2, wakeAllowed: false },
+    want: 'alive-suspect', rev: 'not-asked', exit: 0, revHas: '不许读成' },
+  { why: '一枚世界都没有（no-world）时那一维也是 not-asked，不是 no-rev（两格成因相反）',
+    g: { portOk: true, workerListed: 1, pageFound: true, worldCount: 0, revAsked: false,
+      revVals: [], revWorlds: 0, revBlank: 0, diskRev: '9999999999' },
+    want: 'no-world', rev: 'not-asked', exit: 1 },
   consoleRecordCell('console 第一条已知诊断：日志桥不可用，保留 unreadable 与真实 reason',
     [{ type: 'string', value: '[Omitone] runtime log unavailable; study continues' },
       { type: 'string', value: 'reason=Extension context invalidated.' },
@@ -632,6 +773,14 @@ function selftest() {
       var hitN = c.noteBan.filter(function (s) { return String(v.note || '').indexOf(s) >= 0; });
       if (hitN.length) bad.push(tag + ' note 里出现了不许说的话：' + hitN.join(' / '));
     }
+    if (!v.rev) bad.push(tag + ' 桥戳那一维没落格 —— 每一格都要有 rev，没问也要 `not-asked`（AGENTS §2 #12）');
+    if (c.rev !== undefined && v.rev !== c.rev) bad.push(tag + ' 期望桥戳 rev=' + c.rev + '，实际 ' + v.rev);
+    if (c.revHas && String(v.revNote || '').indexOf(c.revHas) === -1) {
+      bad.push(tag + ' 桥戳那一格交不出「' + c.revHas + '」那句话 —— 这一格就又退化成一句"读不出"');
+    }
+    if (c.revFixHas && String(v.revFix || '').indexOf(c.revFixHas) === -1) {
+      bad.push(tag + ' 桥戳的处置那句话里找不到「' + c.revFixHas + '」—— 说得出状态说不出处置，等于叫人重新猜');
+    }
     if (c.ban) {
       var hit = c.ban.filter(function (s) { return String(v.verdict || '').indexOf(s) === 0; });
       if (hit.length) bad.push(tag + ' 不许报成 ' + hit.join(' / ') + '（实际 ' + v.verdict + '）—— 那一族又压回一格了');
@@ -649,7 +798,15 @@ function selftest() {
     }
   });
   var kinds = Object.keys(seen);
+  var revKinds = {};
+  CELLS.forEach(function (c) {
+    if (typeof c.run === 'function') return;
+    var rv = classify(c.g).rev;
+    if (rv && rv !== 'not-asked') revKinds[rv] = 1;
+  });
+  var revList = Object.keys(revKinds);
   console.log('桥判定逐格对照：' + CELLS.length + ' 格，覆盖 verdict ' + kinds.length + ' 种（' + kinds.join(' / ') + '）');
+  console.log('桥戳那一维：覆盖 state ' + revList.length + ' 种（' + revList.join(' / ') + '）—— 与 verdict 分家，不参与出口码');
   console.log('对照格数: ' + CELLS.length);
   if (bad.length) {
     // ⚠️ 通过数要数出来，不许写 0：一格可以报多条（同一格既错 verdict 又丢处置），
@@ -696,6 +853,12 @@ if (require.main === module) {
         console.log('  console：capture=' + ce.capture + ' / verdict=' + ce.verdict + ' / count=' + ce.count +
           ' / waitMs=' + ce.waitMs + (ce.message ? ' / message=' + ce.message : '') +
           (ce.reason ? ' / reason=' + ce.reason : ''));
+        if (v.rev !== 'not-asked') {
+          // 这一行与上面那行是**两根**：桥能不能用是一件事，跑的是哪一份 content.js 是另一件事
+          console.log('  桥戳：rev=' + v.rev + (v.revDetail ? '（' + v.revDetail + '）' : ''));
+          console.log('    ' + v.revNote);
+          if (v.revFix) console.log('    处置：' + v.revFix);
+        }
       }
       process.exitCode = v.exit;
     }).catch(function (e) {
@@ -706,6 +869,7 @@ if (require.main === module) {
 }
 
 module.exports = { classify: classify, probe: probe, selftest: selftest, readWorlds: readWorlds,
+  revCell: revCell, readDiskStamp: readDiskStamp,
   oneShot: oneShot, makeGetJson: makeGetJson, listTargetsOrThrow: listTargetsOrThrow,
   normalizeConsoleWaitMs: normalizeConsoleWaitMs, bridgeConsoleRecord: bridgeConsoleRecord,
   summarizeConsoleRecords: summarizeConsoleRecords, BRIDGE_CONSOLE_MESSAGES: BRIDGE_CONSOLE_MESSAGES,

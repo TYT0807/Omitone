@@ -3378,6 +3378,12 @@ function buildFontResidueHtml() {
 // 它内置一个**独立的提示词解析器**（不 import libs/prompt.js）：
 // 如果提示词格式变得不可解析，它会直接答不上来，测试随即失败。
 // ===========================================================================
+/** 假模型给医生那一句的**长回话**（队列 #194）：台词池最长一枚 25 字，永远咬不到气泡上限，
+ *  所以"可见文本 vs 登记文本"这一格只能靠模型这条自由文本路来量。
+ *  ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
+ *   那几枚数（回话封顶与气泡档位）—— 抄一份就漂一份；档位真值住在 content.js，测试台从盘上读。 */
+var DOCTOR_LONG_REPLY = '这一节视频没播完就切走了，进度停在原地：站点那边记的是未完成，日志里连一次播放心跳都没有。建议回去把那一节重新打开，让它从头播到结束再离开，中途别拖进度条。';
+
 function startMockServer() {
   var requests = [];
   /**
@@ -3633,6 +3639,11 @@ function startMockServer() {
             content = '[' + junk.join(',') + ',';
             finishReason = 'length';
           }
+        } else if (responseMode === 'doctor-long') {
+          // 队列 #194：让假模型回一句**长过气泡上限**的话，好量"屏幕上那一句"与"证格里那一句"
+          // 是不是同一份。⚠️ 开头不许是 `[` 或 `{` —— content.js 那道 ask-shape 闸会把 JSON 形状的
+          // 回话整个退掉（③-bis 量的就是那一格），退掉之后长句根本说不到气泡上。
+          content = DOCTOR_LONG_REPLY;
         }
 
         var payload = {
@@ -4608,7 +4619,7 @@ SCENARIOS.push({
       await client.evaluate('!document.getElementById("mascot").hasAttribute("data-eat")') === true);
 
     await reloadPet(ctx, { mood: 79 });
-    // 批次 150 落了四季成就：11 月摸头必解锁「秋叶来信」，它的庆祝演出（setPose 1400ms）
+    // 批次 150 落了四季成就：11 月摸头必解锁「秋日落叶」，它的庆祝演出（setPose 1400ms）
     // 会把 busy 从 1050ms 拉长到 1650ms，moodHigh 补播就迟到 —— 这一族单独测的是跨档补播，
     // 成就有自己的专项。照摸头话场景的手法把成就全点灯（id 从规则层读回，不手抄清单），
     // 好感钉在 40（与摸头话场景同档：这一摸不跨级）。
@@ -4834,7 +4845,7 @@ SCENARIOS.push({
   url: 'chrome-extension://{EXT}/popup/popup.html?play=1&ui=fancy',
   inject: false,
   run: async function (ctx) {
-    // 11 月摸头会必解锁四季成就「秋叶来信」，它的庆祝演出会抢掉下面三连戳的 dodge。
+    // 11 月摸头会必解锁四季成就「秋日落叶」，它的庆祝演出会抢掉下面三连戳的 dodge。
     // 和同文件 moodHigh 那一场同样，先把成就全点灯、好感钉在同档，再测躲开。
     await ctx.client.evaluate(
       'new Promise(function (res) {' +
@@ -5033,6 +5044,12 @@ SCENARIOS.push({
 // 前端专项（一c）：精美模式顶栏随内容滚走
 // 现场症状（精美模式）：顶栏吸死后，滚动正文透过玻璃叠在固定文字上；加实底又有割裂感。
 // 正解：不把顶栏钉在屏幕上，让它和内容一起滚走；玻璃质感与层级完全保留。
+// ⚠️ 批次 432 教训：旧断言拿「滚动量 > 50px」当门槛，可那一页的高度被 version_name 的长度推着走 ——
+// 预览支线的「1.3.3 experimental」与构建戳「1.3.3 b20261218-1533」都把弹窗版本行撑得更高
+// （滚动量 >50px），源码目录装的裸「1.3.3」撑不动 → 只有 39px，门槛踩空翻红
+// （五处读数钉死因果：exp 支线绿 / dist 构建绿 / 合并树红 / main HEAD 红 / 工作树单变量翻转绿）。
+// 断言改成钉不变量：顶栏位移 == 滚动量（吸顶的原地不动，钉死的根本不跟），
+// 可滚动量下限（≥10px）单独占一格，空页面不许恒绿。改的是预期怎么写；被验的「顶栏不吸顶、不叠字」一个字没动。
 // ══════════════════════════════════════════════════════════════════════
 SCENARIOS.push({
   name: '弹窗：精美模式顶栏随内容滚走（不叠字、不撕裂）',
@@ -5052,16 +5069,17 @@ SCENARIOS.push({
       'out.atTop=snap();' +
       'window.scrollTo(0,document.documentElement.scrollHeight); await new Promise(function(x){setTimeout(x,350);});' +
       'out.scrolled=snap(); out.y=window.scrollY;' +
+      'out.overflow=document.documentElement.scrollHeight-window.innerHeight;' +
       'window.scrollTo(0,0); return out;})()'
     );
     function glass(s) { return s && s.pos === 'relative' && /rgba\(255, 255, 255, 0\.05\)/.test(s.bg) && /blur\(18px\)/.test(s.blur); }
     check('顶部保留玻璃质感且不吸顶，视觉调试 API 在显式开关下可用',
       !!r && r.apiReady === true && glass(r.atTop) && r.atTop.y === 0, JSON.stringify(r && r.atTop));
-    check('滚下去后顶栏随内容离开屏幕，不再把正文压在固定文字下面',
-      glass(r && r.scrolled) && r.scrolled.y < -50,
-      JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y }));
-    check('这一页真的能滚动（y>50；否则上面三条在空页面上恒绿）',
-      !!r && Number(r.y) > 50, String(r && r.y));
+    check('滚下去后顶栏跟着内容滚走：位移正好等于滚动量（吸顶的会原地不动，钉死的根本不跟）',
+      glass(r && r.scrolled) && r.scrolled.y < 0 && Math.abs(r.scrolled.y + r.overflow) <= 2,
+      JSON.stringify({ scrolled: r && r.scrolled, y: r && r.y, overflow: r && r.overflow }));
+    check('这一页真的能滚动，且滚动量够验证顶栏跟随（overflow≥10px；空页面或读不出时上面那条不算通过）',
+      !!r && Number(r.overflow) >= 10, String(r && r.overflow));
   }
 });
 
@@ -5618,7 +5636,7 @@ SCENARIOS.push({
       !!afterStudy && afterStudy.affection === 8 && afterStudy.countedSeconds === 3600 && afterStudy.patsToday === 2,
       JSON.stringify(afterStudy));
 
-    // 跨级：把好感拨到 14 → 等 onChanged → 再摸一下 → 15 → 徽章换「打过招呼」
+    // 跨级：把好感拨到 14 → 等 onChanged → 再摸一下 → 15 → 徽章换「打招呼」
     await ctx.client.evaluate(
       'new Promise(function (res) { chrome.storage.local.get("omitonePetBond", function (r) {' +
       'var bond = r.omitonePetBond; bond.affection = 14; bond.patsToday = 0;' +
@@ -5651,8 +5669,8 @@ SCENARIOS.push({
       '});' +
       '});'
     );
-    check('好感到 15 → 徽章换成「打过招呼」（无页面异常）',
-      !!leveled && leveled.badge === '打过招呼' && leveled.aff === 15 && leveled.errs.length === 0,
+    check('好感到 15 → 徽章换成「打招呼」（无页面异常）',
+      !!leveled && leveled.badge === '打招呼' && leveled.aff === 15 && leveled.errs.length === 0,
       JSON.stringify(leveled));
 
     // ⑦ 升级那一句的**归因**（批次 65：这一句以前是弹窗里拼出来的，现在只从规则层 levelup 那一族出）。
@@ -5924,6 +5942,74 @@ SCENARIOS.push({
 });
 
 SCENARIOS.push({
+  name: '上课页角色伴侣：拖动中被摘掉或失去捕获后能重新拖动',
+  path: '/quiz',
+  pagePetOn: true,
+  noAutoResume: true,
+  run: async function (ctx) {
+    var mounted = null;
+    for (var i = 0; i < 24; i++) {
+      mounted = await ctx.client.evaluate('(function(){var h=document.getElementById("omitone-page-pet-host");return !!(h&&h.shadowRoot&&h.shadowRoot.getElementById("petImg").naturalWidth);})()');
+      if (mounted) break;
+      await sleep(250);
+    }
+    check('前提：伴侣已挂载且立绘加载', mounted === true, String(mounted));
+    if (!mounted) return;
+    var cases = await ctx.client.evaluate('(' + (async function () {
+      var h = document.getElementById('omitone-page-pet-host'), sr = h.shadowRoot;
+      var c = sr.getElementById('card'), w = sr.getElementById('wrap'), out = [];
+      function pe(type, dx, pid) {
+        c.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: pid || 71,
+          pointerType: 'mouse', button: 0, buttons: type === 'pointermove' ? 1 : 0, clientX: 40 + dx, clientY: 60 }));
+      }
+      for (var moved = 0; moved < 2; moved++) {
+        pe('pointerdown', 0);
+        if (moved) pe('pointermove', 30);
+        var started = c.classList.contains('dragging');
+        h.remove();
+        await Promise.resolve();
+        var cleared = !c.classList.contains('dragging');
+        document.body.appendChild(h);
+        var before = h.style.left;
+        pe('pointermove', 80);
+        out.push({ started: started, cleared: cleared, lateMoveIgnored: before === h.style.left });
+      }
+      pe('pointerdown', 0); pe('pointermove', 30);
+      w.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 72 }));
+      var unrelatedHeld = c.classList.contains('dragging');
+      w.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 71 }));
+      var lostCleared = !c.classList.contains('dragging');
+      pe('pointerdown', 0); pe('pointermove', 30); pe('pointercancel', 30);
+      var cancelCleared = !c.classList.contains('dragging');
+      pe('pointerdown', 0); pe('pointermove', 30); pe('pointerup', 30);
+      return { detach: out, unrelatedHeld: unrelatedHeld, lostCleared: lostCleared,
+        cancelCleared: cancelCleared, upCleared: !c.classList.contains('dragging') };
+    }).toString() + ')()');
+    check('按下后尚未移动就被摘掉：清掉拖动，迟到的移动不生效', !!cases && cases.detach[0].started && cases.detach[0].cleared && cases.detach[0].lateMoveIgnored, JSON.stringify(cases));
+    check('移动后宿主被摘掉：清掉拖动，迟到的移动不生效', !!cases && cases.detach[1].started && cases.detach[1].cleared && cases.detach[1].lateMoveIgnored, JSON.stringify(cases));
+    check('失去本指针捕获才收尾，别的指针不抢当前拖动', !!cases && cases.unrelatedHeld && cases.lostCleared, JSON.stringify(cases));
+    check('取消与正常松手仍能收尾，下一次拖动可启动', !!cases && cases.cancelCleared && cases.upCleared, JSON.stringify(cases));
+    var pt = await ctx.client.evaluate('(function(){var h=document.getElementById("omitone-page-pet-host"),r=h.shadowRoot.getElementById("petImg").getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()');
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', buttons: 1, clickCount: 1 });
+    await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x + 30, y: pt.y, buttons: 1 });
+    try {
+      var native = await ctx.client.evaluate('(' + (async function () {
+        var h = document.getElementById('omitone-page-pet-host'), c = h.shadowRoot.getElementById('card');
+        var started = c.classList.contains('dragging');
+        h.remove(); await Promise.resolve();
+        var cleared = !c.classList.contains('dragging');
+        document.body.appendChild(h);
+        return { started: started, cleared: cleared };
+      }).toString() + ')()');
+      check('真鼠标捕获期间移除宿主也收尾，不依赖合成 pointercancel', !!native && native.started && native.cleared, JSON.stringify(native));
+    } finally {
+      await ctx.client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x + 30, y: pt.y, button: 'left', buttons: 0, clickCount: 1 });
+    }
+  }
+});
+
+SCENARIOS.push({
   name: '上课页角色伴侣：出现在学习页、摸头涨好感、收起与唤回',
   path: '/quiz',
   run: async function (ctx) {
@@ -5958,7 +6044,7 @@ SCENARIOS.push({
       );
     }
     var lvMin = [0, 15, 30, 50, 70, 90, 140, 200];
-    var lvName = ['初识', '打过招呼', '熟络', '亲近', '挚友', '形影不离', '心有灵犀', '岁月同行'];
+    var lvName = ['初识', '打招呼', '熟络', '亲近', '挚友', '形影不离', '心有灵犀', '岁月同行'];
     var affMatch = /好感度\s*(\d+)/.exec((mounted && mounted.title) || '');
     var aff = affMatch ? Number(affMatch[1]) : -1;
     var expectName = null;
@@ -6216,11 +6302,11 @@ SCENARIOS.push({
       'var sr=h.shadowRoot;var wrap=sr.getElementById("wrap");var c=sr.getElementById("card");' +
       'var b=sr.getElementById("bubble");' +
       'function tickAt(hour){b.textContent="";b.classList.remove("show");' +
-      'h.dataset.sayPeriod="";h.dataset.sayLine="";h.dataset.sayFam="";h.dataset.sayBand="";' +
+      'h.dataset.sayPeriod="";h.dataset.sayLine="";h.dataset.sayFam="";h.dataset.sayBand="";h.dataset.sayCap="";' +
       'h.dispatchEvent(new CustomEvent("omitone:pet-idle-tick",{detail:{hour:hour}}));' +
       'return {sp:/show/.test(String(b.className)),txt:String(b.textContent||"")+"" ,' +
       'per:String(h.dataset.sayPeriod||""),line:String(h.dataset.sayLine||""),' +
-      'fam:String(h.dataset.sayFam||""),band:String(h.dataset.sayBand||"")};}' +
+      'fam:String(h.dataset.sayFam||""),band:String(h.dataset.sayBand||""),cap:String(h.dataset.sayCap||"")};}' +
       'function quiet(){h.dataset.saidAt=String(Date.now()-200000);}' +
       // 前提自证：三条会让她闭嘴的闸此刻都得是"允许说话"的形状，否则下面全是假绿
       'var o={hidden:document.hidden,drag:c.classList.contains("dragging"),' +
@@ -6231,10 +6317,10 @@ SCENARIOS.push({
       // 连着 24 拍（每拍都先"安静够久"）：两族并池之后要说得出"阶段那族真的走到过"，
       //   也要数得出"最近三句不重样"。24 而不是 12：阶段那族在并池里占 5/9，
       //   12 拍全躲开它的概率还有万分之几 —— 这不是洁癖，是这一族红一次就要人重跑一整趟。
-      'o.series=[];o.fams={};o.bandSeen={};o.stall=null;' +
+      'o.series=[];o.caps=[];o.fams={};o.bandSeen={};o.stall=null;' +
       'for(var i=0;i<24;i++){quiet();var s=tickAt(20);' +
       'if(!s.sp||!s.txt){o.stall={i:i,sp:!!s.sp,fam:s.fam};break;}' +
-      'o.series.push(s.txt);o.fams[s.fam]=(o.fams[s.fam]||0)+1;' +
+      'o.series.push(s.txt);o.caps.push(s.cap);o.fams[s.fam]=(o.fams[s.fam]||0)+1;' +
       'o.bandSeen[s.band]=(o.bandSeen[s.band]||0)+1;}' +
       'b.classList.remove("show");return o;})()'
     );
@@ -6282,6 +6368,20 @@ SCENARIOS.push({
     check('最近三句之内不重样（并池之后只挡上一句会隔一句卡带，⑥-c 那条三时段断言也会随机红）',
       idleSeries.length === 24 && idleRecentDup.length === 0,
       JSON.stringify(idleRecentDup.slice(0, 3)));
+
+    // ⑥-c3 档位取证格（批次 396 / 队列 #193）：自动台词每一拍落的都必须是**通用档**。
+    //   ③-ter 钉的是「医生那一句落医生档」，这一格钉反面「分档没漏进普通台词」，再加上
+    //   「档位格逐拍覆写、没被上一句留着」—— 集成层 ⑩ 在沙盒里量这一件，这里量真浏览器。
+    var idleCapBad = ((idleCtx && idleCtx.caps) || []).filter(function (c) { return Number(c) !== BUBBLE_CAP_TRUTH.gen; });
+    check('⑥-c3 通用台词那 24 拍落的都是通用档那一枚（`dataset.sayCap` 逐拍覆写）—— 档位格恒空说明格压根没写，' +
+      '读到医生档说明分档漏进了普通台词；档位值从 content.js 读回，测试台不抄数（§2 #12 读不出单独红）',
+      !!idleCtx && Number.isInteger(BUBBLE_CAP_TRUTH.gen) && BUBBLE_CAP_TRUTH.gen > 0 &&
+      ((idleCtx.caps || []).length === 24) && idleCapBad.length === 0 &&
+      !!idleCtx.dawn && Number(idleCtx.dawn.cap) === BUBBLE_CAP_TRUTH.gen,
+      JSON.stringify({ gen: BUBBLE_CAP_TRUTH.gen, why: BUBBLE_CAP_TRUTH.why,
+        n: ((idleCtx && idleCtx.caps) || []).length, bad: idleCapBad.slice(0, 3),
+        dawn: idleCtx && idleCtx.dawn && idleCtx.dawn.cap,
+        midday: idleCtx && idleCtx.midday && idleCtx.midday.cap }));
 
     // ⑥-d 大事那几句在**页面这一侧**也点名得到（批次 65：升级／成就以前是两处各抄一句拼接）。
     //     存档从写入器（那一枚 `?ui=lite` 的扩展页）拨过来：主世界读不到 chrome.storage，
@@ -7091,6 +7191,24 @@ SCENARIOS.push({
   }
 });
 
+// ── 气泡的档位与医生档停留（批次 396 / 队列 #193）：值只住在 content.js 那三枚常量里 ──────
+// 两场场景（医生定场 ③-ter 与伴侣 ⑥-c3）读的是同一份读数，测试台里**不许出现第二份档位数字** ——
+// 抄一份就再造一枚没人维护的指针（队列 #205 立的正是这一族的尺）。
+// 读不出单独说话（AGENTS §2 #12）：认不出是数就带着 NaN 传下去，由用它的场景当场红，
+// ⛔ 不许在读数器里补默认值 —— 补了默认值这一族永远绿。
+var BUBBLE_CAP_TRUTH = (function () {
+  var cg = '';
+  try { cg = String(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8')); }
+  catch (eC) { return { gen: NaN, doc: NaN, sayMs: NaN, why: 'content.js 读不出: ' + String(eC) }; }
+  function num(re) { return Number((cg.match(re) || [])[1]); }
+  return {
+    gen: num(/\bPET_BUBBLE_MAX\s*=\s*(\d+)/),
+    doc: num(/\bPET_BUBBLE_DOCTOR_MAX\s*=\s*(\d+)/),
+    sayMs: num(/\bDOCTOR_SAY_MS\s*=\s*(\d+)/),
+    why: ''
+  };
+})();
+
 // ── 上课页本地医生（批次 130）：真实浏览器里才暴露的那三件事 ──────────────────
 // 集成层那 29 格（tools/integration-test.js 的 testLocalDoctor）喂的是**打桩**的伴侣，
 // 它量不到装机时才看得见的东西：
@@ -7122,10 +7240,65 @@ var DOC_TRUTH = (function () {
     key: (cg.match(/PAGE_DOCTOR_KEY\s*=\s*'([^']+)'/) || [])[1] || '',
     prefix: (cg.match(/\('diagnose',\s*'([^']+)'\s*\+/) || [])[1] || '',
     throttle: Number((cg.match(/DOCTOR_ANALYZE_MS\s*=\s*(\d+)/) || [])[1]),
+    sayMs: BUBBLE_CAP_TRUTH.sayMs,
+    genCap: BUBBLE_CAP_TRUTH.gen,
+    docCap: BUBBLE_CAP_TRUTH.doc,
     file: (pg.match(/doctor:\s*\{\s*name:[^,]+,\s*file:\s*'([^']+)'/) || [])[1] || '',
     prop: (pg.match(/doctor:\s*\{\s*name:[^,]+,\s*file:[^,]+,\s*prop:\s*'([^']+)'/) || [])[1] || ''
   };
 })();
+
+// ── 医生这一族在真浏览器里的公共夹具（批次 343 提到模块级）───────────────────
+// 两场医生场景（定场 + 随机流抽查）读的是同一套影子 DOM 与同一条发日志的路。
+// ⚠️ 不写第二份：读数器一份、发消息一份、开关一份（AGENTS §2 #4「复用既有原语，别抄第二份扫描器」）——
+//   抄第二份的下场是影子 DOM 改元素 id 时只有一场红，另一场照样绿着报"医生没问题"。
+var DOC_READ = '(function(){var h=document.getElementById("omitone-page-pet-host");' +
+  'var sr=h&&h.shadowRoot,img=sr&&sr.getElementById("petImg"),bub=sr&&sr.getElementById("bubble"),' +
+  'rp=sr&&sr.getElementById("roleProp"),wrap=sr&&sr.getElementById("wrap");' +
+  'if(!img||!bub)return {gone:true};' +
+  'return {gone:false,old:!!window.__doctorSceneOld,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
+  'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
+  'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
+  'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
+  'sayLine:String(h.dataset.sayLine||""),sayCap:String(h.dataset.sayCap||""),prop:String(rp&&rp.textContent||""),' +
+  'tuck:!!(wrap&&wrap.classList.contains("mode-hidden")),hidden:document.hidden,' +
+  'ready:document.readyState};})()';
+
+// 挂载 / 重新加载后的等待：沿用伴侣那场 48×500ms 的窗口（满载机器上挂载会迟到）
+async function doctorWait(client) {
+  for (var i = 0; i < 48; i++) {
+    await sleep(500);
+    var r = await client.evaluate(DOC_READ);
+    if (r && r.gone === false && r.ready === 'complete' && !r.old) return r;
+  }
+  return null;
+}
+// 发一条真日志进这一页的环（走的就是 content.js 收 runtime_log 那一路，不是另开一个口子）。
+// 「还不知道」那一格**不消耗节流**（doctorNote 在按判断地板之前就 return 了），所以可以放心重试。
+async function doctorEmit(client, level, message, tries) {
+  var last = null;
+  for (var i = 0; i < (tries || 4); i++) {
+    await client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
+      'level:' + JSON.stringify(level) + ',message:' + JSON.stringify(message) + ',meta:null},"*");return true;})()');
+    await sleep(220);
+    last = await client.evaluate(DOC_READ);
+    if (!last || last.skip !== 'switch-unknown') return last;
+  }
+  return last;
+}
+// 只往环里攒证据、不触发判断（info 级在 doctorNote 里就是这一格）—— 随机流里的噪声行用它
+async function feedDoctorInfo(client, message) {
+  await client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
+    'level:"info",message:' + JSON.stringify(message) + ',meta:null},"*");return true;})()');
+  await sleep(160);
+}
+// 开关写的是弹窗那侧的字面形状（1 / 0），键名从 content.js 读回来
+async function doctorSwitch(ctx, value) {
+  var cw = await initConfigWriter(ctx.extensionId);
+  await cw.evaluate('new Promise(function (res) { chrome.storage.local.set(' +
+    JSON.stringify({ k: value }).replace('"k"', JSON.stringify(DOC_TRUTH.key)) +
+    ', function () { res(true); }); })');
+}
 
 SCENARIOS.push({
   name: '上课页本地医生：开关关掉不吭声、医生装真加载、结论有界一句、20 秒内不判第二次',
@@ -7146,47 +7319,6 @@ SCENARIOS.push({
       truthOk, JSON.stringify(T));
     if (!truthOk) return;
 
-    var DOCTOR_READ = '(function(){var h=document.getElementById("omitone-page-pet-host");' +
-      'var sr=h&&h.shadowRoot,img=sr&&sr.getElementById("petImg"),bub=sr&&sr.getElementById("bubble"),' +
-      'rp=sr&&sr.getElementById("roleProp"),wrap=sr&&sr.getElementById("wrap");' +
-      'if(!img||!bub)return {gone:true};' +
-      'return {gone:false,old:!!window.__doctorSceneOld,skip:String(h.dataset.doctorSkip||""),role:String(h.dataset.role||""),' +
-      'roleFile:String(h.dataset.roleFile||""),src:String(img.getAttribute("src")||""),' +
-      'natW:Number(img.naturalWidth||0),shown:bub.classList.contains("show"),' +
-      'bubble:String(bub.textContent||""),sayFrom:String(h.dataset.sayFrom||""),' +
-      'sayLine:String(h.dataset.sayLine||""),prop:String(rp&&rp.textContent||""),' +
-      'tuck:!!(wrap&&wrap.classList.contains("mode-hidden")),hidden:document.hidden,' +
-      'ready:document.readyState};})()';
-    // 挂载 / 重新加载后的等待：沿用伴侣那场 48×500ms 的窗口（满载机器上挂载会迟到）
-    async function waitDoctor() {
-      for (var i = 0; i < 48; i++) {
-        await sleep(500);
-        var r = await ctx.client.evaluate(DOCTOR_READ);
-        if (r && r.gone === false && r.ready === 'complete' && !r.old) return r;
-      }
-      return null;
-    }
-    // 发一条真日志进这一页的环（走的就是 content.js 收 runtime_log 那一路，不是另开一个口子）。
-    // 「还不知道」那一格**不消耗节流**（doctorNote 在按判断地板之前就 return 了），所以可以放心重试。
-    async function emitDoctor(needle) {
-      var last = null;
-      for (var i = 0; i < 4; i++) {
-        await ctx.client.evaluate('(function(){window.postMessage({source:"xxt_app",type:"runtime_log",' +
-          'level:"warn",message:' + JSON.stringify(needle) + ',meta:null},"*");return true;})()');
-        await sleep(220);
-        last = await ctx.client.evaluate(DOCTOR_READ);
-        if (!last || last.skip !== 'switch-unknown') return last;
-      }
-      return last;
-    }
-    // 开关写的是弹窗那侧的字面形状（1 / 0），键名从 content.js 读回来
-    async function setDoctor(value) {
-      var cw = await initConfigWriter(ctx.extensionId);
-      await cw.evaluate('new Promise(function (res) { chrome.storage.local.set(' +
-        JSON.stringify({ k: value }).replace('"k"', JSON.stringify(T.key)) +
-        ', function () { res(true); }); })');
-    }
-
     // ── ① 开关关掉：一条硬伤进来，她一个字都不多说、一身都不换 ──────────────
     // ⚠️ ②③ 吃的是「没 Key 走本地结论」那条路 —— 配置整轮共用（quiz 场景留下的
     //   `config` 对象带着 Key + 假模型地址），医生会真去问假模型，而假模型对不可解析的
@@ -7194,13 +7326,13 @@ SCENARIOS.push({
     //   配置真源是存储里那一枚 `config` 对象（content.js 经 storage.onChanged 现场重读），
     //   清成空对象就是"没 Key"的出厂状态 —— 写顶层散键没人读，等于什么都没钉。
     await writeConfig(ctx.extensionId, {});
-    await setDoctor(0);
-    var b0 = await waitDoctor();
+    await doctorSwitch(ctx, 0);
+    var b0 = await doctorWait(ctx.client);
     check('前提：开关按成关掉之后伴侣照旧挂载（她的出现与这枚开关无关）',
       !!b0 && b0.gone === false, JSON.stringify(b0));
     if (!b0) return;
     await sleep(1200);                       // 让装机期可能自己冒出来的日志先走完
-    var off = await emitDoctor(T.media.needle);
+    var off = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('① 开关关掉时「' + T.media.needle + '」这一条她一个字都没多说：归因格点名 switch-off' +
       '（弹窗写的 0 必须被认成关掉，认不出的话这句会直接开口）、没换医生装、气泡里没有那一句体检 —— ' +
       '静音不等于忘记：这一条日志照旧进了这一页的环',
@@ -7209,14 +7341,14 @@ SCENARIOS.push({
       JSON.stringify({ off: off }));
 
     // ── ② 开关打开：真判断 → 真换装（图必须真加载）→ 有界一句话 ──────────────
-    await setDoctor(1);
+    await doctorSwitch(ctx, 1);
     await ctx.client.evaluate('(function(){location.reload();return true;})()');
-    var b1 = await waitDoctor();
+    var b1 = await doctorWait(ctx.client);
     check('前提：开关打开后重新加载这一页，伴侣回来了（节流是按一页计的，重开一次才拿到干净窗口）',
       !!b1 && b1.gone === false, JSON.stringify(b1));
     if (!b1) return;
     await sleep(1200);
-    var pre = await ctx.client.evaluate(DOCTOR_READ);
+    var pre = await ctx.client.evaluate(DOC_READ);
     check('前提：这一页到目前为止医生还没替她说过话、也没被谁先占掉判断窗口' +
       '（占了的话下面读到的是别人的账，那一格的"没说"根本不是开关造成的）',
       pre.hidden === false && pre.tuck === false && pre.sayFrom !== 'diagnose' &&
@@ -7224,12 +7356,12 @@ SCENARIOS.push({
       JSON.stringify(pre));
     if (pre.sayFrom === 'diagnose' || pre.skip === 'throttle') return;
     var tOn = Date.now();
-    var on = await emitDoctor(T.media.needle);
+    var on = await doctorEmit(ctx.client, 'warn', T.media.needle);
     var wantLine = T.prefix + T.media.title;
     var wantSrc = 'chrome-extension://' + ctx.extensionId + '/popup/' + T.file;
     check('② 同一句硬伤在开关打开后让她：换上医生装（文件名读自 ROLES.doctor=' + T.file + '）、' +
       '那张图 naturalWidth>0（png 真在 web_accessible_resources 里，否则这里是一只空相框）、道具显影、' +
-      '气泡正好是「' + wantLine + '」这一句且长度没被 60 字上限咬掉、归因格记到 diagnose、' +
+      '气泡正好是「' + wantLine + '」这一句且长度没被气泡上限咬掉、归因格记到 diagnose、' +
       '「为什么没说」那一格擦干净',
       on.skip === '' && on.role === 'doctor' && on.roleFile === T.file && on.src === wantSrc &&
         on.natW > 0 && on.prop === T.prop && on.shown === true && on.bubble === wantLine &&
@@ -7238,7 +7370,7 @@ SCENARIOS.push({
 
     // ── ③ 20 秒内的第二条：不再判第二次 ──────────────────────────────────
     var elapsed = Date.now() - tOn;
-    var second = await emitDoctor(T.stuck.needle);
+    var second = await doctorEmit(ctx.client, 'warn', T.stuck.needle);
     check('③ 第二次特意换一枚**同等级、不同码**的硬伤（' + T.stuck.needle + '）来测：' +
       elapsed + ' 毫秒 < DOCTOR_ANALYZE_MS（读回来 = ' + T.throttle + '）时她不再判第二次，' +
       '归因格点名 throttle、气泡里还是第一句、行头没动 —— ' +
@@ -7253,13 +7385,13 @@ SCENARIOS.push({
     //   这一发根本不出门，摘掉闸也照样绿（§5：注入必须改到真实状态，本格由此而来）。
     await writeConfig(ctx.extensionId, { apiType: 'openai', apiUrl: 'http://127.0.0.1:' + PORT, apiKey: 'e2e-key', model: 'e2e-model' });
     await ctx.client.evaluate('(function(){location.reload();return true;})()');
-    var b3 = await waitDoctor();
+    var b3 = await doctorWait(ctx.client);
     check('前提：配了 Key 重新加载后伴侣照旧挂载（③-bis 的开口要走一次真模型请求）',
       !!b3 && b3.gone === false, JSON.stringify(b3));
     if (!b3) return;
     await sleep(1200);
     var askBefore = ctx.mock.requests.length;
-    var junk = await emitDoctor(T.media.needle);
+    var junk = await doctorEmit(ctx.client, 'warn', T.media.needle);
     var asked = ctx.mock.requests.length - askBefore;
     check('前提：③-bis 这一发真去问了模型（mock 台账 +1，实得 ' + asked + ' 发）—— ' +
       '没出门的话后面的绿全是假的（§5：注入必须改到真实状态）',
@@ -7272,23 +7404,67 @@ SCENARIOS.push({
         junk.skip === '' && junk.role === 'doctor',
       JSON.stringify({ want: wantLine, got: junk }));
 
-    // ── ④ 她被收起来时不换装也不开口（再重开一页拿干净的判断窗口）──────────
-    // 先给旧文档打标记，waitDoctor 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。
+    // ── ③-ter 模型回一句长过气泡上限的话：**证格里那一句必须就是屏幕上那一句**（队列 #194）──
+    // 为什么必须单独一格：台词池最长一枚只有 25 字（实测见 HANDOVER 批次 389），永远咬不到气泡上限；
+    // 上面那一族短回话的断言里「长度没被上限咬掉」是**前提**而不是被测对象，所以结构上量不到这一件。
+    // ⚠️ 断言一律写成**关系**（同一份 / 被咬短了 / 是前缀＋省略号），不在测试里手抄 content.js
+    //    那几枚数（回话封顶与气泡档位）—— 抄一份就漂一份，漂了还是绿的；档位一律从 content.js 读回来。
+    ctx.mock.setResponseMode('doctor-long');
     await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
-    var b2 = await waitDoctor();
+    var b3t = await doctorWait(ctx.client);
+    check('前提：③-ter 换到一页干净的（重载之后节流与医生装都归零，否则读到的是 ③-bis 那一格的账）',
+      !!b3t && b3t.gone === false && b3t.sayFrom !== 'diagnose', JSON.stringify(b3t));
+    if (!b3t) { ctx.mock.setResponseMode(''); return; }
+    await sleep(1200);
+    var full = '体检：' + DOCTOR_LONG_REPLY;
+    var lng = await doctorEmit(ctx.client, 'warn', T.media.needle);
+    check('③-ter 模型回长句时，**归因格记的就是屏幕上那一句**：两者逐字相同、这一句真被气泡上限咬短了、' +
+      '咬短那一份仍是整句的前缀加省略号（不是另写一份），「为什么没说」那一格擦干净、气泡亮着，' +
+      '而且取证格落的档位确实是**医生那一档**、屏幕上那一句比通用档还宽（队列 #193 的分档在真浏览器里成立）',
+      lng.skip === '' && lng.sayFrom === 'diagnose' && lng.shown === true &&
+      lng.sayLine === lng.bubble && lng.bubble.length > 0 && lng.bubble.length < full.length &&
+      Number(lng.sayCap) === T.docCap && lng.bubble.length > T.genCap &&
+      lng.bubble === full.slice(0, lng.bubble.length - 1) + '…',
+      JSON.stringify({ fullLen: full.length, bubbleLen: lng.bubble.length, sayCap: lng.sayCap,
+      doc: T.docCap, gen: T.genCap, why: BUBBLE_CAP_TRUTH.why, got: lng }));
+    // 假红面就地量掉：这一格要成立，前提是"读 bubble.textContent 不用跟气泡停留那一窗赛跑"。
+    // 暗下去之后 textContent 还在不在，从这里读回来 —— 不在的话上面那格的绿就是运气给的。
+    // 停留值有出处才算证据：三枚读数任一读不回来，这一格当场红在前提行（§2 #12），
+    // 不许退回头脑里那几秒 —— 医生档改了停留，测试跟着改数字正是这一族会漂的地方。
+    check('前提：③-ter-b 的等待时长与档位都有出处 —— `DOCTOR_SAY_MS` / `PET_BUBBLE_DOCTOR_MAX` / ' +
+      '`PET_BUBBLE_MAX` 三枚都从 content.js 读回了正整数，且医生档确实比通用档宽',
+      Number.isInteger(T.sayMs) && T.sayMs > 0 && Number.isInteger(T.docCap) && T.docCap > 0 &&
+      Number.isInteger(T.genCap) && T.genCap > 0 && T.docCap > T.genCap,
+      JSON.stringify({ sayMs: T.sayMs, docCap: T.docCap, genCap: T.genCap, why: BUBBLE_CAP_TRUTH.why }));
+    var tHide = Date.now();
+    await sleep(T.sayMs + 2000);   // NaN → setTimeout 当 0 处理，那一格随即红，不会假装绿
+    var after = await ctx.client.evaluate(DOC_READ);
+    check('③-ter-b 气泡暗下去之后屏幕上那一句**没有被清掉**（`show` 类掉了、`textContent` 不动），' +
+      '所以「可见文本 vs 登记文本」这一格不靠时机 —— 探针晚几秒读回来也是同一句',
+      Date.now() - tHide >= T.sayMs && after.shown === false &&
+      after.bubble === lng.bubble && after.sayLine === lng.bubble,
+      JSON.stringify({ waitedMs: Date.now() - tHide, after: after }));
+    ctx.mock.setResponseMode('');        // §2 #24：测试台的残留跑完就清，别留给后面任何一场
+
+    // ── ④ 她被收起来时不换装也不开口（再重开一页拿干净的判断窗口）──────────
+    // 先给旧文档打标记，doctorWait 等到标记消失（新文档）再断言；否则 F5 还没换页时会读到旧页的医生装。
+    await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
+    var b2 = await doctorWait(ctx.client);
     check('前提：第二次重新加载后伴侣回来了', !!b2 && b2.gone === false, JSON.stringify(b2));
     if (!b2) return;
+    // 普通换装与医生角色共用图片，同图不等于进入医生角色。
     var tuck = await ctx.client.evaluate(
       '(function(){var sr=document.getElementById("omitone-page-pet-host").shadowRoot;' +
-      'var w=sr.getElementById("wrap");w.classList.add("mode-hidden");' +
-      'return {on:w.classList.contains("mode-hidden")};})()');
+      'var w=sr.getElementById("wrap"),img=sr.getElementById("petImg");w.classList.add("mode-hidden");' +
+      'img.setAttribute("src",' + JSON.stringify('chrome-extension://' + ctx.extensionId + '/popup/' + T.file) + ');' +
+      'return {on:w.classList.contains("mode-hidden"),src:String(img.getAttribute("src"))};})()');
     await sleep(600);
-    var hid = await emitDoctor(T.media.needle);
+    var hid = await doctorEmit(ctx.client, 'warn', T.media.needle);
     check('④ 她被收起来时医生**既不换装也不开口**，归因格点名 hidden（不是 throttle、不是 no-pet）；' +
       '收起这一步真落在 wrap 的 class 上。⚠️ 只取这一道"看不见"的闸：后台那一格由集成层与' +
       '宠物那场「真后台」一起管，沙盒里标签可见性不稳（§5），把它抄进来只会让这一场恒红',
       tuck.on === true && hid.tuck === true && hid.skip === 'hidden' && hid.role !== 'doctor' &&
-        hid.roleFile === '' && hid.src.indexOf('/popup/' + T.file) === -1 &&
+        hid.roleFile === '' && hid.src === tuck.src && hid.sayFrom !== 'diagnose' &&
         hid.bubble.indexOf(T.prefix) === -1,
       JSON.stringify({ tuck: tuck, base: b2, hidden: hid }));
 
@@ -7310,6 +7486,328 @@ SCENARIOS.push({
       '③-bis 写进去的那枚 `config` 也一起收走 —— 这两枚键是整轮共用的，留着会让后面任何一场读到' +
       '"有 Key"或"她本来就不该说话"（§5 夹具必须自己钉住共享状态）',
       rest.tuck === false && stored === 0, JSON.stringify({ rest: rest, stored: stored }));
+  }
+});
+// ── 随机流抽查（批次 343 / 队列 #139）：会变化的故障流丢给真页面的她 ──────────────
+// 用户原话：「沙盒最好也设置一些会变化的不固定的问题，丢给吉祥物当医生随机抽查，要确保这玩意有用」。
+// 上面那场定场钉的是写它那天想到的那一枚 needle —— 固定夹具只会背下那个形状。这一场每轮换一条规则、
+// 换一组噪声行、换流长与等级。⚠️ 断言一律写成**性质**（对任何种子都成立）：随机带来的是覆盖面，不是 flake。
+// 种子印在每一格的证据里，红一发就 `OMITONE_E2E_FILTER=随机流 OMITONE_DOC_SEED=<那枚> npm run e2e` 原样重放。
+// ⚠️「摘掉某条规则会红」那一手**不在这一场**：真浏览器里 diagnose.js 活在 isolated world，测试台碰不到
+//   页面那一份 RULES，硬摘只会摘到别处（§5「注入必须改到真实状态」）。摘针反向验证落在集成层 ㊽
+//   （tools/integration-test.js 的 testLocalDoctor）—— 那才是改得动正典的地方。
+// ── 规则表四拍（批次 397 / 队列 #198，作者 2026-12-15 裁「e2e 照集成层立四拍」）──────────────────
+// 上面那句 `out.rules = (D.RULES || []).slice()` 是**浅**切片：元素就是 `libs/diagnose.js` 里那些**活对象**，
+// 而 require 缓存让同一份模块在整个 e2e 进程里只加载一次 —— 任何一格往规则对象里写一笔，毒液顺着缓存传给
+// 后面每一场（批次 384 实测：一把「证明尺能红」的刀下在 `C.rules[i].needles` 上，把本该 0 红的绿控读成
+// 「400/400 全是 null」）。集成层早有正解（`tools/integration-test.js` ㊽ 那一族：改之前按现行键集枚、
+// 用完逐条写回、再复量「还原完全」），本轮把它抄到 e2e，并钉成两格会红的尺：场景内的四拍自证 + 全程绿控。
+// ⚠️ 快照按**当时盘上的键名**枚举，不写死 `code/needles` 那六枚 —— 以后往规则里加字段，还原照样覆盖到它；
+//   但「在对象内部原地改一枚正则／方法」这一族四拍管不到，那一族已由 `tools/audit-rule-shape.js`（check 第 51 项）挡在加字段那一刻（批次 403 / 队列 #206 裁 A 档立的形状尺）。
+var RULE_CANON = (function () {
+  var api = { state: 'unreadable', why: '', pristine: null };
+  var D = null;
+  try { D = require(path.join(ROOT, 'libs/diagnose.js')); } catch (eReq) {
+    api.why = 'libs/diagnose.js require 不动：' + String((eReq && eReq.message) || eReq); return api;
+  }
+  if (!D || !Array.isArray(D.RULES)) { api.why = 'D.RULES 读回来不是数组'; return api; }
+  function snap() {
+    return D.RULES.map(function (r) {
+      var o = Object.create(null), src = r || {};
+      Object.keys(src).forEach(function (k) { o[k] = Array.isArray(src[k]) ? src[k].slice() : src[k]; });
+      return o;
+    });
+  }
+  api.pristine = snap();
+  api.state = api.pristine.length ? 'ok' : 'empty';
+  if (api.state === 'empty') api.why = '正典规则表 0 枚 —— 没有可比的对象，四拍与绿控都不许读成通过';
+  api.diff = function () {
+    var now = snap(), bad = [];
+    if (now.length !== api.pristine.length) bad.push('枚数 ' + api.pristine.length + '→' + now.length);
+    var n = Math.min(now.length, api.pristine.length);
+    for (var i = 0; i < n; i++) {
+      var a = api.pristine[i], b = now[i], keys = Object.keys(a);
+      Object.keys(b).forEach(function (k) { if (keys.indexOf(k) === -1) keys.push(k); });
+      for (var ki = 0; ki < keys.length; ki++) {
+        var k = keys[ki], x = JSON.stringify(a[k]), y = JSON.stringify(b[k]);
+        if (x !== y) bad.push(i + '.' + k + '：' + x + '→' + y);
+      }
+    }
+    return bad;
+  };
+  api.restore = function () {
+    api.pristine.forEach(function (s, i) {
+      var r = D.RULES[i];
+      if (!r || typeof r !== 'object') return;                 // 那一枚整个没了 —— 交给 diff() 报，不在这里凭空造对象
+      Object.keys(r).forEach(function (k) { if (!(k in s)) delete r[k]; });
+      Object.keys(s).forEach(function (k) { r[k] = Array.isArray(s[k]) ? s[k].slice() : s[k]; });
+    });
+    if (D.RULES.length > api.pristine.length) D.RULES.length = api.pristine.length;  // 多出来那几枚是夹具自己造的
+  };
+  api.sandbox = function (mutate) {
+    var st = { state: api.state, entered: false, poisoned: false, restored: false, problems: [], err: '' };
+    if (api.state !== 'ok') return st;
+    try { mutate(D.RULES, st); st.entered = true; } catch (eBox) { st.err = String((eBox && eBox.message) || eBox); }
+    finally { api.restore(); st.problems = api.diff(); st.restored = st.problems.length === 0; }
+    return st;
+  };
+  return api;
+})();
+
+var DOC_RANDOM = (function () {
+  var out = { why: '', pool: [], rules: [], texts: [], family: [], minSev: NaN, seed: 0 };
+  var cg = '';
+  try { cg = String(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8')); } catch (eC) { out.why = 'content.js 读不出: ' + eC; return out; }
+  var D = null;
+  try { D = require(path.join(ROOT, 'libs/diagnose.js')); } catch (eD) { out.why = 'libs/diagnose.js require 不动 —— 这一场没原料'; return out; }
+  var audit = null;
+  try { audit = require(path.join(ROOT, 'tools/audit-diagnose-needles.js')); } catch (eA) { out.why = '第 35 项那把尺 require 不动 —— 噪声池没有原料'; return out; }
+  out.minSev = Number((cg.match(/DOCTOR_MIN_SEVERITY\s*=\s*(\d+)/) || [])[1]);
+  if (!(out.minSev >= 0)) { out.why = 'DOCTOR_MIN_SEVERITY 从 content.js 读不回来'; return out; }
+  // 噪声 = 代码真发出去、却没有任何针命中的名字。复用那把尺的取法（同一套 emitNameTexts），
+  // 不在这里抄第二份扫描器（AGENTS §2 #4）—— 抄第二份的下场是改了取法只有一边跟着变。
+  try {
+    var dump = audit.emitNameTexts(audit.sourceFiles().map(function (f) { return { f: f, src: fs.readFileSync(f, 'utf8') }; }));
+    var all = [];
+    out.texts = dump.texts.map(function (t) { return String(t).replace(/\s+/g, ' ').trim(); });
+    (D.RULES || []).forEach(function (r) { (r.needles || []).forEach(function (k) { all.push(k); }); });
+    var seen = Object.create(null);
+    out.texts.forEach(function (s) {
+      if (!s || seen[s] || s.length < 12 || s.length > 110) return;
+      for (var i = 0; i < all.length; i++) if (s.indexOf(all[i]) !== -1) return;
+      seen[s] = 1; out.pool.push(s);
+    });
+  } catch (eP) { out.why = '噪声池取失败: ' + String((eP && eP.message) || eP); return out; }
+  if (!out.pool.length) { out.why = '噪声池空 —— 源码里的名字全被针命中了？这场抽查没内容'; return out; }
+  out.rules = (D.RULES || []).slice();
+  // 放弃／媒体隔离那一族的名单从**正典**读回来（GIVEUP_FAMILY），不从 rule.needles 里挑 ——
+  // 挑 needles 的话「把某条规则的针摘掉」只会让抽查悄悄换一条规则，永远不红（批次 343 实测）。
+  out.family = (D.GIVEUP_FAMILY || []).slice();
+  if (!out.rules.length) { out.why = '规则表空'; return out; }
+  out.seed = Number(process.env.OMITONE_DOC_SEED || (Date.now() % 2147483647)) || 1;
+  out.rndState = out.seed;
+  out.rnd = function (n) {
+    if (!(n > 0)) return 0;
+    out.rndState = (Math.imul(out.rndState, 1103515245) + 12345) & 0x7fffffff;   // imul：普通乘法会掉低 5 位以上
+    // ⚠️ **取高位**：LCG 的第 k 位周期只有 2^(k+1)，`% n`（n ≤ 24）只看低 5 位 ⇒ 连抽必然同号。
+    //   批次 384 实测（`.workbuddy/t384-seedreplay-1fd1c8df.txt`）：低位版一万枚种子里**三轮抽到同一条规则
+    //   2.46%**（均匀应 0.17%），把"每轮换规则"这句场景名抽成了掷骰子，且当场红过一发（种子 1932187727）。
+    return (out.rndState >>> 16) % n;
+  };
+  // 一轮 = 2-5 行 info 噪声 + 末尾一句**代码真发出去的那行日志**（warn/error）。
+  // ⚠️ 故障句必须是源码里真发出去的一句（在 out.texts 里逐字存在），不许直接发针本身 —— 发针的话，
+  //   「把这条针摘掉换成一句谁都不会发的话」这一手会**自己命中自己**（摘掉的那串正是发出去的那句），
+  //   反向验证当场变成自证式假绿（批次 343 实测：摘掉 api-missing 的针后这一场仍 13/13 全绿）。
+  //   钉成"必须来自真发射"之后：摘针 → 那句真日志没人认得了 → 她闭嘴 → 这一格才红得起来。
+  // ⚠️ info 在 doctorNote 里只攒证据不触发判断，所以「这一拍判没判」由最后那一行决定，
+  //   读回来的 skip 才只回答一个问题（噪声行不许把判断窗口先占掉）。
+  out.emittable = function (key) {
+    for (var i = 0; i < out.texts.length; i++) {
+      var t = out.texts[i];
+      if (t && t.indexOf(key) !== -1) return t;
+    }
+    return null;
+  };
+  out.pickFault = function (rule) {
+    for (var a = 0; a < rule.needles.length; a++) {
+      var key = rule.needles[(a + out.rnd(rule.needles.length)) % rule.needles.length];
+      var real = out.emittable(key);
+      if (real) return { rule: rule, needle: key, emit: real };
+    }
+    return null;                      // 这条规则在源码里发不出来 —— 调用方要单独说话，不许悄悄换一条
+  };
+  // ⚠️ `avoid`：已经用过的故障句。三轮抽查的意义在**换面孔**，而"换不换得到"是夹具该保证的性质，
+  //   不该交给掷骰子（下面「原料自证」那一句断的就是它）。凑不满三张不同的脸时返回 null ——
+  //   那是真红（规则表塌了 / 只剩一句发得出来），不是运气差。
+  out.plan = function (avoid) {
+    var f = null;
+    for (var t = 0; t < 24 && !f; t++) {
+      var cand = out.pickFault(out.rules[out.rnd(out.rules.length)]);
+      if (cand && avoid && avoid.indexOf(cand.emit) !== -1) continue;
+      f = cand;
+    }
+    if (!f) return null;
+    f.noise = [];
+    for (var i = 0, k = 2 + out.rnd(4); i < k; i++) f.noise.push(out.pool[out.rnd(out.pool.length)]);
+    f.level = out.rnd(2) ? 'warn' : 'error';
+    return f;
+  };
+  return out;
+})();
+
+SCENARIOS.push({
+  name: '上课页本地医生（随机流抽查）：会变化的故障流每轮换规则换噪声换位置，命中就开口、纯噪声不许编',
+  path: '/quiz',
+  pagePetOn: true,
+  // ⚠️ 与定场同一族：这一场吃「一页只判一次」那 20 秒窗口，页面自己跑起来会先占掉那一发
+  noAutoResume: true,
+  run: async function (ctx) {
+    var R = DOC_RANDOM, T = DOC_TRUTH;
+    var rounds = [];
+    for (var pi = 0; pi < 3; pi++) rounds.push(R.plan ? R.plan(rounds.map(function (p) { return p && p.emit; })) : null);
+    check('原料自证：噪声池（代码真发过、却没有针命中的名字）、规则表、门槛 DOCTOR_MIN_SEVERITY、' +
+      '气泡前缀都从真源读回来了，且三轮的故障句不全同 —— 拿不到原料时后面每一格都读成「她哑了」，' +
+      '而症状与「根本没跑到」一模一样（种子 ' + R.seed + ' 印在这里，可原样重放）',
+      !R.why && R.pool.length > 0 && R.rules.length > 0 && R.minSev >= 0 && T.prefix.length > 0 &&
+        R.rules.every(function (r) { return (r.needles || []).length > 0; }) && R.family.length > 0 &&
+        rounds.every(Boolean) && new Set(rounds.map(function (p) { return p.emit; })).size > 1 &&
+        rounds.every(function (p) { return R.texts.indexOf(p.emit) !== -1; }),
+      JSON.stringify({ why: R.why, pool: R.pool.length, rules: R.rules.length, minSev: R.minSev,
+        seed: R.seed, plan: rounds.map(function (p) { return p && [p.rule.code, p.level, p.noise.length]; }) }));
+    if (R.why) return;
+
+    // 一轮一次干净判断窗口：节流（20 秒）与冷却（同码 5 分钟）都按页计，所以逐页重载。
+    // 重载前先给旧文档打标记，doctorWait 等到标记消失才断言 —— 否则读到的是上一份文档的医生装。
+    async function freshRound() {
+      await ctx.client.evaluate('(function(){window.__doctorSceneOld=true;location.reload();return true;})()');
+      var base = await doctorWait(ctx.client);
+      await sleep(1200);                       // 让装机期可能自己冒出来的日志先走完
+      return base;
+    }
+    await writeConfig(ctx.extensionId, {});    // 没 Key：她说的是本地结论，不是假模型那句（定场 ③-bis 同一条）
+    await doctorSwitch(ctx, 1);
+    var b0 = await freshRound();
+    check('前提：开关按成打开（写的是弹窗那侧的字面 1）之后伴侣照旧挂载，且这一页还没人替她说过话、' +
+      '判断窗口没被页面自己的日志先占掉 —— 占了的话下面读到的是别人的账',
+      !!b0 && b0.gone === false && b0.sayFrom !== 'diagnose' && b0.skip !== 'throttle', JSON.stringify(b0));
+    if (!b0) return;
+
+    for (var ri = 0; ri < rounds.length; ri++) {
+      var p = rounds[ri];
+      if (ri > 0) {
+        var br = await freshRound();
+        check('前提：第 ' + (ri + 1) + ' 轮换到了干净页面（挂载回来、判断窗口没被占）',
+          !!br && br.gone === false && br.skip !== 'throttle', JSON.stringify(br));
+        if (!br) return;
+      }
+      for (var ni = 0; ni < p.noise.length; ni++) await feedDoctorInfo(ctx.client, p.noise[ni]);
+      var got = await doctorEmit(ctx.client, p.level, p.emit);
+      if (!got || got.gone) { check('轮 ' + (ri + 1) + '：影子 DOM 读得回来', false, JSON.stringify(got)); continue; }
+      var wantLine = T.prefix + p.rule.title;
+      var audible = Number(p.rule.severity) >= R.minSev;
+      // 性质：她开不开口正好等于「这条规则的 severity 够不够门槛」，说的那句就是这条规则的结论。
+      // 提醒级（< 门槛）交给卡片、不许打断刷课，所以那一格断的是**闭嘴**，不是"随便哪种都行"。
+      check('轮 ' + (ri + 1) + '（' + p.rule.code + ' sev ' + p.rule.severity + ' vs 门槛 ' + R.minSev +
+        '，前 ' + p.noise.length + ' 行是 info 噪声，故障句是源码真发出去的那一行「' + p.emit + '」（针「' +
+        p.needle + '」命中它）以 ' + p.level + ' 收尾）：' +
+        (audible ? '她必须开口，且说的正是那条结论「' + wantLine + '」—— 换规则、换流长、换等级都要成立'
+                 : '她必须**闭嘴**（提醒级交给卡片，不许为一句报平安打断刷课），但那条日志照旧进了这一页的环'),
+        audible ? (got.skip === '' && got.sayFrom === 'diagnose' && got.sayLine === wantLine &&
+          got.bubble === wantLine && got.role === 'doctor')
+          : (got.sayFrom !== 'diagnose' && got.bubble.indexOf(T.prefix) === -1),
+        JSON.stringify({ seed: R.seed, code: p.rule.code, sev: p.rule.severity, audible: audible,
+          noise: p.noise.length, level: p.level, got: { skip: got.skip, from: got.sayFrom, line: got.sayLine,
+            bubble: got.bubble, role: got.role } }));
+    }
+
+    // 门槛以下那一族**每轮必测**（不看运气）：随机三发可能全抽到够硬的规则，那"闭嘴"这一半
+    // 就成了只在某些种子下才跑的分支 —— 与「随机带来覆盖面、不带来漏测」正好相反。
+    var quietOnes = R.rules.filter(function (r) { return Number(r.severity) < R.minSev; });
+    var qp = null;
+    for (var qt = 0; qt < 24 && !qp && quietOnes.length; qt++) {
+      qp = R.pickFault(quietOnes[R.rnd(quietOnes.length)]);   // 同样只认「源码真发出去的那一行」
+    }
+    if (qp) {
+      qp.noise = [R.pool[R.rnd(R.pool.length)], R.pool[R.rnd(R.pool.length)]];
+      qp.level = 'warn';
+      var bq = await freshRound();
+      check('前提：门槛以下那一轮也换到了干净页面（挂载回来、判断窗口没被占）',
+        !!bq && bq.gone === false && bq.skip !== 'throttle', JSON.stringify(bq));
+      if (bq) {
+        for (var qi = 0; qi < qp.noise.length; qi++) await feedDoctorInfo(ctx.client, qp.noise[qi]);
+        var qGot = await doctorEmit(ctx.client, qp.level, qp.emit);
+        check('定向轮（' + qp.rule.code + ' sev ' + qp.rule.severity + ' < 门槛 ' + R.minSev +
+          '，故障句「' + qp.emit + '」是源码真发出去的那一行，她判得出来却轮不到开口）：她**必须闭嘴** —— ' +
+          '报平安级的结论不许打断刷课，交给卡片；静音不等于忘记，那一行仍进了这一页的环',
+          !!qGot && qGot.gone === false && qGot.sayFrom !== 'diagnose' &&
+            qGot.bubble.indexOf(T.prefix) === -1 && qGot.role !== 'doctor',
+          JSON.stringify({ seed: R.seed, code: qp.rule.code, sev: qp.rule.severity, minSev: R.minSev,
+            quietPool: quietOnes.length, got: qGot && { skip: qGot.skip, from: qGot.sayFrom, bubble: qGot.bubble, role: qGot.role } }));
+      }
+    } else {
+      // ⚠️ 这一支不许静默跳过：门槛以下的规则一条都发不出来 = 这一半性质压根没测
+      check('定向轮跑到了吗：门槛以下那 ' + quietOnes.length + ' 条规则里，至少要有一条的针能在源码里' +
+        '找到真发出去的那一行 —— 一条都找不到时"闭嘴"这一半性质等于没验（不许塌进"没报错就是过了"）',
+        false, JSON.stringify({ seed: R.seed, quietPool: quietOnes.length,
+          quietCodes: quietOnes.map(function (r) { return r.code; }) }));
+    }
+
+    // 放弃／媒体隔离一族（本轮 #139 新立的那批针）：**逐条**在真页面上发一句她该开口的。
+    // ⚠️ 名字取自正典里的 GIVEUP_FAMILY（第 35 项那把尺对着源码真发出去的那句逐字核过），
+    //   不是从 rule.needles 里挑 —— 挑 needles 的话「摘掉某条规则的针」只会让抽查悄悄换一条规则、
+    //   永远不红（批次 343 实测：摘掉 api-missing 的针后这一场仍 13/13 全绿，就是这么发现的）。
+    var famBad = [];
+    var famDone = [];
+    for (var ffi = 0; ffi < R.family.length; ffi++) {
+      var fname = R.family[ffi];
+      var frule = null;
+      for (var fri = 0; fri < R.rules.length; fri++) {
+        var ks = R.rules[fri].needles || [];
+        for (var kri = 0; kri < ks.length; kri++) if (fname.indexOf(ks[kri]) !== -1) { frule = R.rules[fri]; break; }
+        if (frule) break;
+      }
+      if (!frule) { famBad.push('「' + fname + '」没有规则针它（第 35 项那一格会先红，这里再记一笔）'); continue; }
+      var bf = await freshRound();
+      if (!bf || bf.gone || bf.skip === 'throttle') {
+        famBad.push('「' + fname + '」这一页没拿到干净判断窗口：' + JSON.stringify(bf));
+        continue;
+      }
+      var fGot = await doctorEmit(ctx.client, 'warn', fname);
+      var fWant = T.prefix + frule.title;
+      famDone.push(frule.code);
+      if (!fGot || fGot.skip !== '' || fGot.sayFrom !== 'diagnose' || fGot.sayLine !== fWant) {
+        famBad.push('「' + fname + '」→ ' + frule.code + '(sev ' + frule.severity + ') 期望「' + fWant +
+          '」实得 ' + JSON.stringify(fGot && { skip: fGot.skip, from: fGot.sayFrom, line: fGot.sayLine, bubble: fGot.bubble }));
+      }
+    }
+    check('放弃／媒体隔离一族逐条真发一句（' + R.family.length + ' 条：' + famDone.join('/') + '）：' +
+      '她在真页面上每一条都要开口说中那条结论 —— 名字从正典 GIVEUP_FAMILY 读回来，' +
+      '所以摘掉这一族**任何一条**规则，这一格当场红：这就是「摘掉某条规则会红」在真浏览器层的凭据，' +
+      '不必只靠交接词里那句宣称',
+      R.family.length > 0 && famBad.length === 0,
+      JSON.stringify({ family: R.family.length, done: famDone, bad: famBad.slice(0, 4) }));
+
+    // 假警报那一面（真链路上才量得到）：整页只有代码真发过、却没有针命中的名字，末尾那行还是 warn，
+    // 足以触发一次真判断 —— 这时她不许凭空点名某条规则。唯一允许的空穴是「这段时间没推进」（no-progress），
+    // 而它是提醒级、本来就在门槛下面，所以她应当一个字都不说。
+    var nz = await freshRound();
+    check('前提：假警报那一轮也换到了干净页面', !!nz && nz.gone === false && nz.skip !== 'throttle', JSON.stringify(nz));
+    if (!nz) return;
+    for (var zi = 0; zi < 3; zi++) await feedDoctorInfo(ctx.client, R.pool[R.rnd(R.pool.length)]);
+    var fake = await doctorEmit(ctx.client, 'warn', R.pool[R.rnd(R.pool.length)]);
+    check('假警报对照（纯噪声一整页）：源码真发过、却没有针命中的名字凑满一页，她不许编出一条体检 —— ' +
+      '抽查若只测「命中就开口」，就会把「什么都敢说是毛病」这一族整个测漏（§5 会误报的守卫和没有守卫一样害人）',
+      !!fake && fake.gone === false && fake.sayFrom !== 'diagnose' &&
+        fake.bubble.indexOf(T.prefix) === -1 && fake.role !== 'doctor',
+      JSON.stringify({ seed: R.seed, got: fake }));
+
+    // 收尾卫生：这一场按回出厂，别把开关与 config 留给后面的场景（定场 ⑤ 同一条）
+    var cwEnd = await initConfigWriter(ctx.extensionId);
+    await cwEnd.evaluate('new Promise(function (res) { chrome.storage.local.remove(' +
+      JSON.stringify([T.key, 'config']) + ', function () { res(true); }); })');
+    await sleep(250);
+    var stored = await cwEnd.evaluate('new Promise(function (res) { chrome.storage.local.get(' +
+      JSON.stringify([T.key, 'config']) + ', function (r) { res(Object.keys(r || {}).length); }); })');
+    // 四拍自证（#198）：一刀只红该红的格不算数，**改得动还得回去**才是这一场的承重性质 —— 所以这一格
+    // 不许写成「`api.sandbox` 这个函数还在」（§5 判据自指＝永远绿的空尺）。
+    var sbCanon = RULE_CANON.sandbox(function (rules, st) {
+      var r = rules && rules[0];
+      if (!r) { st.poisoned = false; return; }
+      var poison = '__#198 这一发只许活在四拍里__';
+      r.needles = [poison];
+      st.poisoned = String((rules[0].needles || []).join('|')) === poison;
+      st.code = r.code;
+    });
+    check('⑦ 规则表四拍（存—改—还原—复量）：故意把正典第一条规则的针换成一句谁都不会发的话 → 里子读回「确实换了」' +
+      '→ 出里子后逐键回到进程刚加载那一份。浅切片时代（批次 384）一把刀毒的就是绿控，缺的正是这一拍；' +
+      '读不出正典（state 非 ok）时这一格直接红，不许塌进「没东西可改所以通过」',
+      RULE_CANON.state === 'ok' && sbCanon.entered && sbCanon.poisoned && sbCanon.restored,
+      JSON.stringify({ state: RULE_CANON.state, why: RULE_CANON.why, entered: sbCanon.entered,
+        poisoned: sbCanon.poisoned, restored: sbCanon.restored, code: sbCanon.code,
+        残留: sbCanon.problems.slice(0, 3), err: sbCanon.err }));
+    check('收尾：医生开关与那枚 `config` 都从存储里擦干净（键缺席 = 默认关着）—— ' +
+      '这两枚键整轮共用，留着会让后面任何一场读到「有 Key」或「她本来就不该说话」（§5 夹具自己钉共享状态）',
+      stored === 0, JSON.stringify({ stored: stored }));
   }
 });
 
@@ -15462,7 +15960,7 @@ SCENARIOS.push({
         gateRead.reverted === false && gateRead.writes === 0,
       JSON.stringify({ gate: gate, read: gateRead }));
     check('那句证据**只说一次**并照抄站点原话（级别 info、带 condition/hop/marks），' +
-      '重复巡检不再重播（每 1500 毫秒就来一拍，说个不停会把 200 条证据窗吃光）',
+      '重复巡检不再重播（每 1500 毫秒就来一拍，说个不停会把整圈证据窗吃光）',
       gateRead.n0 === 1 && gateRead.hop === 1 && gateRead.marks === 2 &&
         gateRead.condHas === true && gateRepeat.n === 1,
       JSON.stringify({ first: gateRead.n0, hop: gateRead.hop, marks: gateRead.marks, cond: gateRead.cond, repeat: gateRepeat.n }));
@@ -15522,6 +16020,95 @@ SCENARIOS.push({
         silentRead.site - silentBase.site === 0 && silentRead.site === 1 &&
         silentRead.held - silentBase.held === 1 && silentRead.held === 1,
       JSON.stringify({ cell: silent, base: silentBase, read: silentRead }));
+  }
+});
+
+/** ---- 队列 #146（12-11 用户裁）：`cause:site` 那一发从此动手，另外四成因一个字不碰 ----
+ *  集成层 [61] ⑲–㒒 用假 app 对象钉过十档口径，这一场要的是**真实 DOM 元素 + 真实日志桥**走一遍：
+ *  ① 写回真的落在元素上（`currentTime` 回到已见最大，且是这一轮**唯一**一次写），
+ *  ② 那几枚新读数真的穿过 `postMessage` 桥读得回，
+ *  ③ 站点紧接着再拽一次：间隔那把尺先挡一手（只落账、头不动），
+ *  ④ 换成另外四成因或「没点名 site」一律 `off` 且头不动。
+ *  ⚠️ 日志走 postMessage = 宏任务：每发之后 `tick()` 让出一拍，否则「读了个空缓冲」与「生产没发日志」一模一样。 */
+SCENARIOS.push({
+  name: '站点把播放头拽回去：写回已见最大，另外四成因一个字不碰',
+  path: '/blank',
+  run: async function (ctx) {
+    var res = JSON.parse(await ctx.client.evaluate(
+      '(async function(){' +
+      'var app=window._xxtApp,seen=[];' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      '  if(m&&m.source==="xxt_app"&&m.type==="runtime_log")seen.push({message:m.message,meta:m.meta||{}});});' +
+      'function snap(){var s=seen.slice();seen.length=0;return s;}' +
+      'function only(s){return s.filter(function(x){return x.message==="playhead moved backwards";});}' +
+      'function tick(){return new Promise(function(r){setTimeout(r,260);});}' +
+      'app.configs=Object.assign({},app.configs,{enableMedia:true});' +
+      'try{app._clearTickLoop();}catch(e){}' +
+      'var v=document.createElement("video");' +
+      'v.src="https://ananas.chaoxing.com/video/910000146/at_1700000146.mp4";' +
+      'document.body.appendChild(v);' +
+      'Object.defineProperty(v,"duration",{configurable:true,get:function(){return 1800;}});' +
+      'Object.defineProperty(v,"seekable",{configurable:true,get:function(){' +
+      '  return {length:1,start:function(){return 0;},end:function(){return 1800;}};}});' +
+      'var writes=[];' +
+      'Object.defineProperty(v,"currentTime",{configurable:true,' +
+      '  get:function(){return this.__ct==null?0:this.__ct;},' +
+      '  set:function(n){this.__ct=n;writes.push(n+(window.__own?"(own)":"(app)"));}});' +
+      // 夹具自己设位置要标出来 —— 这一格钉的是「整轮只有 app 那一次动过播放头」，
+      // 把夹具那几发也算进去就等于拿我自己的手替生产代码作证。
+      'function put(n){window.__own=1;v.currentTime=n;window.__own=0;}' +
+      // 两拍把「已见最大」抬到 900（这两拍不是回拨，一条日志都不该有），第三拍站点把它拽回 60
+      'put(300);app._observePlayheadRewind(v,"completion-check");' +
+      'put(900);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var warm=snap().length;' +
+      'put(60);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var L1=only(snap());' +
+      'var m1=L1.length===1?L1[0].meta:{};' +
+      'var wrote1=app._lastTimeWrite||{};' +
+      'var headEl=Number(v.currentTime);' +
+      // 它紧接着又掉下来：20 秒日志窗内不说话、15 秒间隔尺先挡一手 —— 头必须留在被拽到的 30
+      'put(30);app._observePlayheadRewind(v,"completion-check");' +
+      'await tick();var quiet=only(snap()).length;' +
+      'var headSpaced=Number(v.currentTime);' +
+      // 另外四成因 + 「没点名 site 那一档」：一律 off，播放头一个字都不许动
+      'var key=app._getMediaSeekKey(v),now=Date.now(),off={},headAtOff=Number(v.currentTime);' +
+      '["ours","unknown","chapter","remount"].forEach(function(c){' +
+      '  off[c]=app._revivePlayheadToMax(v,key,c,now,"site");});' +
+      'off["not-site-kind"]=app._revivePlayheadToMax(v,key,"site",now,"");' +
+      'var headAfterOff=Number(v.currentTime);' +
+      'return JSON.stringify({key:key,node:app._mediaNodeToken(v),dur:Number(v.duration),' +
+      '  warm:warm,cause:m1.cause,revive:m1.revive,seenMax:m1.seenMax,tries:m1.reviveTries,' +
+      '  last:m1.reviveLast,age:m1.reviveAgeMs,wroteRev:wrote1.rev,wroteTo:Number(wrote1.to),' +
+      '  headEl:headEl,writes:writes.join(","),quiet:quiet,headSpaced:headSpaced,' +
+      '  appW:writes.filter(function(w){return w.indexOf("(app)")>=0;}).join(","),' +
+      '  off:off,headAtOff:headAtOff,headAfterOff:headAfterOff});})()'
+    ));
+
+    check('夹具自证：这一支真的认得出来（钥匙非空、节点有编号、时长读得回），且抬位置那两拍一条日志都没产',
+      String(res.key).length > 0 && Number(res.node) >= 1 && Number(res.dur) === 1800 && res.warm === 0,
+      JSON.stringify({ key: res.key, node: res.node, dur: res.dur, warm: res.warm }));
+
+    check('站点把它拽回去那一发**当场写回已见最大**：日志里的 `cause:site`／`seenMax=900`／`revive=done` 都在，' +
+      '播放头真回到了 900，而且那一发登记带 `rev:site`（不登记 = 下一拍把站点的手认成我们的手）',
+      res.cause === 'site' && res.revive === 'done' && Number(res.seenMax) === 900 &&
+      Number(res.tries) === 1 && res.last === 'done' && Number(res.age) >= 0 &&
+      res.wroteRev === 'site' && Number(res.wroteTo) === 900 && Number(res.headEl) === 900,
+      JSON.stringify({ cause: res.cause, revive: res.revive, seenMax: res.seenMax, tries: res.tries,
+        last: res.last, age: res.age, wrote: { rev: res.wroteRev, to: res.wroteTo }, headEl: res.headEl }));
+
+    check('写回是这一轮**唯一**一次动播放头：整支元素上只有 app 那一发写（夹具自己设位置标 own，不算它的证）',
+      res.appW === '900(app)' && res.writes.indexOf('900(app)') >= 0,
+      JSON.stringify({ writes: res.writes, appWrites: res.appW }));
+
+    check('它紧接着又掉下来：日志窗内一句话都不说，间隔那把尺先挡一手 —— 头留在被拽到的 30（不是被写回 900）',
+      res.quiet === 0 && Number(res.headSpaced) === 30,
+      JSON.stringify({ quiet: res.quiet, headSpaced: res.headSpaced }));
+
+    check('另外四成因与「没点名 site 那一档」一律 `off`，播放头一个字没动 —— 动手这一格只许长在读到 `cause:site` 上',
+      res.off.ours === 'off' && res.off.unknown === 'off' && res.off.chapter === 'off' &&
+      res.off.remount === 'off' && res.off['not-site-kind'] === 'off' &&
+      Number(res.headAtOff) === 30 && Number(res.headAfterOff) === 30,
+      JSON.stringify({ off: res.off, headAtOff: res.headAtOff, headAfterOff: res.headAfterOff }));
   }
 });
 
@@ -23583,7 +24170,7 @@ SCENARIOS.push({
 /** ---- 42. 批次 37：视频等待日志把整份证据窗挤空 ----
  *
  * 为什么要这一条（2026-11-13，用户一句「现场我就一直挂着了，遇到问题你就去看看」当场撞上的）：
- *   刷课几分钟后再去读日志，**读到的只剩视频心跳** —— SW 那份 runtimeLogs 是 200 条环形，
+ *   刷课几分钟后再去读日志，**读到的只剩视频心跳** —— SW 那份 runtimeLogs 是环形缓冲（容量真源现读 `grep -n "var RING_MAX" runtime-log-store.js`；批次 37 那一轮它是 200 条），
  *   实测里面 **196 条**是同一句「media pending, delay completion」（每秒两条），
  *   整个窗口只装得下约 100 秒。
  *   也就是说「等一会儿再去看这一节为什么跳过」这件事**结构上做不到**：
@@ -23683,7 +24270,7 @@ SCENARIOS.push({
       JSON.stringify(phase1 && phase1.pending));
     check('37-A：两个调用方交替问同一个视频，8 次只出 **1 条**' +
       '（旧写法这里是 8 条：reason 进了签名 → 签名每秒翻 → 30 秒闸被自己绕过 → ' +
-      '现场 200 条环里 196 条是这一句，证据窗只剩约 100 秒）',
+      '当时现场 200 条环里 196 条是这一句，证据窗只剩约 100 秒）',
       !!after1 && after1.count === 1, JSON.stringify(after1 && after1.count));
     check('37-A：签名里**不许有调用方标识**（reason 一进去，两个调用方交替就能把 30 秒闸绕开）' +
       '—— 断"不含 reason"，不钉它具体拼成什么字（拼法是实现细节，改写法不该让这条变红）',
@@ -25134,7 +25721,7 @@ SCENARIOS.push({
       '于是"还在播"和"任务框都完成了"逐拍轮流成立（现场 12.4 小时里这一对每秒两条）',
       allTrue, JSON.stringify(ticks));
     check('51-B：6 拍里**一条 `clear media pending` 都不许有**，等待心跳只出一条（30 秒一条，不是每拍一条）—— ' +
-      '现场实测"media pending, delay completion"独占 20500 条 = 整份 200 条环形日志的 81%，' +
+      '批次 37 现场实测"media pending, delay completion"独占 20500 条 = 当时那整份 200 条环形日志的 81%，' +
       '证据窗被压到只剩约 100 秒',
       Array.isArray(ticks) && ticks.length === 6 && !!logs && logs.clear === 0 &&
       logs.clearReasons.length === 0 && logs.pending === 1,
@@ -27155,7 +27742,7 @@ SCENARIOS.push({
       })[0] || {}).hint || '').indexOf('重新起账') !== -1, JSON.stringify(a4));
     var a4b = await fire({ ledger: '{cid:"' + sh.triple[0] + '",tries:3,at:Date.now()-60000}' });
     check('同一份文档里同一条拒绝理由**只说一次**（`_homeEnterSaid`）—— 这一页不会因为我们重试就变样，' +
-      '每拍重播只会把 200 条日志环刷满、盖掉真正要看的「为什么跳过这一节」',
+      '每拍重播只会把整圈日志环刷满、盖掉真正要看的「为什么跳过这一节」',
       a4b.claimed === true && said(a4b, 'course home declined: still not in after 3 tries') === 0,
       JSON.stringify(a4b.logs));
 
@@ -28639,6 +29226,148 @@ SCENARIOS.push({
   }
 });
 
+/** ---- 42. 同课互斥那一发只读桥在真实浏览器里问得到四态（队列 #88，接 #78 立的那族尺） ----
+ * #78 把尺只建到集成层：`tools/integration-test.js` 的 [62] 段拿**打桩的** `chrome.tabs.query`
+ * 真跑 `sameCourseExamVerdict`，页面那一头（`_askSameCourseExam` 的桥与三枚节流地板）全是「从源码读文本」。
+ * 于是三件只有真浏览器才管得住的事一条都没证过：
+ *  ① 后台那句 `chrome.tabs.query({url:'*://*.chaoxing.com/*'})` 在**带端口的 mock 域**上匹不匹得到；
+ *  ② 发送者作用域（`scope.scope === 'study'`）认不认这一页 —— 不认就回 `forbidden_sender`，页面落 `unreadable`；
+ *  ③ `page → content.js → 后台 → 回页面` 这一整条桥在 `SAME_EXAM_ASK_MS` 那一发上限里真走得通。
+ * ⚠️ 「基格 `no-exam`」**不能**当阳性证人：query 一枚标签都匹不到时后台数出的也是 `examTabs:0`，
+ *    与「账号里真没有考试页」逐字同形（§5「注入没生效时，反向验证会给出假绿」同一族）。
+ *    所以阳性那一格排最前：**开一枚同课卷子，四格必须翻成 `same-course`** —— 翻不过去就是那条桥没通，
+ *    后面三格读回什么都不算数。最后一格再关掉卷子回 `no-exam`，才证这本账是**现问现数**、不是粘在上一格上。
+ * ⚠️ 自动续跑按掉（`noAutoResume`）+ 页面里 `_clearTickLoop()`：批次 69 那一族 —— 前一场跑过 `run()`
+ *    会把 `xxtRunning` 写进整轮共用的存储，于是这一页一加载就自己续跑，每 1500 毫秒多一发
+ *    `_syncSameCourseExam`，「这一声是我这一发问出来的」就归不了因。前提按「句柄是空的」钉，不按「本来没有」钉。
+ */
+SCENARIOS.push({
+  name: '88 同课互斥只读桥：真实浏览器里问后台、判四态、说话各归因',
+  path: '/mycourse/studentstudy?courseid=990001&clazzid=77001',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var examTabIds = [];
+
+    async function openExam(urlPath) {
+      var t = await openTab('http://mooc1.chaoxing.com:' + PORT + urlPath);
+      if (t && t.id) examTabIds.push(t.id);
+      // 标签的 url 要等导航提交才进得了 `chrome.tabs.query` 的读数，地址没落上就问 = 数不到那一枚
+      await sleep(1500);
+      return t;
+    }
+    async function closeExams() {
+      for (var i = 0; i < examTabIds.length; i += 1) await closeTab(examTabIds[i]);
+      examTabIds = [];
+      await sleep(600);
+    }
+
+    // 前提自证：这一页挂着生产方法三件、网址带着成对课班号、巡检句柄真被清掉了
+    var premise = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;if(!app)return {app:false};' +
+      'try{app._clearTickLoop();}catch(e){}' +
+      'return {app:true,sync:typeof app._syncSameCourseExam==="function",' +
+      'cell:typeof app._sameCourseExamCell==="function",say:typeof app._saySameCourseExam==="function",' +
+      'tick:!!app._tickLoopInterval,check:!!app._checkInterval,href:String(location.href)};})()');
+    check('前提：`_syncSameCourseExam`／`_sameCourseExamCell`／`_saySameCourseExam` 三件在真实 page.js 里都挂着（读不到就是零覆盖，不是通过）',
+      !!premise && premise.app === true && premise.sync === true && premise.cell === true && premise.say === true,
+      JSON.stringify(premise));
+    if (!premise || premise.sync !== true) return;
+    check('前提：自己这一页的巡检句柄是空的（不是「本来没有」的推定，是清完读回来的读数）',
+      premise.tick === false && premise.check === false, JSON.stringify(premise));
+    check('前提：网址带着成对的课号与班号（self 读不出时后台只能交 `unreadable`，四格会全塌成一格）',
+      premise.href.indexOf('courseid=990001') !== -1 && premise.href.indexOf('clazzid=77001') !== -1,
+      premise.href);
+
+    // 日志钩子：`emitRuntimeLog` 走 postMessage，**异步送达**，读之前必须等一拍（§5 同族）
+    await ctx.client.evaluate('(function(){window.__c88=[];' +
+      'window.addEventListener("message",function(e){var m=e.data;' +
+      'if(m&&m.source==="xxt_app"&&m.type==="runtime_log")window.__c88.push(' +
+      '{level:String(m.level||""),message:String(m.message||""),meta:m.meta||null});});return true;})()');
+
+    /** 问一发 → 等答案 → 再拍一拍让它说话 → 把四格读数与 `same-course` 那族日志一起交回来 */
+    async function askAndRead() {
+      await ctx.client.evaluate('(function(){var app=window._xxtApp;window.__c88.length=0;' +
+        'app._sameCourseExamCache=null;app._syncSameCourseExam();return true;})()');
+      var answered = await waitFor(ctx.client,
+        '(function(){var c=window._xxtApp._sameCourseExamCache;return !!(c&&c.answered);})()', 12000);
+      if (!answered) return { answered: false };
+      var out = await ctx.client.evaluate('(function(){var c=window._xxtApp._sameCourseExamCache;' +
+        'return {cell:String(c.cell),ok:c.ok===true,blocks:c.blocks===true,carried:c.carried===true,' +
+        'examTabs:c.examTabs,sameTabs:c.sameTabs,halfKnown:c.halfKnown,why:String(c.why||""),' +
+        'said:String(c.saidCell||"")};})()');
+      // 第二拍才可能说话：第一拍 `_saySameCourseExam` 进来时缓存还是 pending（cell='asking'），
+      // 这正是生产节奏（每拍都调），不许在测试里把「问」和「说」并成一发去绕开它。
+      await ctx.client.evaluate('(function(){window._xxtApp._syncSameCourseExam();return true;})()');
+      await sleep(800);
+      var logs = await ctx.client.evaluate('(function(){return window.__c88.slice(0);})()') || [];
+      out.mutex = logs.filter(function (m) {
+        return m.message.indexOf('same-course exam ') === 0;
+      });
+      out.other = logs.length - out.mutex.length;
+      out.answered = true;
+      return out;
+    }
+
+    try {
+      // ── ① 阳性证人：同一门课的卷子开在另一枚标签页 → `same-course` 且说话 ──
+      await openExam('/exam/test?courseid=990001&clazzid=77001');
+      var same = await askAndRead();
+      check('same-course：真浏览器里后台真把「同一门课正被考」答回来（桥走通 + 带端口的 mock 域匹得到标签页）',
+        same.answered === true && same.ok === true && same.cell === 'same-course' &&
+        same.blocks === true && Number(same.examTabs) === 1 && Number(same.sameTabs) === 1 &&
+        Number(same.halfKnown) === 0, JSON.stringify(same));
+      check('same-course：说话那一格由生产自己喊出 `same-course exam open elsewhere`，取证带着三个数',
+        same.mutex.length === 1 && same.mutex[0].level === 'warn' &&
+        same.mutex[0].message === 'same-course exam open elsewhere' && !!same.mutex[0].meta &&
+        Number(same.mutex[0].meta.examTabs) === 1 && Number(same.mutex[0].meta.sameTabs) === 1 &&
+        Number(same.mutex[0].meta.halfKnown) === 0, JSON.stringify(same.mutex));
+
+      // ── ② 别的课在考：用户口径「不算冲突」，且这一格一个字都不说 ──
+      await closeExams();
+      await openExam('/exam/test?courseid=990002&clazzid=77002');
+      var other = await askAndRead();
+      check('other-course：课号+班号成对不同就不算冲突（blocks 为假、sameTabs 为 0、且不出日志）',
+        other.answered === true && other.ok === true && other.cell === 'other-course' &&
+        other.blocks === false && Number(other.examTabs) === 1 && Number(other.sameTabs) === 0 &&
+        Number(other.halfKnown) === 0 && other.mutex.length === 0, JSON.stringify(other));
+
+      // ── ③ 只给出一半身份（卷子网址没有课班号）→ 读不出单独占一格，且必须说话 ──
+      await closeExams();
+      await openExam('/exam/test');
+      var blind = await askAndRead();
+      check('unreadable：卷子没有成对课班号时不许塌进 other-course，也不许当「没冲突」（halfKnown 现形）',
+        blind.answered === true && blind.cell === 'unreadable' && blind.blocks === false &&
+        Number(blind.examTabs) === 1 && Number(blind.halfKnown) === 1, JSON.stringify(blind));
+      check('unreadable：「问到了但答案残缺」单独说一句 `same-course exam state unreadable`（why 空 = 不是桥坏了）',
+        blind.mutex.length === 1 && blind.mutex[0].level === 'warn' &&
+        blind.mutex[0].message === 'same-course exam state unreadable' && !!blind.mutex[0].meta &&
+        String(blind.mutex[0].meta.why) === '' && Number(blind.mutex[0].meta.halfKnown) === 1,
+        JSON.stringify(blind.mutex));
+
+      // ── ④ 关掉卷子回基格：证明这本账现问现数，也证明上面三格不是粘住不动 ──
+      await closeExams();
+      var none = await askAndRead();
+      check('no-exam：卷子在盘上收掉之后计数跟着归零（不是上一格的残账），且这一格不说话',
+        none.answered === true && none.ok === true && none.cell === 'no-exam' &&
+        none.blocks === false && Number(none.examTabs) === 0 && Number(none.sameTabs) === 0 &&
+        Number(none.halfKnown) === 0 && none.mutex.length === 0, JSON.stringify(none));
+
+      // 节流地板现场读数（不是从源码抄的常数，是盘上这一发问出来的）：连着第二拍不许重问
+      var throttle = await ctx.client.evaluate('(function(){var app=window._xxtApp;' +
+        'var before=app._sameCourseExamCache;app._syncSameCourseExam();' +
+        'var after=app._sameCourseExamCache;' +
+        'return {same:before===after,answered:!!(after&&after.answered),carried:!!(after&&after.carried)};})()');
+      check('地板：答案还新鲜时再拍一拍**不重问**（缓存对象同一个、没被 carried 顶掉）',
+        throttle.same === true && throttle.answered === true && throttle.carried === false,
+        JSON.stringify(throttle));
+    } finally {
+      await closeExams();
+      await ctx.client.evaluate('(function(){var app=window._xxtApp;' +
+        'app._sameCourseExamCache=null;app._clearTickLoop();delete window.__c88;return true;})()').catch(function () {});
+    }
+  }
+});
+
 // ===========================================================================
 async function main() {
   // 筛选词支持多个（逗号 / 分号 / 竖线分隔）—— 调试同一批新场景时，
@@ -28796,6 +29525,16 @@ async function main() {
     console.log('\n  临时 profile: ' + tmpRoot + '（跑完自动清理，不再等人手动删）');
     console.log('  ' + await sweepE2eProfiles());
   }
+
+  // 全局绿控（批次 397 / 队列 #198）：正典那份规则表全进程只加载一次，任何一场写脏它，后面读到的都不是
+  // 盘上那一份 —— 所以复量必须在**所有场景跑完、写计数账之前**做一次，且只 diff 不 restore（替现场擦掉
+  // 痕迹的尺等于没有尺）。它只报「有没有脏」，修它是那些格子自己的事。
+  var canonRest = RULE_CANON.state === 'ok' ? RULE_CANON.diff() : null;
+  check('全局绿控：整套场景跑完，`libs/diagnose.js` 那份规则表与进程刚加载时逐键相同（批次 384 那发「绿控被刀毒」' +
+    '就是这么来的）；正典读不出时单独占一格，不许读成通过',
+    RULE_CANON.state === 'ok' && canonRest.length === 0,
+    JSON.stringify({ state: RULE_CANON.state, why: RULE_CANON.why,
+      残留: canonRest ? canonRest.slice(0, 3) : '未比对（正典读不出）', 枚数: RULE_CANON.pristine ? RULE_CANON.pristine.length : -1 }));
 
   // 把本次真实项数落盘，供 tools/check.js 校验文档里的数字。
   // 断言总数是**运行期**才算出来的（含每场景动态断言），静态数不出来 ——

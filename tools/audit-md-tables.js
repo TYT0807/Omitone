@@ -10,14 +10,24 @@
  *
  * 这类损坏**不会让任何测试变红**，只在网页上看得见，而那一页是用户与接手的人第一眼读的东西。
  *
- *   node tools/audit-md-tables.js            # 先自证（十二格对照），再扫全部跟踪中的 .md
+ *   node tools/audit-md-tables.js            # 先自证（逐格对照），再扫全部跟踪中的 .md
  *   node tools/audit-md-tables.js --json     # 机器可读，给 check.js 的失败信息用
  *
  * ⚠️ **只数「没被反斜杠转义的竖线」，并且跳过 ``` 围栏代码块。**
  * 反引号里 `\|` 才算字面竖线，GitHub 也一样处理；不转义就是列分隔符。
  * 围栏里的东西是给人看的代码，不是表格 —— 本项目 README 里有大量 ASCII 流程图与
  * `|` 开头的示例，不跳过就会一片假红。**会误报的守卫和没有守卫一样害人**（批次 48 的教训），
- * 所以本文件自带十二格对照，`check.js` 那一项按 pin 逐格复算：把 pin 改小不能把闸蒙过去。
+ * 所以本文件自带逐格对照（格数由 `cellCensus()` 读回来，不在注释里手抄），
+ * `check.js` 那一项按 pin 逐格复算：把 pin 改小不能把闸蒙过去。
+ *
+ * ⚠️ **围栏"跳过"的前提是它真的关上了 —— 没关的那一块要把文末到它之间的所有行一起报掉**（批次 296 / 队列 #105）：
+ * `tools/README.md` 原第 1251 行躺着一发**孤零零的 ```**（上一轮改写第 42 项那段时留下的），
+ * 于是它后面 **54 行**（42 行有内容，含 `## fix-bom.js` 那个标题与两份工具表）在 GitHub 上渲染成一坨代码 ——
+ * 标题、表格、列表全不再是 markup。这一族**不会让任何测试变红**，与批次 53 立闸时那一族同形。
+ * 更关键的是它**躲得过已有的那一闸**：「缺行首竖线把表截断」要求表在孤行**后面真的接着写**，
+ * 而孤围栏后面根本没有表，`resumed` 恒 0 —— 所以"表断掉"这一族对"文末还有多少行不是 markup"是结构性哑的。
+ * 落点：**复用跳表格用的同一台围栏状态机**（`scanText` 里那个 `fence`），走到文末仍开着就单独报一条，
+ * 不另写第二把尺 —— 「什么算开、什么算闭」的口径两侧必须逐字相同，否则两份文档各漂各的。
  *
  * ⚠️ **比较格数用 `rowCells()`（按 GFM 切法），不用竖线根数**（2026-11-18 补）：
  * 规整行的根数是「格数 + 1」，而**把句子写在收尾竖线外面**的那一行根数还是「格数」——
@@ -89,19 +99,21 @@ function isSeparator(line) {
 }
 
 /**
- * 扫一份 markdown 文本，返回「列数和表头不一致」与「表被一行截断」的行说明（带**这份文本里的**行号）。
+ * 扫一份 markdown 文本，返回「列数和表头不一致」「表被一行截断」「围栏到文末没闭合」的行说明
+ * （带**这份文本里的**行号）。
  * @param {string} text
  */
 function scanText(text) {
   var lines = String(text).split(/\r?\n/);
   var out = [];
   var fence = null;
+  var fenceLine = 0;
   var i = 0;
   while (i < lines.length) {
     var fm = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
     if (fm) {
       var mark = fm[1].charAt(0);
-      if (!fence) fence = mark;
+      if (!fence) { fence = mark; fenceLine = i + 1; }
       else if (fence === mark) fence = null;
       i++;
       continue;
@@ -159,11 +171,30 @@ function scanText(text) {
       });
     }
   }
+  if (fence) {
+    // 「被吞掉的行数」按**有内容的行**数，不按 `lines.length - 行号` ——
+    // 末尾那个换行会让 split 多出一个空元素，直接相减会凭空 +1（批次 296 第一版对 `tools/README.md`
+    // 那一发读回 55，而孤围栏到文末实际跨 54 行、其中 42 行有内容）。
+    var swallowed = 0;
+    for (var z = fenceLine; z < lines.length; z++) {
+      if (String(lines[z]).trim() !== '') swallowed++;
+    }
+    out.push({
+      line: fenceLine,
+      cells: 0,
+      headCells: 0,
+      headLine: fenceLine,
+      kind: 'fence',
+      tail: '到文末还有 ' + swallowed + ' 行被吞进这一块代码',
+      text: String(lines[fenceLine - 1]).trim().slice(0, 70)
+    });
+  }
   return out;
 }
 
 /**
- * 十二格对照：五格必须报、七格必须不报。任一不符就整项作废。
+ * 逐格对照：要报与不报各几格由下面的 `cellCensus()` 现场读回，**不在注释与文档里手抄**
+ * （手抄的格数正是批次 142 那一族）。任一格不符就整项作废。
  * `want` 是**期望的问题条数**，不是实际值 —— 改动扫描逻辑时这里会先响。
  *
  * 后六格是 2026-11-18 补的两族盲区（批次 105 台账 §9 那条待办）：
@@ -176,6 +207,12 @@ function scanText(text) {
  * 「孤行格数对得上但表没接着写」钉**另一闸要求表在后面真的接着写**（形状与真断表一模一样，
  * 只差后面没有下一行表格行）。⚠️ 最后一格是本轮写反向验证时想「摘掉那一闸该由哪一格红」
  * 才发现**没有任何一格红** —— 前两格看着像覆盖了它，实际两条闸都过不了的是格数那一闸。
+ *
+ * 末两格（批次 296 / 队列 #105）钉**围栏配对**那一族，也是各钉一半：
+ * 「围栏开了到文末没关」要报 —— 摘掉文末那条 `if (fence)` 就红它；
+ * 「围栏成对且末行就是闭合」不报 —— 摘掉 `else if (fence === mark) fence = null`（闭合那一支）就红它。
+ * ⚠️ 后一格刻意把闭合符放在**最后一行**且**不带行尾换行**：`split` 出来的末元素是空串以外的那一行，
+ * 一旦闭合判定写成"只看倒数第二行"之类，这一格就是证人。
  */
 var SELF_TEST = [
   { name: '干净三列表 → 不报', want: 0,
@@ -201,16 +238,32 @@ var SELF_TEST = [
   { name: '表后一句散文提到竖线 → 不报', want: 0,
     text: '| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n这一行讲竖线 | 只是散文\n' },
   { name: '孤行格数对得上但表没接着写 → 不报', want: 0,
-    text: '| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n2 | 3 | 4 |\n这一句是正文，表到这儿就结束了\n' }
+    text: '| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n2 | 3 | 4 |\n这一句是正文，表到这儿就结束了\n' },
+  // 围栏配对那一族（批次 296 / 队列 #105）：复用上面**跳表格用的同一台**围栏状态机，
+  // 所以「什么算开、什么算闭」的口径与表格那一族逐字相同 —— 不另写第二把尺。
+  { name: '围栏开了到文末没关 → 要报', want: 1,
+    text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n```bash\nnode tools/x.js\n' },
+  { name: '围栏成对且末行就是闭合 → 不报', want: 0,
+    text: '```bash\nnode tools/x.js\n```' }
 ];
 
-/** 跑十二格对照，返回不合格的那些（空数组 = 自证通过）。 */
+/** 跑逐格对照，返回不合格的那些（空数组 = 自证通过）。 */
 function selfCheck() {
   return SELF_TEST.filter(function (t) {
     return scanText(t.text).length !== t.want;
   }).map(function (t) {
     return t.name + '（实际 ' + scanText(t.text).length + ' 条，期望 ' + t.want + ' 条）';
   });
+}
+
+/**
+ * 对照格的**现场清点**：共几格、几格要报、几格不报。
+ * 文档里那句「自带 N 格对照（M 格要报、K 格不报）」由 `check.js` 第 25 项对着这一份比 ——
+ * 格数只由本函数交出，谁加格子都不用再手抄数字（口径同第 27 项「枚数由审计现场数出来」）。
+ */
+function cellCensus() {
+  var red = SELF_TEST.filter(function (t) { return t.want > 0; }).length;
+  return { total: SELF_TEST.length, red: red, green: SELF_TEST.length - red };
 }
 
 /** 仓库里要扫的那批 .md（排除 `legacy/` 与 `node_modules/`）。git 不可用时回退到目录走查。 */
@@ -255,6 +308,10 @@ function scanAll() {
 
 function summarize(r) {
   return r.problems.map(function (p) {
+    if (p.kind === 'fence') {
+      return p.file + ':' + p.line + ' —— 这一行开的围栏（' + p.text + '）**到文末都没有闭合**（' +
+        p.tail + '）：GitHub 把后面整篇渲染成一坨代码，标题、表格、列表全都不再是 markup。';
+    }
     if (p.kind === 'broken') {
       return p.file + ':' + p.line + ' —— 这一行**缺行首竖线**，表在这里断开（' + p.tail +
         '），表头在第 ' + p.headLine + ' 行：' + p.text;
@@ -275,6 +332,7 @@ module.exports = {
   trailingOutsideLastPipe: trailingOutsideLastPipe,
   scanText: scanText,
   selfCheck: selfCheck,
+  cellCensus: cellCensus,
   markdownFiles: markdownFiles,
   scanAll: scanAll,
   summarize: summarize
@@ -283,26 +341,35 @@ module.exports = {
 if (require.main === module) {
   var asJson = process.argv.indexOf('--json') >= 0;
   var res = scanAll();
+  var cen = cellCensus();
   console.log('文档表格审计 —— 扫了 ' + res.files + ' 份 .md（清单共 ' + res.total + ' 份）');
   if (res.selfFails.length) {
     console.log('');
-    console.log('❌ 十二格对照没过，上面与下面的计数都不可信：');
+    console.log('❌ ' + cen.total + ' 格对照没过，上面与下面的计数都不可信：');
     res.selfFails.forEach(function (x) { console.log('   ' + x); });
     process.exit(2);
   }
-  console.log('  ✅ 十二格对照全过（未转义竖线要报、转义与围栏代码块不报、无分隔行的正文不报、' +
-    '行尾外溢与断表要报、合法省略行尾竖线／散文里的竖线／格数对得上但表没接着写都不报）');
+  console.log('  ✅ ' + cen.total + ' 格对照全过（' + cen.red + ' 格要报、' + cen.green + ' 格不报：' +
+    '未转义竖线、行尾外溢、断表、围栏没闭合要报；转义、围栏代码块内的表样行、无分隔行的正文、' +
+    '合法省略行尾竖线、散文里的竖线、格数对得上但表没接着写、围栏成对都不报）');
   if (asJson) {
     console.log(JSON.stringify({ files: res.files, problems: summarize(res) }, null, 2));
   } else if (res.problems.length) {
     console.log('');
-    console.log('⚠️ ' + res.problems.length + ' 行的列数和表头不一致（GitHub 会把整行渲染成溢出的多列）：');
+    console.log('⚠️ ' + res.problems.length + ' 处的表格列数或围栏配对不对（GitHub 会把整行渲染成溢出的多列，' +
+      '或把孤围栏后面到文末整篇渲染成代码）：');
     summarize(res).forEach(function (x) { console.log('   ' + x); });
     console.log('');
-    console.log('   改法：把那一格里的竖线写成 `\\|`；若是两条被并成了一条，补回换行。');
+    var kinds = {};
+    res.problems.forEach(function (p) { kinds[p.kind] = 1; });
+    if (kinds.cells || kinds.tail) {
+      console.log('   改法：把那一格里的竖线写成 `\\|`；若是两条被并成了一条，补回换行。');
+    }
+    if (kinds.broken) { console.log('   改法：给那一行补回**行首竖线**（缺了它 GFM 当场收表，后面整段不再是表）。'); }
+    if (kinds.fence) { console.log('   改法：删掉那一行多余的围栏符，或在正文末尾补上闭合的那一发 ```。'); }
     process.exit(1);
   } else {
-    console.log('  ✅ 全部表格每行的列数都与表头一致');
+    console.log('  ✅ 全部表格每行的列数都与表头一致，且每一块围栏都在文末之前关上了');
   }
   process.exit(0);
 }

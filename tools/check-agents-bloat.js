@@ -1,0 +1,275 @@
+#!/usr/bin/env node
+/* check-agents-bloat.js —— `AGENTS.md` 的体量与结构尺（队列 #150 / 批次 351）。
+ *
+ * 为什么要这一条：
+ *   `AGENTS.md` 是**每轮都要被注入**的那一份。它一旦长过注入窗，后半截就静默不进上下文 ——
+ *   不报错、不留日志，而守在最后面的 §7「环境地雷」恰好是代价最高的那几枚。
+ *   2026-12-11 在压缩过的会话里实测：截断点落在含 CR **13,357** / 去 CR **13,122** / 第 **235** 行，
+ *   也就是只有 **31.8%** 进了窗；新鲜会话能进更多，但「能进更多」不是可以依赖的量。
+ *
+ * ⚠️ LIMIT 是**规划值，不是量出来的天花板**（这条必须跟常量待在一起，否则下一个人会把它读成实测上限）：
+ *   实测截断点是 13,357，取 12,000 是**留足余量的计划数**。别为了"它离实测还有一段"而放宽，
+ *   也别把它当成"量到的红线"去论证别的文档 —— 两件事的口径不同。
+ *
+ * 计数口径（写死在这里，别让三处手抄各自解释）：
+ *   装机后那份是 **CRLF**，所以量的是「含 CR」：**先把行尾归一成 LF，再把每一枚行尾按两枚字符算**。
+ *   这个写法与输入是 LF 还是 CRLF 无关 —— 草稿（LF）与装机件（CRLF）量出来同一个数。
+ *   ⚠️ 别写成「去 CR + (行数−1) + CR 枚数」：那个式子在 LF 输入上刚好对，喂 CRLF 就会每行多算一枚，
+ *   于是"改完刚好过、装机就红"。自测里「LF 与 CRLF 的含 CR 相同」那格钉的就是这个。
+ *
+ * 判据为什么只剩这五格（**故意做窄**，口径同 `tools/audit-live-pointers.js`）：
+ *   ① 只量**字数**，不量"内容好不好" —— 后者没有尺，认了就是空心；
+ *   ② 只钉**八枚节标题按序不重编号**（规则 B：节沉下去时原位留一行指针占住编号），
+ *      不钉每一节写了什么 —— 那归 `tools/check.js` 的登记面那些项；
+ *   ③ **下沉档案必须真在盘上**：`AGENTS.md` 变短而 `docs/AGENTS-why.md` 里没有对应档案块，
+ *      就是这一族最坏的绿 —— 判据被删了却没人知道。所以档案块数 ≥1 且切片 ≥8 才放行；
+ *   ④ **定位规矩**：提到 `README.md` / `docs/AGENTS-why.md` 的行里若出现「通读 / 整份读 / 整份 / 读全部」，
+ *      同一行必须有 `grep -n` 或 `offset`；且两份大文件各有一处 `grep -n` 定位行。
+ *      这一格钉的是"别整份读"那句话有没有**出口**（只讲道理不指尺，等于没有尺）；
+ *   ⑤ 相对 markdown 链接指得到的文件真在盘上。
+ *
+ * ⚠️ **一处都没扫到就单独说话**（口径同批次 315「判据自指 = 永远绿的空尺」）：
+ *   链接 0 枚会让 ⑤ 空转成绿、定位行 0 处会让 ④ 空转成绿、档案块 0 块会让 ③ 空转成红。
+ *   所以第 ⑥ 格专门数这三样的**命中枚数**，任一为 0 就单独报出来，不许塌进"通过"。
+ *
+ * 用法：
+ *   node tools/check-agents-bloat.js              只量（已挂进 `npm test` 链尾）
+ *   node tools/check-agents-bloat.js --selftest   纯内存自测，不落盘、不碰仓库
+ *   node tools/check-agents-bloat.js --json       机器读
+ *   退出码：0 放行 / 1 有格红 / 2 读不出（目标或档案读不到 —— 不知道不是没事，§2 #12）
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const NAME = 'check-agents-bloat';
+const TARGET = 'AGENTS.md';
+const WHY = 'docs/AGENTS-why.md';
+
+// 全文硬上限（含 CR 的字符数）。⚠️ 规划值，不是实测天花板 —— 实测截断点含 CR 13,357。
+const LIMIT = 12000;
+const LIMIT_DERIVED_AT = '2026-12-11';
+
+const BIG_FILES = ['README.md', 'docs/AGENTS-why.md'];
+const BLIND = /通读|整份读|整份|读全部/;
+const SEC_WANT = ['## 0.', '## 1.', '## 2.', '## 3.', '## 4.', '## 5.', '## 6.', '## 7.'];
+const ARCHIVE_BLOCK = /^## AGENTS\.md 第[^\n]*批搬出的完整原文/gm;
+const ARCHIVE_SLICE = /^### 原第 /gm;
+
+// ---- 量 ----
+function measure(raw) {
+  // ⚠️ 口径必须与输入无关：先把行尾归一成 LF，再把**每一枚行尾按 CRLF 两枚字符**算。
+  //   写成「去 CR + (行数−1) + CR 枚数」在 LF 输入上刚好对、在 CRLF 输入上会多算一枚/行
+  //   （自测里那格「LF 与 CRLF 的含 CR 相同」就是钉这个的）。
+  const norm = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const nl = (norm.match(/\n/g) || []).length;
+  const L = norm.split('\n');
+  return {
+    withCr: norm.length + nl,
+    noCr: norm.length,
+    lines: L.length,
+    crlf: (raw.match(/\r\n/g) || []).length,
+    bytes: Buffer.byteLength(raw, 'utf8'),
+    L: L,
+  };
+}
+
+function analyze(raw, whyRaw) {
+  const m = measure(raw);
+  const L = m.L;
+  const cells = [];
+  const stats = [];
+  function cell(id, label, pass, detail) { cells.push({ id: id, label: label, pass: !!pass, detail: detail || '' }); }
+
+  // ① 字数预算
+  stats.push('计数口径：先把行尾归一成 LF，再按「每一枚行尾算 CRLF 两枚字符」量 —— 与输入是 LF 还是 CRLF 无关');
+  stats.push('含 CR=' + m.withCr + '（去 CR=' + m.noCr + ' + 行尾 ' + (m.lines - 1) + ' 枚 × 2）、行=' + m.lines +
+    '、字节=' + m.bytes + '、盘上行尾 ' + (m.crlf === m.lines - 1 ? 'CRLF' : (m.crlf === 0 ? 'LF' : '混行尾 ' + m.crlf)) +
+    '、上限 ' + LIMIT + '（规划值，量于 ' + LIMIT_DERIVED_AT + '）、余=' + (LIMIT - m.withCr));
+  cell('budget', '① 字数预算 含 CR ≤ ' + LIMIT, m.withCr <= LIMIT,
+    '含 CR=' + m.withCr + '，余 ' + (LIMIT - m.withCr));
+
+  // ② 八枚节标题按序、不重编号（规则 B）
+  const got = L.filter(x => /^## \d+\./.test(x)).map(x => x.match(/^## \d+\./)[0]);
+  const seq = got.length === SEC_WANT.length && SEC_WANT.every((w, i) => got[i] === w);
+  cell('order', '② 八枚节标题按序不重编号（规则 B）', seq,
+    '读到 ' + got.length + ' 枚：' + (got.length ? got.join(' ') : '一枚都没有'));
+
+  // ③ 下沉档案真在盘上
+  let blocks = 0, slices = 0, whyErr = '';
+  if (whyRaw == null) {
+    whyErr = WHY + ' 读不到';
+  } else {
+    blocks = (whyRaw.match(ARCHIVE_BLOCK) || []).length;
+    slices = (whyRaw.match(ARCHIVE_SLICE) || []).length;
+  }
+  cell('archive', '③ 下沉档案真在盘上（块 ≥1 且切片 ≥8）', whyErr === '' && blocks >= 1 && slices >= 8,
+    whyErr || ('档案块 ' + blocks + ' 块 / 「### 原第 」切片 ' + slices + ' 片'));
+
+  // ④ 定位规矩
+  const blind = [];
+  L.forEach((line, i) => {
+    if (!BIG_FILES.some(f => line.indexOf(f) >= 0)) return;
+    if (!BLIND.test(line)) return;
+    if (line.indexOf('grep -n') >= 0 || line.indexOf('offset') >= 0) return;
+    blind.push('第 ' + (i + 1) + ' 行');
+  });
+  const loc = {};
+  BIG_FILES.forEach(f => { loc[f] = L.filter(l => l.indexOf('grep -n') >= 0 && l.indexOf(f) >= 0).length; });
+  const noLoc = BIG_FILES.filter(f => loc[f] === 0);
+  cell('blind', '④ 提到大文件的「盲读」措辞都带定位（同行有 grep -n / offset）', blind.length === 0,
+    blind.length ? '违规：' + blind.join('、') : '0 处违规');
+  cell('locator', '④ 两份大文件各有一处 grep -n 定位行', noLoc.length === 0,
+    noLoc.length ? '缺 ' + noLoc.join('、') : BIG_FILES.map(f => f + ' ' + loc[f] + ' 处').join(' / '));
+
+  // ⑤ 相对链接
+  const links = [];
+  { const re = /\[[^\]]*\]\(([^)#\s]+)\)/g; let x; while ((x = re.exec(raw))) links.push(x[1]); }
+  const rel = links.filter(p => !/^https?:/.test(p));
+  const bad = rel.filter(p => !fs.existsSync(path.join(process.cwd(), p)));
+  cell('links', '⑤ 相对链接 ' + rel.length + ' 枚都指得到', bad.length === 0,
+    bad.length ? '指不到：' + bad.join('、') : (rel.length ? '全在盘上' : '一枚都没有（见第 ⑥ 格）'));
+
+  // ⑥ 「一处都没扫到就单独说话」—— 防 ③④⑤ 空转成绿
+  const zero = [];
+  if (links.length === 0) zero.push('相对链接 0 枚（⑤ 会空转成绿）');
+  if (BIG_FILES.some(f => loc[f] === 0)) zero.push('定位行缺 ' + BIG_FILES.filter(f => loc[f] === 0).join('、'));
+  if (whyErr === '' && blocks === 0) zero.push('档案块 0 块（③ 会被读成"没有档案"而不是"尺没扫到"）');
+  cell('scanned', '⑥ 三样尺面都真扫到了东西（链接 / 定位行 / 档案块）', zero.length === 0,
+    zero.length ? zero.join('；') : ('链接 ' + links.length + ' 枚 / 定位行 ' +
+      BIG_FILES.map(f => loc[f]).join('+') + ' 处 / 档案块 ' + blocks + ' 块'));
+
+  // 附：按节偏移表（**只印不断言** —— 它是验收用的读数，不是判据）。
+  // ⚠️ 行号一律 1-based，`from` 就是那枚 `## N.` **自己**所在的行，`to` 是下一节首行**之前**那一行
+  //   （末节到文件末，且不计行尾那枚空串）。早先那版把 `from` 写成「上一节末行 + 1」，于是每一行
+  //   印出来的范围与字数其实属于**上一节** —— 标签 `0.` 配着文件头那 6 行，整整错开一节。
+  //   只印不断言的读数也会把人引到别的节上去，所以这里由自测两格钉住（见 selftest）。
+  const table = [];
+  const heads = [];
+  L.forEach((line, i) => { if (/^## \d+\./.test(line)) heads.push(i); });
+  heads.forEach((start, k) => {
+    let stop = k + 1 < heads.length ? heads[k + 1] - 1 : L.length - 1;
+    if (stop === L.length - 1 && L[stop] === '') stop--;
+    let n = 0;
+    for (let i = start; i <= stop; i++) n += L[i].length + 1;
+    table.push({ head: L[start].replace(/^## /, '').slice(0, 30), from: start + 1, to: stop + 1, chars: n });
+  });
+
+  return { ok: cells.every(c => c.pass), cells: cells, stats: stats, table: table, measure: m };
+}
+
+// ---- 自测：纯内存，每一格都要能红 ----
+function selftest() {
+  const good = [
+    '# T', '', '## 0. 甲', '见 [`README.md`](README.md)：`grep -n "x" README.md`。', '',
+    '## 1. 乙', '见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md)：`grep -n "^## §7" docs/AGENTS-why.md`。', '',
+    '## 2. 丙', '', '## 3. 丁', '', '## 4. 戊', '', '## 5. 己', '', '## 6. 庚', '', '## 7. 辛', '',
+  ].join('\n');
+  const goodWhy = '## AGENTS.md 第五批搬出的完整原文（12-11）\n\n' +
+    [1, 2, 3, 4, 5, 6, 7, 8].map(n => '### 原第 ' + (n * 8 - 7) + '–' + (n * 8) + ' 行 · ## ' + (n - 1) + '. 节\n\nx\n').join('\n');
+  const cases = [];
+  // 每一格都要能红：期望值写死在调用处，不许从标签文字里推（那一推会把红判成绿）
+  function t(label, id, expected, raw, whyRaw) {
+    const r = analyze(raw, whyRaw === undefined ? goodWhy : whyRaw);
+    const hit = r.cells.filter(c => c.id === id);
+    cases.push({ label: label, pass: hit.length === 1 && hit[0].pass === expected });
+  }
+  // 基线：七格全绿（这一格红了说明夹具自己坏了，后面每一格都不可信）
+  {
+    const r = analyze(good, goodWhy);
+    cases.push({ label: '基线七格全绿', pass: r.ok && r.cells.length === 7 });
+  }
+  t('红 字数超预算', 'budget', false, good + '字'.repeat(LIMIT + 10), goodWhy);
+  t('绿 字数在预算内', 'budget', true, good, goodWhy);
+  t('红 节被重编号（## 2. 变成 ## 8.）', 'order', false, good.replace('## 2. 丙', '## 8. 丙'), goodWhy);
+  t('红 档案读不到（单独说话，不塌进通过）', 'archive', false, good, null);
+  t('红 档案块 0 块', 'archive', false, good, '## 别的标题\n\n没有搬出块\n');
+  t('红 提到 README 说「整份读」却没给出口', 'blind', false,
+    good.replace('见 [`README.md`](README.md)：`grep -n "x" README.md`。', 'README.md 要整份读。'), goodWhy);
+  t('红 缺 docs/AGENTS-why.md 的定位行', 'locator', false,
+    good.replace('见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md)：`grep -n "^## §7" docs/AGENTS-why.md`。', '见存档。'), goodWhy);
+  t('红 链接断', 'links', false, good.replace('README.md)', 'NOPE.md)'), goodWhy);
+  // ⚠️ 空转自证：把链接全删之后 ⑤ 是**空转的绿**（0 枚断链），只有 ⑥ 还说话
+  {
+    const stripped = good.replace(/\[[^\]]*\]\([^)]*\)/g, '');
+    const r = analyze(stripped, goodWhy);
+    const five = r.cells.filter(c => c.id === 'links')[0];
+    const six = r.cells.filter(c => c.id === 'scanned')[0];
+    cases.push({ label: '链接 0 枚时 ⑤ 空转成绿、⑥ 必须红', pass: five.pass === true && six.pass === false });
+  }
+  t('红 档案块 0 块时 ⑥ 单独说话', 'scanned', false, good, '## 别的标题\n\n没有搬出块\n');
+  // 口径自证：同内容 LF 与 CRLF 量出来的「含 CR」必须相同（否则"改完刚好过、装机就红"）
+  {
+    const a = analyze(good, goodWhy), b = analyze(good.split('\n').join('\r\n'), goodWhy);
+    cases.push({ label: '口径 LF 与 CRLF 的含 CR 相同（' + a.measure.withCr + ' vs ' + b.measure.withCr + '）',
+      pass: a.measure.withCr === b.measure.withCr });
+  }
+  // 边界自证：正好等于上限要放行，多一枚字符要红
+  {
+    const pad = LIMIT - analyze(good, goodWhy).measure.withCr;
+    const exact = analyze(good + '字'.repeat(pad), goodWhy);
+    const over = analyze(good + '字'.repeat(pad + 1), goodWhy);
+    const c1 = exact.cells.filter(c => c.id === 'budget')[0], c2 = over.cells.filter(c => c.id === 'budget')[0];
+    cases.push({ label: '边界：正好 ' + LIMIT + ' 放行、多一枚字符红', pass: c1.pass === true && c2.pass === false });
+  }
+
+  // 偏移表自证（**只印不断言的读数也会错**）：每行的 `from` 必须是那枚 `## N.` **自己**所在的 1-based 行、
+  // `to` 必须是下一节首行之前那一行。早先那版整体错开一节（标签 `0.` 配着文件头那 6 行），
+  // 这一格在旧写法上必红 —— 它钉的就是那个错开。
+  {
+    const r = analyze(good, goodWhy);
+    const fl = good.split('\n');
+    const at = re => fl.findIndex(x => re.test(x)) + 1;
+    const first = r.table[0], last = r.table[r.table.length - 1];
+    cases.push({ label: '偏移表：首行从 `## 0.` 自己那行起（读到 ' + first.from + '–' + first.to +
+      '，应为 ' + at(/^## 0\./) + '–' + (at(/^## 1\./) - 1) + '）',
+      pass: first.from === at(/^## 0\./) && first.to === at(/^## 1\./) - 1 && /^0\./.test(first.head) });
+    cases.push({ label: '偏移表：八行齐全、每行 `from` 那行真以自己那枚标题开头、末节到文件末（不计行尾空串）',
+      pass: r.table.length === 8 && /^7\./.test(last.head) && last.to === fl.length - 1 &&
+        r.table.every(t => t.chars > 0) &&
+        r.table.every(t => fl[t.from - 1].indexOf('## ' + t.head.slice(0, 3)) >= 0) });
+  }
+
+  const n = cases.length, bad = cases.filter(c => !c.pass).length;
+  cases.forEach(c => console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label));
+  console.log(bad ? '自测未通过：' + bad + '/' + n + ' 格红' : '自测通过（共 ' + n + ' 格）');
+  process.exit(bad ? 1 : 0);
+}
+
+// ---- 主 ----
+function main() {
+  const argv = process.argv.slice(2);
+  if (argv.indexOf('--selftest') >= 0) return selftest();
+  const asJson = argv.indexOf('--json') >= 0;
+
+  let raw, whyRaw, whyErr = '';
+  try { raw = fs.readFileSync(path.join(process.cwd(), TARGET), 'utf8'); }
+  catch (e) {
+    console.log('[FAIL] ' + TARGET + ' 读不到（' + e.message + '）—— 读不出不是通过');
+    process.exit(2);
+  }
+  try { whyRaw = fs.readFileSync(path.join(process.cwd(), WHY), 'utf8'); }
+  catch (e) { whyRaw = null; whyErr = WHY + ' 读不到：' + e.message; }
+
+  const r = analyze(raw, whyRaw);
+  if (asJson) {
+    console.log(JSON.stringify({
+      tool: NAME, ok: r.ok, limit: LIMIT, limitDerivedAt: LIMIT_DERIVED_AT,
+      measure: { withCr: r.measure.withCr, noCr: r.measure.noCr, lines: r.measure.lines, bytes: r.measure.bytes },
+      cells: r.cells, table: r.table, whyErr: whyErr,
+    }, null, 2));
+    process.exit(r.ok ? 0 : 1);
+  }
+
+  r.stats.forEach(s => console.log('  · ' + s));
+  r.cells.forEach(c => console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : '')));
+  console.log('  按节偏移表（只印不断言，验收用）：');
+  r.table.forEach(t => console.log('    ' + String(t.from).padStart(4) + '–' + String(t.to).padStart(4) +
+    ' 行  ' + String(t.chars).padStart(6) + ' 字  ' + t.head));
+  if (!r.ok) { console.log(NAME + ' 未通过：' + r.cells.filter(c => !c.pass).length + ' 格红'); process.exit(1); }
+  console.log(NAME + ' 通过（' + r.cells.length + ' 格）');
+  process.exit(0);
+}
+
+main();

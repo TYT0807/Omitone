@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
+var OMITONE_CODE_REV_BRIDGE = '09a1594322';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -228,7 +228,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
   const quizSubmitPings = new Map();
   // 「前缀缓存全未命中」的日志节流。命中恒为 0 是**已知常态**（见 libs/prompt.js
   // 的 v3.1 实测记录：64 token 阈值不可信，公共前缀落不了盘）—— 每请求一条 warn
-  // 会把 200 条环形缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
+  // 会把环形日志缓冲冲掉十几条、盖住真错误。5 分钟最多一条，并报被压掉的条数。
   let prefixMissLogAt = 0;
   let prefixMissSuppressed = 0;
   let runtimeLogWarningAt = 0;
@@ -1731,7 +1731,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       '<div class="card" data-state="normal">',
       '  <div class="head">',
       '    <span class="dot"></span>',
-      '    <span class="brand">Omitone 1.3.2</span>',
+      '    <span class="brand">Omitone 1.3.3</span>',
       '    <span class="badge" data-role="state">正常运行</span>',
       '    <button class="close" type="button" title="隐藏状态窗">×</button>',
       '  </div>',
@@ -1826,16 +1826,49 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
   // （原话「右下角一直显示扫描，有些时候甚至显示正在等待视频播放，给人摸不着头脑」）。
   // 按住的方式是**让那几格不点名面板**，由调用方按既有规矩（批次 58：没点名的 info 续上一句
   // 真状态）把它留在屏幕上 —— 不是在这里伪造一句新话：**只减动手，不加动手**。
-  // ⚠️ 窗口只对**作业/考试的卷子**（`paperKind:'exam'`）打开：章节测验就长在刷课页上，
-  //    那一路的「视频播放中」是真话，按住等于替用户把进度藏起来。
-  // ⚠️ `warn` / `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）。
+  // ⚠️ **作业/考试的卷子**（`paperKind:'exam'`）那枚窗按住六格；**章节测验**（`paperKind:'quiz'`）
+  //    只按下面新增那枚**窄窗**，且窄窗只管「暂时没活」那一族 —— 批次 271-J 那句「视频播放中是
+  //    真话，按住等于替用户把进度藏起来」在进度那四格照旧成立，所以按格拆、不整族放宽。
+  // ⚠️ 窄窗的起因是现场读数（2026-12-10 实战窗口 9334，`notes/field-141-quiz-paper-window.md`）：
+  //    环内 9 发 `llm_request direct` 全是 `paperKind:"quiz"`，每发之后 **9～10 秒**就来一发
+  //    `search job: …` warn 把面板涂成「等待任务识别」—— 卷子在路上，面板却说没活干，那是反话。
+  // ⚠️ `error` 一律放行（§2 #16c：降噪不许吞掉该留的声音）；`warn` 从批次 291 起**只按住下面那一族**。
   // 常数不写进断言 —— 集成层从这一行把毫秒数读回来再比（AGENTS §4）。
   const PAPER_PANEL_HOLD_MS = 60000;
   let paperPanelLiveUntil = 0;
-  function paperPanelHolds(level) {
-    if (Number(paperPanelLiveUntil) <= Date.now()) return false;
+  let paperQuizJobLiveUntil = 0;
+  // 批次 291（队列 #99）：「这一会儿挑不出可跑的任务点」那一族，**面板分支与静音判据共用同一把尺** ——
+  // 两处各写一份正则的话，一旦漂移症状与没改之前一模一样、且没有任何一条测试会红（§2 #18）。
+  // 生产那五句的出处：`src/page/62-tasks-run.js:730`（warn）、`src/page/60-tasks-detect.js:1916/2434/2570/2576`。
+  // ⚠️ `waiting task` 没有 `emitRuntimeLog` 生产者（只有页面世界的 `console.log`，见 30-log.js:35）——
+  //    留着是因为它在日志导出里可能出现，但它**不承重**：本轮按 `git log -S "waiting task" -- content.js`
+  //    只数到仓库重建那一发快照提交，没有任何一轮行为改动动过它。
+  const NO_RUNNABLE_JOB_RE = /no runnable job|waiting task|search job:/;
+  function paperPanelHolds(level, msg) {
     const lv = String(level || '');
-    return lv !== 'warn' && lv !== 'error';
+    // ⚠️ `error` 一律放行 —— 两枚窗都不许吞掉该留的声音（§2 #16c）。
+    if (lv === 'error') return false;
+    // 宽窗（作业/考试的卷子）：批次 271-J 那六格照旧按住，非 warn 一律不点名。
+    if (Number(paperPanelLiveUntil) > Date.now()) {
+      // ⚠️ 批次 291 之前这里只问等级、warn 一律放行（§2 #16c）。现场量到的那一格：
+      //    `study no runnable job` 是 **warn**、且自己带 20 秒节流（src/page/62-tasks-run.js:728），
+      //    于是作业/考试的整卷在路上时，面板每 20 秒从「正在问 AI 答案」被盖回万金油「等待任务识别」，
+      //    还把灯点亮成「注意」—— 那一句在窗口里不是新话（卷子正由 AI 那一头处理着）。
+      //    所以只按住**这一族**：别的 warn 照旧说话，error 永远说话（§2 #16c），
+      //    而窗最长 `PAPER_PANEL_HOLD_MS` —— 真卡住的卷子到点仍会把话说回来（不是永久静音）。
+      if (lv !== 'warn') return true;
+      return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    }
+    // 窄窗（章节测验的卷子）：**只**按住「暂时没活」那一族，进度那四句照旧点名面板。
+    if (Number(paperQuizJobLiveUntil) > Date.now()) return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    return false;
+  }
+  // 批次 291（队列 #99）：窗口活着时，「暂时没活」这一族**连 warn 都不许点名面板**。
+  // 只把「等待任务识别」那一格静音是不够的 —— 它会顺着 `else if` 落到兜底那句「有情况」，
+  // 等于换个说法继续抢面板（本轮按真序列回放时实测到的第二格）。落到 `named:false`，
+  // 由调用方按批次 58 的规矩续上上一句真状态（「正在问 AI 答案」），这里不新造一句安慰话。
+  function noJobHeldByPaper(level, msg) {
+    return NO_RUNNABLE_JOB_RE.test(String(msg || '')) && paperPanelHolds(level, msg);
   }
 
   // 批次 272：视频那一格要播报「播到哪儿了」，不再只写一句「等待视频播放完成」。
@@ -1881,24 +1914,24 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
     if (msg === 'start') {
       task = '已启动';
       detail = '正在检测当前章节任务';
-    } else if (/chapter changed|learning card changed/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/chapter changed|learning card changed/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       task = '章节/任务卡片切换中';
       detail = '正在重新识别任务点';
-    } else if (/study begin/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/study begin/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       task = '扫描任务点';
       detail = '附件数：' + (data.attachments == null ? '-' : data.attachments);
     } else if (/study matched job/.test(msg)) {
       task = '执行任务：' + jobKindLabel(data.kind);
       detail = '任务处理中';
-    } else if (/waiting for element/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/waiting for element/.test(msg) && !paperPanelHolds(level, msg)) {
       // 「播放器还没挂上」和「正在等它播完」是两件事 —— 混成同一句，用户就只能看到
       // 一句「正在等待视频播放」而不知道到底有没有在播（批次 272 的动机）。
       state = 'wait';
       task = '视频还没挂上';
       detail = '这一会儿找不到播放器，插件正在等它出现';
-    } else if (/media pending/.test(msg) && !paperPanelHolds(level)) {
+    } else if (/media pending/.test(msg) && !paperPanelHolds(level, msg)) {
       state = 'wait';
       const mw = mediaPanelWords(data);
       task = mw.task;
@@ -1930,12 +1963,16 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       task = '测验任务完成';
       detail = '准备继续后续任务';
       paperPanelLiveUntil = 0;
+      paperQuizJobLiveUntil = 0;
     } else if (/quiz submit network/.test(msg)) {
       // 批次 271-J：这一句**不点名面板**（走到末尾落 `named:false`，屏幕上续着卷子的最后一句），
       // 但窗口在这里关掉 —— 卷子已经交出去了，之后主循环再说「扫描任务点」是真话，不该再按住。
       // 现场实测（2026-12-01 作业页那一趟）：交卷读得回来的收尾句是这一条，
       // 而上面那句 `quiz submit finished` 在作业页 0 条 —— 只挂那一句等于关不上窗。
+      // 批次 344：窄窗（章节测验）与宽窗在同一处一起关掉 —— 交卷之后主循环说「扫描任务点」
+      // 在两种档上都是真话，留着窄窗等于替用户把「已经干完」藏住。
       paperPanelLiveUntil = 0;
+      paperQuizJobLiveUntil = 0;
     } else if (/captcha detected, recognizing|captcha llm request/.test(msg)) {
       state = 'warn';
       task = '检测到验证码';
@@ -1990,7 +2027,9 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       ].join(' · ');
       // 批次 271-J：批号自己**不开窗** —— 章节测验的 chunk 与整卷同源，这里只把已经开好的窗往后续，
       // 于是「谁开的窗」始终只有整卷那一发，读得出、也关得上。
+      // 批次 344：窄窗与宽窗同一规矩 —— 续已开的那枚，绝不由 chunk 自己开闸。
       if (Number(paperPanelLiveUntil) > Date.now()) paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+      if (Number(paperQuizJobLiveUntil) > Date.now()) paperQuizJobLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
     } else if (/llm_request direct/.test(msg)) {
       // 批次 271-E：整卷请求的第一句 —— 让面板在第一批日志之前先落到「在看这份卷子」，
       // 否则它会一直停在上一件事（现场那句「扫描任务点」）。
@@ -2003,11 +2042,17 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
         Number(data.questionCount) >= 0
           ? ('这一趟要问 ' + data.questionCount + ' 题') : '题数没读回来，正在按批次问 AI'
       ].filter(Boolean).join(' · ');
-      // 批次 271-J：整卷这一发是窗口唯一的开闸处，且只认作业/考试档（`paperKind:'exam'`）。
-      // 章节测验长在刷课页上，那一路的「视频播放中 / 扫描任务点」是真话，不许按住；
-      // `paperKind` 读不出（空串）也一律不开 —— 宁可照旧，不许拿"像是卷子"猜成考试档（§2 #18）。
+      // 批次 271-J：整卷这一发是窗口唯一的开闸处。宽窗（六格全按住）只认作业/考试档
+      // （`paperKind:'exam'`）—— 章节测验长在刷课页上，那一路的「视频播放中 / 扫描任务点」在进度
+      // 那四格里是真话，不许按住；`paperKind` 读不出（空串）也一律不开两枚窗 ——
+      // 宁可照旧，不许拿"像是卷子"猜成考试档（§2 #18）。
+      // 批次 344：章节测验档开**窄窗**，只管「暂时没活」那一族（见 `paperPanelHolds`）——
+      // 现场 9／9 发整卷日志全是 `paperKind:"quiz"`，宽窗在这台机器上**结构性开不了**，
+      // 于是卷子在路上、面板每 9～10 秒被涂成「等待任务识别」。
       if (data.kind === 'paper' && data.paperKind === 'exam') {
         paperPanelLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
+      } else if (data.kind === 'paper' && data.paperKind === 'quiz') {
+        paperQuizJobLiveUntil = Date.now() + PAPER_PANEL_HOLD_MS;
       }
     } else if (/llm partial chunk failure/.test(msg)) {
       state = 'warn';
@@ -2017,7 +2062,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       state = 'warn';
       task = '答案解析失败，稍后重试';
       detail = (data.error || '');
-    } else if (/search job: attachments exist/.test(msg)) {
+    } else if (/search job: attachments exist/.test(msg) && !paperPanelHolds(level, msg)) {
       // 与「0 个附件」分开放：那一句现在只是 info（还在等清单挂上来），
       // 这一句是**清单挂好了、却挑不出能做的那一个** —— 值得单独说一句人话。
       state = 'warn';
@@ -2173,7 +2218,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
         task = '这一门刷完了';
         detail = '没往下换课，原因写在这一条日志里';
       }
-    } else if (/study no runnable job|no runnable job|waiting task|search job:/.test(msg) && !paperPanelHolds(level)) {
+    } else if (NO_RUNNABLE_JOB_RE.test(msg) && !paperPanelHolds(level, msg)) {
       state = state === 'warn' ? 'warn' : 'wait';
       task = '等待任务识别';
       detail = '正在等待可执行任务';
@@ -2205,8 +2250,11 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
     } else if (level === 'error') {
       task = '异常运行';
       detail = data.message || '请在查看日志中确认详情';
-    } else if (level === 'warn') {
+    } else if (level === 'warn' && !noJobHeldByPaper(level, msg)) {
       // 没点名的 warn 以前退回「运行中 / 状态更新中」—— 那两句会把「注意」这个点自己抵消掉
+      // ⚠️ 批次 291（队列 #99）：这一格同样要过「暂时没活」那一族那道窗 ——
+      //    只静音上面「等待任务识别」那一格的话，被跳过的 warn 会顺到这里被点名成「有情况」，
+      //    等于换个说法继续抢面板（本轮按真序列回放实测到的第二格）。
       task = '有情况';
       detail = '可在「查看日志」里看这一条';
     }
@@ -2305,6 +2353,16 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
   const DOCTOR_MIN_SEVERITY = 2;        // 她自己开口只在"这一路走不通"以上；提醒级交给卡片
   const DOCTOR_ASK_TIMEOUT_MS = 15000;  // 问模型那一发的硬超时（不到手就照本地结论说，绝不挂着等）
   const DOCTOR_ASK_MAX_CHARS = 280;     // 模型回话封顶：气泡是一句话，不是一份报告
+  // 气泡的**档位**（队列 #193，作者 2026-12-15 裁「气泡单独分档」）。通用台词仍走 `PET_BUBBLE_MAX` 那一刀 ——
+  // 台词池最长一枚只有 25 字，永远咬不到它；只有医生问回来的自由文本会撞上限。
+  // 医生档那一个数是按 CSS 真源算出来的，不是拍数：现读 `grep -n '\.bubble{position' content.js` 那一行 ——
+  //   max-height 104 − 上下 padding 14 = 90px，line-height 1.5 × font-size 12 = 18px ⇒ 装 **5 行**；
+  //   内容宽 224 − 左右 padding 22 = 202px ÷ 12px ≈ **16 字/行** ⇒ 装满约 80 字，
+  //   当时留 2 字给省略号与折行 ⇒ 立成 **78**（含「体检：」那 3 字前缀，模型那一句可见少 3 字）。
+  const PET_BUBBLE_MAX = 60;            // 通用档：没传档位时 `petBubbleCap` 退回来就是它
+  const PET_BUBBLE_DOCTOR_MAX = 78;     // 医生档
+  const DOCTOR_SAY_MS = 10000;          // 医生档的停留：整档字量按每分钟约 450 字默读要 10 秒，与医生袍那 12 秒同一档
+
   let doctorRing = [];
   // null = 开关真值还没读到（**不许抢在真值前面说话**，同精简模式那条竞态）；
   // true = 用户明确打开（这一档开口前会花 Key）；false = 关掉或缺席 —— 三态分开，别把"还不知道"压成别的。
@@ -2526,11 +2584,22 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
     if (pagePet.els.wrap && pagePet.els.wrap.classList.contains('mode-hidden')) return doctorMark('hidden-late');
     const dressed = pagePetRoleOn('doctor');
     // ⚠️ `'体检：' +` 这个字面形状别拆 —— e2e 的 DOC_TRUTH 契约按它抓说话前缀（browser-e2e.js）
-    const said = pagePetSayFrom('diagnose', '体检：' + line, 4600, '', '', '');
+    const said = pagePetSayFrom('diagnose', '体检：' + line, DOCTOR_SAY_MS, '', '', '', PET_BUBBLE_DOCTOR_MAX);
     if (!said) {
       if (dressed) pagePetRoleOff();
       return doctorMark('bubble-blocked');
     }
+    // 完整那一句落进运行日志环 —— 队列 #193 的另一半。气泡只装一档、到点自己暗下去，
+    // 「看过还能翻回来」在盘上只有这一条路（弹窗「查看日志」与「复制日志」都读这一本）。
+    // ⚠️ 一律用 **info**：`doctorNote` 只在 warn/error 那一支重新起判断（现读
+    //   `grep -n "level !== 'warn'" content.js`），医生自己的话不许回头当体检的输入。
+    appendRuntimeLog('info', 'doctor said', {
+      code: String(f.code || ''),
+      answerChars: line.length,
+      bubbleChars: said.length,
+      bubbleCap: PET_BUBBLE_DOCTOR_MAX,
+      full: line
+    });
     doctorLastCode = String(f.code);
     doctorLastCodeAt = now2;
     doctorMark('');   // 说了 → 把"为什么没说"那一格擦干净，现场读到的才是这一拍
@@ -2696,17 +2765,36 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
     try { return Number(pagePet && pagePet.host.dataset.saidAt) || 0; } catch (e) { return 0; }
   }
 
-  function pagePetSay(text, ms) {
+  /** 气泡上限**实际生效的那一档**（队列 #193）。
+   *  没传、传 0、传一串认不出是数的东西 —— 一律退回通用档，**不许读成"不截"**。
+   *  真档位由这一发算出来，调用方与 `dataset.sayCap` 都读它，别各写一份判断（§2 #18）。 */
+  function petBubbleCap(max) {
+    const n = Number(max);
+    return n > 0 ? n : PET_BUBBLE_MAX;
+  }
+
+  /** 气泡里真落字的那一份 —— **可见文本的唯一真源**（队列 #194）。
+   *  ⚠️ 屏幕上那一句与归因格必须共用这一发：分成两处各写一份，取证照的就是"她说了什么"
+   *   而不是"用户看见了什么"，于是被上限咬掉的半句在证格里看不见（模型回话封顶见 `DOCTOR_ASK_MAX_CHARS`，
+   *   两档的字数量只住在 `PET_BUBBLE_MAX` / `PET_BUBBLE_DOCTOR_MAX` 那两枚常量里）。防重复用的 `pagePetLastLine` 仍存整句 —— 那是行为输入，不是证据。
+   *  @param {number} [max] 这一族的上限；省略或读不出都走通用档，见 `petBubbleCap` */
+  function pagePetBubbleText(text, max) {
+    const clean = String(text || '');
+    const cap = petBubbleCap(max);
+    // 长句在卡片里最多 4 行（CSS 已限 max-height）；这里再兜一刀，
+    // 免得某条成就文案把气泡撑成一块挡板（用户说的"一大坨"）。
+    // ⚠️ 上限按**卡片实际能装多少字**定：内容宽 224-22≈200px、一行约 16 个汉字、5 行 ——
+    //   96 字那时已经有 6 行，最后一行被 max-height 裁成半截，看起来更乱。
+    return clean.length > cap ? clean.slice(0, cap - 3) + '…' : clean;
+  }
+
+  function pagePetSay(text, ms, max) {
     if (!pagePet) return false;
     try {
       const bubble = pagePet.els.bubble;
       const clean = String(text || '');
       pagePetSaid();
-      // 长句在卡片里最多 4 行（CSS 已限 max-height）；这里再兜一刀，
-      // 免得某条成就文案把气泡撑成一块挡板（用户说的"一大坨"）。
-      // ⚠️ 上限按**卡片实际能装多少字**定：内容宽 224-22≈200px、一行约 16 个汉字、5 行 ——
-      //   96 字那时已经有 6 行，最后一行被 max-height 裁成半截，看起来更乱。
-      bubble.textContent = clean.length > 60 ? clean.slice(0, 57) + '…' : clean;
+      bubble.textContent = pagePetBubbleText(clean, max);
       // 靠哪边的屏幕边缘，气泡就往反方向长 —— 否则贴右边缘时右半边直接出界。
       const base = pagePet.els.card || pagePet.els.wrap;
       const rect = base.getBoundingClientRect();
@@ -2750,16 +2838,20 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
    *  @param {string} [fam] 这一句抽自哪一族：'bond'（阶段）/ 'period'（时段）/ ''（两族都没参与）
    *         ⚠️ **每一句都覆写**，包括空串 —— 留着上一句的归因，探针就会把"摸头那一句"
    *           读成"阶段那一族又走过一次"（批次 61 同一族：归因格必须是当次那一拍的）。
-   *  @returns {string} 真说出来的话；空串 = 气泡没亮（调用方什么都不记） */
-  function pagePetSayFrom(name, line, ms, period, band, fam) {
+   *  @returns {string} 真说出来的话；空串 = 气泡没亮（调用方什么都不记）
+   *  @param {number} [max] 这一族的气泡上限（队列 #193 的分档）；省略就走通用档。
+   *         生效的那一档**每一句都覆写**进 `dataset.sayCap`，与 `sayLine` 同一拍 ——
+   *         留着上一句的档位，探针会把"通用档那一句"读成"医生档又走过一次"。 */
+  function pagePetSayFrom(name, line, ms, period, band, fam, max) {
     const text = String(line || '');
-    if (!pagePet || !text || !pagePetSay(text, ms)) return '';
+    if (!pagePet || !text || !pagePetSay(text, ms, max)) return '';
     pagePetLastLine = text;
     pagePetRecentLines.unshift(text);
     if (pagePetRecentLines.length > PAGE_PET_RECENT_LINES) pagePetRecentLines.length = PAGE_PET_RECENT_LINES;
     try {
       pagePet.host.dataset.sayFrom = String(name);
-      pagePet.host.dataset.sayLine = text;
+      pagePet.host.dataset.sayLine = pagePetBubbleText(text, max);
+      pagePet.host.dataset.sayCap = String(petBubbleCap(max));
       pagePet.host.dataset.sayPeriod = String(period || '');
       pagePet.host.dataset.sayBand = String(band || '');
       pagePet.host.dataset.sayFam = String(fam || '');
@@ -3124,6 +3216,18 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
     // 所以这里给整张卡加指针拖动，并把落点存进外观存档（读不到就用默认锚点）。
     let dragState = null;
     let suppressPatUntil = 0;
+    let dragObserver = null;
+    const draggingPet = pagePet;
+
+    function cancelPagePetDrag() {
+      if (dragObserver) { dragObserver.disconnect(); dragObserver = null; }
+      if (!dragState) return false;
+      const moved = dragState.moved;
+      dragState = null;
+      draggingPet.els.card.classList.remove('dragging');
+      if (moved && pagePet === draggingPet) persistPagePetPos();
+      return moved;
+    }
 
     function clampPagePetPos(x, y) {
       const w = pagePet.els.wrap.offsetWidth || 158;
@@ -3163,13 +3267,19 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       const card = pagePet.els.card;
       pagePet.els.wrap.addEventListener('pointerdown', function (ev) {
         try {
-          if (ev.button !== 0) return;
+          if (ev.button !== 0 || pagePet !== draggingPet || !draggingPet.host.isConnected) return;
+          cancelPagePetDrag();
           // 「收」按钮上的按下不接管：那是"收起"，不是搬她。
           // 小入口（pill）**不在**这一族 —— 它既是"唤回"也是唯一的拖拽把手，卡片在收起态是 display:none。
           if (ev.target === pagePet.els.hideBtn) return;
           const r = pagePet.host.getBoundingClientRect();
           dragState = { ox: ev.clientX - r.left, oy: ev.clientY - r.top, sx: ev.clientX, sy: ev.clientY, moved: false, pid: ev.pointerId };
           card.classList.add('dragging');
+          // 宿主被摘掉时，浏览器不保证再向它派发松手或取消事件。
+          dragObserver = new MutationObserver(function () {
+            if (!draggingPet.host.isConnected) cancelPagePetDrag();
+          });
+          dragObserver.observe(document, { childList: true, subtree: true });
           // 这里**不许** setPointerCapture ——
           // 一旦在 pointerdown 上捕获，浏览器会把兼容的 mousedown/mouseup/click 一起改派给捕获目标（card），
           // 挂在立绘上的"摸头"监听就再也收不到真鼠标点击：
@@ -3180,6 +3290,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       pagePet.els.wrap.addEventListener('pointermove', function (ev) {
         try {
           if (!dragState) return;
+          if (pagePet !== draggingPet || !draggingPet.host.isConnected) { cancelPagePetDrag(); return; }
           // 6px 以内当"点"，不动她 —— 否则每次摸头都会把她挪一两个像素
           if (!dragState.moved && Math.abs(ev.clientX - dragState.sx) + Math.abs(ev.clientY - dragState.sy) < 6) return;
           // 真要搬她了才捕获：此后指针飞出卡片也能继续跟手、pointerup 也一定回到这张卡
@@ -3193,31 +3304,18 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
       const endDrag = function (ev) {
         try {
           if (!dragState) return;
-          const moved = dragState.moved;
-          dragState = null;
-          pagePet.els.card.classList.remove('dragging');
-          if (moved) {
+          const moved = cancelPagePetDrag();
+          if (moved && pagePet === draggingPet && draggingPet.host.isConnected) {
             // 拖完那一下 pointerup 会跟着派发 click —— 不许她因此被"摸"一次
             suppressPatUntil = Date.now() + 260;
-            persistPagePetPos();
-            pagePetSay('想把我放哪儿，拽着我就行～', 2000);
+            pagePetSay('想放哪儿直接拽我走就行 (｡･ω･)ﾉ', 2000);
           }
         } catch (e) {}
       };
       pagePet.els.wrap.addEventListener('pointerup', endDrag);
-      pagePet.els.wrap.addEventListener('pointercancel', function () {
-        try {
-          if (!dragState) return;
-          const moved = dragState.moved;
-          dragState = null;
-          pagePet.els.card.classList.remove('dragging');
-          // cancel 也要把存档跟上：pointermove 里 `applyPagePetPos` 已经把视觉与 `pagePet.pos` 挪走了，
-          // 只漏这一发就是「这一页她在新的地方、刷新一次弹回老地方」。真实路径量过（2026-11-23 探针、G 组）：
-          // 原生拖拽接管时浏览器派的是 dragstart → pointercancel，**之后不再有 pointerup** ——
-          // 眼下挡住它的是 `<img draggable="false">` 那一枚属性，一道属性远不是一处保障。
-          // 不说话、不设 suppressPatUntil：那两样是给 pointerup 连带的那发 click 用的，cancel 后面不跟 click。
-          if (moved) persistPagePetPos();
-        } catch (e) {}
+      pagePet.els.wrap.addEventListener('pointercancel', cancelPagePetDrag);
+      pagePet.els.wrap.addEventListener('lostpointercapture', function (ev) {
+        if (dragState && ev.pointerId === dragState.pid) cancelPagePetDrag();
       });
       // 悬停反应。走 JS 挂 class 而不是纯 CSS `:hover`：
       // e2e 派发得出 pointerenter，派不出"真·悬停状态"（那要 CDP Input 域），
@@ -4029,7 +4127,7 @@ var OMITONE_CODE_REV_BRIDGE = '4cfb880ded';
    * （= 它活着、而且在答题），00:45:38 却冒出一条红色 `page script no response after tag
    * injection {reason:"startup", waitedMs:10000}` —— 用户看到的就是「插件坏了，去刷新」，
    * 而刷新恰恰把那 10 秒的真实进度全丢掉。日志流是**跨文档共享**的（刷新/软导航后新旧两份
-   * content.js 都往同一个 200 条缓冲里写），所以"这一份实例没见过日志"根本推不出
+   * content.js 都往同一个日志环里写），所以"这一份实例没见过日志"根本推不出
    * "这一页没有 page.js 在跑"。
    *
    * 三个条件都必须成立才继续判：本次注入仍是最新一次（`seq`）、**这份文档还挂在浏览器上**

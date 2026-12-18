@@ -85,8 +85,8 @@ wc -l src/page/*.js         # 行数
 node tools/audit-slice-stats.js   # 这一页的快照数字与实际对不对得上（十格自证：--selftest）
 ```
 
-（跑出来大概是：14 个域片段合计 **601 个 app 方法**，加上 `90-` 里
-**10 个挂在 `window.xxtAI` 上的手动入口** = 611 个方法；状态字段 185 个。
+（跑出来大概是：14 个域片段合计 **613 个 app 方法**，加上 `90-` 里
+**10 个挂在 `window.xxtAI` 上的手动入口** = 623 个方法；状态字段 189 个。
 ⚠️ 这三个数**就是各片段头部自己声明的个数之和** —— `npm run check` 第 15 项逐段核头部、
 第 26 项核这一页有没有把头部抄对，所以改完代码不必来改这一页：**跑一次 `npm run check`，
 它会把该填的数字直接报给你**。）
@@ -110,7 +110,7 @@ IIFE 外壳、全部常量（`INSTANCE_ID` / `APP_NAME` / `DEFAULT_CONFIG` / 各
 
 ### `10-config-state.js`
 
-*829 行 / 4 方法 + 185 状态字段*
+*845 行 / 4 方法 + 189 状态字段*
 
 app 的入口与生命周期：`run` / `play` / `_assertActive` / `_resetRuntimeState`。
 **以及绝大部分非方法属性** —— `configs`、161 个 `_xxx` 运行期状态、`_cellData`、`_questionSelectors`。
@@ -136,7 +136,7 @@ app 的入口与生命周期：`run` / `play` / `_assertActive` / `_resetRuntime
 
 ### `40-media.js`
 
-*2776 行 / 78 方法*
+*3130 行 / 85 方法*
 
 视频元素查找与事件处理（播放 / 暂停 / 结束 / 出错修复 `_maybeRepairMediaSource`）、
 倍速只试一发与钳制（`_ensurePlaybackRate` / `_detectMaxPlaybackRate` / `_tryRateOnce`）、seek 到结尾 `_trySeekToEnd`、
@@ -151,7 +151,7 @@ app 的入口与生命周期：`run` / `play` / `_assertActive` / `_resetRuntime
 
 ### `60-tasks-detect.js`
 
-*2645 行 / 49 方法*
+*2654 行 / 49 方法*
 
 任务点的**识别与搜索**：从页面里找出「这一章还有哪些任务点没做」—— 附件列表、iframe 探测、
 任务点分类（`_classifyTaskFrame`）、把识别结果拼成可执行的 job
@@ -162,7 +162,7 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 
 ### `62-tasks-run.js`
 
-*1834 行 / 42 方法*
+*1843 行 / 42 方法*
 
 任务点的**执行与等待**：把识别出的 job 真正跑起来（视频 / 阅读 / PPT 音频 / OCS 式学习
 `_runChaoxingJob` / `_runChaoxingReadJob` / `_runPptAudioJob` / `_runOcsStyleStudy`）、
@@ -172,13 +172,14 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 
 ### `64-tasks-loop.js`
 
-*2022 行 / 55 方法*
+*2454 行 / 60 方法*
 
 **主 tick 循环 `_runTick` / `_tick`**（⚠️ 它的判定顺序就是仲裁顺序，改它是高风险操作）、
 任务点完成度快照与「做不完就放弃」名单（`_taskGiveUpMap` / `_markTaskGivenUp` / `_countTaskIncomplete`）、
 章节内学习卡片（小节）的定位与切换、下一步推进（`nextUnit` / `_advanceLearningStep`）、
 被顶下线的学习页怎么自己送回去（`_askStudyTabState` / `_displacedStudyPagePlan`）、
-同课「刷课 + 考试」互斥的**只读判据**（`_syncSameCourseExam` / `_sameCourseExamCell`）。
+同课「刷课 + 考试」互斥的**只读判据**（`_syncSameCourseExam` / `_sameCourseExamCell`）、
+「这一门为什么还不算到尽头」的**归因格**（`_courseEndBlock` —— `_isCourseAtEnd` 只剩它的一行委托）。
 
 ⚠️ `_isJobCompleted` 拿不准时必须返回 `true` —— 它喂给"放弃"计数，误判成"没完成"会把必做任务点跳过。
 
@@ -187,6 +188,10 @@ OCS 风格的任务点搜索（`_searchChaoxingJobOcs` / `_ensureOcsStudyRunner`
 **不要把它或它的判定挪进 `_runTick` 的判定链**：本轮只立尺，"要不要因此按住刷课"是另一轮拿现场读数裁的事。
 后台那句网址判据（`background.js` 的 `EXAM_URL_RE`）与 `70-quiz-flow.js` 里 `_detectQuiz` 的佐证
 **必须同一套**，集成层拿逐支互相对上钉住它。
+
+⚠️ 它进门先问 `_courseGuardId()`：**认不出自己属于哪门课的那枚文档不问也不说**（队列 #123 量的
+是"学习页 + 用户中心各按自己的地板说一遍"那双倍灌水）。这不是静音 —— 地板句
+`study idle declined`（每 120 秒、带当前地址）一个字没少，交回的是**话轮归谁**（§2 #16）。
 
 ### `65-discussion.js`
 

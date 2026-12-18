@@ -81,7 +81,7 @@ npm run concat:check  # 校验两者一致（npm test 里会自动跑一次）
 | `authorize(sender, clear)` | 按真实标签/扩展页面状态判断；必须明确返回 true 才能执行 |
 | `now()` | 提供时间，便于确定性验证时间戳和排队过期 |
 
-模块负责负载校验、元数据规整、200 条截断、队列容量与 15 秒排队期限；宿主保证注入的异步能力
+模块负责负载校验、元数据规整、条数与字节双重截断（`RING_MAX` / `RING_BYTE_BUDGET`）、队列容量与 15 秒排队期限；宿主保证注入的异步能力
 有界结束。模块不新建另一个超时体系，不读 DOM、不联网。多实例只用于隔离测试/独立存储域，
 生产不能为同一存储键创建多个实例，否则会破坏单写入保证。
 
@@ -194,7 +194,7 @@ chrome.runtime 消息（**每一条都先判作用域**）：
 | --- | --- |
 | `config` | 配置项；`config_patch` 按 `libs/runtime-policy.js` 白名单与数值区间校验 |
 | `xxtRunning` | 布尔。为 true 时页面刷新后自动续跑（验证码刷新场景依赖它） |
-| `runtimeLogs` | 最近 200 条日志；由 Worker 的唯一日志模块实例追加/清空，前端只读展示 |
+| `runtimeLogs` | 日志环：条数上限 `RING_MAX`、字节上限 `RING_BYTE_BUDGET`（真源 `runtime-log-store.js`）；由 Worker 的唯一日志模块实例追加/清空，前端只读展示 |
 | `omitoneStudyStats` | 当日刷课活跃秒数（content.js 从 runtime_log 流统计，20 秒节流落盘）—— 角色小游戏的数据源 |
 | `omitonePetBond` | 角色好感度存档（弹窗与上课页伴侣**共享真源**；旧版弹窗 localStorage 档首次加载自动迁移） |
 | `omitonePagePetHidden` | 上课页角色伴侣的收起状态（收起后留「宠」字小入口） |

@@ -6,9 +6,27 @@
  *   node tools/check-concurrency.js --session=abc       我自己的会话号（stamp 里那个 session 与我相同就不算证据）
  *   node tools/check-concurrency.js --stamp-mine        声明那条没有 session 字段的 stamp 就是我写的
  *   node tools/check-concurrency.js --window=600        换窗口（秒），默认 720（=12 分钟）
+ *   node tools/check-concurrency.js --window-min=40     同一件事按**分**说；两个都给时按更宽的那一发，并说出谁赢了
+ *   node tools/check-concurrency.js --mine=CHANGELOG.md,tools/check.js
+ *                                                       把「窗口内新且脏」里**本会话刚改的那几份**声明出来（批次 301 / 队列 #108）：
+ *                                                       只有条子新鲜、归因到本会话、且**每一**份脏文件都在名单里才放行；
+ *                                                       漏一份照旧按别人在写。名单里那些 mtime **早于认领**的，走
+ *                                                       `self-claimed / mine-declared-preclaim` 那一格（批次 306 / 队列 #111），
+ *                                                       句子里点名是哪几份、基准取的是哪一枚时刻
+ *   条子里那句 `window=<分>` 只把窗口**放宽**（不收窄、封顶 180 分钟），读不出与超上限各单独占一格
  *   node tools/check-concurrency.js --json              机器读的那份
  *   node tools/check-concurrency.js --selftest          逐格对照，不碰盘
  *   node tools/check-concurrency.js --done --session=abc 收尾交回：**只删自己那一发**认领条子
+ *   node tools/check-concurrency.js --task=#121 --session=abc
+ *                                                       顺带问**第二道**（批次 319 / 队列 #121）：这一件活登记在谁名下。
+ *                                                       读数取自 `.workbuddy/partners/board.md` 那一行写的 `owner=<会话号>`；
+ *                                                       只有「板上写着别家的号」与「同一号有两个不同 owner」拦线（exit 1），
+ *                                                       没登记 / 旧写法没 owner / 一行点了几枚号 / 板读不出 / 已交回
+ *                                                       **各占一格说话并放行**，谁都不许塌进「没人领，所以可以领」。
+ *   node tools/check-concurrency.js --recheck --session=abc
+ *                                                       同一套参数**再问一发**并对账（批次 406 / 队列 #209）：
+ *                                                       两发逐字段一致才承认这一发放行；给出不同判定＝按没放行（1），
+ *                                                       只跑到一发＝读不出（2）—— 拿不到"第二次同样的读数"就当证据不足。
  *
  * ## 为什么仓库里要有这一件（2026-11-22 现场，`notes/ledger-165-draft.md`）
  *
@@ -31,6 +49,21 @@
  *         条子里 `mode=read`（协议补丁 #224）→ 语义是"这一轮只读"，放行由腿 2 给，落 `other-reading` 单独说话；
  *         `mode=write` 或没有这一枚照旧阻塞（向后兼容），认不出的值按最保守的 write 处置。
  *         stamp 陈旧**永远不能**用来证明没人写 —— 它只记录"谁最后自觉登记过一次"。
+ *         条子里可加一枚 `claimedAt=<同一形状>`，说的是**首次认领**那一刻（批次 306 / 队列 #111）：
+ *         行首那一枚按协议是**最近一次 touch**（「干活过程中每完成一步就再 touch 一次」），
+ *         所以它天生量不到「什么时候开始干的」—— 于是「先改台账、收尾才认领」这一族正常工序
+ *         会被读成"认领前就脏着"，`self-claimed` 结构上不可达（批次 304 现场两半）。
+ *         ⚠️ `claimedAt=` 只改**标签**（把"本轮刚改"与"认领前就已脏"分开说），**不改放行、不参与新鲜度** ——
+ *         拿它把一条早就没人碰的条子读成新鲜，等于把自报条变成永久门卡。
+ *         写了却读不出 / 在未来 / 比行首那次 touch 还新，三格各自退回行首那一枚当基准并单独说话。
+ *         ⚠️ **但行首那一枚是自报的**（批次 406 / 队列 #209）：立这一维之前，全文一次都没问过条子的
+ *         盘上 `mtime`（`grep -n "STAMP" | grep statSync` 命中 0 发），"距今几分钟"100% 由**手敲的文本**算出来。
+ *         现场量到的正是这一族：同一发命令，文本说 14 分钟、按 OS 时钟独立算 mtime 是 **651** 分钟。
+ *         现在腿 1 有**第二枚独立读数**：`stampCorr()` 拿文本与 mtime 对撞，物理不变量只有一条 ——
+ *         内容里那枚时刻不可能晚于文件被写的那一刻。`text-newer`（文本比盘新出容差 2 分钟以上）与
+ *         `stat-unreadable`（mtime 量不到）**撤回放行**，落 `writing / stamp-uncorroborated`（exit 1）；
+ *         `agree` / `disk-newer`（盘更新，偏旧是保守方向）照旧放行，`absent` / `no-text` /
+ *         `single-reading` 各占一格说话（AGENTS §2 #12）。
  *   腿 2  盘上层：**mtime 落在窗口内** 与 **`git status` 里带改动** 两条同时成立才算活跃写入者。
  *         只有 mtime 新（树干净）= 刚有人还原过 → `restored-not-writing`，明说"可以动"。
  *         只有脏（mtime 陈旧）= 未提交的半成品 → `orphan-dirty`，不锁死整轮，但那几份不许 `git add`。
@@ -43,6 +76,16 @@
  * ⚠️ 除 `--done` 那一发之外**一个字都不写**：只 `stat` 与跑 `git status` / `git log` 两条只读命令，
  * 带超时。`--done` 是全场唯一的动盘出口，而它删的只可能是**本会话自己写的那一发条子**
  * （归因不到、是别人的、读不出的，一律不删并单独说话）；往后进 stamp 用 Write 落，不在这把尺里。
+ *
+ * ## 第二道问的是「归谁」，不是「谁在写」（批次 319 / 队列 #121）
+ *
+ * 腿 1 / 腿 2 管的是**文件** —— 此刻有没有人在改同一批字节。板队尾那一件活归谁，是**正交的另一维**：
+ * 现场（批次 315）两家在没有 brief 的情况下同做同一条队列条目，而 §1.05 腿 2 读的是 `git status`，
+ * `.workbuddy/` 整个躺在 gitignore 区 —— 那一腿**对任务板结构性失明**（AGENTS §7.11 同一族）。
+ * 所以归属不能停在散文里：写成板那一行的 `owner=<会话号>`，由 `--task=#NN` 读回来，
+ * 挂在**大家都在跑的这一条起手命令**上，而不是另开一条"记得先看板"的自觉。
+ * 两维各说各的：文件维度 blocked 才是「本轮收窄」，只有条目维度拦人时首行说的是
+ * 「文件可以动，条目归别家」—— 压成两态就会把"换一条领"读成"停工"。
  */
 'use strict';
 
@@ -53,18 +96,43 @@ var spawnSync = require('child_process').spawnSync;
 var ROOT = path.join(__dirname, '..');
 var STAMP = path.join(ROOT, '.workbuddy', 'main-active.stamp');
 var DEFAULT_WINDOW_MS = 12 * 60 * 1000;
+// 条子里那句 `window=<分>` 的天花板（批次 297 / 队列 #100）。封顶管的是**手滑那一头**：
+// `window=999999` 这种写法会把 repo 永久锁死，而一把恒红的闸与没有闸一样害人（AGENTS §5）。
+var WINDOW_CAP_MS = 180 * 60 * 1000;
 var GIT_TIMEOUT_MS = 15000;
+
+// ---- 条子的**盘证**那一维（批次 406 / 队列 #209）----
+// 立这一维之前，全文一次都没有问过 `main-active.stamp` 的 mtime（`grep -n "STAMP" | grep statSync` 命中 0 发）：
+// 新鲜度 100% 来自条子文本里那枚**手敲的** ISO。现场量到的正是这一族 —— 同一发门印「条子距今 14 分钟」，
+// 而按 OS 时钟独立算那枚 mtime 是 **651** 分钟（`node tools/check-concurrency.js` 起手，2026-12-16 隔夜续工）。
+// 物理不变量只有一条：**内容里那枚时刻不可能晚于文件被写的那一刻**（正常写入 mtime ≥ 文本 ISO）。
+// 反过来的那一大族（文本比盘新）没有盘上证据，就是拿一张自己填的票开自己的门 ⇒ 撤回放行。
+// 容差只管写盘与取钟之间的顺序差和时钟抖动；现场那对读数差 637 分钟，量级差十万八千里，取小了不会漏。
+var STAMP_CORR_TOL_MS = 2 * 60 * 1000;
+var STAMP_CORRS = ['agree', 'text-newer', 'disk-newer', 'no-text', 'single-reading', 'stat-unreadable', 'absent'];
+// `kind:'corr'` 那几格对钟用的那一枚固定现场钟 —— 与 `nowMs` 同族：年龄由**两枚读数之差**算，锚死一枚才不会随墙钟漂。
+var CORR_NOW = Date.parse('2026-12-16T10:00:00Z');
 
 // 0 = 可以动；1 = 有人在写 / 有未提交的别人改动（本轮收窄处置）；2 = 读不出（**不许读成"没事"**）
 var EXIT = { open: 0, blocked: 1, unreadable: 2 };
 
-function argNum(name, dflt) {
-  var pre = '--' + name + '=';
-  for (var i = 2; i < process.argv.length; i++) {
-    if (process.argv[i].indexOf(pre) === 0) return Number(process.argv[i].slice(pre.length));
-  }
-  return dflt;
-}
+// ---- 条目归属那一维（批次 319 / 队列 #121）----
+// 任务板在 gitignore 区：§1.05 腿 2 读的是 `git status`，对这一份文件**一个字都量不到**，
+// 所以归属必须有自己的一格读数，不能指望文件那一维替它说话。
+var BOARD = path.join(ROOT, '.workbuddy', 'partners', 'board.md');
+// 「已交回」的几种写法：交回的人写的值，语义是"谁都能领"，**不是**"归他"。
+var TASK_RELEASED = { 'none': 1, 'no-one': 1, '无': 1, '交回': 1, '没人': 1 };
+// 数字边界是这一维最要紧的一手：`#12` 命中 `#121` 会让一枚没登记的号读成"有主"（AGENTS §5「数字前缀骗锚」在这一维的形状）。
+// ⚠️ 但**承重的是 ownerCensus 里 `distinct[wanted]` 那一枚精确键比对，不是正则里的前瞻** ——
+//    `(?!\d)` 跟在贪心 `\d+` 后面、且后面再没有别的式子，结构性不可能失败；批次 319 拿 422 行语料
+//    （17 个手写形状 + 板上全部带 `#` 的行）逐行比过两种写法的命中，**差异 0 行**（`.workbuddy/probe121-re-1fd1c8df.js`）。
+//    一枚永远不会失败的守卫比没有守卫更贵（它会让下一轮把"摘掉它"当反面证人），所以不留，改在自证里钉真那一手。
+var ITEM_NUM_RE = /#(\d+)/g;
+var OWNER_TOKEN_RE = /(?:^|[^\w])owner=([^\s、，,;；：:（）()【】<>|`"'~]*)/g;
+var OWNER_ANY_RE = /(?:^|[^\w])owner=/;
+var TASK_STATES = ['not-asked', 'bad-task', 'no-board', 'not-registered', 'no-owner', 'ambiguous',
+  'self-unknown', 'mine', 'other', 'conflict', 'released'];
+
 function argStr(name, dflt) {
   var pre = '--' + name + '=';
   for (var i = 2; i < process.argv.length; i++) {
@@ -74,6 +142,54 @@ function argStr(name, dflt) {
 }
 function hasFlag(name) {
   return process.argv.indexOf('--' + name) !== -1;
+}
+
+/** 窗口换算成"分钟"那个整数（报告与台账里的句子都用它，别在多处各写一遍除法） */
+function winMin(ms) {
+  return Math.round((Number(ms) > 0 ? Number(ms) : DEFAULT_WINDOW_MS) / 60000);
+}
+
+/**
+ * 命令行那两个口子 → 一个窗口 + 说得出谁赢了（批次 297 / 队列 #100）。
+ *
+ * 立这一格的起因不是"少一个语法糖"：`AGENTS.md` §1.05 与 `tools/README.md` 那张工具表**都写着
+ * `--window-min=`**，而老那发解析只按前缀 `--window=` 匹配 —— 于是 `--window-min=40` 一个字都不生效，
+ * 认领条子的人以为自己把窗口放到了 40 分钟，问门的人 12 分钟就放行。两个人同一批文件上动手，
+ * 落到的正是 AGENTS §3.4 那族「工具都报成功、只有最后一个生效」。**承诺了却没实现比没承诺更危险**，
+ * 因为它读起来像已经防住了（口径同批次 111 那条：闸门写在文档里、没有任何东西执行它）。
+ *
+ * 两个都给时取**更宽**那一发：这一族唯一安全的失败方向是"多等一会儿"，不是"早放行"。
+ * 给了却读不出正数（`--window-min=abc` / `--window=`）单独占一格并说话，不许静默按默认走（§2 #12）。
+ *
+ * @param secText --window= 的原始串（秒），minText --window-min= 的原始串（分）；没给传 null
+ * @returns {{windowMs:number, src:string, note:string}} `windowMs=0` 表示"照默认走"
+ */
+function cliWindow(secText, minText) {
+  var rows = [['--window=<秒>', secText, 1000], ['--window-min=<分>', minText, 60000]];
+  var got = [];
+  var junk = [];
+  rows.forEach(function (r) {
+    if (r[1] === null || r[1] === undefined) return;
+    var n = Number(String(r[1]).trim());
+    if (isFinite(n) && n > 0) got.push({ name: r[0], ms: n * r[2] });
+    else junk.push(r[0].split('=')[0] + '=' + String(r[1]).trim().slice(0, 16));
+  });
+  if (!got.length) {
+    return {
+      windowMs: 0,
+      src: junk.length ? 'invalid' : 'default',
+      note: junk.length ? '给的 ' + junk.join(' / ') + ' 读不出正数，照默认 ' + winMin(DEFAULT_WINDOW_MS) + ' 分钟走' : ''
+    };
+  }
+  got.sort(function (a, b) { return b.ms - a.ms; });
+  var win = got[0];
+  return {
+    windowMs: win.ms,
+    src: got.length > 1 ? 'both-max' : (win.name.indexOf('min') >= 0 ? 'window-min' : 'window-sec'),
+    note: got.length > 1
+      ? '两个口子都给了（' + got.map(function (g2) { return g2.name + ' → ' + winMin(g2.ms) + ' 分钟'; }).join('、') + '），按更宽的 ' + win.name
+      : ''
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -88,6 +204,8 @@ function hasFlag(name) {
  *   gitErr,                  // 字符串 = `git status` 没跑出来
  *   statErr,                 // 字符串 = 有要问的文件连"在不在"都答不上来
  *   dirty: [{ path, isBuild, isDoc, ageMs|null }],   // git status 里的跟踪改动（未跟踪不算）
+ *   mine: ['CHANGELOG.md', …] | '逗号串',  // 调用方声明「本会话这一轮刚改的那几份」（批次 301 / 队列 #108）
+ *                                          // 只在腿 1 归因到本会话时才生效，且**一份都不许漏**
  *   freshCleanBuild,         // mtime 新但 git 干净的构建输入枚数（还原形状）
  *   commitAgeMs|null,        // 最近一次提交距今（只作参考，永不单独阻塞）
  *   concatAgeMs|null         // page.js 的 mtime 距今（只作参考，见文件头那条口径）
@@ -130,6 +248,29 @@ function classify(g) {
     }
   }
 
+  // ---- 腿 1 归因到**本会话**那一格（批次 301 / 队列 #108 的入口条件）----
+  // 只认两种：调用方声明 `--stamp-mine`，或条子里 `session=` 与本会话逐字相同。
+  // 不能拿 `!stampForeign` 顶替 —— 条子陈旧／缺席时 foreign 也是 false，而那一族
+  // 证明不了「这一轮真认领过」，把别人的脏文件报成自己的就没了门槛（AGENTS §1.05）。
+  var stampSelf = stamp === 'fresh' && (g.stampMine === true ||
+    (!!g.stampSession && !!g.selfSession && String(g.stampSession) === String(g.selfSession)));
+
+  // ---- 自报条子的**盘证**那一格（批次 406 / 队列 #209）----
+  // `self-claimed` 那一格的全部依据就是"本会话确实认领过"，而认领那一刻只写在**手敲的文本**里。
+  // 现场量到的形状：文本说距今 14 分钟、盘上 mtime 说 651 分钟，门照样按前者把 `--mine` 名单整体豁免。
+  // 所以：归因到本会话 + 文本比文件被写的那一刻还新（或 mtime 根本量不到）⇒ 那一枚通行证没有盘证，**当没放行**。
+  // ⚠️ 只在 `stampSelf` 那一支拦：别家的新鲜条子本来就已经在上面那格被阻塞，两族不叠话。
+  var corr = String(g.stampCorr || '');
+  if (stampSelf && (corr === 'text-newer' || corr === 'stat-unreadable')) {
+    return out('writing', 'stamp-uncorroborated', EXIT.blocked,
+      '条子归本会话（`session=' + (g.stampSession || '(靠 --stamp-mine)') + '`），可它**没有盘证**：' +
+      (g.stampCorrNote || '文本与 mtime 对不上') + '。' +
+      (corr === 'stat-unreadable' ? ' mtime 量不到时不许默认当成一致 —— 读不出就是没拿到第二次同样的读数。' : '') +
+      ' 放行依据必须可复跑：拿不到盘上那枚独立读数，就当这一轮没认领（AGENTS §1.05 腿 1）。',
+      true,
+      '重新认领一次：行首那枚 ISO 从**现场钟**读回（别手敲、别复用上一发的文本），写完立刻 `stat` 复量 mtime 与文本对得上，再问这一发。');
+  }
+
   // ---- 两条盘上证据都读不出 → 单独占一格 ----
   if (g.gitErr || g.statErr) {
     return out('unreadable', g.gitErr ? 'git-status' : 'stat', EXIT.unreadable,
@@ -143,22 +284,48 @@ function classify(g) {
       '先问通不通：`git status --porcelain` 手跑一次。读不出就多问一轮，别改判据、也别把这一轮当成安静。');
   }
 
-  // ---- 腿 2 前半：脏 且 新 = 活跃写入者 ----
+  // ---- 腿 2 前半：脏 且 新 = 活跃写入者（除非**每一份**都在 `--mine` 名单里）----
   if (freshDirty.length) {
+    var mc = mineCensus(g, freshDirty);
+    var stampAgeTxt = typeof g.stampAgeMs === 'number' ? mins(g.stampAgeMs) : '(读不出)';
+    if (stampSelf && !mc.missed.length) {
+      var preN = mc.before.length;
+      return out('self-claimed', preN ? 'mine-declared-preclaim' : 'mine-declared', EXIT.open,
+        '窗口内新且脏的 ' + freshDirty.length + ' 份**全部**在 `--mine` 名单里（条子距今 ' + stampAgeTxt +
+        '，基准取' + (REF_SRC_TXT[mc.refSrc] || mc.refSrc || '(读不出)') + '）—— 那是**本会话这一轮刚改的**，不是别人在写。走 ' +
+        (preN ? 'self-claimed / mine-declared-preclaim' : 'self-claimed / mine-declared') + ' 那一格。' +
+        '可以动、可以跑套件；提交时仍只 `git add` 名单里那几份（AGENTS §3.4）。' +
+        (preN ? ' 其中 ' + preN + ' 份 mtime 早于认领（' + names2(mc.before.map(function (d) { return d.path; }), 4) + '）—— 那是「先把台账改完、收尾才认领」这一族正常工序，' +
+          '不是别人在写：窗口只兜得住 ' + Math.round(windowMs / 60000) + ' 分钟内的脏，更旧的那一族落 `orphan-dirty`（那一格同样不许把工作树里那份别人的改动一起提交）。' : '') +
+        (g.claimNote ? ' 另：' + g.claimNote + '。' : '') +
+        (mc.unused.length ? ' 另：名单里有 ' + mc.unused.length + ' 份盘上并不脏（' + names2(mc.unused, 4) + '）—— 多半是名字打错或已经提交掉了，不影响放行，但要说出来（AGENTS §2 #12：对不上单独占一格）。' : ''),
+        false,
+        '提交只 `git add` 名单里那几份，别 `git add -A`／`git add .`（AGENTS §3.4）；下一轮换了别的文件，`--mine=` 名单要跟着换。名单是**手敲的**，尺只核「条子新鲜且归因到本会话 + 每一份窗口内新脏都在名单上 + 基准由盘上 mtime 与条子里那枚时刻算」这三样，' +
+        '所以它挡得住"漏报"（漏一份照样阻塞），**挡不住你把别人刚改的那一份抄进名单** —— 那仍然是 AGENTS §3.4 里「提交掉别人的改动」那一族，靠 `git diff` 通读 + 只 add 名单里那几份兜底。');
+    }
     var buildN = freshDirty.filter(function (d) { return d.isBuild; });
     var docN = freshDirty.filter(function (d) { return d.isDoc; });
     var fix = [];
     if (buildN.length) fix.push('不许 `npm run concat`（会把别人的半成品烘进 `page.js`，或把他们刚还原的字节顶掉）');
     if (docN.length) fix.push('两本台账与门面那一页别动（同一次提交会把别人的散文并进你这一个提交，AGENTS §3.4）');
     fix.push('要留证据就写进 `notes/` 草稿本（gitignore 区，不算交付）');
+    if (mc.declared) fix.push('这一轮自己刚改的那几份：带 `--mine=<路径,路径>` 重新问一次（漏一份都不放行）');
+    var mineRefuse = '';
+    if (mc.declared) {
+      var why = [];
+      if (!stampSelf) why.push('腿 1 那条不新鲜或归因不到本会话（条子距今 ' + stampAgeTxt + '）—— 自认领只在「已认领」成立时才管用，否则等于谁都能把别人的脏文件报成自己的');
+      if (mc.missed.length) why.push('窗口内新且脏的 ' + freshDirty.length + ' 份里有 ' + mc.missed.length + ' 份不在名单上（' + names(mc.missed, 4) + '）—— 漏一份就整格按别人在写');
+      if (mc.before.length) why.push('名单里的 ' + mc.before.length + ' 份 mtime 早于认领条子（' + names(mc.before, 4) + '）—— 那是认领之前就已经脏着的旧账，本轮没有证据说它是这一家改的');
+      mineRefuse = ' 另：带了 `--mine` ' + mc.declared + ' 份自认领，**没有生效** —— ' + why.join('；') + '。';
+    }
     return out('writing', buildN.length ? 'dirty-fresh-build' : 'dirty-fresh', EXIT.blocked,
       '腿 2 命中：' + freshDirty.length + ' 份文件**既带未提交改动、mtime 又落在 ' +
       Math.round(windowMs / 60000) + ' 分钟内**（构建输入 ' + buildN.length + ' 份、文档 ' + docN.length + ' 份）—— ' +
       '有人正在写。最近动的：' + names(freshDirty, 4) + '。' +
-      (stamp === 'fresh' ? ' 另：腿 1 也新鲜，但 ' +
+      (stampSelf ? ' 另：腿 1 也新鲜，且 ' +
         (g.stampMine ? '调用方声明那一行是本会话自己写的（`--stamp-mine`）'
                     : 'stamp 里 `session=' + g.stampSession + '` 与本会话（' + (g.selfSession || '(未带)') + '）逐字相同') +
-        '，所以那一格不算"别人在写"。' : ''),
+        '，所以那一格不算"别人在写"。' : '') + mineRefuse,
       true, fix.join('；'));
   }
 
@@ -221,7 +388,7 @@ function out(verdict, via, exit, note, blocked, fix) {
 // ---------------------------------------------------------------------------
 // 收尾交回层（`--done`，批次 175）
 //
-// 这一发回答的**不是**「现在能不能改文件」（那是 classify() 那六格），而是
+// 这一发回答的**不是**「现在能不能改文件」（那是 classify() 那七格），而是
 // 「我能不能把手上那一发认领交回」。两件事不许共用一张判定表：同一个盘上状态，
 // 起手要"保守当有人在写"，交回却只认"是不是我自己的条子"。
 // 唯一允许动盘的那一格是 `release`，而且它删完必须读回来证明**没了**（releaseRun）。
@@ -312,6 +479,52 @@ function oldest(list) {
   var ages = list.map(function (d) { return d.ageMs; }).filter(function (a) { return typeof a === 'number'; });
   return ages.length ? Math.max.apply(null, ages) : null;
 }
+function names2(list, n) {
+  return list.slice(0, n).join(' / ') + (list.length > n ? ' 等 ' + list.length + ' 份' : '');
+}
+
+/** 路径归一：`--mine` 是人在命令行上敲的，反斜杠／引号／首尾空白都不能让它变成"对不上" */
+function normPath(p) {
+  return String(p == null ? '' : p).replace(/\\/g, '/').replace(/^"|"$/g, '').trim();
+}
+
+/**
+ * 「本会话自己刚改的那几份」对账（批次 301 / 队列 #108；批次 306 / 队列 #111 补基准）——
+ * 纯函数，只做集合与先后两件事，**政策一律在 classify 里**：
+ *   covered  窗口内新且脏、且**在名单里**、mtime 不早于基准的那些
+ *   missed   窗口内新且脏但**没**在名单里（漏一份 → 整格照旧按别人在写）
+ *   before   名单里那些、mtime 却**早于**基准的（认领前就脏着 —— 「先改台账、收尾才认领」那一族）
+ *   unused   名单里、盘上压根不在脏名单里的名字（打错／已提交 → 说话但不阻塞）
+ * 判"晚于认领"靠 `d.ageMs > refAge`（年龄越大越是旧的）。`refAge` 优先取条子里那枚
+ * `claimedAt=`（首次认领），取不到就退回行首那次 touch —— 见 claimBase() 那五格。
+ * 输出的 `refAgeMs` / `refSrc` 是说得出基准的凭据，不许只在散文里声称"晚于认领"。
+ * ⚠️ 这一手仍是让尺**有牙**的那一手：名单是手敲的，但"哪几份窗口内新且脏"是盘上读数，编不出来。
+ */
+function mineCensus(g, freshDirty) {
+  var declared = [];
+  (Array.isArray(g.mine) ? g.mine : String(g.mine || '').split(',')).forEach(function (p) {
+    var k = normPath(p);
+    if (k && declared.indexOf(k) === -1) declared.push(k);
+  });
+  var want = {};
+  declared.forEach(function (p) { want[p] = 1; });
+  var onDirty = {};
+  (Array.isArray(g.dirty) ? g.dirty : []).forEach(function (d) { onDirty[normPath(d.path)] = 1; });
+  var hasClaim = typeof g.stampClaimMs === 'number' && isFinite(g.stampClaimMs);
+  var refAge = hasClaim ? g.stampClaimMs : g.stampAgeMs;
+  var c = {
+    declared: declared.length, list: declared, covered: [], missed: [], before: [], unused: [],
+    refAgeMs: refAge, refSrc: hasClaim ? (g.claimBase || 'claimedAt') : 'stampAgeMs'
+  };
+  (freshDirty || []).forEach(function (d) {
+    var k = normPath(d.path);
+    if (!want[k]) { c.missed.push(d); return; }
+    if (typeof d.ageMs === 'number' && typeof refAge === 'number' && d.ageMs > refAge) c.before.push(d);
+    else c.covered.push(d);
+  });
+  declared.forEach(function (p) { if (!onDirty[p]) c.unused.push(p); });
+  return c;
+}
 
 // ---------------------------------------------------------------------------
 // 读数层：真的去问盘。任何一条读不出都落成明确的"读不出"，不猜。
@@ -336,31 +549,61 @@ function buildInputs() {
   return set;
 }
 
+/** 条子里那一枚时间戳的**唯一**形状：`年-月-日[T|空格]时:分:秒[.毫秒][时区]`。批次 306 起两处共用（行首那次 touch 与 `claimedAt=`） */
+var STAMP_TS = /^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*(Z|[+-]\d{2}:?\d{2})?/;
+
 /**
- * 把条子那一行解析成读数 —— 纯函数，`--selftest` 喂合成文本走的就是这一发（批次 170）。
+ * 把 STAMP_TS 那四段拼回 Date.parse 吃得了的串并算出毫秒 —— 同一族只许有一份（AGENTS §5「掩码只许有一份」同规矩）。
  *
- * ⚠️ 毫秒必须带小数点拼回去。上一版把捕到的 `563` 直接接在秒后面，拼出
+ * ⚠️ 毫秒必须**带小数点**拼回去。上一版把捕到的 `563` 直接接在秒后面，拼出
  *   `16:30:43563+08:00` 这种没人写得出的格式，`Date.parse` 回 NaN，于是**任何带毫秒的条子**
  *   都判成 unparsed、归因印成 `session=(无)`：腿 1 那天正好是瞎的，而 verdict 照旧打印。
+ * ⚠️ 没写时区按 **UTC** 读 —— 宁可判旧，也不凭空判新（判新等于把门自己拆了）。
+ */
+function stampIsoMs(datePart, timePart, frac, zone) {
+  var iso = datePart + 'T' + timePart + (frac ? '.' + frac : '') + (zone || '');
+  return { iso: iso, ms: Date.parse(zone ? iso : iso + 'Z') };
+}
+
+/**
+ * 把条子那一行解析成读数 —— 纯函数，`--selftest` 喂合成文本走的就是这一发（批次 170）。
  */
 function parseStamp(rawText) {
   var text = String(rawText === undefined || rawText === null ? '' : rawText);
   // blank 的成因是「整个文件没有一处非空白」—— 谁 touch 出来却没写内容。
   // 有字但对不上日期（英文速记、只剩注释）那是 unparsed，两格不许混：混了就把
   // 「碰过条子却没登记」读成「格式不认」，而放行/dispatch 说的根本不是同一件事。
-  if (!text.trim()) return { state: 'blank', line: '' };
+  if (!text.trim()) return { state: 'blank', line: '', claimRaw: null, claimAtMs: null };
   var line = text.split(/\r?\n/).filter(function (s) { return s.trim(); })[0] || '';
-  if (!line) return { state: 'blank', line: '' };
-  var m = line.match(/^\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*(Z|[+-]\d{2}:?\d{2})?/);
-  if (!m) return { state: 'unparsed', line: line.slice(0, 120) };
-  var iso = m[1] + 'T' + m[2] + (m[3] ? '.' + m[3] : '') + (m[4] || '');
-  var t = Date.parse(m[4] ? iso : iso + 'Z');   // 没带时区的按 UTC 读（宁可判旧，也不凭空判新）
-  if (!isFinite(t)) return { state: 'unparsed', line: line.slice(0, 120) };
+  if (!line) return { state: 'blank', line: '', claimRaw: null, claimAtMs: null };
+  var m = line.match(STAMP_TS);
+  if (!m) return { state: 'unparsed', line: line.slice(0, 120), claimRaw: null, claimAtMs: null };
+  var parsed = stampIsoMs(m[1], m[2], m[3], m[4]);
+  var iso = parsed.iso, t = parsed.ms;
+  if (!isFinite(t)) return { state: 'unparsed', line: line.slice(0, 120), claimRaw: null, claimAtMs: null };
   var sess = line.match(/session=([^\s]+)/);
   var mode = line.match(/mode=([^\s]+)/);
+  // `window=` 要区分"条子里没这一枚"（null）与"写了个空值/怪值"（字符串）—— 前者照调用方走，
+  // 后者是认领的人**本想声明时长却没写对**，必须单独说话（§2 #12：读不出不许塌进"没有"）。
+  var wnd = line.match(/window=([^\s]*)/);
+  // `claimedAt=` 三态同规矩：null = 没写（照旧拿行首那次 touch 当基准），'' = 写了个空值，
+  // 怪串 = 写了但对不上日期 —— 后两格由 claimBase() 交回单独的读数，不许塌进"没写"。
+  // ⚠️ 抽取那一手必须认得 STAMP_TS 承诺的**同一族形状**（`年-月-日[T|空格]时:分:秒`）。上一版写
+  //   `claimedAt=([^\s]*)`，空格处直接截断 —— 于是条子按**本地写法**（`2026-12-06 15:17:54+08:00`，
+  //   与行首那次 touch 逐字同形状）登记时，`claimedAt=` 永远读成「写的是「2026-12-06」—— 对不上日期」，
+  //   基准恒退回行首，这一族修的东西一个字没生效（批次 306 现场第一次真写这枚就撞上）。
+  //   只多认**恰好一枚**空格：`claimedAt=昨天下午`、`claimedAt=2026-12-06`（只有日期）仍走"读不出"那一格。
+  var cl = line.match(/(?:^|\s)claimedAt=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?(?: ?(?:Z|[+-]\d{2}:?\d{2}))?|[^\s]*)/);
+  var claimAtMs = null;
+  if (cl) {
+    var cm = cl[1] ? cl[1].match(STAMP_TS) : null;
+    claimAtMs = cm ? stampIsoMs(cm[1], cm[2], cm[3], cm[4]).ms : NaN;
+  }
   return {
     state: 'parsed', atMs: t, session: sess ? sess[1] : '',
-    mode: mode ? mode[1] : '', line: line.slice(0, 160), iso: iso
+    mode: mode ? mode[1] : '', line: line.slice(0, 160), iso: iso,
+    windowRaw: wnd ? wnd[1] : null,
+    claimRaw: cl ? cl[1] : null, claimAtMs: claimAtMs
   };
 }
 
@@ -372,6 +615,207 @@ function readStamp() {
     return { state: e && e.code === 'ENOENT' ? 'absent' : 'unreadable', err: String((e && e.message) || e) };
   }
   return parseStamp(raw);
+}
+
+/**
+ * 条子里那句 `window=<分>` 落到窗口上 —— **只放宽、不收窄、封顶 180 分钟**（批次 297 / 队列 #100）。
+ *
+ * 为什么不做成 AGENTS 原文那句字面的"覆盖调用方参数"：把窗口**调窄**是唯一一种「自己把自己
+ * 那道门拆掉」的写法 —— 认领的人写 `window=1`，等于宣告"1 分钟后谁都能动同一批文件"，
+ * 而这一族防的正是两个人同改一份文件互相覆盖。所以现场量出来的那个数只允许往**更安全**的方向生效。
+ * 两头各有一格说话：`capped`（超上限，按上限走）与 `below`（比调用方要的还窄，忽略）。
+ *
+ * 六种状态各占一格并各自印出来（§2 #12，不许压成"生效/没生效"两态）：
+ * `absent` 条子没写 / `applied` 放宽了 / `equal` 与调用方同值 / `below` 更窄被忽略 /
+ * `capped` 超封顶按 180 / `invalid` 写了但读不出正数。
+ *
+ * @param g 判定层那块读数（就地改 windowMs / windowSrc / windowNote）
+ * @param s parseStamp 的结果
+ * @param cw cliWindow 的结果（只贡献那句话，窗口已经含在里面）
+ */
+function applyWindow(g, s, cw) {
+  var base = Number(g.windowMs) > 0 ? Number(g.windowMs) : DEFAULT_WINDOW_MS;
+  g.windowMs = base;
+  g.windowFrom = (cw && cw.src) || 'default';
+  var notes = [];
+  if (cw && cw.note) notes.push(cw.note);
+  var raw = s && typeof s.windowRaw === 'string' ? s.windowRaw : null;
+  if (raw === null) {
+    g.windowSrc = 'absent';                       // 条子没声明 —— 调用方要的那个值就是最终值
+  } else {
+    var n = Number(String(raw).trim());
+    if (!isFinite(n) || n <= 0) {
+      g.windowSrc = 'invalid';
+      notes.push('条子里 window=' + JSON.stringify(String(raw).slice(0, 12)) + ' 读不出正分钟数，照 ' +
+        winMin(base) + ' 分钟走 —— 把条子改成 `window=<分>`，别让人以为窗口已经放宽');
+    } else {
+      var want = n * 60000;
+      var allowed = Math.min(want, WINDOW_CAP_MS);
+      if (allowed > base) {
+        g.windowMs = allowed;
+        g.windowSrc = want > WINDOW_CAP_MS ? 'capped' : 'applied';
+        notes.push(g.windowSrc === 'capped'
+          ? '条子里 window=' + winMin(want) + ' 分钟超封顶，按 ' + winMin(WINDOW_CAP_MS) + ' 分钟走'
+          : '条子里 window=' + winMin(want) + ' 分钟比调用方的 ' + winMin(base) + ' 分钟更宽，照它放宽');
+      } else if (allowed === base) {
+        g.windowSrc = 'equal';
+      } else {
+        g.windowSrc = 'below';
+        notes.push('条子里 window=' + winMin(want) + ' 分钟比调用方的 ' + winMin(base) +
+          ' 分钟更窄 —— 只放宽不收窄，窄掉窗口等于认领的人自己把门拆了');
+      }
+    }
+  }
+  g.windowNote = notes.join('；');
+  return g;
+}
+
+/**
+ * 「认领基准」取哪一枚时刻的读数 —— **五格，不许压成"有没有 claimedAt="两态**（AGENTS §2 #12）。
+ * 只有 `claimedAt` 那一格用的是条子里声明的首次认领；其余四格一律退回行首那次 touch，
+ * 因为行首那一枚是**盘上读数**（谁写过它、什么时候写的），而 `claimedAt=` 是手敲的自报值：
+ * 拿自报值覆盖盘上读数只能往"更保守"那一边走，不能往"更容易放行"一边走。
+ *   claimedAt         写了、对得上日期、且不晚于最近一次 touch → 拿它比"这份脏是不是认领之后改的"
+ *   lead              条子里没这一枚（旧格式）→ 拿行首
+ *   unreadable        写了但对不上日期（含只写个 `claimedAt=`）→ 拿行首并单独说话
+ *   future            在未来 → 拿行首（时钟跳了／手抄错）
+ *   newer-than-touch  比行首那次 touch 还新 → 拿行首；条子自己前后矛盾，不能让它把"认领前就脏着"洗白
+ * ⚠️ 新鲜度**永远只读行首那次 touch**（applyStamp 那一发不碰这一枚）—— 否则把 `claimedAt=` 往前写
+ *    就能让一条早就没人碰的条子读成新鲜，等于把自报条变成永久门卡。
+ */
+var CLAIM_BASES = ['claimedAt', 'lead', 'unreadable', 'future', 'newer-than-touch'];
+
+/** 放行那一句话要能说清「比的是哪一枚时刻」—— 认不出的值原样印出来，不许塌进"行首"那一格（§2 #12） */
+var REF_SRC_TXT = {
+  claimedAt: '条子里 claimedAt=（首次认领）',
+  lead: '行首那次 touch（条子没写 claimedAt=）',
+  stampAgeMs: '行首那次 touch（条子没写 claimedAt=）',
+  unreadable: '行首那次 touch（claimedAt= 读不出）',
+  future: '行首那次 touch（claimedAt= 在未来）',
+  'newer-than-touch': '行首那次 touch（claimedAt= 比 touch 还新）'
+};
+
+function claimBase(s, now, touchMs) {
+  if (typeof touchMs !== 'number') return { base: 'lead', ageMs: touchMs, note: '' };
+  if (s.claimRaw === null || s.claimRaw === undefined) return { base: 'lead', ageMs: touchMs, note: '' };
+  if (typeof s.claimAtMs !== 'number' || !isFinite(s.claimAtMs)) {
+    return {
+      base: 'unreadable', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 写的是「' + String(s.claimRaw).slice(0, 40) + '」—— 对不上日期，基准退回行首那次 touch'
+    };
+  }
+  var age = now - s.claimAtMs;
+  if (age < 0) {
+    return {
+      base: 'future', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 在未来（比现在还早 ' + mins(-age) + ' 说不通）—— 基准退回行首那次 touch'
+    };
+  }
+  if (age < touchMs) {
+    return {
+      base: 'newer-than-touch', ageMs: touchMs,
+      note: '条子里 `claimedAt=` 比行首那次 touch **还新** ' + mins(touchMs - age) + ' —— 认领之后就没再 touch 过？基准退回行首，不让它把"认领前就脏着"洗白'
+    };
+  }
+  return { base: 'claimedAt', ageMs: age, note: '' };
+}
+
+/**
+ * 条子文本那枚自报时刻与**盘上 mtime** 对撞 —— 纯函数，真跑与 `--selftest` 共用同一发（口径同 applyStamp）。
+ *
+ * 七态各占一格，谁都不许塌进"通过"（AGENTS §2 #12）：
+ *   `agree`          盘上写时刻 ≥ 文本时刻（容差内）—— 自报有盘证
+ *   `text-newer`     文本比盘**新**出容差以上 —— 物理上讲不通，那一发没有盘证
+ *   `disk-newer`     盘比文本新 —— 文本偏旧（restamp 之后没回写行首），保守方向，不影响放行但要说
+ *   `no-text`        文件在、文本读不出（`blank` / `unparsed` / `unreadable`）—— 没有可比的那一枚
+ *   `single-reading` 只拿到一枚读数（合成那一路不走真 `stat`）—— 对撞不成，也不许读成对撞通过
+ *   `stat-unreadable` mtime 量不到且不是"文件不在" —— 这一格既不等于对撞通过，也不等于没有条子
+ *   `absent`         盘上根本没有条子
+ *
+ * @param g 判定层那块读数（就地写 g.stampCorr / g.stampCorrNote）
+ * @param now 现场毫秒
+ */
+function stampCorr(g, now) {
+  var st = String(g.stampState || 'absent');
+  if (g.stampMtimeErr === 'absent') return (g.stampCorr = 'absent');
+  if (g.stampMtimeErr) { g.stampCorrNote = '条子的 mtime 量不到（' + String(g.stampMtimeErr).slice(0, 80) + '）'; return (g.stampCorr = 'stat-unreadable'); }
+  if (st === 'absent') return (g.stampCorr = 'absent');
+  if (st !== 'fresh' && st !== 'stale') return (g.stampCorr = 'no-text');
+  var textAge = typeof g.stampAgeMs === 'number' ? g.stampAgeMs : null;
+  var diskAge = typeof g.stampMtimeMs === 'number' ? g.stampMtimeMs : null;
+  if (textAge === null || diskAge === null) {
+    g.stampCorrNote = '这一发只拿到' + (textAge === null ? '盘上 mtime' : '条子文本') + '一枚读数 —— 对撞不成（合成读数没走真 `stat`）';
+    return (g.stampCorr = 'single-reading');
+  }
+  // lag = (盘上写时刻与现在的距离) − (文本声称的时刻与现在的距离)。**正数**意味着文本比文件被写的那一刻还新 —— 物理上讲不通。
+  // 符号反了会把现场那一族（文本 14 分／盘 651 分）读成"保守方向"，那一维就永远不响（AGENTS §5 自指空尺）。
+  var lag = diskAge - textAge;
+  if (lag > STAMP_CORR_TOL_MS) {
+    g.stampCorrNote = '条子文本说距今 ' + mins(textAge) + '，盘上 mtime 却说 ' + mins(diskAge) +
+      ' —— 文本比文件被写的那一刻还新 ' + mins(lag) + '，那一枚自报时刻**没有盘证**';
+    return (g.stampCorr = 'text-newer');
+  }
+  if (lag < -STAMP_CORR_TOL_MS) {
+    g.stampCorrNote = '盘比文本新 ' + mins(-lag) + '（写完又碰过一次，行首那枚没回写）—— 偏旧是保守方向，不改放行';
+    return (g.stampCorr = 'disk-newer');
+  }
+  return (g.stampCorr = 'agree');
+}
+
+/**
+ * 复跑对撞（批次 406 / 队列 #209）：把一发放行读数压成**可比形状**，两发对撞。
+ * 年龄按**分钟**取整比 —— 秒级抖动不是漂移，#209 那一族是「同一发命令两分钟给出另一种判定」。
+ */
+function recheckShape(v) {
+  if (!v || !v.raw) return null;
+  var g = v.raw;
+  var win = Number(g.windowMs) > 0 ? Number(g.windowMs) : DEFAULT_WINDOW_MS;
+  var dirty = Array.isArray(g.dirty) ? g.dirty : [];
+  return {
+    verdict: String(v.verdict || ''), via: String(v.via || ''), exit: Number(v.exit),
+    stampCorr: String(g.stampCorr || ''),
+    stampAgeMin: typeof g.stampAgeMs === 'number' ? Math.floor(g.stampAgeMs / 60000) : null,
+    stampMtimeMin: typeof g.stampMtimeMs === 'number' ? Math.floor(g.stampMtimeMs / 60000) : null,
+    dirtyCount: dirty.length,
+    freshDirtyCount: dirty.filter(function (d) { return typeof d.ageMs === 'number' && d.ageMs <= win; }).length,
+    freshCleanBuild: Number(g.freshCleanBuild || 0),
+    taskState: (v.task && v.task.asked) ? String(v.task.state || '') : ''
+  };
+}
+
+var RECHECK_KEYS = [
+  ['verdict', '判定'], ['via', '出口理由'], ['exit', '出口码'], ['stampCorr', '盘证'],
+  ['stampAgeMin', '条子文本年龄(分)'], ['stampMtimeMin', '条子 mtime 年龄(分)'],
+  ['dirtyCount', '脏份数'], ['freshDirtyCount', '窗口内新且脏'],
+  ['freshCleanBuild', '干净但新鲜'], ['taskState', '条目归属']
+];
+
+/**
+ * 两发读数对撞 —— **拿不到第二次同样的判定就当没放行**（队列 #209 的原话）。
+ * 复跑本身不成是一格（`unreadable`），不许塌进"一致"：只跑到一发就等于没有第二次读数。
+ * `RECHECK_SOFT` 那两栏允许 ±1 分钟：两次 `Date.now()` 跨了分钟边界不是漂移，#209 那一族差的是 637 分钟。
+ */
+var RECHECK_SOFT = { stampAgeMin: 1, stampMtimeMin: 1 };
+
+function recheckCensus(a, b) {
+  if (!a || !b) {
+    var got = (a ? 1 : 0) + (b ? 1 : 0);
+    return { same: false, drift: ['(复跑只拿到 ' + got + ' 发读数)'], exit: EXIT.unreadable,
+      note: '复跑没跑到两发 —— 这一格是读不出，**不是**"一致"，也不是"没事"' };
+  }
+  var drift = [];
+  RECHECK_KEYS.forEach(function (r) {
+    var k = r[0], x = a[k], y = b[k];
+    var soft = RECHECK_SOFT[k];
+    if (typeof soft === 'number' && typeof x === 'number' && typeof y === 'number' && Math.abs(x - y) <= soft) return;
+    if (x !== y) drift.push(r[1] + ' ' + String(x) + '→' + String(y));
+  });
+  if (drift.length) {
+    return { same: false, drift: drift, exit: EXIT.blocked,
+      note: '同一套参数连问两发给出**不同判定**（' + drift.join(' / ') + '）—— 放行依据不可复跑，按没放行处置' };
+  }
+  return { same: true, drift: [], exit: Number(b.exit),
+    note: '复跑两发逐字段一致（判定 ' + b.verdict + '／via ' + b.via + '／盘证 ' + b.stampCorr + '）' };
 }
 
 /**
@@ -388,12 +832,23 @@ function applyStamp(g, s, now) {
   else if (s.state === 'blank') g.stampState = 'blank';
   else {
     g.stampAgeMs = now - s.atMs;
+    g.stampTouchMs = g.stampAgeMs;
+    var cb = claimBase(s, now, g.stampAgeMs);
+    g.claimBase = cb.base;
+    g.stampClaimMs = cb.ageMs;
+    if (cb.note) g.claimNote = cb.note;
     // 未来的时间戳（时钟跳了 / 抄错）单独按 unparsed 说话：它既不该当"新鲜"阻塞，也不该当"陈旧"放行
     g.stampState = g.stampAgeMs < -g.windowMs ? 'unparsed' : (g.stampAgeMs <= g.windowMs ? 'fresh' : 'stale');
     if (g.stampState === 'unparsed') g.stampNote = 'stamp 里的时间在未来';
   }
+  stampCorr(g, now);                          // 盘证那一维：文本与 mtime 对撞（批次 406 / 队列 #209）
   return g;
 }
+
+// 那一发 `git status --porcelain` 的 argv —— **只有一份**，由 probe() 消费它（队列 #201）。
+// 冻住防的是 #198 那一族：常数被某一场夹具原地改脏，后面每一拍读到的都不是盘上这份。
+// 形状两侧盯着：selftest 里 kind:'argv' 那一格 + `tools/check.js` 第 38 项问「调用点有没有人再手敲一份」。
+var GIT_STATUS_ARGV = Object.freeze(['-c', 'core.quotePath=false', 'status', '--porcelain']);
 
 function gitJsonish(args) {
   var r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true });
@@ -421,15 +876,30 @@ function parsePorcelain(text) {
 function probe(opts) {
   opts = opts || {};
   var now = Number(opts.now) || Date.now();
-  var windowMs = Number(opts.windowMs) > 0 ? Number(opts.windowMs) : DEFAULT_WINDOW_MS;
-  var g = { windowMs: windowMs, stampState: 'absent', dirty: [], freshCleanBuild: 0 };
+  var cw = opts.cliWindow || cliWindow(opts.windowSec, opts.windowMin);
+  var g = { windowMs: cw.windowMs > 0 ? cw.windowMs : DEFAULT_WINDOW_MS, stampState: 'absent', dirty: [], freshCleanBuild: 0,
+    mine: opts.mine === undefined ? [] : opts.mine };
 
   var s = readStamp();
+  // 盘证那一发（批次 406 / 队列 #209）：条子文本是手敲的自报值，必须有独立的一枚盘上读数替它说话。
+  // ⚠️ 这里的 stat 失败**不进** `g.statErr` —— 那一枚管的是"要问的脏文件量不到"，会走最保守那格；
+  //   条子自己的 mtime 由 stampCorr 单独分格，别把两件事并成一个读数。
+  g.stampMtimeMs = null;
+  g.stampMtimeErr = '';
+  try {
+    g.stampMtimeMs = Math.max(0, now - fs.statSync(STAMP).mtimeMs);
+  } catch (e) {
+    g.stampMtimeErr = (e && e.code === 'ENOENT') ? 'absent' : String((e && e.message) || e);
+  }
   g.stampMine = opts.stampMine === true;
   g.selfSession = opts.session ? String(opts.session) : (process.env.OMITONE_SESSION ? String(process.env.OMITONE_SESSION) : '');
+  applyWindow(g, s, cw);                     // 顺序要紧：窗口先定，applyStamp 才拿它对「新鲜」判定
   applyStamp(g, s, now);
 
-  var st = gitJsonish(['status', '--porcelain']);
+  // git 默认把非 ASCII 路径打成八进制转义，于是 CJK 名的跟踪文件在 `parsePorcelain` 这一侧是转义串、
+  // 在 `--mine` 那一侧照原样 —— 两侧永远碰不上（队列 #199）。argv 取自上面那份常数，不在这一发手敲
+  // （手敲过一版：摘掉那枚 quote-off，三套套件与门的 selftest 全绿，队列 #201 量到的形状）。
+  var st = gitJsonish(GIT_STATUS_ARGV);
   if (st.err) g.gitErr = st.err;
   else {
     var inputs = buildInputs();
@@ -448,9 +918,9 @@ function probe(opts) {
     g.freshCleanBuild = Object.keys(inputs).filter(function (p) {
       try {
         var age = now - fs.statSync(path.join(ROOT, p)).mtimeMs;
-        return age >= 0 && age <= windowMs;
+        return age >= 0 && age <= g.windowMs;
       } catch (e) { return false; }
-    }).length - g.dirty.filter(function (d) { return d.isBuild && typeof d.ageMs === 'number' && d.ageMs <= windowMs; }).length;
+    }).length - g.dirty.filter(function (d) { return d.isBuild && typeof d.ageMs === 'number' && d.ageMs <= g.windowMs; }).length;
     if (g.freshCleanBuild < 0) g.freshCleanBuild = 0;
   }
 
@@ -465,12 +935,206 @@ function probe(opts) {
 
   var v = classify(g);
   v.raw = g;
+  // 条目归属：只在真问了那一发才读板（没人问时一个字节都不多读，与 --task 之前逐字节相同）。
+  if (opts.task !== undefined && String(opts.task) !== '') {
+    var bd = readBoard();
+    applyTask(v, taskReadout({
+      task: opts.task, selfSession: g.selfSession, boardText: bd.text, boardWhy: bd.why
+    }));
+  }
+  return v;
+}
+
+/** 只读板那一份；读不到**单独占一格**（§2 #12），不许塌进「板上没有这条」 */
+function readBoard() {
+  var rel = path.relative(ROOT, BOARD).replace(/\\/g, '/');
+  try {
+    var txt = fs.readFileSync(BOARD, 'utf8');
+    if (!String(txt).trim()) return { text: '', why: rel + ' 是空的' };
+    return { text: txt, why: '' };
+  } catch (e) {
+    return { text: '', why: rel + ' 读不到（' + String((e && e.code) || e) + '）' };
+  }
+}
+
+/** 只剥 markdown 的强调符与尾巴标点 —— 会话号长得像 hex，别拿"清洗"当"识别" */
+function cleanOwner(v) {
+  return String(v == null ? '' : v).replace(/^[*_~`]+/, '').replace(/[*_~`]+$/, '').trim();
+}
+
+/** `--task=` 那个串 → 条目号；问法坏了是**读不出**（exit 2），不是「这枚号没人领」 */
+function parseTaskArg(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return { asked: false, num: '', why: '' };
+  if (s.charAt(0) === '#') s = s.slice(1).trim();
+  if (!/^\d+$/.test(s)) return { asked: true, num: '', why: '「' + String(raw).slice(0, 24) + '」去掉 # 之后不是纯数字' };
+  var n = Number(s);
+  if (!isFinite(n) || n <= 0) return { asked: true, num: '', why: '没有 0 号条目（板上的号从 1 起）' };
+  if (n > 9999) return { asked: true, num: '', why: s + ' 大得不像条目号（板上的号还没到五位）' };
+  return { asked: true, num: String(n), why: '' };
+}
+
+/**
+ * 板那份文本 → 这一枚条目号的归属读数。纯函数（不读盘、不看进程），所以 selftest 与现场走同一把尺。
+ * 三条纪律：一行只认**一枚**号（并写 `#121 / #122` 时那枚 owner 归谁是我们猜的 → ambiguous）；
+ * `owner=` 后面没东西只算「写了没填」（→ 空值不等于归我，§2 #12）；号多行钉不住 → conflict。
+ */
+function ownerCensus(text, num) {
+  var wanted = String(num);
+  var res = { rows: 0, owners: [], ambiguous: 0, unfilled: 0 };
+  if (!text) return res;
+  String(text).split(/\r?\n/).forEach(function (line) {
+    var hits = line.match(ITEM_NUM_RE);
+    if (!hits) return;
+    var distinct = {};
+    hits.forEach(function (m) { distinct[String(Number(m.slice(1)))] = 1; });
+    if (!distinct[wanted]) return;
+    res.rows++;
+    if (Object.keys(distinct).length > 1) {
+      if (OWNER_ANY_RE.test(line)) res.ambiguous++;
+      return;
+    }
+    var real = [];
+    var it = line.matchAll(OWNER_TOKEN_RE);
+    for (var step = it.next(); !step.done; step = it.next()) {
+      var c = cleanOwner(step.value[1]);
+      if (!c) res.unfilled++;
+      else real.push(c);
+    }
+    real.forEach(function (c) { if (res.owners.indexOf(c) === -1) res.owners.push(c); });
+  });
+  return res;
+}
+
+/** 把"板上扫到几行"这件事本身说出来 —— 读者要能分清「只有一行钉得住」与「扫到三行、其中两行没算进来」 */
+function rowTail(cs, num) {
+  var t = [];
+  if (cs.rows > 1) t.push('板上有 ' + cs.rows + ' 行提到 #' + num);
+  if (cs.ambiguous) t.push('其中 ' + cs.ambiguous + ' 行一行点了几枚号，没算进归属');
+  if (cs.unfilled) t.push('另有 ' + cs.unfilled + ' 行写了 owner= 却没填值');
+  return t.length ? '（' + t.join('；') + '）' : '';
+}
+
+function taskReadout(o) {
+  o = o || {};
+  var p = parseTaskArg(o.task);
+  var out = {
+    asked: p.asked, task: p.num, owner: '', owners: [], rows: 0, ambiguous: 0, unfilled: 0,
+    state: 'not-asked', exit: EXIT.open, blocked: false, note: '', fix: ''
+  };
+  if (!p.asked) {
+    out.note = '没问这一维 —— 只有带 `--task=#NN` 才问归属；这一格永远不许被读成「条目没主」';
+    return out;
+  }
+  if (!p.num) {
+    out.state = 'bad-task'; out.exit = EXIT.unreadable; out.blocked = true;
+    out.note = '条目号读不出：' + p.why + ' —— 问法坏了，不是盘上坏了';
+    out.fix = '写成 `--task=#121` 那样重问一发（起手照旧带 `--session=<本会话号>`）；这一格不许据此停工，也不许为把它读绿去动判据';
+    return out;
+  }
+  var text = String(o.boardText == null ? '' : o.boardText);
+  if (!text.trim()) {
+    out.state = 'no-board';
+    out.note = '任务板读不出（' + String(o.boardWhy || '板是空的') + '）—— 归属这一格答不了，与「板上没这条」是两件事';
+    out.fix = '先确认板在不在（它在 gitignore 区，起手闸腿 2 对它失明，AGENTS §7.11）；读不出不许当「没登记」，也不许当「没主所以可以领」';
+    return out;
+  }
+  var cs = ownerCensus(text, p.num);
+  out.rows = cs.rows; out.owners = cs.owners; out.ambiguous = cs.ambiguous; out.unfilled = cs.unfilled;
+  var tail = rowTail(cs, p.num);
+  if (!cs.rows) {
+    out.state = 'not-registered';
+    out.note = '板上一行都没有 #' + p.num + ' —— 要么这条还没登记，要么号写错了（不许读成「没人认领，所以可以领」）';
+    out.fix = '回 ' + path.relative(ROOT, BOARD).replace(/\\/g, '/') + ' 核这一枚号；确实没有就按 §1.0 把它排进队尾并登记，别跳过登记直接动手';
+    return out;
+  }
+  if (cs.owners.length > 1) {
+    out.state = 'conflict'; out.owner = cs.owners[0]; out.exit = EXIT.blocked; out.blocked = true;
+    out.note = '板上 #' + p.num + ' 钉住了 ' + cs.owners.length + ' 个不同 owner（' + cs.owners.join(' / ') + '）—— 归属读不出，最保守当有人在动' + tail;
+    out.fix = '让登记的那一家把板改回一行一个 owner；读的人不许挑一个信（挑中的那一个恰好是自己的号时，这一格就恒绿了）';
+    return out;
+  }
+  if (!cs.owners.length) {
+    if (cs.ambiguous) {
+      out.state = 'ambiguous';
+      out.note = '#' + p.num + ' 唯一那些 owner= 全躺在「一行点了几枚号」的那几行上（' + cs.ambiguous + ' 行）—— 归属钉不住，那是并写 #a / #b 的写法给的歧义，不是没主' + tail;
+      out.fix = '把板那一行拆成「一行一号 + owner=」再问；**不许**把并写那行的 owner 派给某一张条目（§2 #12 不许猜）';
+      return out;
+    }
+    out.state = 'no-owner';
+    out.note = '#' + p.num + ' 在板上有 ' + cs.rows + ' 行，没有一行钉得住 owner= —— 那是旧写法；既不能读成「归我」，也不能读成「没主所以可以领」' + tail;
+    out.fix = '往那一行补 `owner=<会话号>`（改板的是**登记的那一家**，不是读的人）；补不上就先问一句再动手（AGENTS §1.06「领任务时把 owner 写成自己」）';
+    return out;
+  }
+  var owner = cs.owners[0];
+  out.owner = owner;
+  if (TASK_RELEASED[String(owner).toLowerCase()]) {
+    out.state = 'released';
+    out.note = '板上 #' + p.num + ' 写的是 owner=' + owner + ' —— 已交回，这一枚谁都能领' + tail;
+    out.fix = '领的时候把那一行的 owner 改成自己的会话号（别留着 none 让下一家再改一遍）';
+    return out;
+  }
+  var self = String(o.selfSession || '').trim();
+  if (!self) {
+    out.state = 'self-unknown'; out.exit = EXIT.unreadable; out.blocked = true;
+    out.note = '板上 #' + p.num + ' 写着 owner=' + owner + '，而这一发没带 `--session=` —— 归谁答不出' + tail;
+    out.fix = '加 `--session=<本会话号>` 重问一发即可（AGENTS §1.05 那句「起手一律带 --session=」在这一维同样成立）；不许据此停工，也不许替别人改板';
+    return out;
+  }
+  if (owner.toLowerCase() === self.toLowerCase()) {
+    out.state = 'mine';
+    out.note = '板上 #' + p.num + ' 的 owner 就是本会话（' + owner + '）—— 这一枚归我，接着做' + tail;
+    return out;
+  }
+  out.state = 'other'; out.exit = EXIT.blocked; out.blocked = true;
+  out.note = '板上 #' + p.num + ' 的 owner=' + owner + '，不是本会话（' + self + '）—— 这一件别领：同做一件就是批次 315 现场那次' + tail;
+  out.fix = '按板上的顺序换下一条无主的领；要交回由**它自己**把 owner= 改成 none，不许替别人改板（AGENTS §1.06）';
+  return out;
+}
+
+/**
+ * 两维合并：文件那一维归 classify，条目那一维归 ownerCensus。
+ * `blockedFiles` 单独留一格 —— 首行那句「可以动 / 本轮收窄」问的是文件，
+ * 压成"整体能不能动"就会把「换一条领」读成「停工」（这一族在 §2 #12 是同一件事）。
+ */
+function applyTask(v, t) {
+  if (!v) return v;
+  v.task = t || null;
+  if (typeof v.blockedFiles !== 'boolean') v.blockedFiles = !!v.blocked;
+  if (!t || !t.asked || t.exit === EXIT.open) return v;
+  v.blocked = true;
+  v.exit = Math.max(v.exit, t.exit);   // 取更严那一头：文件已被人占住(1) 时不因"问法坏了"降级成读不出
   return v;
 }
 
 // ---------------------------------------------------------------------------
 // 逐格对照：每格只在它自己身上红（AGENTS §2 #9 / 第 33、37 项的手法）
 // ---------------------------------------------------------------------------
+
+// verdict 的名字在这里只有一份真源：selftest 那句「覆盖 verdict N 种」与三处文档里手抄的
+// 「七格 / 七种」都由它读回来比（AGENTS §2 #21 / 批次 142 那一族：手抄的数必然过期）。
+var VERDICTS = ['quiet', 'other-reading', 'self-claimed', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable'];
+
+/**
+ * 复跑那一型（`kind:'rc'`）的最小读数：只带 `recheckShape` 会读的字段，
+ * 缺 ones 一律走真探针里那一格的默认形状 —— 拿真 `probe()` 的返回值当夹具会把它钉在某个瞬间的盘上。
+ */
+function rcV(o) {
+  o = o || {};
+  return {
+    verdict: o.verdict || 'quiet', via: o.via || 'clean',
+    exit: typeof o.exit === 'number' ? o.exit : 0,
+    task: o.task ? { asked: true, state: o.task, blocked: o.task !== 'mine' } : null,
+    raw: {
+      windowMs: typeof o.windowMs === 'number' ? o.windowMs : 720000,
+      dirty: o.dirty || [],
+      freshCleanBuild: o.freshCleanBuild || 0,
+      stampCorr: o.stampCorr || '',
+      stampAgeMs: typeof o.stampAgeMs === 'number' ? o.stampAgeMs : null,
+      stampMtimeMs: typeof o.stampMtimeMs === 'number' ? o.stampMtimeMs : null
+    }
+  };
+}
 
 var CELLS = [
   {
@@ -717,14 +1381,633 @@ var CELLS = [
   },
   {
     kind: 'out',
-    tag: '40默认出口那四行逐字节钉住：--done 是接在同一 CLI 上的旁路，它不许动任何人起手看到的字',
-    g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+    tag: '40默认出口那四行逐字节钉住：--done 是接在同一 CLI 上的旁路，它不许动任何人起手看到的字（批次 297 起读数那块真挂上了 —— 旧那一格钉的是 raw={} 的空形状，"stamp undefined"）',
+    g: { windowMs: 720000, stampState: 'absent', stampCorr: 'absent', dirty: [], freshCleanBuild: 0 },
     wantLines: [
       'verdict=quiet  via=clean  （可以动）',
       '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 没有 stamp 文件（同样的：不构成任何一边的证据）。',
-      '  读数：stamp undefined session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
-      '  窗口 12 分钟（--window=<秒> 可换）；这一件只读，一个字节都没写。'
+      '  读数：stamp absent 盘证=absent（mtime 读不出） session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口 12 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。'
     ]
+  },
+  // ---- 批次 297 / 队列 #100：AGENTS §1.05 承诺的两个口子 + 条子里那句 window=<分> ----
+  //      起因是尺**从来没有对过这两句承诺**：`--window-min=40` 静默无效，条子写 `window=20` 读不回来，
+  //      于是"我以为窗口放到 40 分钟"与"12 分钟就放行"并存 —— 同族形状是 AGENTS §3.4「工具都报成功、只有最后一个生效」。
+  {
+    kind: 'win',
+    tag: '41只给 --window-min=40 → 40 分钟真生效（这一格治的就是"文档写了、盘上没有"那半截）',
+    sec: null, min: '40', expectMs: 40 * 60000, expectSrc: 'window-min', noteBan: ['读不出正数', '默认']
+  },
+  {
+    kind: 'win',
+    tag: '42只给 --window=600（秒）→ 老口子照旧，且不许多说话（两个口子各独立承重）',
+    sec: '600', min: null, expectMs: 10 * 60000, expectSrc: 'window-sec', noteBan: ['读不出正数', '两个口子']
+  },
+  {
+    kind: 'win',
+    tag: '43两个口子都给了 → 取更宽那一发并点名，不许静默挑一个（早放行才是这一族的危险方向）',
+    sec: '600', min: '5', expectMs: 10 * 60000, expectSrc: 'both-max', noteHas: '按更宽的 --window=<秒>'
+  },
+  {
+    kind: 'win',
+    tag: '44两个都读不出（abc / 负数）→ invalid 单独占一格并说话，不许塌进"照默认走"却一个字不提（§2 #12）',
+    sec: 'abc', min: '-3', expectMs: 0, expectSrc: 'invalid', noteHas: '读不出正数'
+  },
+  {
+    tag: '45条子写 window=30 而条子已 25 分钟 → 放宽后判 fresh 阻塞（不放宽就是 stale 放行：这格证明接口真接到判据，不是只改打印的数）',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-w  mode=write  note=批次297  window=30',
+    nowMs: Date.parse('2026-11-22T08:55:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 30 * 60000, expectWindowSrc: 'applied', winNoteHas: '照它放宽', winNoteBan: ['收窄'],
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '46条子写 window=999 → 按封顶 180 分钟走并说出"超封顶"，不许照抄成 16 小时（窗口越长门越开不了）',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-c  window=999',
+    nowMs: Date.parse('2026-11-22T10:10:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 180 * 60000, expectWindowSrc: 'capped', winNoteHas: '超封顶',
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '47条子写 window=abc（本想声明时长却没写对）→ invalid 单独一格、窗口照调用方，并给出怎么改',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-j  window=abc',
+    nowMs: Date.parse('2026-11-22T08:55:00.000Z'),
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 720000, expectWindowSrc: 'invalid', winNoteHas: '读不出正分钟数',
+    expectStamp: 'stale', verdict: 'quiet', via: 'clean', exit: 0
+  },
+  {
+    tag: '48条子写 window=5 而调用方要 20 分钟 → 只放宽不收窄：窗口仍是 20，且要说出自已把门拆了',
+    raw: '2026-11-22T16:30:00.000+08:00  session=other-n  window=5',
+    nowMs: Date.parse('2026-11-22T08:38:00.000Z'),
+    base: { windowMs: 20 * 60000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9' },
+    expectWindow: 20 * 60000, expectWindowSrc: 'below', winNoteHas: '只放宽不收窄',
+    verdict: 'writing', via: 'stamp-fresh', exit: 1
+  },
+  {
+    tag: '49放宽的窗口必须同时喂给腿 2（自己认领的条子 + 脏 25 分钟）→ writing，不放宽这一格结构上读不出来',
+    raw: '2026-11-22T16:30:00.000+08:00  session=me-9  mode=write  note=本轮  window=30',
+    nowMs: Date.parse('2026-11-22T08:33:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', stampMine: true, freshCleanBuild: 0,
+      dirty: [{ path: 'src/page/40-media.js', isBuild: true, isDoc: false, ageMs: 25 * 60000 }]
+    },
+    expectWindow: 30 * 60000, expectWindowSrc: 'applied',
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1
+  },
+  {
+    kind: 'out',
+    tag: '50窗口出处那句话必须落在起手打印里（只写进 --json 等于人看不见）',
+    opts: {},
+    g: {
+      windowMs: 30 * 60000, windowFrom: 'default', windowSrc: 'applied',
+      windowNote: '条子里 window=30 分钟比调用方的 12 分钟更宽，照它放宽',
+      stampState: 'stale', stampAgeMs: 40 * 60000, dirty: [], freshCleanBuild: 0
+    },
+    wantLines: [
+      'verdict=quiet  via=clean  （可以动）',
+      '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 那条 stamp 距今 40 分钟 —— **注意这句话不是"没人写"的证据**，只是"最近没人在这一格里登记过"；放行靠的是腿 2。',
+      '  读数：stamp stale（距今 40 分钟） session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口出处：条子里 window=30 分钟比调用方的 12 分钟更宽，照它放宽',
+      '  窗口 30 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。'
+    ]
+  },
+  // ---- 批次 301 / 队列 #108：腿 2 的「自认领」出口 ----
+  //      起因是这一格现场每轮都要人手工对账一遍（批次 300 复发两次）：条子明明是本会话写的、
+  //      脏文件也明明是本轮改的，尺却照样判 writing / EXIT=1。修法落在**尺里**，
+  //      而且三条反面对照（漏一份／认领前就脏／条子不新鲜）各占一格 —— 只加出口不加对照，
+  //      等于把腿 2 对别人那些脏文件的拦截一起放宽（AGENTS §1.05 的原始职责）。
+  {
+    tag: '51--mine 认领全部（mtime 晚于条子）→ 放行，走 self-claimed / mine-declared 这一格',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '本会话这一轮刚改的', noteBan: ['没有生效'], fixHas: 'git add'
+  },
+  {
+    tag: '52名单漏了一份（窗口内新且脏 2 份、只声明 1 份）→ 照旧阻塞，句子点名漏的那一份',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 },
+        { path: 'src/page/40-media.js', isBuild: true, isDoc: false, ageMs: 90000 }
+      ],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1,
+    noteHas: '不在名单上', fixHas: '--mine=', ban: ['self-claimed']
+  },
+  {
+    tag: '53声明的那一份 mtime 早于认领（条子没写 claimedAt=）→ 放行但走 mine-declared-preclaim，句子点名"早于认领"是哪几份',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 2 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }],
+      mine: ['HANDOVER.md']
+    },
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '早于认领', noteBan: ['没有生效'], fixHas: 'git add'
+  },
+  {
+    tag: '54条子陈旧（过期）时 --mine 一律失效 → 照旧阻塞并点名"腿 1 那条不新鲜"，不许把别人的脏报成自己的',
+    g: {
+      windowMs: 720000, stampState: 'stale', stampAgeMs: 30 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1, noteHas: '不新鲜或归因不到本会话', ban: ['self-claimed']
+  },
+  {
+    tag: '55条子是别人登记的 mode=read 时 --mine 同样失效 → 阻塞，且句子不许冒认"与本会话逐字相同"',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'other-3', selfSession: 'me-1',
+      stampMode: 'read', dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    verdict: 'writing', via: 'dirty-fresh', exit: 1,
+    noteBan: ['逐字相同', '不算"别人在写"'], ban: ['self-claimed']
+  },
+  {
+    tag: '56不带 --mine 时与本格改前逐字同形（同一条脏文件仍判 writing，且不许提自认领那句话）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'src/page/70-quiz-flow.js', isBuild: true, isDoc: false, ageMs: 60000 }]
+    },
+    verdict: 'writing', via: 'dirty-fresh-build', exit: 1,
+    noteHas: '逐字相同', noteBan: ['--mine', '没有生效'], fixBan: ['--mine=']
+  },
+  {
+    tag: '57归因走 --stamp-mine 那一支（旧格式条子没写 session）→ 自认领同样生效',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: '', stampMine: true,
+      dirty: [{ path: 'tools/check.js', isBuild: false, isDoc: false, ageMs: 60000 }],
+      mine: ['tools\\check.js']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false
+  },
+  {
+    tag: '58名单里打了盘上不脏的名字 → 放行，但那一格单独说话（不许静默吞掉对不上的声明）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md', 'tools/打错的那个.js']
+    },
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0,
+    noteHas: '盘上并不脏', noteBan: ['没有生效']
+  },
+  {
+    // 53 只有**一份**脏文件：covered 天生为空，于是「covered 与 before 同时非空」这一形状
+    // 没有任何一格量到过（批次 301 反向验证 K2 撞出来的窟窿）。批次 306 起政策反过来：
+    // 「早于认领」不再关出口，而是**要在有晚于认领的邻居时仍被点名到文件**——
+    // 只有这一格能证明那一句打印的是份数与名单，而不是随手写的一串。
+    tag: '59两份都声明、一份晚于条子一份早于条子 → 放行，且把早的那一份点名到文件与份数（单件形状量不到）',
+    g: {
+      windowMs: 720000, stampState: 'fresh', stampAgeMs: 3 * 60000, stampSession: 'me-1', selfSession: 'me-1',
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 },
+        { path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }
+      ],
+      mine: ['CHANGELOG.md', 'HANDOVER.md']
+    },
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '其中 1 份 mtime 早于认领（HANDOVER.md）', noteBan: ['其中 2 份', '没有生效']
+  },
+  // ---- 批次 306 / 队列 #111：`claimedAt=` 那枚「首次认领」基准 ----
+  //      起因是 AGENTS §1.05 承诺的「mtime 晚于认领」现场**永远读不出**：条子每完成一步都重 touch，
+  //      行首那一枚因此是「最后一笔」而不是「第一次认领」。于是「先改台账、收尾才认领」这一族
+  //      正常工序（批次 304 现场那张条子就是 `idle, shell only` + 18 份脏）恒被读成别人在写。
+  //      修法只放开**标签**：认领时刻由条子里自报的 `claimedAt=` 回答，新鲜度照旧只读行首那次 touch
+  //      （否则把 `claimedAt=` 往前写就把自报条变成永久门卡），且四种拿不到基准的脸
+  //      （没写／读不出／在未来／比 touch 还新）一律退回行首并各自单独说话 —— 拿盘上读数盖自报值。
+  {
+    tag: '60条子写了 claimedAt=（比行首旧）→ 那份"晚于 touch、早于旧基准"的脏现在算本轮，句子说得出基准是哪一枚',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:32:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '基准取条子里 claimedAt=（首次认领）', noteBan: ['早于认领'], fixHas: 'git add'
+  },
+  {
+    tag: '61claimedAt= 比行首那次 touch 还新 → 基准退回行首并说出"不让它把认领前就脏着洗白"，不许冒认首次认领',
+    raw: '2026-11-22T16:35:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:38:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 3 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '比行首那次 touch **还新**', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '62claimedAt= 写了但对不上日期 → 单独一格把原值印回来（空值走同一支），基准退回行首，不许塌进"没写"',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=昨天下午',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '写的是「昨天下午」', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '63claimedAt= 在未来 → 那一格单独说话、基准退回行首（时钟跳了／手抄错不许把门开到未来）',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T17:30:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '在未来', noteBan: ['条子里 claimedAt=（首次认领）']
+  },
+  {
+    tag: '64基准换成 claimedAt= 之后"早于认领"那一格照旧说话，而且份数按新基准算（旧基准会多数一份）',
+    raw: '2026-11-22T16:38:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:32:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [
+        { path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 },
+        { path: 'HANDOVER.md', isBuild: false, isDoc: true, ageMs: 10 * 60000 }
+      ],
+      mine: ['CHANGELOG.md', 'HANDOVER.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '其中 1 份 mtime 早于认领（HANDOVER.md）', noteBan: ['其中 2 份']
+  },
+  {
+    // 这一格钉的是**新鲜度那半截**：claimedAt= 只有 2 分钟、行首 touch 已 30 分钟。
+    // 若尺改成都拿自报值，条子会被读成"新鲜"→ 出口打开，而盘上没有任何东西证明这一家还在。
+    tag: '65claimedAt= 很新但行首那次 touch 已过期 → 陈旧照旧按行首算，自认领不生效（不许把条子读成永久门卡）',
+    raw: '2026-11-22T16:10:00.000Z  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22T16:38:00.000Z',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'stale',
+    verdict: 'writing', via: 'dirty-fresh', exit: 1,
+    noteHas: '条子距今 30 分钟', noteBan: ['走 self-claimed', '基准取'], ban: ['self-claimed']
+  },
+  {
+    // 批次 306 现场自撞的那一格：条子按**本地写法**（`年-月-日 时:分:秒+08:00`，与行首那次 touch 同形状）
+    // 登记时，`claimedAt=([^\s]*)` 在空格处截断 → 基准永远退回行首，这一族修的东西一个字没生效。
+    // 这一格与 60 格只差时间戳写法（T → 空格），期望逐字相同；旧抽取写法下它会红。
+    tag: '66claimedAt= 用行首那种"日期 空格 时间"本地写法 → 与 60 格同判（同形状不许一种认一种不认）',
+    raw: '2026-11-22 16:38:00+00:00  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22 16:32:00+00:00',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared', exit: 0, blocked: false,
+    noteHas: '基准取条子里 claimedAt=（首次认领）', noteBan: ['早于认领', '对不上日期']
+  },
+  {
+    // 放宽只放宽那一族形状：`日期 空格 时:分`（缺秒）仍算读不出 —— 否则"认不出"被空格洗成"认得出"（§2 #12）。
+    tag: '67空格写法缺了秒 → 照旧走"对不上日期"那一格并退回行首，不许被放宽读成合法基准',
+    raw: '2026-11-22 16:38:00+00:00  session=me-9  mode=write  note=本轮  claimedAt=2026-11-22 16:32',
+    nowMs: Date.parse('2026-11-22T16:40:00.000Z'),
+    base: {
+      windowMs: 720000, selfSession: 'me-9', freshCleanBuild: 0,
+      dirty: [{ path: 'CHANGELOG.md', isBuild: false, isDoc: true, ageMs: 5 * 60000 }],
+      mine: ['CHANGELOG.md']
+    },
+    expectStamp: 'fresh',
+    verdict: 'self-claimed', via: 'mine-declared-preclaim', exit: 0, blocked: false,
+    noteHas: '对不上日期', noteBan: ['基准取条子里 claimedAt=']
+  },
+  // ---- 批次 319 / 队列 #121：条目归属那一维（正交于"谁在写文件"）----
+  //      板在 gitignore 区，起手闸腿 2 对它失明（AGENTS §7.11），所以归属必须有自己的一格读数。
+  //      下面每一格只顶一个形状：`#12` 与 `#121` 那一格要**把 ownerCensus 的精确键换成子串匹配**才红
+  //      （摘 `(?!\d)` 红 0 条 —— 那枚前瞻恒真，见 ITEM_NUM_RE 上方注释与批次 319 的 422 行语料实测），
+  //      「一行一号」那一格摘掉那条约束就红 —— 各道闸各配自己的反面证人（AGENTS §5）。
+  {
+    kind: 'task',
+    tag: '68没带 --task → 那一维一个字都不说，且**不许**被读成「条目没主」',
+    task: '', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'not-asked', exit: 0, blocked: false,
+    noteHas: '没问这一维', noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '69--task= 去掉 # 之后不是纯数字 → 读不出（2），不是「没人领」（1）',
+    task: '#abc', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true,
+    noteHas: '问法坏了', noteBan: ['owner=sessB', '没人领'], fixHas: '不许据此停工'
+  },
+  {
+    kind: 'task',
+    tag: '70--task=#0 → 「没有 0 号条目」单独说话，不许走「板上没这条」那一格蒙过去',
+    task: '#0', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true, noteHas: '没有 0 号条目'
+  },
+  {
+    kind: 'task',
+    tag: '71--task=#12345（五位）→ 大得不像条目号，算问法坏了而不是「没登记」',
+    task: '#12345', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true, noteHas: '大得不像条目号'
+  },
+  {
+    kind: 'task',
+    tag: '72板读不到 → no-board 放行并说出读不到，**不许**塌进「板上没这条」',
+    task: '#121', self: 'sessA', board: '', boardWhy: 'board.md 读不到（ENOENT）',
+    state: 'no-board', exit: 0, blocked: false,
+    noteHas: '任务板读不出', noteBan: ['一行都没有', '没主所以可以领'], fixHas: '不许当「没登记」'
+  },
+  {
+    kind: 'task',
+    tag: '73板读得到、这一枚号一行都没有 → 放行但要说「没登记」，不许读成「没主所以可以领」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#900** owner=sessB\n- 队首 **#12** owner=sessC',
+    state: 'not-registered', exit: 0, blocked: false,
+    noteHas: '一行都没有 #121', noteBan: ['owner=sessB', 'owner=sessC', '归我'], fixHas: '排进队尾并登记'
+  },
+  {
+    kind: 'task',
+    tag: '74数字边界：问 #12 而板上只有 #121 → 不是「有主」，是「没登记」（把精确键换成子串匹配这一格才红）',
+    task: '#12', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'not-registered', exit: 0, blocked: false, rows: 0,
+    noteHas: '一行都没有 #12', noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '75反方向：问 #121 而板上只有 #12 → 别把短号那一行的 owner 派给长号',
+    task: '#121', self: 'sessA', board: '- 队尾 **#12** owner=sessB',
+    state: 'not-registered', exit: 0, blocked: false, rows: 0, noteBan: ['owner=sessB']
+  },
+  {
+    kind: 'task',
+    tag: '76板上写着别家的会话号 → 拦线（1），处置要说「换一条领」而不是「停工」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121**（批次 315 现场复发） owner=sessB\n- 下一条 **#122** owner=sessD',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB', rows: 1,
+    noteHas: '不是本会话', noteBan: ['谁都能领'], fixHas: '换下一条无主的领'
+  },
+  {
+    kind: 'task',
+    tag: '77owner 就是本会话（大小写不同也算同一枚）→ 放行，这一枚归我',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=SESSA',
+    state: 'mine', exit: 0, blocked: false, owner: 'SESSA',
+    noteHas: '这一枚归我', noteBan: ['换下一条', '别领']
+  },
+  {
+    kind: 'task',
+    tag: '78owner=none（已交回）→ 放行，且话要说「谁都能领」而不是「归他」',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=none',
+    state: 'released', exit: 0, blocked: false, owner: 'none',
+    noteHas: '已交回，这一枚谁都能领', noteBan: ['别领', '归我'], fixHas: '改成自己的会话号'
+  },
+  {
+    kind: 'task',
+    tag: '79owner 被 markdown 加粗包住（板上的号都写成 **#121**）→ 星号要洗干净，否则 owner 读成 **sessB** 认不出别家',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=**sessB**',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB',
+    noteHas: 'owner=sessB', noteBan: ['owner=**sessB**']
+  },
+  {
+    kind: 'task',
+    tag: '80owner= 写了没填值（模板里的 owner=<会话号> 就长成这样）→ 「写了没填」单独占一格，**不许**读成归我',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=<会话号>\n- 队首 **#70**',
+    state: 'no-owner', exit: 0, blocked: false, unfilled: 1, rows: 1,
+    noteHas: '写了 owner= 却没填值', noteBan: ['就是本会话', '这一枚归我'], fixHas: '补 `owner=<会话号>`'
+  },
+  {
+    kind: 'task',
+    tag: '81旧写法：板上有这一行、一个字没钉 owner → 「旧写法」那一格，既不能读成归我也不能读成没主',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121**（无 brief 就与别人同做一件队列条目 —— 批次 315 现场复发，本轮只登记）',
+    state: 'no-owner', exit: 0, blocked: false, rows: 1, owners: [],
+    noteHas: '没有一行钉得住 owner=', noteBan: ['这一枚归我', '谁都能领'], fixHas: '不是读的人'
+  },
+  {
+    kind: 'task',
+    tag: '82一行点了几枚号（#121 / #122 并写）→ 归属钉不住走 ambiguous，**不许**把那行 owner 派给某一张条目（摘掉「一行一号」这一格就红）',
+    task: '#121', self: 'sessA', board: '- 排队登记 **#121 / #122** owner=sessB',
+    state: 'ambiguous', exit: 0, blocked: false, ambiguous: 1, rows: 1, owners: [],
+    noteHas: '一行点了几枚号', noteBan: ['归我', 'owner=sessB，不是本会话'], fixHas: '拆成「一行一号 + owner=」'
+  },
+  {
+    kind: 'task',
+    tag: '83两行钉了两个不同 owner → conflict 走最保守那一格，处置要写「不许挑一个信」（挑中自己就恒绿了）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB\n- 复账 **#121** owner=sessD',
+    state: 'conflict', exit: 1, blocked: true, owners: 2, rows: 2,
+    noteHas: '钉住了 2 个不同 owner', noteBan: ['归我'], fixHas: '不许挑一个信'
+  },
+  {
+    kind: 'task',
+    tag: '84多行提到同一枚号、owner 一致 → 仍然放行，但话里要把"扫到几行"说出来（读得出与只扫到一行不是一件事）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB\n- 复账 **#121** 收口 owner=sessB\n- 无关 **#70** owner=sessZ',
+    state: 'other', exit: 1, blocked: true, owner: 'sessB', rows: 2,
+    noteHas: '板上有 2 行提到 #121'
+  },
+  {
+    kind: 'task',
+    tag: '85没带 --session 而板上写着别家 → self-unknown 算读不出（2）：归谁答不出，不是归别家',
+    task: '#121', self: '', board: '- 队尾 **#121** owner=sessB',
+    state: 'self-unknown', exit: 2, blocked: true,
+    noteHas: '而这一发没带 `--session=`', noteBan: ['不是本会话', '归我'], fixHas: '加 `--session=<本会话号>` 重问一发'
+  },
+  {
+    kind: 'task',
+    tag: '86两维合并：文件安静 + 条目归别家 → 拦线，但首行必须说「文件可以动，条目归别家」（压成两态就把"换一条领"读成"停工"）',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'other', exit: 1, blocked: true,
+    merge: {
+      g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+      exit: 1, blocked: true, blockedFiles: false, phrase: '文件可以动，条目归别家'
+    }
+  },
+  {
+    kind: 'task',
+    tag: '87两维合并：文件有人在写 + 条目归我 → 首行照旧「本轮收窄」，条目那一格不许把文件维度的阻塞洗掉',
+    task: '#121', self: 'sessA', board: '- 队尾 **#121** owner=sessA',
+    state: 'mine', exit: 0, blocked: false,
+    merge: {
+      g: {
+        windowMs: 720000, stampState: 'absent', freshCleanBuild: 0,
+        dirty: [{ path: 'page.js', isBuild: true, isDoc: false, ageMs: 60000 }]
+      },
+      exit: 1, blocked: true, blockedFiles: true, phrase: '本轮收窄'
+    }
+  },
+  {
+    kind: 'task',
+    tag: '88两维合并：文件安静 + 问法坏了 → 出口码走读不出那一头（2），blockedFiles 仍为 false',
+    task: '#abc', self: 'sessA', board: '- 队尾 **#121** owner=sessB',
+    state: 'bad-task', exit: 2, blocked: true,
+    merge: {
+      g: { windowMs: 720000, stampState: 'absent', dirty: [], freshCleanBuild: 0 },
+      exit: 2, blocked: true, blockedFiles: false, phrase: '文件可以动，条目归属读不出'
+    }
+  },
+  {
+    kind: 'out',
+    tag: '89默认出口：问了 --task 才在末尾追加条目那一行（没问时逐字节与第 40 格相同）',
+    g: { windowMs: 720000, stampState: 'absent', stampCorr: 'absent', dirty: [], freshCleanBuild: 0 },
+    task: '#121', taskSelf: 'sessA',
+    taskBoard: '- 队尾 **#121** owner=sessB',
+    wantLines: [
+      'verdict=quiet  via=clean  （文件可以动，条目归别家）',
+      '  腿 2 干净：树里没有未提交的跟踪改动，构建输入 mtime 都在窗口之外。 腿 1 没有 stamp 文件（同样的：不构成任何一边的证据）。',
+      '  读数：stamp absent 盘证=absent（mtime 读不出） session=(无) mode=(无) / 脏 0 份 / 窗口内新且脏 0 份 / 干净但新鲜 0 份 / 最近提交 (读不出) / page.js (读不出)',
+      '  窗口 12 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 180 分钟）；这一件只读，一个字节都没写。',
+      '  条目 #121 归谁：板上 #121 的 owner=sessB，不是本会话（sessA）—— 这一件别领：同做一件就是批次 315 现场那次',
+      '  条目处置：按板上的顺序换下一条无主的领；要交回由**它自己**把 owner= 改成 none，不许替别人改板（AGENTS §1.06）'
+    ]
+  },
+  {
+    kind: 'argv',
+    tag: '90那一发 git status 的 argv 收成冻住的常数：quote-off 在位、`-c` 排在配置串之前、`status`／`--porcelain` 原位（摘掉它这一格当场红）',
+    g: null
+  },
+  // ---- 批次 406 / 队列 #209 之一：条子文本 × 盘上 mtime 的**盘证对撞**（kind:'corr' 问纯函数）----
+  // 立这一维之前全文一次都没问过 mtime（`grep -n "STAMP" | grep statSync` 命中 0 发），新鲜度 100% 来自手敲文本。
+  // 七态各占一格（AGENTS §2 #12），每格都带一发反面证人（`anti`）：换成不该判出同一格的输入必须真判不出。
+  {
+    kind: 'corr',
+    tag: '91盘证·agree：文本距今 10 分、mtime 距今 11 分（差在 2 分钟容差内）→ 自报有盘证',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeMs: 11 * 60000 },
+    expect: 'agree', noteBan: ['没有盘证'], anti: { stampMtimeMs: 651 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '92盘证·text-newer：#209 现场那一族原样（文本 14 分／mtime 651 分）→ 必须读出"文本比文件被写的那一刻还新"',
+    in: { stampState: 'fresh', stampAgeMs: 14 * 60000, stampMtimeMs: 651 * 60000 },
+    expect: 'text-newer', noteHas: '没有盘证', anti: { stampMtimeMs: 14 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '93盘证·容差内那一侧：文本 10 分／mtime 11.5 分（差 90 秒）→ 写盘与取钟的顺序抖动不算造假（容差取 0 就是一把恒红的尺）',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeMs: 11.5 * 60000 },
+    expect: 'agree', anti: { stampMtimeMs: 13 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '94盘证·容差外那一侧：文本 10 分／mtime 13 分（差 3 分钟）→ 与 93 只差 90 秒，符号与阈值同时钉住（反号会把现场那族读成"保守方向"，那一维永不响）',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeMs: 13 * 60000 },
+    expect: 'text-newer', anti: { stampMtimeMs: 11.5 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '95盘证·disk-newer：文本 10 分／mtime 只有 2 分（写完又碰过一次，行首没回写）→ 偏旧是保守方向，单独一格且不改放行',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeMs: 2 * 60000 },
+    expect: 'disk-newer', noteHas: '不改放行', noteBan: ['没有盘证'], anti: { stampMtimeMs: 651 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '96盘证·no-text：条子文本读不出格式而 mtime 量得到 → 「没有可比的那一枚」单独占一格，不许读成对撞通过也不许读成造假',
+    in: { stampState: 'unparsed', stampMtimeMs: 5 * 60000 },
+    expect: 'no-text', noteBan: ['没有盘证', '一致'], anti: { stampState: 'fresh', stampAgeMs: 10 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '97盘证·single-reading：只拿到文本一枚（合成那一路不走真 stat）→ 对撞不成单独占一格，不塌进 agree 也不冒充造假',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000 },
+    expect: 'single-reading', noteHas: '对撞不成', noteBan: ['没有盘证'], anti: { stampMtimeMs: 10 * 60000 }
+  },
+  {
+    kind: 'corr',
+    tag: '98盘证·stat-unreadable：mtime 量不到且不是"文件不在"（EBUSY）→ 既不是对撞通过，也不是没有条子',
+    in: { stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeErr: 'EBUSY: resource busy or locked' },
+    expect: 'stat-unreadable', noteHas: '量不到', noteBan: ['没有条子', '一致'], anti: { stampMtimeErr: 'absent' }
+  },
+  {
+    kind: 'corr',
+    tag: '99盘证·absent：盘上根本没有条子 → 与 stat-unreadable 分家（"没人认领"与"认领了但量不到"是两件事；反证顺带钉住 `err=absent` 判在 state 之前）',
+    in: { stampState: 'absent', stampMtimeErr: 'absent' },
+    expect: 'absent', noteBan: ['量不到', '一致'],
+    anti: { stampMtimeErr: '', stampState: 'fresh', stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }
+  },
+  // ---- 之二：对撞结果必须真接到拦线上（走 parseStamp→applyStamp→classify 那一条真路，不是合成 g）----
+  {
+    tag: '100真条子文本新鲜、盘上 mtime 老得多 + 归本会话 → 撤回放行：writing / stamp-uncorroborated / 1（#209 现场那一族的落点）',
+    raw: '2026-12-16T09:50:00Z  session=me-9  mode=write',
+    nowMs: CORR_NOW,
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9', stampMtimeMs: 651 * 60000 },
+    verdict: 'writing', via: 'stamp-uncorroborated', exit: 1, blocked: true,
+    expectStamp: 'fresh', expectSession: 'me-9', expectCorr: 'text-newer',
+    noteHas: '没有盘证', fixHas: '现场钟'
+  },
+  {
+    tag: '101同一发但 mtime 与文本对得上（agree）→ 照旧 quiet 放行：这一格是新维度的正证，不是"加了就恒红"',
+    raw: '2026-12-16T09:50:00Z  session=me-9  mode=write',
+    nowMs: CORR_NOW,
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9', stampMtimeMs: 10 * 60000 },
+    verdict: 'quiet', via: 'clean', exit: 0, blocked: false,
+    expectStamp: 'fresh', expectCorr: 'agree', noteBan: ['没有盘证']
+  },
+  {
+    tag: '102mtime 比文本还新（disk-newer，写完又碰过一次）→ 偏旧是保守方向，不许误伤成"没盘证"而把这一轮锁死',
+    raw: '2026-12-16T09:50:00Z  session=me-9  mode=write',
+    nowMs: CORR_NOW,
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9', stampMtimeMs: 2 * 60000 },
+    verdict: 'quiet', via: 'clean', exit: 0, blocked: false, expectCorr: 'disk-newer', noteBan: ['没有盘证']
+  },
+  {
+    tag: '103别家的新鲜条子 + 文本比盘新 → 走上原来那格 stamp-fresh，新维度不许把别人那一族的话抢过来（两族不叠）',
+    raw: '2026-12-16T09:50:00Z  session=other-9  mode=write',
+    nowMs: CORR_NOW,
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9', stampMtimeMs: 651 * 60000 },
+    verdict: 'writing', via: 'stamp-fresh', exit: 1, blocked: true,
+    expectCorr: 'text-newer', noteBan: ['没有盘证', 'stamp-uncorroborated']
+  },
+  {
+    tag: '104mtime 根本量不到 + 归本会话 → 读不出当没认领（拿不到盘上那枚独立读数，不许默认当成一致）',
+    raw: '2026-12-16T09:50:00Z  session=me-9  mode=write',
+    nowMs: CORR_NOW,
+    base: { windowMs: 720000, dirty: [], freshCleanBuild: 0, selfSession: 'me-9', stampMtimeErr: 'EBUSY: resource busy or locked' },
+    verdict: 'writing', via: 'stamp-uncorroborated', exit: 1, blocked: true,
+    expectCorr: 'stat-unreadable', noteHas: '不许默认当成一致'
+  },
+  // ---- 之三：同一套参数复跑两发必须给出同样判定（kind:'rc'，CLI 的 --recheck 走的就是这一把尺）----
+  {
+    kind: 'rc',
+    tag: '105复跑两发逐字段一致 → same=true 且出口码沿用第二发（"放行可复跑"那一格的形状）',
+    a: rcV({ stampCorr: 'agree', stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
+    b: rcV({ stampCorr: 'agree', stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
+    same: true, exit: 0, noteHas: '逐字段一致', antiKey: 'stampCorr', antiVal: 'text-newer'
+  },
+  {
+    kind: 'rc',
+    tag: '106复跑第二发把条子年龄读成 651 分（#209 现场）→ 漂移必须点出**哪一格**变了，出口码走阻塞 1',
+    a: rcV({ stampCorr: 'agree', stampAgeMs: 14 * 60000, stampMtimeMs: 14 * 60000 }),
+    b: rcV({ stampCorr: 'agree', stampAgeMs: 651 * 60000, stampMtimeMs: 14 * 60000 }),
+    same: false, exit: 1, driftHas: '条子文本年龄(分) 14→651', noteHas: '不可复跑'
+  },
+  {
+    kind: 'rc',
+    tag: '107只跑到一发（第二发缺席）→ 读不出那一格（2）：既不许报"一致"，也不许读成"没事"（§2 #12）',
+    a: rcV({ stampCorr: 'agree', stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }), b: null,
+    same: false, exit: 2, noteHas: '复跑没跑到两发', noteBan: ['逐字段一致']
+  },
+  {
+    kind: 'rc',
+    tag: '108两发只差 1 分钟（复跑跨了分钟边界）→ 不算漂移：否则这把尺自己就是 #209 里那族假红',
+    a: rcV({ stampAgeMs: 14 * 60000 + 59000 }), b: rcV({ stampAgeMs: 15 * 60000 }),
+    same: true, exit: 0, antiKey: 'stampAgeMin', antiVal: 90
+  },
+  {
+    kind: 'rc',
+    tag: '109年龄一致但判定变了（复跑之间别人写了条子）→ 漂移逐格点名，不叠成一句"不稳定"',
+    a: rcV({ verdict: 'quiet', via: 'clean', exit: 0, stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
+    b: rcV({ verdict: 'writing', via: 'stamp-fresh', exit: 1, stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
+    same: false, exit: 1, driftHas: '判定 quiet→writing', noteHas: '不同判定'
   }
 ];
 
@@ -740,7 +2023,11 @@ function cellG(c, i, bad) {
   var sink = Array.isArray(bad) ? bad : [];
   if (c.g !== undefined) return c.g;
   if (typeof c.raw !== 'string') return c.g;
-  var g = applyStamp(Object.assign({ windowMs: 720000 }, c.base || {}), parseStamp(c.raw), c.nowMs || Date.now());
+  var p = parseStamp(c.raw);
+  // 顺序与 probe() 逐字相同：窗口先由条子定，applyStamp 才拿它对「新鲜」判定 ——
+  // 反过来写，条子里那句 window= 就只能改打印的数字、改不了 verdict（正是这一族要拦的"接口通了但没接到判据上"）。
+  var g = applyWindow(Object.assign({ windowMs: 720000 }, c.base || {}), p, null);
+  applyStamp(g, p, c.nowMs || Date.now());
   var tag = '第 ' + (typeof i === 'number' && i >= 0 ? i + 1 : '?') + ' 格[' + c.tag + ']';
   if (c.expectStamp && g.stampState !== c.expectStamp) {
     sink.push(tag + ' 解析读出 stampState=' + g.stampState + '，期望 ' + c.expectStamp +
@@ -749,6 +2036,28 @@ function cellG(c, i, bad) {
   if (c.expectSession && g.stampSession !== c.expectSession) {
     sink.push(tag + ' session 归因成 ' + JSON.stringify(g.stampSession) + '，期望 ' + JSON.stringify(c.expectSession) +
       ' —— 归因读不出时腿 1 就是瞎的');
+  }
+  if (c.expectCorr && g.stampCorr !== c.expectCorr) {
+    sink.push(tag + ' 盘证读成 ' + JSON.stringify(g.stampCorr) + '，期望 ' + JSON.stringify(c.expectCorr) +
+      '（文本距今 ' + (typeof g.stampAgeMs === 'number' ? mins(g.stampAgeMs) : '(无)') + '／mtime 距今 ' +
+      (typeof g.stampMtimeMs === 'number' ? mins(g.stampMtimeMs) : '(无)') + '）—— 对撞那一层坏了，腿 1 又是只认自己填的票');
+  }
+  // ---- 批次 297 / 队列 #100：条子里那句 window=<分> 必须真落到窗口上（不只落到打印里） ----
+  if (typeof c.expectWindow === 'number' && g.windowMs !== c.expectWindow) {
+    sink.push(tag + ' 条子写 window=' + JSON.stringify(String(p.windowRaw)) + '，窗口却是 ' +
+      winMin(g.windowMs) + ' 分钟（期望 ' + winMin(c.expectWindow) + '）—— 接口读回来了却没接到判据上，' +
+      '这正是 AGENTS §1.05 那句承诺曾经断掉的地方');
+  }
+  if (c.expectWindowSrc && g.windowSrc !== c.expectWindowSrc) {
+    sink.push(tag + ' 窗口出处读成 ' + JSON.stringify(g.windowSrc) + '，期望 ' + JSON.stringify(c.expectWindowSrc) +
+      '（§2 #12：applied / equal / below / capped / invalid / absent 六格不许压成"生效/没生效"两态）');
+  }
+  if (c.winNoteHas && String(g.windowNote || '').indexOf(c.winNoteHas) === -1) {
+    sink.push(tag + ' 窗口那句话说不出「' + c.winNoteHas + '」（实际 ' + JSON.stringify(String(g.windowNote).slice(0, 70)) + '）');
+  }
+  if (c.winNoteBan) {
+    var wj = c.winNoteBan.filter(function (s) { return String(g.windowNote || '').indexOf(s) >= 0; });
+    if (wj.length) sink.push(tag + ' 窗口那句话说了不属于这一格的话：' + wj.join(' / '));
   }
   return g;
 }
@@ -772,16 +2081,224 @@ function checkPlan(c, g, tag, bad) {
 }
 
 function checkOut(c, tag, bad) {
-  var got = reportLines(classify(cellG(c, -1, [])), c.opts || {});
+  // 把读数那块一起挂上，与 probe() 交给 CLI 的那一发同形 —— 少这一手，钉住的永远是
+  // `raw = {}` 那个空形状（"stamp undefined"），窗口、条子年龄那些字**结构上量不到**。
+  var gg = cellG(c, -1, []);
+  var v = Object.assign(classify(gg), { raw: gg });
+  // 问了条目那一维时，出口要多说的话必须从这里读回来 —— 与 probe() 走同一发 applyTask，
+  // 否则这一格钉的是"没有 --task 的那一路"，改动 reportLines 里追加的那两行永远不会有人发现。
+  if (c.taskBoard !== undefined) {
+    applyTask(v, taskReadout({
+      task: c.task, selfSession: c.taskSelf || '', boardText: c.taskBoard, boardWhy: c.taskBoardWhy || ''
+    }));
+  }
+  var got = reportLines(v, c.opts || {});
   if (JSON.stringify(got) !== JSON.stringify(c.wantLines)) {
     bad.push(tag + ' 默认出口的句子变了：期望 ' + JSON.stringify(c.wantLines) + '，实际 ' + JSON.stringify(got) +
       ' —— 起手那一发对每一轮都是这几行字；若这是**有意**改口径，就来这一格同步钉句，别改判据迁就红项');
   }
 }
 
+/**
+ * 条目归属那一维（批次 319 / 队列 #121）→ 只问 taskReadout，不进 classify。
+ * 单独占一型的理由与 kind:'win' 同一句：这一族的失败形状是"归属读不出"或"读得出却没接到红绿上"，
+ * 拿 classify 量它量到的是文件那一维，条目那一维坏了照样绿（AGENTS §5「根本没走到那一层」）。
+ * `merge` 那一栏是这一型唯一能证明"两维没被压成一维"的地方 —— 只看 taskReadout 自己的 exit，
+ * 永远量不到"文件安静 + 条目归别家"被合并成一句「本轮停工」那种塌法。
+ */
+function checkTask(c, tag, bad) {
+  var t = taskReadout({
+    task: c.task, selfSession: c.self || '',
+    boardText: c.board == null ? '' : c.board, boardWhy: c.boardWhy || ''
+  });
+  var why = [];
+  if (c.state && t.state !== c.state) why.push('期望 state=' + c.state + '，实际 ' + t.state);
+  if (typeof c.exit === 'number' && t.exit !== c.exit) why.push('期望出口码 ' + c.exit + '，实际 ' + t.exit);
+  if (typeof c.blocked === 'boolean' && t.blocked !== c.blocked) why.push('期望 blocked=' + c.blocked + '，实际 ' + t.blocked);
+  // 期望自己也要自洽：这一条钉的是"我这个预期有没有把两格写成互相矛盾"，不是被测的尺
+  if (typeof c.exit === 'number' && typeof c.blocked === 'boolean' && (c.exit !== 0) !== (c.blocked === true)) {
+    why.push('这一格自己的期望就矛盾（出口码 ' + c.exit + ' 与 blocked=' + c.blocked + '）—— 两边不同向时其中一边永远不响');
+  }
+  if (t.exit !== 0 && t.blocked !== true) why.push('出口码 ' + t.exit + '（非 0）却把 blocked 写成 ' + t.blocked +
+    ' —— CLI 按 exit 拦、require 进来的调用方按 blocked 拦，两边不同向就是其中一边永久失明');
+  if (t.exit === 0 && t.blocked === true) why.push('放行（exit 0）却把 blocked 立成 true —— 同一格两种说法，调用方不知道听哪一边');
+  if (t.exit !== 0 && !t.fix) why.push('state=' + t.state + ' 拦了线却没交出"下一步怎么问"那句话');
+  if (typeof c.owner === 'string' && t.owner !== c.owner) why.push('期望 owner=' + JSON.stringify(c.owner) + '，实际 ' + JSON.stringify(t.owner));
+  if (typeof c.owners === 'number' && (t.owners || []).length !== c.owners) why.push('期望读出 ' + c.owners + ' 个不同 owner，实际 ' + (JSON.stringify((t.owners || []).join(' / ') || '(无)')));
+  if (typeof c.rows === 'number' && t.rows !== c.rows) why.push('期望板上 ' + c.rows + ' 行提到这一枚号，实际 ' + t.rows);
+  if (typeof c.ambiguous === 'number' && t.ambiguous !== c.ambiguous) why.push('期望 ' + c.ambiguous + ' 行"一行点了几枚号"，实际 ' + t.ambiguous);
+  if (typeof c.unfilled === 'number' && t.unfilled !== c.unfilled) why.push('期望 ' + c.unfilled + ' 行"写了 owner= 没填值"，实际 ' + t.unfilled);
+  if (c.noteHas && String(t.note || '').indexOf(c.noteHas) === -1) {
+    why.push('话里找不到「' + c.noteHas + '」（实际 ' + JSON.stringify(String(t.note).slice(0, 90)) + '）');
+  }
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(t.note || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不属于这一格的话：' + hb.join(' / ') + '（"读不出"被塌进别的那一格就长这样）');
+  }
+  if (c.fixHas && String(t.fix || '').indexOf(c.fixHas) === -1) {
+    why.push('处置里找不到「' + c.fixHas + '」（实际 ' + JSON.stringify(String(t.fix).slice(0, 90)) + '）');
+  }
+  if (c.merge) {
+    var mv = classify(c.merge.g);
+    var mFiles = !!mv.blocked;
+    applyTask(mv, t);
+    var mWhy = [];
+    if (typeof c.merge.exit === 'number' && mv.exit !== c.merge.exit) mWhy.push('合并后出口码 ' + mv.exit + '，期望 ' + c.merge.exit);
+    if (typeof c.merge.blocked === 'boolean' && mv.blocked !== c.merge.blocked) mWhy.push('合并后 blocked=' + mv.blocked + '，期望 ' + c.merge.blocked);
+    if (typeof c.merge.blockedFiles === 'boolean' && mv.blockedFiles !== c.merge.blockedFiles) {
+      mWhy.push('合并后 blockedFiles=' + mv.blockedFiles + '，期望 ' + c.merge.blockedFiles +
+        ' —— 这一格是"两维不许压成一维"唯一的证人：把它去掉，「换一条领」与「停工」就读成同一件事了');
+    }
+    if (mv.blockedFiles !== mFiles) mWhy.push('applyTask 改了文件那一维（合并前 blocked=' + mFiles + '，合并后 blockedFiles=' + mv.blockedFiles + '）—— 条目维度只许动条目那一格');
+    if (c.merge.phrase) {
+      var first = reportLines(mv, {})[0] || '';
+      if (first.indexOf(c.merge.phrase) === -1) mWhy.push('首行说不出「' + c.merge.phrase + '」（实际 ' + JSON.stringify(first) + '）');
+    }
+    if (mWhy.length) why.push('两维合并走岔：' + mWhy.join('；'));
+  }
+  if (why.length) bad.push(tag + ' 条目归属格走岔：' + why.join('；'));
+}
+
+/**
+ * 命令行那两个口子（kind:'win' 格）→ 只问 cliWindow，不进判定层。
+ * 单独占一型的原因：`--window-min=40` 这一族的失败形状是"字不生效"，不是"判错"——
+ * 拿 classify 去量它，量到的是判定逻辑，接口本身坏了照样绿（AGENTS §5「根本没走到那一层」）。
+ */
+function checkWin(c, tag, bad) {
+  var w = cliWindow(c.sec, c.min);
+  var why = [];
+  if (typeof c.expectMs === 'number' && w.windowMs !== c.expectMs) {
+    why.push('窗口=' + winMin(w.windowMs) + ' 分钟，期望 ' + winMin(c.expectMs));
+  }
+  if (c.expectSrc && w.src !== c.expectSrc) {
+    why.push('出处=' + JSON.stringify(w.src) + '，期望 ' + JSON.stringify(c.expectSrc));
+  }
+  if (c.noteHas && String(w.note || '').indexOf(c.noteHas) === -1) {
+    why.push('那句话说不出「' + c.noteHas + '」（实际 ' + JSON.stringify(String(w.note).slice(0, 70)) + '）');
+  }
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(w.note || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不该说的话：' + hb.join(' / '));
+  }
+  if (why.length) bad.push(tag + ' 窗口口子走岔：' + why.join('；'));
+}
+
+/**
+ * 那一发 argv 的形状判据 —— 纯函数，selftest 与别的工具问的是同一把尺（口径只许有一份）。
+ * 每一格单独说话：读不回／枚数不对／哪一枚错位，都印出来，不许压成一句「形状不对」。
+ */
+function argvShapeProblems(a) {
+  var bad = [];
+  if (!Array.isArray(a)) { bad.push('读回来不是数组（' + (a === undefined ? '常数缺席' : typeof a) + '）'); return bad; }
+  if (a.length !== 4) bad.push('枚数 ' + a.length + '，期望 4');
+  if (a[0] !== '-c') bad.push('第 0 枚是「' + a[0] + '」，期望 -c');
+  if (a[1] !== 'core.quotePath=false') bad.push('第 1 枚是「' + a[1] + '」—— quote-off 不在位，CJK 名的跟踪文件会被打成八进制转义（队列 #199 那一族）');
+  if (a[2] !== 'status') bad.push('第 2 枚是「' + a[2] + '」，期望 status');
+  if (a[3] !== '--porcelain') bad.push('第 3 枚是「' + a[3] + '」，期望 --porcelain');
+  return bad;
+}
+
+// kind:'argv' 那一格（队列 #201）：钉的是「摘掉 quote-off 会红」，不是「这个函数还在」。
+// 三样缺一不可：真常数形状对／反面证人真能被同一把尺判红／常数冻住（#198 那一族）。
+function checkArgv(c, tag, bad) {
+  var p = argvShapeProblems(GIT_STATUS_ARGV);
+  if (p.length) bad.push(tag + ' 那一发 argv 形状不对：' + p.join('；'));
+  var witness = ['-c', 'core.quotePath=false', 'status', '--porcelain'];
+  witness.splice(1, 1);                       // 摘掉 quote-off 的那一份
+  if (!argvShapeProblems(witness).length) {
+    bad.push(tag + ' 的反面证人失效：摘掉 quote-off 的那一份没被判红 —— 这一格只是复读常数，是永远绿的空尺（AGENTS §5）');
+  }
+  if (!Object.isFrozen(GIT_STATUS_ARGV)) {
+    bad.push(tag + ' 那份常数没有 Object.freeze —— 任何一场夹具原地改它，后面每一拍读到的都不是盘上那份（#198 同族）');
+  }
+}
+
+/**
+ * 盘证那一型（`kind:'corr'`）→ 只问纯函数 `stampCorr`，不进 classify。
+ * 单独占一型的理由与 `win`／`task` 同一句：这一族的失败形状是"对撞算歪"，不是"判错"——
+ * 拿 classify 去量它，量到的是拦线那一步，对撞函数自己坏了照样绿（AGENTS §5「根本没走到那一层」）。
+ * `anti` 那一栏是这一型的反面证人：换成不该判出同一格的输入，必须真判不出（§5「判据自指 = 永远绿的空尺」）。
+ */
+function checkCorr(c, tag, bad) {
+  var g = Object.assign({}, c.in || {});
+  var now = c.nowMs || CORR_NOW;
+  var got = stampCorr(g, now);
+  var why = [];
+  if (STAMP_CORRS.indexOf(c.expect) === -1) {
+    why.push('这一格的期望 ' + JSON.stringify(c.expect) + ' 不在 STAMP_CORRS 名单上 —— 名单少一格，读数就会印出没登记过的态');
+  }
+  if (got !== c.expect) why.push('盘证读成 ' + JSON.stringify(got) + '，期望 ' + JSON.stringify(c.expect));
+  if (got !== g.stampCorr) why.push('返回值与就地写的 g.stampCorr 不一致（' + got + ' vs ' + g.stampCorr + '）');
+  if (c.noteHas && String(g.stampCorrNote || '').indexOf(c.noteHas) === -1) {
+    why.push('话里找不到「' + c.noteHas + '」（实际 ' + JSON.stringify(String(g.stampCorrNote).slice(0, 90)) + '）');
+  }
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(g.stampCorrNote || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不属于这一格的话：' + hb.join(' / ') + '（"读不出"塌进"对撞通过"就长这样）');
+  }
+  if (c.anti) {
+    var ag = Object.assign({}, c.in || {}, c.anti);
+    if (stampCorr(ag, now) === c.expect) {
+      why.push('反面证人失效：把输入换成 ' + JSON.stringify(c.anti) + ' 之后仍然读成 ' + c.expect +
+        ' —— 这一格只复读期望值，是永远绿的空尺（AGENTS §5）');
+    }
+  }
+  if (why.length) bad.push(tag + ' 盘证格走岔：' + why.join('；'));
+}
+
+/**
+ * 复跑那一型（`kind:'rc'`）→ 只问 recheckShape / recheckCensus，不进 classify。
+ * 每格自带一发反面证人（`a` 与它自己对撞必须"一致"）：少了这一手，「恒报漂移」与「真的复跑不稳」
+ * 在盘上长得一模一样，这把尺就成了 #209 里那族新假红。
+ */
+function checkRc(c, tag, bad) {
+  var a = recheckShape(c.a);
+  var b = c.b === null ? null : recheckShape(c.b);
+  var why = [];
+  if (!a) why.push('第一发读数压不出形状（recheckShape 交了空）—— 这一格没量到任何东西');
+  var r = recheckCensus(a, b);
+  if (typeof c.same === 'boolean' && r.same !== c.same) {
+    why.push('期望 same=' + c.same + '，实际 ' + r.same + '（漂移 ' + r.drift.join(' / ') + '）');
+  }
+  if (typeof c.exit === 'number' && r.exit !== c.exit) why.push('期望出口码 ' + c.exit + '，实际 ' + r.exit);
+  if (c.driftHas && r.drift.join(' / ').indexOf(c.driftHas) === -1) {
+    why.push('漂移清单里点不出「' + c.driftHas + '」（实际 ' + JSON.stringify(r.drift.join(' / ')) + '）—— 说不出哪一格变了，等于只说"不稳定"');
+  }
+  if (c.noteHas && String(r.note || '').indexOf(c.noteHas) === -1) why.push('话里找不到「' + c.noteHas + '」');
+  if (c.noteBan) {
+    var hb = c.noteBan.filter(function (s) { return String(r.note || '').indexOf(s) >= 0; });
+    if (hb.length) why.push('说了不属于这一格的话：' + hb.join(' / '));
+  }
+  if (c.antiKey) {
+    var bb = Object.assign({}, b || a || {});
+    bb[c.antiKey] = c.antiVal;
+    var ar = recheckCensus(a, bb);
+    var want = c.antiSame === true;
+    if (ar.same !== want) {
+      why.push('反面证人失效：把第二发的「' + c.antiKey + '」换成 ' + String(c.antiVal) + ' 之后报 same=' + ar.same +
+        '，期望 ' + want + ' —— 这一格测的是"这句话有没有接上判据"，不是"这个函数还在"');
+    }
+  }
+  var self = recheckCensus(a, a);
+  if (!self.same) {
+    why.push('反面证人失效：同一发读数和它自己对撞报了漂移（' + self.drift.join(' / ') + '）—— 复跑这把尺恒红，与没有尺一样害人（AGENTS §5）');
+  }
+  if (why.length) bad.push(tag + ' 复跑格走岔：' + why.join('；'));
+}
+
 function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
+    if (c.kind === 'win') { checkWin(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // 条目归属那一型不看条子/脏文件，它问的是板上那一行 —— 放在 cellG 之前，
+    // 否则这一发的 g 会被判成"没有 stamp"，把文件那一维的读数当成条目那一维的结果（两维压成一维）。
+    if (c.kind === 'task') { checkTask(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // argv 那一型问的是模块里那份常数，不看条子也不看脏文件 —— 放在 cellG 之前，与 win／task 同一族。
+    if (c.kind === 'argv') { checkArgv(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // 盘证与复跑这两型各问各的纯函数（批次 406 / 队列 #209）—— 放 cellG 之前：
+    // 让它们过 classify 只会验到"拦线那一步"，对撞/对账函数本身坏了照样绿。
+    if (c.kind === 'corr') { checkCorr(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    if (c.kind === 'rc') { checkRc(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -810,7 +2327,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv' || c.kind === 'corr' || c.kind === 'rc') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -822,9 +2339,53 @@ function selftest() {
     if (v.verdict === 'writing' && !v.fix) bad.push('verdict=writing 的某一格没交出处置那句话');
     if (v.verdict === 'unreadable' && !v.fix) bad.push('verdict=unreadable 的某一格没交出"下一步怎么问"那句话');
   });
-  ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading'].forEach(function (k) {
+  ['quiet', 'writing', 'orphan-dirty', 'restored-not-writing', 'unreadable', 'other-reading', 'self-claimed'].forEach(function (k) {
     if (!seen[k]) bad.push('verdict ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道');
   });
+  // 条目那一维同样要"每一格都有证人"（AGENTS §5「立新尺时自带『一处都没扫到就单独说话』那一格」）。
+  // 只数 task 型那些格：把 verdict 的对照格算进来，等于用另一维的覆盖冒充这一维已证过。
+  var seenTask = {};
+  CELLS.filter(function (c) { return c.kind === 'task'; }).forEach(function (c) {
+    seenTask[c.state] = 1;
+    if (typeof c.exit !== 'number') bad.push('条目格 ' + c.tag + ' 没写预期出口码 —— 无预期等于这一格只打印不承重');
+  });
+  TASK_STATES.forEach(function (k) {
+    if (!seenTask[k]) bad.push('条目归属 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（板上的写法一变就静默失灵）');
+  });
+  // 盘证那一维也要"每一态都有证人"（批次 406 / 队列 #209 按 §2 #12 拆的七格）。
+  // 只数 corr 型那些格：把 verdict 的对照格算进来，等于用拦线那一层的覆盖冒充对撞函数已证过。
+  var seenCorr = {};
+  CELLS.filter(function (c) { return c.kind === 'corr'; }).forEach(function (c) {
+    seenCorr[c.expect] = 1;
+    if (STAMP_CORRS.indexOf(c.expect) === -1) bad.push('盘证格 ' + c.tag + ' 期望 ' + JSON.stringify(c.expect) + ' 不在名单上 —— 名单与格子必须一起改，少一边就是假绿');
+  });
+  STAMP_CORRS.forEach(function (k) {
+    if (!seenCorr[k]) bad.push('盘证 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（文本与 mtime 一旦换口径就静默失灵）');
+  });
+  // ---- 接线（批次 406 / 队列 #209）：两维都得证明"真的在扫盘"，不是函数写完挂在模块里 ----
+  // 现场那一条命令之所以能印「条子距今 14 分钟」，正是因为 probe() 从来没问过 mtime —— 加函数不等于接线。
+  var wire = fs.readFileSync(__filename, 'utf8');
+  var pStart = wire.indexOf('function probe(');
+  var pBody = pStart < 0 ? '' : wire.slice(pStart, wire.indexOf('\nfunction ', pStart));
+  if (pStart < 0) bad.push('读不回 probe() 的函数体 —— 接线那一格没量到任何东西（AGENTS §2 #12）');
+  if (pBody.indexOf('fs.statSync(STAMP)') < 0) {
+    bad.push('probe() 里没有 `fs.statSync(STAMP)` —— 盘证那一维压根没接上盘，七格对撞全在合成读数上空转（AGENTS §5 自指空尺）');
+  }
+  // ⚠️ needle 里那对引号**运行时拼**：判据自己那一行也写着 `hasFlag('recheck')`，
+  //    直接写死的 needle 会被检查器自身的源码命中 ⇒ 掰断 CLI 也照样绿（反向验证实测出来的）。
+  var rcNeedle = 'hasFlag(' + "'recheck'" + ')';
+  var cliAt = wire.indexOf('if (require.main === module)');
+  var cliBody = cliAt < 0 ? '' : wire.slice(cliAt);
+  if (cliAt < 0) bad.push('读不回 CLI 那一段（require.main 锚点没了）—— 接线那一格没量到任何东西');
+  if (cliBody.indexOf(rcNeedle) < 0 || cliBody.indexOf('recheckCensus(') < 0) {
+    bad.push('CLI 里没有 `--recheck` 那一发接线（开关 / recheckCensus 缺一）—— 复跑对账只是模块里的函数，命令行上没人执行得到（同 §1.05 --quiet 那一族）');
+  }
+  // 两发才是"复跑"：只 probe 一发再和自己对撞 = 恒绿（§5「判据自指 = 永远绿的空尺」在这一维的形状）
+  var probeCalls = (cliBody.match(/probe\(probeOpts\)/g) || []).length;
+  if (probeCalls < 2) {
+    bad.push('CLI 起手那一路只 probe 了 ' + probeCalls + ' 发 —— `--recheck` 要的是**再问一发**，' +
+      '拿同一发读数和自己对撞，漂移结构上量不到');
+  }
   // 「--quiet 只看退出码」这句承诺（AGENTS §1.05）以前没有任何东西执行它 —— 下面四格分别钉
   // 打印函数的三格形状 + CLI 那一发接线，缺一格就回到"文档里有、盘上没有"。
   var sampleQ = classify(cellG(CELLS[0], -1, []));
@@ -859,8 +2420,15 @@ function selftest() {
     return 1;
   }
   console.log('并发判定逐格对照：' + CELLS.filter(function (c) { return !c.kind || c.kind === 'classify'; }).length + ' 格（classify） + ' +
+    CELLS.filter(function (c) { return c.kind === 'win'; }).length + ' 格（命令行那两个窗口口子） + ' +
     CELLS.filter(function (c) { return c.kind === 'plan'; }).length + ' 格（收尾交回 --done） + ' +
-    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节），覆盖 verdict 6 种（quiet / other-reading / writing / orphan-dirty / restored-not-writing / unreadable），出口码 0/1/2 分家');
+    CELLS.filter(function (c) { return c.kind === 'out'; }).length + ' 格（默认出口逐字节） + ' +
+    CELLS.filter(function (c) { return c.kind === 'task'; }).length + ' 格（条目归属 --task=#NN） + ' +
+    CELLS.filter(function (c) { return c.kind === 'argv'; }).length + ' 格（那一发 argv 的形状） + ' +
+    CELLS.filter(function (c) { return c.kind === 'corr'; }).length + ' 格（条子文本 × 盘上 mtime 的盘证对撞） + ' +
+    CELLS.filter(function (c) { return c.kind === 'rc'; }).length + ' 格（同一套参数复跑两发的对账）' +
+    '，覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '）与 state ' + TASK_STATES.length + ' 种、盘证 ' +
+    STAMP_CORRS.length + ' 态（' + STAMP_CORRS.join(' / ') + '），出口码 0/1/2 分家');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
   return 0;
@@ -877,24 +2445,59 @@ function reportLines(v, opts) {
   var raw = v.raw || {};
   if (opts.quiet) return [];
   if (opts.json) {
+    // 自认领那一族在 --json 里也要读得回"为什么没生效"：正文那句是给人看的散文，
+    // 机器只拿 verdict=self-claimed/writing 分不出「名单漏了一份」与「条子不新鲜」。
+    var fd = (raw.dirty || []).filter(function (d) {
+      return typeof d.ageMs === 'number' && d.ageMs <= (raw.windowMs || DEFAULT_WINDOW_MS);
+    });
+    var mc = mineCensus(raw, fd);
+    var justPaths = function (l) { return l.map(function (d) { return normPath(d.path); }); };
     return [JSON.stringify({
       verdict: v.verdict, via: v.via, exit: v.exit, blocked: v.blocked, note: v.note, fix: v.fix || '',
-      windowMs: raw.windowMs, stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
+      // 两维各留各的读数：blocked 是合并后的"这一轮怎么走"，blockedFiles 只回答"文件能不能动"。
+      // 少这一枚，require 进来的人拿不到"是条目挡的还是文件挡的"，只能重新猜一遍。
+      blockedFiles: typeof v.blockedFiles === 'boolean' ? v.blockedFiles : !!v.blocked,
+      task: v.task || null,
+      windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
+      windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
+      stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
+      // 盘证那一维必须机器也读得回（批次 406）：散文那句是给接手的人看的，
+      // require 进来的人只看 verdict 分不出「条子过期」与「条子没有盘证」。
+      stampCorr: raw.stampCorr || '', stampMtimeMs: typeof raw.stampMtimeMs === 'number' ? raw.stampMtimeMs : null,
+      stampMtimeErr: raw.stampMtimeErr || '', stampCorrNote: raw.stampCorrNote || '',
       stampSession: raw.stampSession, stampMode: raw.stampMode || '', dirty: raw.dirty, freshCleanBuild: raw.freshCleanBuild,
+      mine: mc.list, mineCensus: { declared: mc.declared, covered: justPaths(mc.covered), missed: justPaths(mc.missed), before: justPaths(mc.before), unused: mc.unused },
       commitAgeMs: raw.commitAgeMs, concatAgeMs: raw.concatAgeMs, gitErr: raw.gitErr || '', statErr: raw.statErr || ''
     }, null, 1)];
   }
-  return [
-    'verdict=' + v.verdict + '  via=' + v.via + (v.blocked ? '  （本轮收窄）' : '  （可以动）'),
+  // 首行那句"能不能动"必须把两维分开说：文件那一维（blockedFiles）与条目那一维（task.blocked）。
+  // 压成一格的话，「换一条无主的领」会被读成「停工」—— 那是 §2 #12 在出口句上的同形版。
+  var fileBlocked = typeof v.blockedFiles === 'boolean' ? v.blockedFiles : !!v.blocked;
+  var t = v.task || null;
+  var asked = !!(t && t.asked);
+  var tail = fileBlocked ? '  （本轮收窄）'
+    : (asked && t.blocked ? (t.exit === EXIT.unreadable ? '  （文件可以动，条目归属读不出）' : '  （文件可以动，条目归别家）') : '  （可以动）');
+  var out = [
+    'verdict=' + v.verdict + '  via=' + v.via + tail,
     '  ' + v.note,
     v.fix ? '  处置：' + v.fix : '',
     '  读数：stamp ' + raw.stampState + (typeof raw.stampAgeMs === 'number' ? '（距今 ' + mins(raw.stampAgeMs) + '）' : '') +
+      (raw.stampCorr ? ' 盘证=' + raw.stampCorr + (typeof raw.stampMtimeMs === 'number' ? '（mtime 距今 ' + mins(raw.stampMtimeMs) + '）' : '（mtime 读不出）') : '') +
       ' session=' + (raw.stampSession || '(无)') + ' mode=' + (raw.stampMode || '(无)') + ' / 脏 ' + ((raw.dirty || []).length) + ' 份 / ' +
       '窗口内新且脏 ' + ((raw.dirty || []).filter(function (d) { return typeof d.ageMs === 'number' && d.ageMs <= (raw.windowMs || DEFAULT_WINDOW_MS); }).length) + ' 份 / ' +
       '干净但新鲜 ' + (raw.freshCleanBuild || 0) + ' 份 / 最近提交 ' + mins(raw.commitAgeMs) +
       ' / page.js ' + mins(raw.concatAgeMs),
-    '  窗口 ' + Math.round((raw.windowMs || DEFAULT_WINDOW_MS) / 60000) + ' 分钟（--window=<秒> 可换）；这一件只读，一个字节都没写。'
-  ].filter(function (l) { return l !== ''; });
+    raw.windowNote ? '  窗口出处：' + raw.windowNote : '',
+    '  窗口 ' + winMin(raw.windowMs) + ' 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 ' +
+      winMin(WINDOW_CAP_MS) + ' 分钟）；这一件只读，一个字节都没写。'
+  ];
+  // 条目那一维的话追加在**末尾**，不插进文件那一维的四行里 —— 插进去，老那四行就不再是
+  // 「起手那一发对每一轮都是这几行字」（第 38 项 out 格钉的是逐字节，位置变了同样红）。
+  if (asked) {
+    out.push('  条目 #' + t.task + ' 归谁：' + t.note);
+    if (t.fix) out.push('  条目处置：' + t.fix);
+  }
+  return out.filter(function (l) { return l !== ''; });
 }
 
 if (require.main === module) {
@@ -903,28 +2506,69 @@ if (require.main === module) {
   } else if (hasFlag('done')) {
     // 收尾交回（批次 175）：全场唯一动盘的出口。读数走的是 probe() 同一把尺，判据全在 releasePlan 那张表里。
     var pv = probe({
-      windowMs: argNum('window', 0) ? argNum('window', 0) * 1000 : DEFAULT_WINDOW_MS,
+      windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
-      stampMine: hasFlag('stamp-mine')
+      stampMine: hasFlag('stamp-mine'),
+      mine: argStr('mine', '')
     });
     var rr = releaseRun({ g: pv.raw });
     if (hasFlag('json')) console.log(JSON.stringify(rr.json));
     else if (!hasFlag('quiet')) rr.lines.forEach(function (l) { console.log(l); });
     process.exitCode = rr.exit;
   } else {
-    var v = probe({
-      windowMs: argNum('window', 0) ? argNum('window', 0) * 1000 : DEFAULT_WINDOW_MS,
+    var probeOpts = {
+      windowSec: argStr('window', null), windowMin: argStr('window-min', null),
       session: argStr('session', ''),
-      stampMine: hasFlag('stamp-mine')
-    });
+      stampMine: hasFlag('stamp-mine'),
+      mine: argStr('mine', ''),
+      // 只在起手读取那一发问条目归属；--done 那一支不接 --task（交回只看条子，不板块上的 owner，
+      // 否则"替别人删条子"那一族会多一条把板读成许可的路径）。
+      task: argStr('task', '')
+    };
+    var v = probe(probeOpts);
     reportLines(v, { json: hasFlag('json'), quiet: hasFlag('quiet') }).forEach(function (l) { console.log(l); });
     process.exitCode = v.exit;
+    // `--recheck`（批次 406 / 队列 #209）：同一套参数**再问一发**，把两发压成可比形状对账。
+    // 现场那一族是「同一条命令两分钟给出两种判定」—— 换判定的人拿的是不可复跑的放行依据。
+    // 复跑只拿到一发＝读不出（2），不许塌进"一致"；两发不一致＝按没放行（1），不许挑一发绿的用。
+    if (hasFlag('recheck')) {
+      var v2 = probe(probeOpts);
+      var cen = recheckCensus(recheckShape(v), recheckShape(v2));
+      if (hasFlag('json')) {
+        console.log(JSON.stringify({ recheck: cen, a: recheckShape(v), b: recheckShape(v2) }));
+      } else if (!hasFlag('quiet')) {
+        var sa = recheckShape(v), sb = recheckShape(v2);
+        console.log('  复跑第 2 发：' + (sb ? 'verdict=' + sb.verdict + ' via=' + sb.via + ' 盘证=' + sb.stampCorr : '(没跑到)'));
+        if (sa && sb) {
+          console.log('  两发形状：' + RECHECK_KEYS.map(function (r) {
+            return r[1] + ' ' + String(sa[r[0]]) + (String(sa[r[0]]) === String(sb[r[0]]) ? '' : '→' + String(sb[r[0]]));
+          }).join(' / '));
+        }
+        console.log('  ' + cen.note);
+      }
+      if (!cen.same) process.exitCode = cen.exit;
+    }
   }
 }
 
 module.exports = {
   classify: classify, probe: probe, selftest: selftest, readStamp: readStamp, parseStamp: parseStamp,
-  applyStamp: applyStamp, parsePorcelain: parsePorcelain, reportLines: reportLines,
+  applyStamp: applyStamp, applyWindow: applyWindow, cliWindow: cliWindow, winMin: winMin, parsePorcelain: parsePorcelain,
+  reportLines: reportLines,
   releasePlan: releasePlan, releaseRun: releaseRun,
-  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, EXIT: EXIT, CELLS: CELLS
+  // 自认领那一族（批次 301 / 队列 #108）导出来给第 38 项直接问性质，不靠对照表里那句话
+  mineCensus: mineCensus, normPath: normPath,
+  claimBase: claimBase, CLAIM_BASES: CLAIM_BASES, REF_SRC_TXT: REF_SRC_TXT,
+  buildInputs: buildInputs, DEFAULT_WINDOW_MS: DEFAULT_WINDOW_MS, WINDOW_CAP_MS: WINDOW_CAP_MS, EXIT: EXIT, CELLS: CELLS,
+  // argv 那一发（批次 398 / 队列 #201）导出去给第 38 项直接问形状 —— 形状判据只许有一份
+  GIT_STATUS_ARGV: GIT_STATUS_ARGV, argvShapeProblems: argvShapeProblems,
+  VERDICTS: VERDICTS,
+  // 条目归属那一维（批次 319 / 队列 #121）导出来给第 38 项直接问性质，不靠对照表里那句话
+  taskReadout: taskReadout, ownerCensus: ownerCensus, parseTaskArg: parseTaskArg, applyTask: applyTask,
+  cleanOwner: cleanOwner, readBoard: readBoard, TASK_STATES: TASK_STATES,
+  TASK_RELEASED: TASK_RELEASED, BOARD: BOARD,
+  // 条子的**盘证**与**复跑对账**（批次 406 / 队列 #209）：判据只许有一份 —— 第 38 项与 CLI 都问这里，
+  // 别在调用方再抄一份对撞逻辑（抄一份就会有两套口径，#209 那一族正是这么藏的）。
+  stampCorr: stampCorr, STAMP_CORRS: STAMP_CORRS, STAMP_CORR_TOL_MS: STAMP_CORR_TOL_MS, CORR_NOW: CORR_NOW, STAMP: STAMP,
+  recheckShape: recheckShape, recheckCensus: recheckCensus, RECHECK_KEYS: RECHECK_KEYS, RECHECK_SOFT: RECHECK_SOFT, rcV: rcV
 };

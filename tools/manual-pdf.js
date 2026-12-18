@@ -4,6 +4,8 @@
  *
  *   源文件   docs/manual.html          （排版真源，给人改的模板）
  *   产物     使用说明.pdf              （仓库根目录 —— 非技术用户要一眼能看到）
+ *   记录     docs/manual-print.json    （这一份 PDF 印自哪一份 HTML；由 `npm run check`「用户入口守卫」那一项核它 ——
+ *                                        按**名字**指不按编号指：那一项在 tools/README.md 与 check.js 里编号不同）
  *
  * 为什么产物放根目录而不是 docs/：
  *   这份 PDF 是给"完全不懂 GitHub 的同学"看的，放 docs/ 里他们找不到。
@@ -20,11 +22,15 @@
 var fs = require('fs');
 var os = require('os');
 var path = require('path');
+var crypto = require('crypto');
 var spawnSync = require('child_process').spawnSync;
 
 var ROOT = path.join(__dirname, '..');
 var SRC = path.join(ROOT, 'docs', 'manual.html');
 var OUT = path.join(ROOT, '使用说明.pdf');
+// 印刷记录：把「这一份 PDF 印自哪一份 HTML」钉在盘上（队列 #192）。
+// 放 docs/ 而不是根目录 —— 根目录是非技术用户唯一会看的地方，别在那儿堆机器用的件。
+var RECORD = path.join(ROOT, 'docs', 'manual-print.json');
 
 /** 发布附件名固定为 omitone.zip（不带版本号），README 的永久直链依赖它。 */
 var ZIP_NAME = 'omitone.zip';
@@ -78,6 +84,17 @@ function stamp(html, version) {
 }
 
 // ---------------------------------------------------------------------------
+// 2b) 身份摘要
+//
+// 只按**换行折叠后**的字节算：本机 `core.autocrlf=true`，同一份手册在别的机器上
+// 可能是纯 LF 落盘。拿原始字节算摘要会把"换行约定"当成"内容变了"，
+// 于是这把尺在换一台电脑、换一次 clone 时凭空报红 —— 那是 §5 说的会误报的守卫。
+// ---------------------------------------------------------------------------
+function foldNewlines(text) { return text.replace(/\r\n/g, '\n'); }
+function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
+function textSha(text) { return sha256(Buffer.from(foldNewlines(text), 'utf8')); }
+
+// ---------------------------------------------------------------------------
 // 3) 打印
 // ---------------------------------------------------------------------------
 function print(browser, htmlPath, pdfPath, profileDir) {
@@ -104,8 +121,20 @@ function verify(pdfPath) {
     bytes: buf.length,
     pages: (s.match(/\/Type \/Page[^s]/g) || []).length,
     images: (s.match(/\/Subtype \/Image/g) || []).length,
-    fonts: new Set(s.match(/\/BaseFont \/([A-Za-z0-9+\-]+)/g) || []).size
+    fonts: new Set(s.match(/\/BaseFont \/([A-Za-z0-9+\-]+)/g) || []).size,
+    // PDF 自带的打印时刻是明文字节，零依赖就读得到（`Producer=Skia/PDF` 那份 Info 字典）。
+    // 拿它当"这条记录确实描述这一次打印"的凭据，比记录里手写的 `at` 硬 —— 换 PDF 就串不上。
+    created: readPdfCreated(s),
+    sha256: sha256(buf)
   };
+}
+
+/** `D:20261213160723+00'00'` → `2026-12-13T16:07:23+00:00`；读不出返回 null，绝不猜一个。 */
+function readPdfCreated(latin1) {
+  var m = latin1.match(/\/CreationDate\s*\(D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(Z|[+-]\d{2}'?\d{2})/);
+  if (!m) return null;
+  var off = m[7] === 'Z' ? 'Z' : m[7].slice(0, 3) + ':' + m[7].slice(-2);
+  return m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + off;
 }
 
 function waitForPdf(file, timeoutMs) {
@@ -155,6 +184,8 @@ async function main() {
 
   var raw = fs.readFileSync(SRC, 'utf8');
   var result = stamp(raw, version);
+  var srcSha = textSha(raw);
+  var stampedSha = textSha(result.html);
 
   // 临时目录放 %TEMP%：不给 --user-data-dir 会去抢用户正在用的浏览器 profile
   var work = path.join(os.tmpdir(), 'omitone-manual-' + process.pid);
@@ -201,10 +232,46 @@ async function main() {
     return;
   }
 
+  // 印刷记录排在页数闸门**之后**：一份连渲染都没渲染完的 PDF 不配上"已对账"的身份。
+  // 没有这一份记录，`npm run check` 只能拿时间猜"PDF 是不是印自当前 HTML"，而时间猜不准 ——
+  // 先改后印（AGENTS §4 checklist 那个顺序）与先印后改（队列 #192 那一次）在时间轴上同形。
+  fs.writeFileSync(RECORD, JSON.stringify({
+    at: new Date().toISOString(),
+    version: version,
+    pages: info.pages,
+    srcSha256: srcSha,
+    stampedSha256: stampedSha,
+    pdfSha256: info.sha256,
+    pdfCreated: info.created,
+    stamps: result.counts
+  }, null, 2) + '\n', 'utf8');
+
+  console.log('  印刷记录   ' + path.relative(ROOT, RECORD).replace(/\\/g, '/') +
+    '  src ' + srcSha.slice(0, 12) + ' / pdf ' + String(info.sha256).slice(0, 12) +
+    ' / created ' + (info.created || '读不出'));
+  console.log('');
+
   console.log('完成。改内容请改 ' + path.relative(ROOT, SRC).replace(/\\/g, '/') + ' 再跑一次本命令。\n');
 }
 
-main().catch(function (error) {
-  console.error('\n生成失败：' + (error && error.message ? error.message : error));
-  process.exitCode = 1;
-});
+// `npm run check`「用户入口守卫」那一项要拿同一套摘要口径复算 HTML —— 摘要算法只能有一份，
+// 否则两侧算出的 sha 对不上，这条尺就会在"什么都没改"的时候报红（§2 #18 那一族）。
+// 顶部的 `main()` 因此挂在 `require.main` 上：被 require 时只交工具，不许真去开浏览器。
+module.exports = {
+  SRC: SRC,
+  OUT: OUT,
+  RECORD: RECORD,
+  stamp: stamp,
+  foldNewlines: foldNewlines,
+  textSha: textSha,
+  sha256: sha256,
+  readPdfCreated: readPdfCreated,
+  verify: verify
+};
+
+if (require.main === module) {
+  main().catch(function (error) {
+    console.error('\n生成失败：' + (error && error.message ? error.message : error));
+    process.exitCode = 1;
+  });
+}
