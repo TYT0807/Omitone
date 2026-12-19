@@ -6378,7 +6378,7 @@ function checkChannelGate() {
   var FACADE_FROM = 141;   // 批次 140 定了「预览版每做完一轮就往门面补一两句」，从下一轮起要求逐轮表态
   function wsOf(s) { return String(s || '').replace(/\s+/g, ''); }   // 门面那一行是折行的，比之前两侧都去空白
   var ledgerCorpus = [];
-  if (facade) ledgerCorpus.push({ name: facadeFrom, text: wsOf(facade) });
+  if (facade) ledgerCorpus.push({ name: facadeFrom, text: anchorNorm(facade) });
   var curVer = '';
   try { curVer = String(JSON.parse(read('manifest.json')).version || ''); } catch (eV) { curVer = ''; }
   // 历史 Release 页也算「用户看得见的那几页」：转正后门面会精简，前几轮引的片段
@@ -6392,7 +6392,7 @@ function checkChannelGate() {
   } catch (eHist) {}
   ['release-notes-preview.md'].concat(histNotes).concat(curVer ? ['release-notes-' + curVer + '.md'] : []).forEach(function (f) {
     if (!exists(f)) return;
-    var t = wsOf(read(f));
+    var t = anchorNorm(read(f));
     if (t) ledgerCorpus.push({ name: f, text: t });
   });
   var ledger = { total: 0, cited: 0, waived: 0, missing: [], weak: [], notFound: [] };
@@ -6720,14 +6720,19 @@ function checkChannelGate() {
     ['正式版说明', /release-notes-1\.\d+\.\d+\.md|正式版说明|正式版那一页/],
     ['说明书', /docs\/manual\.html|说明书/]
   ];
-  var anchorText = { '门面': facade ? wsOf(facade) : '' };
-  anchorText['预览发布页'] = exists('release-notes-preview.md') ? wsOf(read('release-notes-preview.md')) : '';
+  // ⚠️ 门面那一页是 markdown 混 HTML：`<b>…</b>` 会夹在句子中间。四份来源与片段**两侧同口径**先剥夹排
+  //    再比 —— 批次 444 那句 48 字的门面原话就是被 `<b>` 切成「逐字取不到」的（队列 #257 登记的怀疑，
+  //    批次 446 复量：那枚不是谎，是口径）。双口径对照实测对现行 95 枚存量分账**零改判**（探针出处见台账），
+  //    所以这是把口径修对，⛔ 不是为哪一枚红点迁就判据。
+  function anchorNorm(s) { return wsOf(s).replace(/<[^>]+>/g, ''); }
+  var anchorText = { '门面': facade ? anchorNorm(facade) : '' };
+  anchorText['预览发布页'] = exists('release-notes-preview.md') ? anchorNorm(read('release-notes-preview.md')) : '';
   var offText = '';
   histNotes.concat(curVer ? ['release-notes-' + curVer + '.md'] : []).forEach(function (f) {
-    if (exists(f)) offText += wsOf(read(f));
+    if (exists(f)) offText += anchorNorm(read(f));
   });
   anchorText['正式版说明'] = offText;
-  anchorText['说明书'] = exists('docs/manual.html') ? wsOf(read('docs/manual.html')) : '';
+  anchorText['说明书'] = exists('docs/manual.html') ? anchorNorm(read('docs/manual.html')) : '';
 
   var anchor = { from: ANCHOR_FROM, judged: 0, good: 0, noDecl: [], ambiguous: [], mismatch: [], unreadable: [] };
   var bk = { total: 0, facade: 0, preview: 0, official: 0, manual: 0, multi: 0, none: 0 };
@@ -6735,7 +6740,7 @@ function checkChannelGate() {
     if (s.no < FACADE_FROM || s.mark === null) return;
     var q = s.mark.match(/^`([^`]+)`/);
     if (!q) return;                                  // 「不用补」那一形没有片段可锚，不进这一维
-    var frag = wsOf(q[1]);
+    var frag = anchorNorm(q[1]);
     if (frag.length < 8 || /[*_]/.test(q[1])) return;  // i 格已判「不算证据」，这里不重复记账
     var hitKeys = ANCHOR_KEYS.filter(function (k) {
       return anchorText[k[0]] && anchorText[k[0]].indexOf(frag) >= 0;
@@ -6783,6 +6788,59 @@ function checkChannelGate() {
   if (anchor.mismatch.length) {
     bad.push('锚维不成立：' + anchor.mismatch.join('；') +
       ' —— 症状与批次 443 同一枚：键上写「门面」而引文在别页，门面跟着被误判为已变');
+  }
+
+  // ---- i4b. 门面声称维：「不用补」那一格嘴上说门面还留着某句，那句就得真读得回来（批次 446，队列 #257）----
+  //     #257 登记的那一问是**宽判据**：凡「不用补（…）」括号里的「」都要能在写明的那一份逐字读到。
+  //     批次 446 量下来宽的那一条**不立**：按**尺自己的切节口径**（`### 批次` 标题切节、每节只认紧跟的第一枚）
+  //     「不用补」194 枚里只有 14 枚带「」（7%）。那 14 枚里 ≥8 字的引句有 5 枚长得像命令／工具打印
+  //     （`grep -n "已排除: tools/" tools/build.js` 那一族）、4 枚在四份里一处都取不到 —— 而 4 枚里只有批次 184
+  //     那枚是真·不可复算声称，另 3 枚是「不到五条 bug 就不升版本号」这类**强调号**。宽判据一立就先造 4 枚假红
+  //     —— 判据一造假红就没人信它（AGENTS §5 空尺那一族的镜像）。⚠️ 枚数按**节**不按 bullet 行：全仓 bullet 行
+  //     290 枚（批次 278 那一节写了两枚，尺丢第二枚）、批次号去重 288 枚（批次 197 同号两节），三档量的不是同一件事。
+  //     窄的那一条立：只咬**同一行既声明了「取回口径」、又用了声称式措辞**的那一格。为什么非要口径那一串：
+  //     引用对象得由**显式标记**给，⛔ 不能靠自然语言措辞猜 —— 批次 400 那句「`tools/build.js` 自己印的那一句是」
+  //     说的是日志、不是页面，凭措辞立闸就是把闸装在会误伤的位置上（§2 #18 同一个病）。⛔ 只咬批次 ≥ 446，
+  //     存量按 append-only 只数不判（批次 184 那枚「门面那句『连续换课最多 30 门、六小时重新起账』」两档口径
+  //     都取不到，是历轮真留下的一枚不可复算声称 —— 只在这里点名，⛔ 不回改那一行）。
+  var CLAIM_FROM = 446;
+  var CLAIM_WORDS = /现读仍带|仍写着|原话是|逐字取回|照抄那一?句/;
+  var claim = { from: CLAIM_FROM, judged: 0, good: 0, ambiguous: [], mismatch: [], unreadable: [],
+    noSpan: 0, stockWaived: 0 };
+  sections.forEach(function (s) {
+    if (s.no < FACADE_FROM || s.mark === null || !/^不用补/.test(s.mark)) return;  // 引片段那一形归上面 i4 那一格
+    var spans = String(s.mark).match(/「([^「」]+)」/g) || [];
+    spans = spans.map(function (x) { return anchorNorm(x.slice(1, -1)); }).filter(function (x) { return x.length >= 8; });
+    var dw = s.mark.match(/取回口径[^\n]{0,90}/);
+    if (s.no < CLAIM_FROM) { if (dw && spans.length) claim.stockWaived++; return; }
+    if (!dw || !CLAIM_WORDS.test(s.mark)) return;   // 没声明口径或没声称保留原话 ⇒ 不进这一格，只算射程外
+    claim.judged++;
+    if (!spans.length) { claim.noSpan++; return; }   // 声称了却没给「」原话：等于没声称，单占一格不判红
+    var cn = ANCHOR_KEYS.filter(function (k) { return k[1].test(dw[0]); }).map(function (k) { return k[0]; });
+    if (cn.length !== 1) { claim.ambiguous.push('批次 ' + s.no + '（那一句里认出 ' + cn.length + ' 份：' + cn.join('／') + '）'); return; }
+    if (!anchorText[cn[0]]) { claim.unreadable.push('批次 ' + s.no + '→' + cn[0]); return; }
+    var miss = spans.filter(function (f) { return anchorText[cn[0]].indexOf(f) < 0; });
+    if (miss.length) {
+      claim.mismatch.push('批次 ' + s.no + ' 写明口径是「' + cn[0] + '」，声称留下的那句「' +
+        miss[0].slice(0, 26) + '」却在那一份里逐字取不到（实际命中：' +
+        ANCHOR_KEYS.filter(function (k) { return anchorText[k[0]] && anchorText[k[0]].indexOf(miss[0]) >= 0; })
+          .map(function (k) { return k[0]; }).join('／') + '／或四份都没有）');
+      return;
+    }
+    claim.good++;
+  });
+  if (claim.ambiguous.length) {
+    bad.push('门面声称维：「取回口径」那一句认不出唯一的一份：' + claim.ambiguous.join('；') +
+      ' —— 同一格写两份，下一轮照哪一份翻门面都不对');
+  }
+  if (claim.unreadable.length) {
+    bad.push('门面声称维：写明的口径那一份本轮读不回来：' + claim.unreadable.join('、') +
+      ' —— 这是**读不出**，单独占一格，⛔ 既不塌进「取不到」也不塌进绿（§2 #12）');
+  }
+  if (claim.mismatch.length) {
+    bad.push('门面声称维不成立：' + claim.mismatch.join('；') +
+      ' —— 症状是「不用补」那一格嘴上说门面仍留着某句，下一轮照那句去翻门面却找不到；' +
+      '要么把那句改成真取得到的原话，要么别声称（⛔ 不许为了让这一格闭嘴去改门面）');
   }
 
   // ---- j. verify 的期望必须**按通道**取（#203）----
@@ -6930,6 +6988,11 @@ function checkChannelGate() {
     (anchor.judged ? '' : '（本轮没有可判对象：新节都写「不用补」，这一维没跑不等于锚维都对了）') +
     '；存量只数不判 ' + bk.total + ' 枚 = 门面 ' + bk.facade + '／只预览页 ' + bk.preview +
     '／只正式版说明 ' + bk.official + '／只说明书 ' + bk.manual + '／跨两份 ' + bk.multi + '／四份都取不到 ' + bk.none + '，' +
+    '门面声称维（只判批次 ≥' + claim.from + '）：可判 ' + claim.judged + ' 枚 → 那句真在写明的口径里读到 ' +
+    claim.good + '／口径不唯一 ' + claim.ambiguous.length + '／那一份读不回 ' + claim.unreadable.length +
+    '／写明却取不到 ' + claim.mismatch.length + '／声称了却没给原话 ' + claim.noSpan +
+    (claim.judged ? '' : '（本轮没有可判对象，这一维没跑不等于声称维都对了）') +
+    '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
     '批次号断档：板收口 ' + gap.board + ' 枚' + (gap.boardRead ? '' : '（板读不出，只跑了 HANDOVER 那一维）') +
     ' + HANDOVER 每轮 ' + gap.hand + ' 行 → CHANGELOG 缺节 ' + missAll.length + ' 处' +
     '（板上另有 ' + gap.boardOff + ' 枚不写批次号的收口标题，只数不判），' +
