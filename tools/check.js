@@ -6725,6 +6725,26 @@ function checkChannelGate() {
   //    批次 446 复量：那枚不是谎，是口径）。双口径对照实测对现行 95 枚存量分账**零改判**（探针出处见台账），
   //    所以这是把口径修对，⛔ 不是为哪一枚红点迁就判据。
   function anchorNorm(s) { return wsOf(s).replace(/<[^>]+>/g, ''); }
+  // 存量那一格「不在门面」为什么可以不判（批次 447，队列 #258）：**门面是滚动页**，不是快照 ——
+  //   批次 160 那枚实测 `e24048a`（2026-11-21 加进）→ `6c5f259`（还在）→ `d798bd8`（「门面重排：开发者区移出」删掉），
+  //   登记那天它在门面，今天翻不到是页面自己搬走了。⛔ 所以这一维只数不判，只把「有没有说过出处」现量出来。
+  //   词表只认**动词 + 那一份的名字同现**（距离 ≤60 字），光「提到门面」不算声称 ——
+  //   批次 377 那句「批次 381 近失维把「检测连接」从门面页清掉」是叙述门面被清，不是声称片段取自门面（第一版探针就误收过它）。
+  var TAKE_WORDS = ['取自', '引自', '摘自', '抄自', '来自', '出处', '引 `', '按盘上', '读回来'];
+  var PAGE_WORDS = ['git show main:README.md', 'main:README.md', '门面那一页', '门面页', 'README 那一页',
+    'release-notes-preview.md', '预览发布页', '预览页', 'release-notes-1.', '正式版说明', '正式版那一页',
+    'docs/manual.html', '说明书'];
+  function declaresSource(tail) {
+    for (var ti = 0; ti < TAKE_WORDS.length; ti++) {
+      var a = tail.indexOf(TAKE_WORDS[ti]);
+      if (a < 0) continue;
+      for (var pi = 0; pi < PAGE_WORDS.length; pi++) {
+        var b = tail.indexOf(PAGE_WORDS[pi]);
+        if (b >= 0 && Math.abs(a - b) <= 60) return PAGE_WORDS[pi];
+      }
+    }
+    return '';
+  }
   var anchorText = { '门面': facade ? anchorNorm(facade) : '' };
   anchorText['预览发布页'] = exists('release-notes-preview.md') ? anchorNorm(read('release-notes-preview.md')) : '';
   var offText = '';
@@ -6735,7 +6755,7 @@ function checkChannelGate() {
   anchorText['说明书'] = exists('docs/manual.html') ? anchorNorm(read('docs/manual.html')) : '';
 
   var anchor = { from: ANCHOR_FROM, judged: 0, good: 0, noDecl: [], ambiguous: [], mismatch: [], unreadable: [] };
-  var bk = { total: 0, facade: 0, preview: 0, official: 0, manual: 0, multi: 0, none: 0 };
+  var bk = { total: 0, facade: 0, preview: 0, official: 0, manual: 0, multi: 0, none: 0, decl: 0, bare: 0 };
   sections.forEach(function (s) {
     if (s.no < FACADE_FROM || s.mark === null) return;
     var q = s.mark.match(/^`([^`]+)`/);
@@ -6747,6 +6767,7 @@ function checkChannelGate() {
     }).map(function (k) { return k[0]; });
     if (s.no < ANCHOR_FROM) {                        // 存量：只数不判（改了就不是台账了）
       bk.total++;
+      if (declaresSource(s.mark.replace(/^`[^`]+`/, ''))) bk.decl++; else bk.bare++;
       if (!hitKeys.length) bk.none++;
       else if (hitKeys.length > 1) bk.multi++;
       else if (hitKeys[0] === '门面') bk.facade++;
@@ -6788,6 +6809,13 @@ function checkChannelGate() {
   if (anchor.mismatch.length) {
     bad.push('锚维不成立：' + anchor.mismatch.join('；') +
       ' —— 症状与批次 443 同一枚：键上写「门面」而引文在别页，门面跟着被误判为已变');
+  }
+  // ⚠️ 这一格是「一处都没扫到就单独说话」（AGENTS §5 空尺那一族）：存量全是裸片段有两种成因 —— 那几行被抹平过
+  //    （append-only 台账不许回改），或这一格的词表被拆空。两种都不许读成「存量都干净」（§2 #12）。
+  if (bk.total && !bk.decl) {
+    bad.push('存量 ' + bk.total + ' 枚「门面」引片段里，行内把出处指向某一份的一枚都认不出（' +
+      '全落在「什么都没声明」那一格 ' + bk.bare + ' 枚）—— 要么那几行被抹平过，要么 ' +
+      'TAKE_WORDS／PAGE_WORDS 被拆空；⛔ 这一格红不等于「存量都在说谎」，别据此去改台账');
   }
 
   // ---- i4b. 门面声称维：「不用补」那一格嘴上说门面还留着某句，那句就得真读得回来（批次 446，队列 #257）----
@@ -6987,7 +7015,8 @@ function checkChannelGate() {
     '／那一份读不回 ' + anchor.unreadable.length + '／写明却取不到 ' + anchor.mismatch.length +
     (anchor.judged ? '' : '（本轮没有可判对象：新节都写「不用补」，这一维没跑不等于锚维都对了）') +
     '；存量只数不判 ' + bk.total + ' 枚 = 门面 ' + bk.facade + '／只预览页 ' + bk.preview +
-    '／只正式版说明 ' + bk.official + '／只说明书 ' + bk.manual + '／跨两份 ' + bk.multi + '／四份都取不到 ' + bk.none + '，' +
+    '／只正式版说明 ' + bk.official + '／只说明书 ' + bk.manual + '／跨两份 ' + bk.multi + '／四份都取不到 ' + bk.none +
+    '（行内写明过出处 ' + bk.decl + '／什么都没声明 ' + bk.bare + '；不在门面 ≠ 当轮说谎，门面是滚动页）' +
     '门面声称维（只判批次 ≥' + claim.from + '）：可判 ' + claim.judged + ' 枚 → 那句真在写明的口径里读到 ' +
     claim.good + '／口径不唯一 ' + claim.ambiguous.length + '／那一份读不回 ' + claim.unreadable.length +
     '／写明却取不到 ' + claim.mismatch.length + '／声称了却没给原话 ' + claim.noSpan +
