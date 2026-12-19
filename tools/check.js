@@ -6395,7 +6395,8 @@ function checkChannelGate() {
     var t = anchorNorm(read(f));
     if (t) ledgerCorpus.push({ name: f, text: t });
   });
-  var ledger = { total: 0, cited: 0, waived: 0, missing: [], weak: [], notFound: [] };
+  var ledger = { total: 0, cited: 0, waived: 0, missing: [], weak: [], notFound: [],
+    pending: [], rolled: [], rollUnreadable: [] };
   var sections = [];
   String(read('CHANGELOG.md') || '').split(/\r?\n/).forEach(function (ln) {
     var h = ln.match(/^### 批次\s+(\d+)(?:\D+(\d{4}-\d{2}-\d{2}))?/);
@@ -6412,9 +6413,11 @@ function checkChannelGate() {
     var q = s.mark.match(/^`([^`]+)`/);
     var w = s.mark.match(/^不用补[（(]([^）)]+)[）)]/);
     if (q) {
-      var frag = wsOf(q[1]);
+      // ⚠️ 比对面那几份文本本来就是 anchorNorm 过的（上面 push 进去时），片段这侧只去空白的写法
+      //    会让任何带 HTML 标记的引句**注定取不到**（§2 #18 同一件事两种写法）—— 本轮反向验证 B 案实测。
+      var frag = anchorNorm(q[1]);
       if (frag.length < 8) {
-        ledger.weak.push('批次 ' + s.no + '：引的片段去掉空白只有 ' + frag.length + ' 字 —— 太短的片段谁都能凑上，不算证据');
+        ledger.weak.push('批次 ' + s.no + '：引的片段去掉空白与 HTML 标记只有 ' + frag.length + ' 字 —— 太短的片段谁都能凑上，不算证据');
         return;
       }
       if (/[*_]/.test(q[1])) {
@@ -6424,7 +6427,8 @@ function checkChannelGate() {
       ledger.cited++;
       if (!facade) return;   // 门面读不出时这一格由下面单独说话，不拿"取不到"糊过去
       var where = ledgerCorpus.filter(function (c) { return c.text.indexOf(frag) >= 0; });
-      if (!where.length) ledger.notFound.push('批次 ' + s.no + '「' + String(q[1]).slice(0, 26) + '」');
+      if (!where.length) ledger.pending.push({ no: s.no, date: s.date, frag: frag, mark: s.mark,
+        label: '批次 ' + s.no + '「' + String(q[1]).slice(0, 26) + '」' });
     } else if (w) {
       if (wsOf(w[1]).length < 6) {
         ledger.weak.push('批次 ' + s.no + '：「不用补」的理由去掉空白只有 ' + wsOf(w[1]).length + ' 字，等于没写');
@@ -6449,11 +6453,8 @@ function checkChannelGate() {
         '于是欠记录时现场一片安静（批次 147 实测：146 那三条用户看得见的改动欠了一整天）。' +
         '两种合法写法：`**门面**：` + 反引号包住门面里真有的那一段原话；或 `**门面**：不用补（一句说得出口的理由）`');
     }
-    if (ledger.notFound.length) {
-      bad.push(ledger.notFound.join('；') + ' 引的片段在用户看得见的那几页里取不到（比过：' +
-        ledgerCorpus.map(function (c) { return c.name; }).join(' / ') + '）—— ' +
-        '写了标记不等于补了门面：门面那句话被改写、被整段删掉、或当初根本没写，这一格都该红');
-    }
+    // ⚠️ 「今天取不到」那一格的 bad.push 挪到 i4c 之后（批次 449／队列 #260）：旧节写对的格子
+    //    撞的正是这条 —— 页面自己搬走句子时，这条会把「登记那天取得到」判成谎。
     if (ledger.weak.length) bad.push('「**门面**：」那一行不承重：' + ledger.weak.join('；'));
     if (!facade && ledger.cited > 0) {
       bad.push('i 格没能比：门面那一页读不出（' + facadeRes.why + '），而这一轮有 ' + ledger.cited +
@@ -6747,92 +6748,186 @@ function checkChannelGate() {
   }
   var anchorText = { '门面': facade ? anchorNorm(facade) : '' };
   anchorText['预览发布页'] = exists('release-notes-preview.md') ? anchorNorm(read('release-notes-preview.md')) : '';
+  var offList = histNotes.concat(curVer ? ['release-notes-' + curVer + '.md'] : []);
   var offText = '';
-  histNotes.concat(curVer ? ['release-notes-' + curVer + '.md'] : []).forEach(function (f) {
+  offList.forEach(function (f) {
     if (exists(f)) offText += anchorNorm(read(f));
   });
   anchorText['正式版说明'] = offText;
   anchorText['说明书'] = exists('docs/manual.html') ? anchorNorm(read('docs/manual.html')) : '';
 
-  // ---- i4c. 门面滚动史：旧节「写明门面却取不到」要先问登记那天在不在（批次 448，队列 #259）----
-  //     i4／i4b 的射程是「凡 ≥ 门槛的节每轮重扫」，而 `main:README.md` 会自己搬句子 —— 批次 447 已证它是滚动页，
-  //     #259 问的是这两维每轮重判旧节，下一次门面重排会把上一轮写对的那一格判成谎。本轮把规模量回来：存量 95 枚引片段里
-  //     **21** 枚今天不在门面、却在门面史上有过（探针 `.workbuddy/t448-probe-1fd1c8df.js`，复算口 `node .workbuddy/t448-probe-1fd1c8df.js`；
-  //     枚数是本轮量到的，不是常数 —— 下一轮门面再搬就变），21 枚里「最晚在场日 ≥ 那一节标题的日期」占满，一枚都不算谎。
+  // ---- i4c. 比对面滚动史（四份都算）：旧节「写明口径却取不到」要先问登记那天在不在（批次 448 立／队列 #259，批次 449 放宽／队列 #260）----
+  //     批次 448 那一版只让「门面」那一支去回翻历史，理由是另外三份是一次性写就的发布页。**这个理由本轮被量掉了**：
+  //     三份都会自己丢句子 —— 拿每份「史上出现过的句子单位（≥14 字）」并集对着今天逐字比，取不到的占比
+  //     预览发布页 20/211、说明书 441/1639（含 HTML 标记 churn）、正式版说明 324/1142（含删过的 4 份页名），正控门面 3415/4096
+  //     （探针 `.workbuddy/t449-probe5-1fd1c8df.js`，复算口 `node .workbuddy/t449-probe5-1fd1c8df.js`）。
+  //     ⚠️ 姊妹探针 `.workbuddy/t449-probe2-1fd1c8df.js` 拿存量 95 枚门面引句去撞那三份，各读回「史上有过 **0** 枚」——
+  //     那不是「不会滚」，是那批引句本来就没上过那三份（缺席的证据不能当证据，§2 #20）；所以这一格按**页自己的史**量。
   //     判据分五格，⛔ 不许压成两态：本轮那一节（不享宽限）／旧节且史证在场（宽限）／史证早于那一节（谎）／
-  //     487 发门面逐字没有过（谎）／日期读不出或史读不回（**读不出单独占一格，红**，§2 #12）。
+  //     这一份史上逐字没有过（谎）／日期读不出或史读不回（**读不出单独占一格，红**，§2 #12）。
   //     ⛔ 宽限只给旧节：AGENTS §3 要本轮那一格写「真取得到的一句原话」，本轮那句今天读不回就是谎，翻史也救不了。
-  //     回翻只用两发 git（`git log main -- README.md` + `git cat-file --batch`，实测 487 发 66MB 约 0.5 秒），
-  //     且**惰性建**：本轮没有候选时一发 git 都不起，绿轮的开销与改动前一致。
+  //     回翻只在**有候选时**惰性建（绿轮一发 git 都不起）：门面走 `main`，另外三份走 `HEAD` ——
+  //     ⛔ 不抄 `exp/1.3.4` 那种随版本会烂的常数（§2 #23 同一族）。「正式版说明」是**多份文件**，逐枚 anchorNorm 再拼
+  //     （与上面 today 那一份同一口径），并把**后来删掉的那几份**（`release-notes-1.2.8.md` 一族）也接进史里 ——
+  //     否则「那一页整个被删了」会被读成「这句话从来没说过」。
   var newestSecNo = sections.reduce(function (m, s) { return s.no > m ? s.no : m; }, -1);
-  var facadeHist = { built: false, ok: false, why: '', rows: [] };
-  function buildFacadeHist() {
-    if (facadeHist.built) return facadeHist;
-    facadeHist.built = true;
-    var lg = null;
+  var histCache = {};
+  function gitOut(args) {
     try {
-      lg = spawnSync('git', ['log', '--format=%H\t%ad', '--date=short', 'main', '--', 'README.md'],
-        { encoding: 'utf8', timeout: 60000, cwd: ROOT, maxBuffer: 16 << 20 });
-    } catch (eLg) { facadeHist.why = 'git log 起不来：' + String((eLg && eLg.message) || eLg); return facadeHist; }
-    if (!lg || lg.error || lg.status !== 0) {
-      facadeHist.why = 'git log 读不回' + (lg && lg.error ? '（' + String(lg.error.code || lg.error.message) + '）'
-        : '（退出码 ' + (lg ? lg.status : '无进程') + '：' + String((lg && lg.stderr) || '').split(/\r?\n/)[0] + '）');
-      return facadeHist;
+      var r = spawnSync('git', args, { encoding: 'utf8', timeout: 60000, cwd: ROOT, maxBuffer: 16 << 20 });
+      if (r.error || r.status !== 0) return null;
+      return String(r.stdout || '');
+    } catch (eGit) { return null; }
+  }
+  function histPaths(page) {
+    if (page === '门面') return ['README.md'];
+    if (page === '预览发布页') return ['release-notes-preview.md'];
+    if (page === '说明书') return ['docs/manual.html'];
+    if (page === '正式版说明') {
+      var names = offList.slice();
+      var del = gitOut(['log', '--diff-filter=D', '--name-only', '--format=', 'HEAD', '--', 'release-notes-1.*.md']);
+      if (del === null) return names;   // 删过的页名读不回：只用现存那几份，那一条在下面单独说
+      del.split(/\r?\n/).forEach(function (f) {
+        f = f.trim();
+        if (/^release-notes-1\.\d+\.\d+\.md$/.test(f) && names.indexOf(f) < 0) names.push(f);
+      });
+      return names;
     }
-    var rows = String(lg.stdout || '').split('\n').filter(Boolean).map(function (l) {
+    return null;
+  }
+  /** 一份文件在 ref 上的全部版本，一次 `git log` ＋一次 `git cat-file --batch`；读不全就把原因写进 st 交 false。 */
+  function readHistBlobs(ref, p, st) {
+    var lg = gitOut(['log', '--format=%H\t%ad', '--date=short', ref, '--', p]);
+    if (lg === null) { st.why = 'git log ' + ref + ' -- ' + p + ' 读不回'; return false; }
+    var rows = lg.split('\n').filter(Boolean).map(function (l) {
       var k = l.indexOf('\t');
       return { full: l.slice(0, k), sha: l.slice(0, k).slice(0, 7), date: l.slice(k + 1).trim(), norm: null };
     });
-    if (!rows.length) { facadeHist.why = 'main 上一发动过 README.md 的提交都没有'; return facadeHist; }
+    if (!rows.length) return true;   // 这一枚文件在该 ref 上从没有过提交 —— 空史不等于读不回
     var cat = null;
     try {
       cat = spawnSync('git', ['cat-file', '--batch'], {
-        input: rows.map(function (r) { return r.full + ':README.md'; }).join('\n') + '\n',
+        input: rows.map(function (r) { return r.full + ':' + p; }).join('\n') + '\n',
         timeout: 180000, cwd: ROOT, maxBuffer: 0x7fffffff
       });
-    } catch (eCat) { facadeHist.why = 'cat-file 起不来：' + String((eCat && eCat.message) || eCat); return facadeHist; }
+    } catch (eCat) { st.why = 'cat-file 起不来（' + p + '）：' + String((eCat && eCat.message) || eCat); return false; }
     if (!cat || cat.error || cat.status !== 0) {
-      facadeHist.why = 'cat-file --batch 读不回' + (cat && cat.error ? '（' + String(cat.error.code || cat.error.message) + '）'
+      st.why = 'cat-file --batch 读不回（' + p + '）' + (cat && cat.error ? '（' + String(cat.error.code || cat.error.message) + '）'
         : '（退出码 ' + (cat ? cat.status : '无进程') + '：' + String((cat && cat.stderr) || '').split(/\r?\n/)[0] + '）');
-      return facadeHist;
+      return false;
     }
-    var buf = cat.stdout || Buffer.alloc(0), pos = 0, got = 0, miss = 0;
+    var buf = cat.stdout || Buffer.alloc(0), pos = 0, got = 0, stray = 0, trunc = false;
     while (pos < buf.length && got < rows.length) {
       var nl = buf.indexOf(0x0a, pos);
-      if (nl < 0) break;
-      var hm = buf.slice(pos, nl).toString('utf8').match(/^([0-9a-f]{40}) (\w+) (\d+)$/);
-      if (!hm) { miss++; got++; pos = nl + 1; continue; }   // 「<sha> missing」那一形：占一位但不进比对
+      if (nl < 0) { trunc = true; break; }
+      var head = buf.slice(pos, nl).toString('utf8');
+      var hm = head.match(/^([0-9a-f]{40}) (\w+) (\d+)$/);
+      if (!hm) {
+        // 「<sha>:<path> missing」是**合法应答**：那一发的树里就没有这份文件（删过又恢复的页常见 ——
+        // release-notes-1.2.9.md 的 9 发里有 1 发是这形，探针 .workbuddy/t449-probe8-1fd1c8df.js）。
+        // 它是史里一枚空版本，不是读丢；顶成读不回会把一份好页判成没跑（批次 449 反向验证 C 案实测）。
+        // ⛔ 只有原样回显我们喂进去那一串才算 missing，别的形状仍然算没读全。
+        if (head !== rows[got].full + ':' + p + ' missing') stray++;
+        rows[got].norm = '';
+        got++; pos = nl + 1; continue;
+      }
       var size = Number(hm[3]);
       rows[got].norm = anchorNorm(size > 0 ? buf.slice(nl + 1, nl + 1 + size).toString('utf8') : '');
       got++; pos = nl + 1 + size + 1;
     }
-    if (got !== rows.length || miss || rows.some(function (r) { return r.norm === null; })) {
-      facadeHist.why = '门面史只取回 ' + (got - miss) + '／' + rows.length + ' 发（读全之前不许拿来比）';
-      return facadeHist;
-    }
     cat.stdout = null;
-    facadeHist.rows = rows; facadeHist.ok = true; return facadeHist;
+    if (got !== rows.length || stray || trunc || rows.some(function (r) { return r.norm === null; })) {
+      st.why = p + ' 的史只取回 ' + (got - stray) + '／' + rows.length + ' 发' +
+        (trunc ? '（应答尾部缺一枚换行）' : '') + (stray ? '（' + stray + ' 发应答两种口径都对不上）' : '') +
+        '（读全之前不许拿来比）';
+      return false;
+    }
+    st.rows = st.rows.concat(rows); st.files++;
+    return true;
   }
-  function facadeRolled(frag, secDate, isNewest) {
-    if (isNewest) return { state: 'now' };
+  function buildPageHist(page) {
+    if (histCache[page]) return histCache[page];
+    var st = { ok: false, why: '', rows: [], files: 0 };
+    histCache[page] = st;
+    var paths = histPaths(page);
+    if (!paths) { st.why = '这一份「' + page + '」认不出历史落点（页名不在那四份里）'; return st; }
+    var ref = page === '门面' ? 'main' : 'HEAD';
+    for (var i = 0; i < paths.length; i++) {
+      if (!readHistBlobs(ref, paths[i], st)) return st;
+    }
+    if (!st.rows.length) { st.why = ref + ' 上「' + paths.join('／') + '」一发动过提交都没有'; return st; }
+    st.ok = true; return st;
+  }
+  function pageRolled(frag, secDate, isNewest, page) {
+    if (isNewest) return { state: 'now', page: page };
     if (!secDate) return { state: 'unreadable', why: '那一节的标题里没读到日期' };
-    var h = buildFacadeHist();
+    var h = buildPageHist(page);
     if (!h.ok) return { state: 'unreadable', why: h.why };
     for (var i = 0; i < h.rows.length; i++) {
       if (h.rows[i].norm.indexOf(frag) >= 0) {
         return h.rows[i].date >= secDate
-          ? { state: 'rolled', date: h.rows[i].date, sha: h.rows[i].sha, total: h.rows.length }
-          : { state: 'lie', date: h.rows[i].date, sha: h.rows[i].sha, total: h.rows.length };
+          ? { state: 'rolled', date: h.rows[i].date, sha: h.rows[i].sha, total: h.rows.length, page: page }
+          : { state: 'lie', date: h.rows[i].date, sha: h.rows[i].sha, total: h.rows.length, page: page };
       }
     }
-    return { state: 'never', total: h.rows.length };
+    return { state: 'never', total: h.rows.length, page: page };
   }
   function rollNote(r, s) {
-    if (r.state === 'now') return '（⛔ 这一节是本轮那一节，不享滚动宽限：门面那一格本轮要写「真取得到的一句原话」）';
-    if (r.state === 'lie') return '（回翻 ' + r.total + ' 发门面史：最晚在场 ' + r.date + ' ' + r.sha + '，早于那一节的 ' +
-      (s.date || '无日期') + ' —— 写它那天门面就没有这句话）';
-    if (r.state === 'never') return '（回翻 ' + r.total + ' 发门面史逐字都没有过 —— 门面从来没说过这句）';
+    if (r.state === 'now') return '（⛔ 这一节是本轮那一节，不享滚动宽限：那一格本轮要写「真取得到的一句原话」）';
+    if (r.state === 'lie') return '（回翻 ' + r.total + ' 发' + r.page + '史：最晚在场 ' + r.date + ' ' + r.sha + '，早于那一节的 ' +
+      (s.date || '无日期') + ' —— 写它那天' + r.page + '就没有这句话）';
+    if (r.state === 'never') return '（回翻 ' + r.total + ' 发' + r.page + '史逐字都没有过 —— 这一份从来没说过这句）';
     return '';
+  }
+
+  function namedPages(text) {
+    return ANCHOR_KEYS.filter(function (k) { return k[1].test(text); }).map(function (k) { return k[0]; });
+  }
+  function declaredPage(mark) {
+    var dw = String(mark || '').match(/取回口径[^\n]{0,90}/);
+    if (!dw) return null;
+    var named = namedPages(dw[0]);
+    return named.length === 1 ? named[0] : null;   // 认不出唯一一份时按并集翻；口径那一维由 i4 单独咬
+  }
+  // i 格今天在侧比的是「门面＋预览发布页＋那几份正式版说明」的并集（上面 ledgerCorpus 那一串，不含说明书），
+  // 所以没点名的旧格回翻也要按同一并集来 —— 比对面窄一格宽一格都是把两件事当一件事。
+  var LEDGER_PAGES = ['门面', '预览发布页', '正式版说明'];
+  function rolledUnion(frag, secDate, isNewest, page) {
+    if (page || isNewest || !secDate) return pageRolled(frag, secDate, isNewest, page || LEDGER_PAGES[0]);
+    var whys = [], lie = null, total = 0;
+    for (var i = 0; i < LEDGER_PAGES.length; i++) {
+      var r = pageRolled(frag, secDate, false, LEDGER_PAGES[i]);
+      if (r.state === 'rolled') return r;
+      total += r.total || 0;
+      if (r.state === 'unreadable') whys.push(LEDGER_PAGES[i] + '：' + r.why);
+      else if (r.state === 'lie' && !lie) lie = r;
+    }
+    if (whys.length) return { state: 'unreadable', union: true, why: whys.join('；'), total: total };
+    if (lie) { lie.union = true; return lie; }
+    return { state: 'never', union: true, total: total };
+  }
+  function unionNote(r, c) {
+    if (r.state === 'lie') return '（回翻那三份共 ' + r.total + ' 发史：最晚在场 ' + r.date + ' ' + r.sha +
+      ' 那份' + r.page + '，早于那一节的 ' + (c.date || '无日期') + ' —— 写它那天这三份都没有这句话）';
+    return '（回翻那三份共 ' + r.total + ' 发史逐字都没有过 —— 从来没有哪一份说过这句）';
+  }
+  ledger.pending.forEach(function (c) {
+    var r = rolledUnion(c.frag, c.date, c.no === newestSecNo, declaredPage(c.mark));
+    if (r.state === 'rolled') {
+      ledger.rolled.push('批次 ' + c.no + ' 那枚在 ' + r.date + ' ' + r.sha + ' 那份' + r.page + '上取得到，之后这一份自己搬走了');
+      return;
+    }
+    if (r.state === 'unreadable') { ledger.rollUnreadable.push('批次 ' + c.no + '：' + r.why); return; }
+    ledger.notFound.push(c.label + (r.union ? unionNote(r, c) : rollNote(r, c)));
+  });
+  if (ledger.notFound.length) {
+    bad.push(ledger.notFound.join('；') + ' 引的片段在用户看得见的那几页里取不到（比过：' +
+      ledgerCorpus.map(function (cx) { return cx.name; }).join(' / ') + '）—— ' +
+      '写了标记不等于补了门面：门面那句话被改写、被整段删掉、或当初根本没写，这一格都该红');
+  }
+  if (ledger.rollUnreadable.length) {
+    bad.push('i 格的比对面滚动史读不回：' + ledger.rollUnreadable.join('；') +
+      ' —— 这是**读不出**，单独占一格：读不回既不能拿来判谎，也不能拿来当免罪（§2 #12／#20）');
   }
 
   var anchor = { from: ANCHOR_FROM, judged: 0, good: 0, noDecl: [], ambiguous: [], mismatch: [], unreadable: [], rolled: [], rollUnreadable: [] };
@@ -6860,16 +6955,16 @@ function checkChannelGate() {
     anchor.judged++;
     var dw = s.mark.match(/取回口径[^\n]{0,90}/);
     if (!dw) { anchor.noDecl.push('批次 ' + s.no); return; }
-    var named = ANCHOR_KEYS.filter(function (k) { return k[1].test(dw[0]); }).map(function (k) { return k[0]; });
+    var named = namedPages(dw[0]);
     if (named.length !== 1) {
       anchor.ambiguous.push('批次 ' + s.no + '（那一句里认出 ' + named.length + ' 份：' + named.join('／') + '）');
       return;
     }
     if (!anchorText[named[0]]) { anchor.unreadable.push('批次 ' + s.no + '→' + named[0]); return; }
     if (anchorText[named[0]].indexOf(frag) < 0) {
-      var ro = named[0] === '门面' ? facadeRolled(frag, s.date, s.no === newestSecNo) : { state: 'na' };
+      var ro = pageRolled(frag, s.date, s.no === newestSecNo, named[0]);
       if (ro.state === 'rolled') {
-        anchor.rolled.push('批次 ' + s.no + ' 那枚在 ' + ro.date + ' ' + ro.sha + ' 那份门面上取得到，之后门面自己搬走了');
+        anchor.rolled.push('批次 ' + s.no + ' 那枚在 ' + ro.date + ' ' + ro.sha + ' 那份' + ro.page + '上取得到，之后这一份自己搬走了');
         return;
       }
       if (ro.state === 'unreadable') { anchor.rollUnreadable.push('批次 ' + s.no + '：' + ro.why); return; }
@@ -6898,9 +6993,9 @@ function checkChannelGate() {
       ' —— 症状与批次 443 同一枚：键上写「门面」而引文在别页，门面跟着被误判为已变');
   }
   if (anchor.rollUnreadable.length) {
-    bad.push('门面锚维的滚动史读不回：' + anchor.rollUnreadable.join('；') +
+    bad.push('锚维的比对面滚动史读不回：' + anchor.rollUnreadable.join('；') +
       ' —— 这是**读不出**，单独占一格：既不许因为它读不回就把那一条判成谎（那是没跑），' +
-      '也不许反过来拿「门面也许是搬走了」当免罪（§2 #12／#20）');
+      '也不许反过来拿「这一份也许是搬走了」当免罪（§2 #12／#20）');
   }
   // ⚠️ 这一格是「一处都没扫到就单独说话」（AGENTS §5 空尺那一族）：存量全是裸片段有两种成因 —— 那几行被抹平过
   //    （append-only 台账不许回改），或这一格的词表被拆空。两种都不许读成「存量都干净」（§2 #12）。
@@ -6941,14 +7036,13 @@ function checkChannelGate() {
     if (!anchorText[cn[0]]) { claim.unreadable.push('批次 ' + s.no + '→' + cn[0]); return; }
     var miss = spans.filter(function (f) { return anchorText[cn[0]].indexOf(f) < 0; });
     if (miss.length) {
-      var cr = cn[0] === '门面' ? miss.map(function (f) { return facadeRolled(f, s.date, s.no === newestSecNo); })
-        : [{ state: 'na' }];
+      var cr = miss.map(function (f) { return pageRolled(f, s.date, s.no === newestSecNo, cn[0]); });
       var cu = cr.filter(function (x) { return x.state === 'unreadable'; });
       if (cu.length) { claim.rollUnreadable.push('批次 ' + s.no + '：' + cu[0].why); return; }
       var cg = cr.filter(function (x) { return x.state === 'rolled'; });
       if (cg.length === cr.length) {
         claim.rolled.push('批次 ' + s.no + ' 声称的那 ' + cg.length + ' 句在 ' + cg[0].date + ' ' + cg[0].sha +
-          ' 那份门面上都取得到，之后门面自己搬走了');
+          ' 那份' + cg[0].page + '上都取得到，之后这一份自己搬走了');
         return;
       }
       var cbad = cr.filter(function (x) { return x.state !== 'rolled'; })[0] || { state: 'na' };
@@ -6974,7 +7068,7 @@ function checkChannelGate() {
       '要么把那句改成真取得到的原话，要么别声称（⛔ 不许为了让这一格闭嘴去改门面）');
   }
   if (claim.rollUnreadable.length) {
-    bad.push('门面声称维的滚动史读不回：' + claim.rollUnreadable.join('；') +
+    bad.push('声称维的比对面滚动史读不回：' + claim.rollUnreadable.join('；') +
       ' —— 同一族：读不出单独占一格，⛔ 既不塌进「那句是谎」也不塌进「宽限过了」（§2 #12）');
   }
 
@@ -7116,20 +7210,23 @@ function checkChannelGate() {
     '预览通道口径：真源读回 **' + stance + '**，扫 ' + stanceDocs.length + ' 页、与它反着说 0 处' +
     (stanceUnread.length ? '（读不出 ' + stanceUnread.length + ' 页）' : '') + '，' +
     '门面逐轮登记：批次 ≥' + FACADE_FROM + ' 共 ' + ledger.total + ' 节，引门面 ' + ledger.cited +
-    ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），' +
-    '门面锚维（只判批次 ≥' + anchor.from + '）：可判 ' + anchor.judged + ' 枚 → 口径与片段都对 ' + anchor.good +
+    ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），旧节今天全取不到 ' +
+    (ledger.notFound.length + ledger.rolled.length + ledger.rollUnreadable.length) + ' 枚 = 已滚走 ' +
+    ledger.rolled.length + '／史读不回 ' + ledger.rollUnreadable.length + '／从来没说过 ' + ledger.notFound.length +
+    (ledger.rolled.length ? '（逐枚：' + ledger.rolled.join('；') + '）' : '') + '，' +
+    '锚维（只判批次 ≥' + anchor.from + '，写明的那一份都回翻）：可判 ' + anchor.judged + ' 枚 → 口径与片段都对 ' + anchor.good +
     '／没写口径 ' + anchor.noDecl.length + '／口径不唯一 ' + anchor.ambiguous.length +
     '／那一份读不回 ' + anchor.unreadable.length + '／写明却取不到 ' + anchor.mismatch.length +
-    '／门面后来滚走 ' + anchor.rolled.length + '／滚动史读不回 ' + anchor.rollUnreadable.length +
+    '／比对面后来滚走 ' + anchor.rolled.length + '／滚动史读不回 ' + anchor.rollUnreadable.length +
     (anchor.rolled.length ? '（逐枚：' + anchor.rolled.join('；') + '）' : '') +
     (anchor.judged ? '' : '（本轮没有可判对象：新节都写「不用补」，这一维没跑不等于锚维都对了）') +
     '；存量只数不判 ' + bk.total + ' 枚 = 门面 ' + bk.facade + '／只预览页 ' + bk.preview +
     '／只正式版说明 ' + bk.official + '／只说明书 ' + bk.manual + '／跨两份 ' + bk.multi + '／四份都取不到 ' + bk.none +
-    '（行内写明过出处 ' + bk.decl + '／什么都没声明 ' + bk.bare + '；不在门面 ≠ 当轮说谎，门面是滚动页）' +
-    '门面声称维（只判批次 ≥' + claim.from + '）：可判 ' + claim.judged + ' 枚 → 那句真在写明的口径里读到 ' +
+    '（行内写明过出处 ' + bk.decl + '／什么都没声明 ' + bk.bare + '；不在门面 ≠ 当轮说谎 —— 那四份比对面都会自己搬句子）' +
+    '声称维（只判批次 ≥' + claim.from + '，写明的那一份都回翻）：可判 ' + claim.judged + ' 枚 → 那句真在写明的口径里读到 ' +
     claim.good + '／口径不唯一 ' + claim.ambiguous.length + '／那一份读不回 ' + claim.unreadable.length +
     '／写明却取不到 ' + claim.mismatch.length + '／声称了却没给原话 ' + claim.noSpan +
-    '／门面后来滚走 ' + claim.rolled.length + '／滚动史读不回 ' + claim.rollUnreadable.length +
+    '／比对面后来滚走 ' + claim.rolled.length + '／滚动史读不回 ' + claim.rollUnreadable.length +
     (claim.rolled.length ? '（逐枚：' + claim.rolled.join('；') + '）' : '') +
     (claim.judged ? '' : '（本轮没有可判对象，这一维没跑不等于声称维都对了）') +
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
