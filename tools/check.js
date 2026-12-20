@@ -812,9 +812,9 @@ function checkUserEntryPoints() {
           '它量出来的「对」没有内容（摘掉任意一格，红就点那一格的名）' :
         '体积账本的逐格对照退出码 ' + stRes.status + ' 却没交回任何格子名（末行=' +
           JSON.stringify(stTxt.trim().split(/\r?\n/).pop()) + '）—— 读不出当失败，不许当通过');
-    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) < SIZE_LEDGER_SELF_MIN_CELLS) {
+    } else if (Number(stM[1]) !== Number(stM[2]) || Number(stM[2]) !== SIZE_LEDGER_SELF_MIN_CELLS) {
       problemsHere.push('体积账本的逐格对照只绿 ' + stM[1] + ' / ' + stM[2] + ' 格（下限 ' + SIZE_LEDGER_SELF_MIN_CELLS + '）—— ' +
-        '有格被跳过或被删时，"全绿"这两个字就没有内容');
+        '有格被跳过或被删时，"全绿"这两个字就没有内容；地板比实跑松了同样红（批次 459 钉到实跑）');
     } else {
       var sizeAudit = require('./audit-readme-size.js');
       var sizeAct = sizeAudit.measure();
@@ -1568,14 +1568,14 @@ function ledgerFpRuler(probs) {
   } catch (e) { spawnErr = String((e && e.message) || e); }
   var out = String((run && run.stdout) || '');
   var m = out.match(/自证：(\d+)\s*\/\s*(\d+)\s*格通过/);
-  var FP_MODULE_SELF_MIN_CELLS = 6;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  var FP_MODULE_SELF_MIN_CELLS = 7;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 459 钉到实跑（现读 7）
   if (spawnErr || !run || run.error) {
     probs.push('指纹模块自证跑不动：' + (spawnErr || (run && run.error && run.error.message) || '子进程一个字都没交回来') +
       ' —— 读不出当失败，不许当通过');
   } else if (!m) {
     probs.push('指纹模块自证读不出总账行（退出码 ' + (run && run.status) + '）—— 拿「没扫到」当「通过」是最坏的一种绿，请同步这句 needle');
-  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) < FP_MODULE_SELF_MIN_CELLS) {
-    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 ' + FP_MODULE_SELF_MIN_CELLS + '）');
+  } else if (run.status !== 0 || Number(m[1]) !== Number(m[2]) || Number(m[2]) !== FP_MODULE_SELF_MIN_CELLS) {
+    probs.push('指纹模块自证未全绿：' + m[1] + ' / ' + m[2] + ' 格通过（退出码 ' + run.status + '，格数下限 ' + FP_MODULE_SELF_MIN_CELLS + '，地板已钉到实跑）');
   }
   // 名单只许有一份：**定义**在别的 tools/*.js 里才算第二份（提到这些名字的注释与句子不算 —— 本函数自己就写着）。
   var dup = [];
@@ -4404,6 +4404,9 @@ function checkSwitchBudgetClaim() {
         '\n      读不出当失败，不许因为"文档那 7 处都对上了"就打印通过');
       return;
     }
+    if (rateSelfCells > RATE_SELF_MIN_CELLS) {
+      fail('倍速问价的地板比实跑松了 ' + (rateSelfCells - RATE_SELF_MIN_CELLS) + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '，实跑 ' + rateSelfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
+    }
     if (rateSelfCells < RATE_SELF_MIN_CELLS) {
       fail('倍速问价的逐格对照只报了 ' + rateSelfCells + ' 格（下限 ' + RATE_SELF_MIN_CELLS + '）—— ' +
         '有格被跳过或删掉时，"全绿"这两个字就没有内容；跨族阴性对照那两格（弹题的「道…发」、探针的「问…门」）尤其承重');
@@ -4582,7 +4585,7 @@ function checkSwitchBudgetClaim() {
         + ' 发），别改判据迁就现状；倍速那一族「一支最多问 N 发」是上面那把尺，真源不同，别合并');
       return;
     }
-    var QUIZ_SELF_MIN_CELLS = 14;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）
+    var QUIZ_SELF_MIN_CELLS = 16;   // 同上一族：比较与红名文案都从这一枚读（队列 #158）；批次 459 钉到实跑（现读 16）
     var quizSelfCells = null;
     var quizSelfErr = null;
     for (var qattempt = 0; qattempt < 2; qattempt++) {
@@ -4608,6 +4611,9 @@ function checkSwitchBudgetClaim() {
       fail('弹题问价的逐格对照没跑成或本身是红的：' + String(quizSelfErr) +
         '\n      读不出当失败，不许因为"文档那 8 处都对上了"就打印通过');
       return;
+    }
+    if (quizSelfCells > QUIZ_SELF_MIN_CELLS) {
+      fail('弹题问价的地板比实跑松了 ' + (quizSelfCells - QUIZ_SELF_MIN_CELLS) + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '，实跑 ' + quizSelfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     }
     if (quizSelfCells < QUIZ_SELF_MIN_CELLS) {
       fail('弹题问价的逐格对照只报了 ' + quizSelfCells + ' 格（下限 ' + QUIZ_SELF_MIN_CELLS + '）—— ' +
@@ -4772,6 +4778,9 @@ function checkSwitchBudgetClaim() {
       fail('夹具页数的逐格对照没跑成或本身是红的：' + String(fxSelfErr) +
         '\n      读不出当失败，不许因为"文档那 4 处都对上了"就打印通过');
       return;
+    }
+    if (fxSelfCells > FX_SELF_MIN_CELLS) {
+      fail('夹具页数的地板比实跑松了 ' + (fxSelfCells - FX_SELF_MIN_CELLS) + ' 格（下限 ' + FX_SELF_MIN_CELLS + '，实跑 ' + fxSelfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     }
     if (fxSelfCells < FX_SELF_MIN_CELLS) {
       fail('夹具页数的逐格对照只报了 ' + fxSelfCells + ' 格（下限 ' + FX_SELF_MIN_CELLS + '）—— ' +
@@ -4973,6 +4982,9 @@ function checkSwitchBudgetClaim() {
     fail('起账窗口的逐格对照没跑成或本身是红的：' + String(wSelfErr) +
       '\n      读不出当失败，不许因为"文档那 ' + wreal.claims.length + ' 处都对上了"就打印通过');
     return;
+  }
+  if (wSelfCells > W_SELF_MIN_CELLS) {
+    fail('起账窗口的地板比实跑松了 ' + (wSelfCells - W_SELF_MIN_CELLS) + ' 格（下限 ' + W_SELF_MIN_CELLS + '，实跑 ' + wSelfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   }
   if (wSelfCells < W_SELF_MIN_CELLS) {
     fail('起账窗口的逐格对照只报了 ' + wSelfCells + ' 格（下限 ' + W_SELF_MIN_CELLS + '）—— ' +
@@ -5883,12 +5895,14 @@ function checkProfileSweep() {
   //    射程只圈「输出是机器级大表」那三发：killTree / sweepProfiles 交回的是几行短句，
   //    把它们一起圈进来就是一条会误报的尺（AGENTS §5「会误报的守卫和没有守卫一样害人」）。
   if (portCode) {
+    // 地板住在常量里而非字面量：改一档只动一处（#163「地板不许散在字符串里」，批次 459 内联数字那一发）
+    var READ_BUF_MIN_MIB = 32;   // 本机实测那张 netstat 表 3,580,676 字节；只挡「比实测还窄」，再宽不红（这一族的正确形制是「只挡掉到地板之下」：涨的那一头是好事（多一项／多一枚 witness），改成等式就是把改进判红（批次 459 逐枚验证人时写明））
     var readBuf = portCode.match(/var READ_BUF\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024\s*;/);
     if (!readBuf) {
       bad.push('tools/clear-e2e-ports.js 里那枚读数预算读不出形状（要找 `var READ_BUF = N * 1024 * 1024;`）—— ' +
         '这不等于「预算够宽」，只等于「这一格没量到」（§2 #12）');
-    } else if (Number(readBuf[1]) < 32) {
-      bad.push('读数预算只有 ' + readBuf[1] + ' MiB —— 本机实测那张 netstat 表 3,580,676 字节，窄一档' +
+    } else if (Number(readBuf[1]) < READ_BUF_MIN_MIB) {
+      bad.push('读数预算只有 ' + readBuf[1] + ' MiB（下限 ' + READ_BUF_MIN_MIB + '）—— 本机实测那张 netstat 表 3,580,676 字节，窄一档' +
         '端口自收就在这台机器上静默失明（表现不是崩，是"读不出"还被当成没遗留）');
     }
     var bigReads = 0;
@@ -6829,6 +6843,8 @@ function checkChannelGate() {
   if (pgRunErr) {
     bad.push('印刷记录闸的逐格自测没跑成或本身是红的：' + String(pgRunErr) +
       '\n      读不出当失败 —— 「九格不联网即可核对」这句话不能靠上一轮的绿灯续着');
+  } else if (pgCells > PRINT_GATE_SELF_MIN_CELLS) {
+    bad.push('印刷记录闸的地板比实跑松了 ' + (pgCells - PRINT_GATE_SELF_MIN_CELLS) + ' 格（下限 ' + PRINT_GATE_SELF_MIN_CELLS + '，实跑 ' + pgCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (pgCells < PRINT_GATE_SELF_MIN_CELLS) {
     bad.push('印刷记录闸只报了 ' + pgCells + ' 格（下限 ' + PRINT_GATE_SELF_MIN_CELLS + '）—— 有格被删时"全绿"就没有内容；' +
       '「读不出永不绿」「两成因不并格」「多处不一致不并格」三族尤其承重');
@@ -8289,7 +8305,7 @@ function checkDiagnoseRuleTable(manifest) {
 
   // ---- b. 审计自带的逐格对照真跑一遍（含真仓库那一格）----
     // 本仓「打印数 == 独立数回来的枚数」那一形的现成先例（右值 = gotPins.length）；地板只在等式右值读不出时兜底。
-  var CELLS_MIN = 16;
+  var CELLS_MIN = 96;  // 批次 459 钉到实跑（现读 96）
   var script = path.join(__dirname, 'audit-diagnose-needles.js');
   var stOut = '', stStatus = null, stErr = null;
   for (var attempt = 0; attempt < 2; attempt++) {
@@ -8311,6 +8327,8 @@ function checkDiagnoseRuleTable(manifest) {
     } else if (Number(m[1]) < CELLS_MIN || Number(m[1]) !== gotPins.length) {
       bad.push('逐格对照报 ' + m[1] + ' 格，与代码里的 ' + gotPins.length + ' 格对不上（下限 ' +
         CELLS_MIN + '）—— 有格被跳过或被删时，"全绿"这两个字就没有内容');
+    } else if (CELLS_MIN !== gotPins.length) {
+      bad.push('医生的兜底地板与等式右值对不上：地板 ' + CELLS_MIN + '，本尺自己数回来的 gotPins ' + gotPins.length + ' 枚 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
     } else stCells = Number(m[1]);
   }
 
@@ -10366,7 +10384,7 @@ function checkReleaseLineClaims() {
     if (Array.isArray(rel.CELLS)) {
       cellKeys = rel.CELLS.map(function (c) { return c.key; });
       var REL_SHAPE_MIN_KEYS = 4;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
-      if (cellKeys.length < REL_SHAPE_MIN_KEYS) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（下限 ' + REL_SHAPE_MIN_KEYS + '）—— 有句式被删时，"文档全对"这句话就少了内容');
+      if (cellKeys.length !== REL_SHAPE_MIN_KEYS) bad.push(TOOL + ' 的句式只剩 ' + cellKeys.length + ' 条（地板已钉到实跑 ' + REL_SHAPE_MIN_KEYS + '）—— 有句式被删时，"文档全对"这句话就少了内容；加了一条没回来对文档同样红（批次 459 等式化）');
       if (new Set(cellKeys).size !== cellKeys.length) bad.push(TOOL + ' 的句式 key 有重复：' + cellKeys.join(' / ') + ' —— 命中数会被并成一格，静默少核一条');
     } else bad.push(TOOL + ' 的 CELLS 不是数组 —— 命中数无法逐条句式要求');
     // 掩码只许有一份（口径同第 30/31 项那条硬规矩）
@@ -10477,6 +10495,8 @@ function checkReleaseLineClaims() {
   if (selfErr) {
     bad.push('发布线对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败，不许因为"文档那几处都对上了"就打印通过；这一格不早退，登记面那一族照跑');
+  } else if (selfCells > RELEASE_CLAIM_SELF_MIN_CELLS) {
+    bad.push('发布线对账的地板比实跑松了 ' + (selfCells - RELEASE_CLAIM_SELF_MIN_CELLS) + ' 格（下限 ' + RELEASE_CLAIM_SELF_MIN_CELLS + '，实跑 ' + selfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (selfCells < RELEASE_CLAIM_SELF_MIN_CELLS) {
     bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + RELEASE_CLAIM_SELF_MIN_CELLS + '）—— ' +
       '有格被跳过或删掉时，"全绿"这两个字就没有内容；「门面来源按线别标注」「史实句不算承诺」「身份句」与「冻结口径」四族尤其承重' +
@@ -10598,6 +10618,8 @@ function checkReleaseRetryBackoff() {
   if (selfErr) {
     bad.push('发版重试的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败，不许因为"上一轮 preview 发出去了"就打印通过；这一格不早退，b～g 六族照跑');
+  } else if (selfCells > RETRY_SELF_MIN_CELLS) {
+    bad.push('发版重试的地板比实跑松了 ' + (selfCells - RETRY_SELF_MIN_CELLS) + ' 格（下限 ' + RETRY_SELF_MIN_CELLS + '，实跑 ' + selfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (selfCells < RETRY_SELF_MIN_CELLS) {
     bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + RETRY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容；' +
       '「POST 传输层断不重发」「TLS 之前断的写可重发」「404 不重试」「令牌一次都没被读」四族尤其承重');
@@ -10735,10 +10757,12 @@ function checkReleaseRetryBackoff() {
         break;
       }
     }
-    var PREVIEW_SELF_MIN_CELLS = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    var PREVIEW_SELF_MIN_CELLS = 23;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 459 钉到实跑（现读 23）
     if (pvErr) {
       bad.push('预览 tag 落点的逐格对照没跑成或本身是红的：' + String(pvErr) +
         '\n      读不出当失败 —— 「四态都测到了」这句话不能靠上一轮的绿灯续着');
+    } else if (pvCells > PREVIEW_SELF_MIN_CELLS) {
+      bad.push('预览落点的地板比实跑松了 ' + (pvCells - PREVIEW_SELF_MIN_CELLS) + ' 格（下限 ' + PREVIEW_SELF_MIN_CELLS + '，实跑 ' + pvCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (pvCells < PREVIEW_SELF_MIN_CELLS) {
       bad.push('预览落点只报了 ' + pvCells + ' 格（下限 ' + PREVIEW_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"就没有内容；' +
         '「短号算读不出」「behind 不许自动 push」「回读报错压过号对上」三族尤其承重');
@@ -10850,6 +10874,8 @@ function checkReleaseRetryBackoff() {
     if (swErr) {
       bad.push('附件替换先后的逐格对照没跑成或本身是红的：' + String(swErr) +
         '\n      读不出当失败 —— 「已经改成先传新了」这句话不能靠上一轮的绿灯续着');
+    } else if (swCells > SWAP_SELF_MIN_CELLS) {
+      bad.push('附件替换的地板比实跑松了 ' + (swCells - SWAP_SELF_MIN_CELLS) + ' 格（下限 ' + SWAP_SELF_MIN_CELLS + '，实跑 ' + swCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (swCells < SWAP_SELF_MIN_CELLS) {
       bad.push('附件替换只报了 ' + swCells + ' 格（下限 ' + SWAP_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
         '「传失败不许动旧附件」「摘要不符清掉重传」「等不到 uploaded 就收手」三族尤其承重');
@@ -10962,10 +10988,12 @@ function checkLivePointers() {
   }
   // ⚠️ 这一格**不许早退**（队列 #165）：原先那枚 return 让 b～d 三族（真页对账／接线自证／登记面）在自测红的那一轮整轮没跑，
   //    于是「接线被拆」只剩自测那一头能报警 —— 而它自己正红着，等于两头发不出声（形状同第 42 项 h 格）。
-  var LIVE_POINTER_SELF_MIN_CELLS = 48;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿，批次 425 起加下标与只读名册那两格 51～52，批次 426 起加回写锚撞车名册那一格 53，批次 427 起加 pathspec 排除写法那一格 54（圈号到 ㊿ 用尽，往后用阿拉伯数字），批次 436 起加取证件在场那四格 56～59（盘上 49 格，下限留一格余量）
+  var LIVE_POINTER_SELF_MIN_CELLS = 49;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 390 起台账档占 ⑬～⑱ 六格，批次 405 起出口句那一维占 ㉙～㊶ 十三格，批次 408 起加负命中证人那四格 ㊷～㊺，批次 423 起加把手两通路那三格 ㊻～㊽，批次 424 起加面宽那两格 ㊾～㊿，批次 425 起加下标与只读名册那两格 51～52，批次 426 起加回写锚撞车名册那一格 53，批次 427 起加 pathspec 排除写法那一格 54（圈号到 ㊿ 用尽，往后用阿拉伯数字），批次 436 起加取证件在场那四格 56～59（盘上 49 格，下限留一格余量）；批次 459 钉到实跑（现读 49）
   if (selfErr) {
     bad.push('活指针的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「掩码词真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
+  } else if (cells > LIVE_POINTER_SELF_MIN_CELLS) {
+    bad.push('活指针的地板比实跑松了 ' + (cells - LIVE_POINTER_SELF_MIN_CELLS) + ' 格（下限 ' + LIVE_POINTER_SELF_MIN_CELLS + '，实跑 ' + cells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (cells < LIVE_POINTER_SELF_MIN_CELLS) {
     bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + LIVE_POINTER_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
@@ -11369,6 +11397,8 @@ function checkTokenPolicy() {
   if (selfErr) {
     bad.push('令牌口径的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「豁免名单真在承重」这句话不能靠上一轮的绿灯续着；这一格不早退，b～d 三族照跑');
+  } else if (cells > TOKEN_POLICY_SELF_MIN_CELLS) {
+    bad.push('令牌口径的地板比实跑松了 ' + (cells - TOKEN_POLICY_SELF_MIN_CELLS) + ' 格（下限 ' + TOKEN_POLICY_SELF_MIN_CELLS + '，实跑 ' + cells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (cells < TOKEN_POLICY_SELF_MIN_CELLS) {
     bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + TOKEN_POLICY_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
@@ -11580,6 +11610,9 @@ function checkCommentStripper() {
       else if (r.mode === 'css') cssCells++;
     });
     var STRIP_SRC_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    if (parsed.cells > STRIP_SRC_SELF_MIN_CELLS) {
+      bad.push('剥注释真源的地板比实跑松了 ' + (parsed.cells - STRIP_SRC_SELF_MIN_CELLS) + ' 格（下限 ' + STRIP_SRC_SELF_MIN_CELLS + '，实跑 ' + parsed.cells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
+    }
     if (parsed.cells < STRIP_SRC_SELF_MIN_CELLS) {
       bad.push('真源只报了 ' + parsed.cells + ' 格自证（下限 ' + STRIP_SRC_SELF_MIN_CELLS + '）—— 有格被删掉时，"全绿"这两个字就没有内容');
     }
@@ -11615,6 +11648,8 @@ function checkCommentStripper() {
   if (selfErr) {
     bad.push('剥注释对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败 —— 「副本普查真能抓住一份新副本」这句话不能靠上一轮的绿灯续着；这一格不早退，c～f 四族照跑');
+  } else if (cells > STRIP_CLAIM_SELF_MIN_CELLS) {
+    bad.push('剥注释对账的地板比实跑松了 ' + (cells - STRIP_CLAIM_SELF_MIN_CELLS) + ' 格（下限 ' + STRIP_CLAIM_SELF_MIN_CELLS + '，实跑 ' + cells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (cells < STRIP_CLAIM_SELF_MIN_CELLS) {
     bad.push('逐格对照只报了 ' + cells + ' 格（下限 ' + STRIP_CLAIM_SELF_MIN_CELLS + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
   }
@@ -11846,6 +11881,8 @@ function checkPushBranchGuard() {
   if (selfErr) {
     bad.push('提交目标分支的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败，不许因为"上一轮推上去过"就打印通过');
+  } else if (selfCells > MIN_CELLS) {
+    bad.push('提交目标分支的地板比实跑松了 ' + (selfCells - MIN_CELLS) + ' 格（下限 ' + MIN_CELLS + '，实跑 ' + selfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (selfCells < MIN_CELLS) {
     bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
       '「默认取当前分支」「跨分支只放门面」「分离头指针与读不出各占一格」三族尤其承重');
@@ -11994,7 +12031,8 @@ function checkPushBranchGuard() {
 function checkAgentsCellClaims() {
   var bad = [];
   var TOOL = 'audit-agents-cell-claims.js';
-  var MIN_CELLS = 24;        // 它自己打印的逐格对照枚数下限（现读 27）—— 有格被跳过或删掉时"全绿"就没有内容
+  var MIN_CELLS = 27;        // 它自己打印的逐格对照枚数下限（现读 27）—— 有格被跳过或删掉时"全绿"就没有内容
+  // 这一族的正确形制是「只挡掉到地板之下」：涨的那一头是好事（多一项／多一枚 witness），改成等式就是把改进判红（批次 459 逐枚验证人时写明）。批次 459 现读 witness 4 枚（与地板齐平）
   var MIN_WITNESS = 4;       // 名册里"本尺亲自数真源"的那几枚，一步都不许退成只查句子在不在
   var ROOT = path.join(__dirname, '..');
   var toolPath = path.join(__dirname, TOOL);
@@ -12026,6 +12064,8 @@ function checkAgentsCellClaims() {
   if (selfErr) {
     bad.push('状态格数对账的逐格对照没跑成或本身是红的：' + String(selfErr) +
       ' —— 读不出当失败，不许因为"上一轮对过账"就打印通过');
+  } else if (selfCells > MIN_CELLS) {
+    bad.push('门面格子对账的地板比实跑松了 ' + (selfCells - MIN_CELLS) + ' 格（下限 ' + MIN_CELLS + '，实跑 ' + selfCells + '）—— 工具加了格子没人回来钉地板，那几格余量正是「删掉的那格不会自己喊」的藏身处（批次 459 把「钉到实跑」推广到 `*_SELF_MIN_CELLS` 与逐格对照那一族）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (selfCells < MIN_CELLS) {
     bad.push('逐格对照只报了 ' + selfCells + ' 格（下限 ' + MIN_CELLS + '）—— 有格被跳过或删掉时「全绿」就没有内容；' +
       '「注入必红」与「读不出各占一格」两族尤其承重');
@@ -12374,7 +12414,7 @@ function checkRingRestated() {
       break;
     }
   }
-  var RING_RESTATE_SELF_MIN_CELLS = 13;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var RING_RESTATE_SELF_MIN_CELLS = 14;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）；批次 459 钉到等式右值（现读 14）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -12396,7 +12436,9 @@ function checkRingRestated() {
         '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
     } else if (cells === 0) {
       bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
-    }
+  } else if (RING_RESTATE_SELF_MIN_CELLS !== callSites) {
+    bad.push('环述对账的兜底地板与等式右值对不上：地板 ' + RING_RESTATE_SELF_MIN_CELLS + '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
+  }
   } else if (cells !== null && cells < RING_RESTATE_SELF_MIN_CELLS) {
     bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RING_RESTATE_SELF_MIN_CELLS +
       '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
@@ -12555,7 +12597,7 @@ function checkRuleShape() {
       break;
     }
   }
-  var RULE_SHAPE_SELF_MIN_CELLS = 15;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var RULE_SHAPE_SELF_MIN_CELLS = 16;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）；批次 459 钉到等式右值（现读 16）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -12577,7 +12619,9 @@ function checkRuleShape() {
         '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
     } else if (cells === 0) {
       bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
-    }
+  } else if (RULE_SHAPE_SELF_MIN_CELLS !== callSites) {
+    bad.push('句式形状对账的兜底地板与等式右值对不上：地板 ' + RULE_SHAPE_SELF_MIN_CELLS + '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
+  }
   } else if (cells !== null && cells < RULE_SHAPE_SELF_MIN_CELLS) {
     bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + RULE_SHAPE_SELF_MIN_CELLS +
       '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
@@ -12755,7 +12799,7 @@ function checkLedgerPointers() {
       break;
     }
   }
-  var LEDGER_SELF_MIN_CELLS = 20;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var LEDGER_SELF_MIN_CELLS = 35;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）；批次 459 钉到等式右值（现读 35）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -12777,7 +12821,9 @@ function checkLedgerPointers() {
         '有格被跳过或整段没登记时「全绿」就没有内容；补的是那一格，不是把等式改成两边都读不出');
     } else if (cells === 0) {
       bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
-    }
+  } else if (LEDGER_SELF_MIN_CELLS !== callSites) {
+    bad.push('台账指针的兜底地板与等式右值对不上：地板 ' + LEDGER_SELF_MIN_CELLS + '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
+  }
   } else if (cells !== null && cells < LEDGER_SELF_MIN_CELLS) {
     bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + LEDGER_SELF_MIN_CELLS +
       '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
@@ -12881,7 +12927,7 @@ function checkLedgerPointers() {
         return;
       }
       if (!(f.sec[0] >= 1) || len <= 0 || len > MAX_SEC_LINES) {
-        bad.push(f.label + '（' + f.face + '）读到的段区间是 ' + f.sec[0] + '..' + f.sec[1] + '（' + len +
+        bad.push(f.label + '（' + f.face + '）读到的段区间是 ' + f.sec[0] + '..' + f.sec[1] + '（' + len + ' 行，上限 ' + MAX_SEC_LINES +
           ' 行）—— 不是「最新那一段」的形状；节头正则被改坏时段界会一路吞到文件尾（本轮探针 v1 踩过那一发）');
       }
     });
@@ -13048,7 +13094,7 @@ function checkCtrlChars() {
     selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
   }
   if (mc) cells = Number(mc[1]);
-  var CTRL_SELF_MIN_CELLS = 14;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var CTRL_SELF_MIN_CELLS = 15;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）；批次 459 钉到等式右值（现读 15）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -13069,7 +13115,9 @@ function checkCtrlChars() {
         '有格被跳过或整段没登记时「全绿」就没有内容');
     } else if (cells === 0) {
       bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
-    }
+  } else if (CTRL_SELF_MIN_CELLS !== callSites) {
+    bad.push('控制字符的兜底地板与等式右值对不上：地板 ' + CTRL_SELF_MIN_CELLS + '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
+  }
   } else if (cells !== null && cells < CTRL_SELF_MIN_CELLS) {
     bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + CTRL_SELF_MIN_CELLS + '）');
   }
@@ -13238,7 +13286,9 @@ function checkBuildClaims() {
         '有格被跳过或整段没登记时「全绿」就没有内容');
     } else if (cells === 0) {
       bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
-    }
+  } else if (BUILD_SELF_MIN_CELLS !== callSites) {
+    bad.push('构建说明对账的兜底地板与等式右值对不上：地板 ' + BUILD_SELF_MIN_CELLS + '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 地板若钉在往年那一发，等式读不出那一退就等于没兜（批次 459 把兜底地板也钉到等式右值）');
+  }
   } else if (cells !== null && cells < BUILD_SELF_MIN_CELLS) {
     bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + BUILD_SELF_MIN_CELLS + '）');
   }
@@ -13403,6 +13453,7 @@ function checkBuildClaims() {
 //     账 B 一笔都没记下时本项自己报红 —— 那是记账机制坏了，不许读成"大家都在说话"（§5 空尺）。
 //     读不出（源码读不回／锚点找不到／段里数不到调用点）各占一格单独说话，不许塌进通过（§2 #12）。
 // ---------------------------------------------------------------------------
+// 这一族的正确形制是「只挡掉到地板之下」：涨的那一头是好事（多一项／多一枚 witness），改成等式就是把改进判红（批次 459 逐枚验证人时写明）。批次 459 现读执行段 54 项（当场余量 14）
 var SILENCE_SELF_MIN_ITEMS = 40;
 
 function checkSilenceGuard() {
