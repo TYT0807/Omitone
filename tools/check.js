@@ -7072,6 +7072,164 @@ function checkChannelGate() {
       ' —— 同一族：读不出单独占一格，⛔ 既不塌进「那句是谎」也不塌进「宽限过了」（§2 #12）');
   }
 
+  // ---- i4d. 门面数字维：那一格写了「**N** 字节〔／**M** 行〕」，就按**那一节的日期**问当天门面是多大（批次 450，队列 #261）----
+  //     锚维（i4）与声称维（i4b）咬的都是**句子**，#261 登记的那一问是**数字**：门面再搬一次，那些字节／行数
+  //     没有任何东西会追红。登记轮给的两条路（接同一族「回翻历史」的宽限 / 单独开一维只判最新几节）**都不取**：
+  //     句子史是滚的（同页同一天能重写三次，只能问「曾经在场吗」），尺寸史却是**可枚举的确定函数** ——
+  //     `git cat-file --batch-check` 把 main 上每一发 README.md 的字节量回来（**487** 发），于是每一节都能按
+  //     自己那一天的那枚 blob 直接对，⛔ 不需要宽限，也⛔ 不需要只判最新几节。
+  //     ⚠️ **天粒度是这一维已知的松**（批次 450 落尺后当场量回，复算口 `.workbuddy/t450-sameday-1fd1c8df.py`）：
+  //     `--date=short` 把 487 发压成 **56** 天，其中 **47** 天有 ≥2 发、**44** 天当天尺寸**变过**（最多那天 34 发）——
+  //     天内「先搬后写」分辨不了。撞上时那一格的结论只说「同一天更早那发」，⛔ 不许说成「别的日子」（§1.57：
+  //     报警那一路自己不许说假话）；至于同一天更早那发该不该单独占一格不判谎，排进队列 **#263**。
+  //     落笔前复量（复算口 `node .workbuddy/t450-nums-1fd1c8df.js`）对着 CHANGELOG 全文数：带日期的节 **336** 枚
+  //     （按 `### 批次` 数 **342** 枚 —— 六节标题里没日期）；「**N** 字节」共 **9** 枚，落在门面那一格的 **6** 枚
+  //     （批次 444–449）、别处 **3** 枚；「**N** 行」共 **35** 枚，只有 **3** 枚与字节成对。
+  //     ⚠️ 探针第一版那条 `行\b` 在「**753** 行，」这一形上恒不匹配（`行` 与 `，` 之间没有 `\w` 边界），
+  //     把 35 枚读成 0 枚 —— 落笔前复量才敢写数（§2 #20：0 有两种成因，方向相反）。
+  //     判据只咬门面那一格，理由是**只有它能量回来**：比对面就是 `main:README.md` 那一枚 blob；⛔ 不能从锚维
+  //     那套缓存取 —— `anchorNorm` 剥过空白，字节与行数从那里注定读不回（批次 449 记过的那枚）。别处那几族：
+  //     日志文件的字节数随每发变、diff 净增行数要对着当轮提交才量得回（sha 并非每格都写）、秒数取决于跑它的
+  //     那台机器、当场计数落完盘没有第二个来源 —— 全部**只数不判**并把枚数印进同一行，⛔ 免得这一维绿
+  //     被读成「台账数字都有尺」（§5 空尺那一族的镜像）。
+  var NUM_FROM = 450;
+  var NUM_RE = /\*\*(\d{4,6})\*\*\s*字节(?:／\*\*(\d{2,4})\*\*\s*行)?/g;
+  var num = { from: NUM_FROM, judged: 0, good: 0, noLines: 0, mismatch: [], unreadable: [],
+    stock: 0, stockPass: 0, stockWould: 0, hist: [], histDone: false, histCells: 0, histWhy: '',
+    byteClaims: 0, otherBytes: 0, otherSec: 0, otherCnt: 0 };
+  function facadeSizeHist() {
+    if (num.histDone) return num.hist;                    // 只建一次；建不起来时 hist 恒空，下面单独占一格
+    num.histDone = true;
+    var lg = gitOut(['log', '--format=%H\t%ad', '--date=short', 'main', '--', 'README.md']);
+    if (lg === null) { num.histWhy = 'git log main -- README.md 读不回'; return num.hist; }
+    var rows = lg.split('\n').filter(Boolean).map(function (l) {
+      var k = l.indexOf('\t');
+      return { full: l.slice(0, k), sha: l.slice(0, k).slice(0, 7), date: l.slice(k + 1).trim(), bytes: -1, lines: undefined };
+    });
+    if (!rows.length) { num.histWhy = 'main 上 README.md 一发动过提交都没有'; return num.hist; }
+    var cat = null;
+    try {
+      cat = spawnSync('git', ['cat-file', '--batch-check'], {
+        input: rows.map(function (r) { return r.full + ':README.md'; }).join('\n') + '\n',
+        timeout: 180000, cwd: ROOT, maxBuffer: 0x7fffffff, encoding: 'utf8'
+      });
+    } catch (eSize) {
+      num.histWhy = 'cat-file --batch-check 起不来：' + String((eSize && eSize.message) || eSize); return num.hist;
+    }
+    if (!cat || cat.error || cat.status !== 0) {
+      num.histWhy = 'cat-file --batch-check 读不回（退出码 ' + (cat ? cat.status : '无进程') + '：' +
+        String((cat && cat.stderr) || '').split(/\r?\n/)[0] + '）';
+      return num.hist;
+    }
+    var out = String(cat.stdout || '').split('\n'), got = 0, stray = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var ln = String(out[i] || '').replace(/\r$/, '').trim();
+      var sm = ln.match(/^([0-9a-f]{40}) blob (\d+)$/);
+      if (sm) { rows[i].bytes = Number(sm[2]); got++; }
+      // 「<sha>:<path> missing」与 i4c 同一枚口径：那一发的树里就没有这份文件，是史里一枚**合法空版本**，不是读丢。
+      else if (ln === rows[i].full + ':README.md missing') { rows[i].bytes = 0; got++; }
+      else stray++;
+    }
+    if (stray || got !== rows.length) {
+      num.histWhy = '门面尺寸史只取回 ' + got + '／' + rows.length + ' 发' +
+        (stray ? '（' + stray + ' 发两种口径都对不上）' : '') + '（读全之前不许拿来比）';
+      return num.hist;
+    }
+    num.hist = rows; num.histCells = rows.length;
+    return rows;
+  }
+  function rowLines(row) {                                // 行数只能取本体量；同一发缓存，绿轮最多一两发
+    if (!row) return -1;
+    if (row.lines !== undefined) return row.lines;
+    var body = gitOut(['show', row.full + ':README.md']);
+    row.lines = body === null ? -1 : (body.match(/\n/g) || []).length;
+    return row.lines;
+  }
+  function numCheck(bytes, lines2, secDate) {
+    if (!secDate) return { state: 'nodate' };
+    var rows = facadeSizeHist();
+    if (!rows.length) return { state: 'unreadable', why: num.histWhy || '门面尺寸史没建起来' };
+    var at = null, hit = null;                            // rows 新在前：第一个 date<=D 就是当天在册那枚
+    for (var i = 0; i < rows.length; i++) {
+      if (!at && rows[i].date && rows[i].date <= secDate) at = rows[i];
+      if (!hit && rows[i].bytes === bytes) hit = rows[i];
+      if (at && hit) break;
+    }
+    if (!at) {
+      return { state: 'unreadable', why: '门面史里最晚一发（' + rows[rows.length - 1].date +
+        '）也晚于那一节的 ' + secDate + ' —— 那天 README.md 还没进库，无从问当天多大' };
+    }
+    var al = rowLines(at);
+    if (al < 0) return { state: 'unreadable', why: '当天那一发（' + at.date + ' ' + at.sha + '，' + at.bytes +
+      ' 字节）本体读不回，行数量不了' };
+    if (bytes === at.bytes) {
+      if (lines2 === null || lines2 === al) return { state: 'good', at: at };
+      return { state: 'lines', at: at, al: al, want: lines2 };
+    }
+    if (!hit) return { state: 'never', at: at, al: al, total: rows.length };
+    return { state: 'otherday', at: at, al: al, hit: hit, hl: rowLines(hit), want: lines2, total: rows.length };
+  }
+  sections.forEach(function (s) {
+    if (s.mark === null) return;
+    var hits = String(s.mark).match(NUM_RE) || [];
+    if (!hits.length) return;
+    hits.forEach(function (one) {
+      var tgt = s.no >= NUM_FROM;                                  // 存量只数不判（append-only 台账不许回改）
+      var g = one.match(/^\*\*(\d{4,6})\*\*\s*字节(?:／\*\*(\d{2,4})\*\*\s*行)?$/);
+      if (tgt) num.judged++; else num.stock++;
+      if (!g) {
+        if (tgt) num.unreadable.push('批次 ' + s.no + '：那一枚「字节」声称切不出两个数（读到：' + one.slice(0, 30) + '）');
+        else num.stockWould++;
+        return;
+      }
+      var b = Number(g[1]);
+      var l = g[2] === undefined ? null : Number(g[2]);
+      if (tgt && l === null) num.noLines++;                        // 只报了字节：判得动，但那一格少一枚坐标
+      var r = numCheck(b, l, s.date);
+      if (!tgt) {
+        if (r.state === 'good') num.stockPass++; else num.stockWould++;
+        return;
+      }
+      if (r.state === 'good') { num.good++; return; }
+      if (r.state === 'unreadable') { num.unreadable.push('批次 ' + s.no + '：' + r.why); return; }
+      if (r.state === 'nodate') {
+        num.unreadable.push('批次 ' + s.no + '：那一节的标题里没读到日期 —— 「当天门面多大」无从问起（§2 #12 单占一格）');
+        return;
+      }
+      if (r.state === 'lines') {
+        num.mismatch.push('批次 ' + s.no + '（' + s.date + '）写「' + one + '」：字节对得上当天在册那枚（' +
+          r.at.date + ' ' + r.at.sha + '），行数却写着 ' + r.want + '，那一发实量 ' + r.al +
+          ' 行 —— 两个数不同源，等于其中一个没量过');
+        return;
+      }
+      if (r.state === 'never') {
+        num.mismatch.push('批次 ' + s.no + '（' + s.date + '）写「' + one + '」：回翻 ' + r.total +
+          ' 发门面史没有一发是 ' + b + ' 字节（当天在册的是 ' + r.at.bytes + '／' + r.al + '）—— 这组数字门面从来没量到过');
+        return;
+      }
+      num.mismatch.push('批次 ' + s.no + '（' + s.date + '）写「' + one + '」：当天在册是 ' + r.at.date + ' ' + r.at.sha +
+        ' 那枚（' + r.at.bytes + '／' + r.al + '），' + b + ' 字节只属于 ' + r.hit.date + ' ' + r.hit.sha + ' 那发（那发实量 ' +
+        (r.want !== null && r.want === r.hl ? r.hl + ' 行，与所写行数一致' : ' ' + r.hl + ' 行，而所写是 ' + (r.want === null ? '没写' : r.want) + ' 行') +
+        '）—— ' + (r.hit.date === s.date
+          ? '门面史只比到天粒度，那一格写的是**同一天更早那发**（天内先后量不到；要写准就把 sha 一起写进那一格，⛔ 报警那一路不许说假话 §1.57）'
+          : '拿别的日子的读数当「当天现量」'));
+    });
+  });
+  var ltxt = String(read('CHANGELOG.md') || '');
+  num.byteClaims = (ltxt.match(/\*\*\d{4,6}\*\*\s*字节/g) || []).length;
+  num.otherBytes = num.byteClaims - num.judged - num.stock;
+  num.otherSec = (ltxt.match(/\*\*\d+(?:\.\d+)?\*\*\s*秒/g) || []).length;
+  num.otherCnt = (ltxt.match(/\*\*\d{1,5}\*\*\s*(?:枚|项|格|条|节|发|例)/g) || []).length;
+  if (num.mismatch.length) {
+    bad.push('门面数字维不成立：' + num.mismatch.join('；') +
+      ' —— 症状与锚维同一枚：那一格报了个「当天复量回来」的数，门面搬走之后没有任何东西追。' +
+      '要么把那两个数改成那一天门面真是的尺寸（比对面 = main:README.md 按节日期在册那枚 blob），要么这一格别声称数字；' +
+      '⛔ 不许为了让这一维闭嘴去改门面，也不许回头把判据放宽到「随便哪一发对得上就行」');
+  }
+  if (num.unreadable.length) {
+    bad.push('门面数字维读不出：' + num.unreadable.join('；') +
+      ' —— 单独占一格（§2 #12）：读不回既不能把那组数字判成谎，也不能当它已经对过（#20 同一族）');
+  }
   // ---- j. verify 的期望必须**按通道**取（#203）----
   //     这一族的形状与 c 格刚好配对：c 管"不许把只读核验挡死"，j 管"核验问的话得问在对的通道上"。
   //     批次 149–153 实测：`verify preview` 拿**正式通道**的期望问预览那一发
@@ -7230,6 +7388,15 @@ function checkChannelGate() {
     (claim.rolled.length ? '（逐枚：' + claim.rolled.join('；') + '）' : '') +
     (claim.judged ? '' : '（本轮没有可判对象，这一维没跑不等于声称维都对了）') +
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
+    '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
+    (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
+    '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／对不上 ' + num.mismatch.length +
+    '／读不出 ' + num.unreadable.length + '／只报字节没报行 ' + num.noLines +
+    (num.judged ? '' : '（本轮没有可判对象：批次 ≥' + num.from + ' 的门面那一格里一枚数字声称都没写，这一维没跑不等于数字都对过）') +
+    '；存量 ' + num.stock + ' 枚只数不判（按现行判据复量：当天就对 ' + num.stockPass + '／会红 ' + num.stockWould +
+    ' —— 会红那几枚是立尺之前的账，⛔ 不回改）；同一份台账里射程外的数字型声称 = 别处字节族 ' + num.otherBytes +
+    ' 枚／秒族 ' + num.otherSec + ' 枚／当场计数族 ' + num.otherCnt +
+    ' 枚（那三族落完盘没有第二个来源能算回来，⛔ 这一维绿不等于台账数字都有尺），' +
     '批次号断档：板收口 ' + gap.board + ' 枚' + (gap.boardRead ? '' : '（板读不出，只跑了 HANDOVER 那一维）') +
     ' + HANDOVER 每轮 ' + gap.hand + ' 行 → CHANGELOG 缺节 ' + missAll.length + ' 处' +
     '（板上另有 ' + gap.boardOff + ' 枚不写批次号的收口标题，只数不判），' +
