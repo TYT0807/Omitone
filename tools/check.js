@@ -6386,6 +6386,83 @@ function i4dScanTest() {
   return { pass: n, total: secCases.length + rng.length + clCases.length, bad: bad };
 }
 
+// ---- 批次 455（队列 #266）：i4／i4b／i4c 共用的那几手搬到模块级 ----
+//     为什么搬：这三格各写一份「取回口径」正则（搬之前盘上 3 份字面量），`namedPages` 那一形还有一份 inline 副本；
+//     住在闭包里时模块级的常挂对照喂不进去 —— 改坏它，尺面只会少几枚对象、不会自己红，与「判据被放宽」表现相同
+//     却没有任何东西盯着（批次 454 上游那一族的续集，AGENTS §5「判据自指 = 永远绿的空尺」同一面）。
+var ANCHOR_KEYS = [
+  ['门面', /git show main:README\.md|main:README\.md|门面/],
+  ['预览发布页', /release-notes-preview\.md|预览发布页|预览页|预览\s*release/i],
+  ['正式版说明', /release-notes-1\.\d+\.\d+\.md|正式版说明|正式版那一页/],
+  ['说明书', /docs\/manual\.html|说明书/]
+];
+// 门面那一页是 markdown 混 HTML：`<b>…</b>` 会夹在句子中间，比之前两侧同口径先剥夹排再比。
+function wsOf(s) { return String(s || '').replace(/\s+/g, ''); }   // 门面那一行是折行的，比之前两侧都去空白
+function anchorNorm(s) { return wsOf(s).replace(/<[^>]+>/g, ''); }
+// 「取回口径」那一枚尾巴：三处调用点共用一份源串（§2 第 18 条「同一件事有三个来源，比较前必须先收敛成一种写法」——
+// 这里是同一枚正则有三份字面量）。无 g 标志，所以 `.match()` 不会带走 lastIndex 状态。
+var DW_TAIL_RE_SRC = '取回口径[^\\n]{0,90}';
+var DW_TAIL_RE = new RegExp(DW_TAIL_RE_SRC);
+function dwTail(text) {
+  var m = String(text === undefined || text === null ? '' : text).match(DW_TAIL_RE);
+  return m ? m[0] : '';
+}
+function namedPages(text) {
+  return ANCHOR_KEYS.filter(function (k) { return k[1].test(String(text || '')); }).map(function (k) { return k[0]; });
+}
+// 射程判定收成一手：`<` 的补集。`Number(undefined)` 是 NaN，比较恒 false ⇒ 读不出永远不算「在射程内」（§2 #12）。
+function anchorJudged(no, from) { return Number(no) >= Number(from); }
+// 数子串出现次数 —— 「同一枚字面量盘上有几份」这一维得能从外面喂合成文本测，否则它只能住在闭包里读真源码。
+function countHits(haystack, needle) {
+  var h = String(haystack || ''), n = String(needle || ''), c = 0, at = 0;
+  if (!n) return -1;                       // 空针单独一格，⛔ 不许读成「一份都没有」
+  for (;;) { var i = h.indexOf(n, at); if (i < 0) return c; c++; at = i + n.length; }
+}
+var ANCHOR_SCAN_CELLS_MIN = 18;
+// 常挂对照（纯内存，⛔ 起 git、⛔ 读盘）：钉的是「尺还找不找得到对象」这一维，不是实跑枚数。
+function anchorScanTest() {
+  var keysBefore = ANCHOR_KEYS.map(function (k) { return k[0]; }).join('|');
+  var out = [];
+  function cell(name, ok) { out.push({ name: name, ok: !!ok }); }
+  function only(list) { return list.length === 1 ? list[0] : '#' + list.length; }
+  var tail = dwTail('逐字取回（取回口径：git show main:README.md 那一句）');
+  cell('dwTail 认得那一句', tail.indexOf('取回口径') === 0);
+  cell('dwTail 没声明时给空串', dwTail('不用补（本轮没改用户看得见的任何一页）') === '');
+  cell('dwTail 尾巴不越过上界', dwTail('取回口径' + 'x'.repeat(200)).length <= 4 + 90);
+  cell('dwTail 至少带上后随一字', dwTail('取回口径a').length === 5);
+  cell('dwTail 不吃换行', dwTail('取回口径甲\n乙丙').indexOf('乙丙') < 0);
+  cell('dwTail 对 null 与 undefined 都给空串', dwTail(null) === '' && dwTail(undefined) === '');
+  cell('dwTail 源串锚在开头', DW_TAIL_RE_SRC.indexOf('取回口径') === 0);
+  cell('namedPages 认门面', only(namedPages('门面')) === '门面');
+  cell('namedPages 认 main:README.md', only(namedPages('main:README.md')) === '门面');
+  cell('namedPages 认预览页', only(namedPages('预览页')) === '预览发布页');
+  cell('namedPages 大小写只对预览那一支生效', only(namedPages('预览 RELEASE')) === '预览发布页' &&
+       namedPages('MAIN:README.MD').length === 0);
+  cell('namedPages 认正式版那一页', only(namedPages('正式版那一页')) === '正式版说明');
+  cell('namedPages 认文件名形的正式版说明', only(namedPages('release-notes-1.3.3.md')) === '正式版说明');
+  cell('namedPages 认说明书', only(namedPages('docs/manual.html')) === '说明书');
+  cell('namedPages 两份同现要报得出歧义', namedPages('门面与说明书').length === 2);
+  cell('namedPages 对空串给 0 份', namedPages('').length === 0);
+  cell('anchorNorm 剥夹排又去空白', anchorNorm('<b>门 面</b>那一页') === '门面那一页');
+  cell('anchorNorm 对 null 给空串', anchorNorm(null) === '');
+  cell('wsOf 只去空白不剥标签', wsOf(' a \n\tb ') === 'ab');
+  cell('anchorJudged 下界含自身', anchorJudged(445, 445) === true);
+  cell('anchorJudged 射程外为假', anchorJudged(444, 445) === false);
+  cell('anchorJudged 吃字符串同形', anchorJudged('446', 445) === true);
+  cell('anchorJudged 读不出不算在射程内', anchorJudged(undefined, 445) === false && anchorJudged('', 445) === false);
+  cell('countHits 数得出两份', countHits('甲取回口径乙取回口径丙', '取回口径') === 2);
+  cell('countHits 一处都没有给 0', countHits('甲乙丙', '取回口径') === 0);
+  cell('countHits 空针单独成格', countHits('甲乙', '') === -1);
+  cell('countHits 按针长推进不重叠', countHits('aaaa', 'aa') === 2);
+  cell('锚名集合还是那四枚', keysBefore === '门面|预览发布页|正式版说明|说明书');
+  var pass = out.filter(function (c) { return c.ok; }).length;
+  return {
+    total: out.length, pass: pass,
+    bad: out.filter(function (c) { return !c.ok; }).map(function (c) { return c.name; }),
+    untouched: keysBefore === ANCHOR_KEYS.map(function (k) { return k[0]; }).join('|')
+  };
+}
+
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -6695,7 +6772,7 @@ function checkChannelGate() {
   //     要么引用一段门面里真取得到的原话，要么写清为什么这轮不用补（批次 143 那种只改 README 账目的就是后者）。
   //     ⚠️ 三种"没跑到"各自单独占一格（§2 #12）：一节都扫不到／门面读不出／比对的三份全空。
   var FACADE_FROM = 141;   // 批次 140 定了「预览版每做完一轮就往门面补一两句」，从下一轮起要求逐轮表态
-  function wsOf(s) { return String(s || '').replace(/\s+/g, ''); }   // 门面那一行是折行的，比之前两侧都去空白
+  // wsOf／anchorNorm 于批次 455 搬到模块级（常挂对照要能从外面喂进去）—— 保名，调用点一字未动
   var ledgerCorpus = [];
   if (facade) ledgerCorpus.push({ name: facadeFrom, text: anchorNorm(facade) });
   var curVer = '';
@@ -7026,17 +7103,12 @@ function checkChannelGate() {
   //     本轮一枚可判对象都没有时（新节都写「不用补」）单独说一句「这一维没有可判对象」，
   //     ⛔ 不许被读成「锚维都对了」（AGENTS §5「判据自指＝永远绿的空尺」同一族）。
   var ANCHOR_FROM = 445;
-  var ANCHOR_KEYS = [
-    ['门面', /git show main:README\.md|main:README\.md|门面/],
-    ['预览发布页', /release-notes-preview\.md|预览发布页|预览页|预览\s*release/i],
-    ['正式版说明', /release-notes-1\.\d+\.\d+\.md|正式版说明|正式版那一页/],
-    ['说明书', /docs\/manual\.html|说明书/]
-  ];
+  // ANCHOR_KEYS 于批次 455 搬到模块级（i4／i4b／i4c 三支共用，常挂对照要能从外面喂进去）—— 保名，调用点未动
   // ⚠️ 门面那一页是 markdown 混 HTML：`<b>…</b>` 会夹在句子中间。四份来源与片段**两侧同口径**先剥夹排
   //    再比 —— 批次 444 那句 48 字的门面原话就是被 `<b>` 切成「逐字取不到」的（队列 #257 登记的怀疑，
   //    批次 446 复量：那枚不是谎，是口径）。双口径对照实测对现行 95 枚存量分账**零改判**（探针出处见台账），
   //    所以这是把口径修对，⛔ 不是为哪一枚红点迁就判据。
-  function anchorNorm(s) { return wsOf(s).replace(/<[^>]+>/g, ''); }
+  // anchorNorm 的实现随 wsOf 一起搬到模块级；上面那两句注释讲的还是这一手
   // 存量那一格「不在门面」为什么可以不判（批次 447，队列 #258）：**门面是滚动页**，不是快照 ——
   //   批次 160 那枚实测 `e24048a`（2026-11-21 加进）→ `6c5f259`（还在）→ `d798bd8`（「门面重排：开发者区移出」删掉），
   //   登记那天它在门面，今天翻不到是页面自己搬走了。⛔ 所以这一维只数不判，只把「有没有说过出处」现量出来。
@@ -7191,13 +7263,11 @@ function checkChannelGate() {
     return '';
   }
 
-  function namedPages(text) {
-    return ANCHOR_KEYS.filter(function (k) { return k[1].test(text); }).map(function (k) { return k[0]; });
-  }
+  // namedPages 于批次 455 搬到模块级；i4c 那一处 inline 副本同时收成对它的一次调用（§2 第 18 条）
   function declaredPage(mark) {
-    var dw = String(mark || '').match(/取回口径[^\n]{0,90}/);
+    var dw = dwTail(mark);
     if (!dw) return null;
-    var named = namedPages(dw[0]);
+    var named = namedPages(dw);
     return named.length === 1 ? named[0] : null;   // 认不出唯一一份时按并集翻；口径那一维由 i4 单独咬
   }
   // i 格今天在侧比的是「门面＋预览发布页＋那几份正式版说明」的并集（上面 ledgerCorpus 那一串，不含说明书），
@@ -7252,7 +7322,7 @@ function checkChannelGate() {
     var hitKeys = ANCHOR_KEYS.filter(function (k) {
       return anchorText[k[0]] && anchorText[k[0]].indexOf(frag) >= 0;
     }).map(function (k) { return k[0]; });
-    if (s.no < ANCHOR_FROM) {                        // 存量：只数不判（改了就不是台账了）
+    if (!anchorJudged(s.no, ANCHOR_FROM)) {                        // 存量：只数不判（改了就不是台账了）
       bk.total++;
       if (declaresSource(s.mark.replace(/^`[^`]+`/, ''))) bk.decl++; else bk.bare++;
       if (!hitKeys.length) bk.none++;
@@ -7264,9 +7334,9 @@ function checkChannelGate() {
       return;
     }
     anchor.judged++;
-    var dw = s.mark.match(/取回口径[^\n]{0,90}/);
+    var dw = dwTail(s.mark);
     if (!dw) { anchor.noDecl.push('批次 ' + s.no); return; }
-    var named = namedPages(dw[0]);
+    var named = namedPages(dw);
     if (named.length !== 1) {
       anchor.ambiguous.push('批次 ' + s.no + '（那一句里认出 ' + named.length + ' 份：' + named.join('／') + '）');
       return;
@@ -7337,12 +7407,12 @@ function checkChannelGate() {
     if (s.no < FACADE_FROM || s.mark === null || !/^不用补/.test(s.mark)) return;  // 引片段那一形归上面 i4 那一格
     var spans = String(s.mark).match(/「([^「」]+)」/g) || [];
     spans = spans.map(function (x) { return anchorNorm(x.slice(1, -1)); }).filter(function (x) { return x.length >= 8; });
-    var dw = s.mark.match(/取回口径[^\n]{0,90}/);
-    if (s.no < CLAIM_FROM) { if (dw && spans.length) claim.stockWaived++; return; }
+    var dw = dwTail(s.mark);
+    if (!anchorJudged(s.no, CLAIM_FROM)) { if (dw && spans.length) claim.stockWaived++; return; }
     if (!dw || !CLAIM_WORDS.test(s.mark)) return;   // 没声明口径或没声称保留原话 ⇒ 不进这一格，只算射程外
     claim.judged++;
     if (!spans.length) { claim.noSpan++; return; }   // 声称了却没给「」原话：等于没声称，单占一格不判红
-    var cn = ANCHOR_KEYS.filter(function (k) { return k[1].test(dw[0]); }).map(function (k) { return k[0]; });
+    var cn = namedPages(dw);
     if (cn.length !== 1) { claim.ambiguous.push('批次 ' + s.no + '（那一句里认出 ' + cn.length + ' 份：' + cn.join('／') + '）'); return; }
     if (!anchorText[cn[0]]) { claim.unreadable.push('批次 ' + s.no + '→' + cn[0]); return; }
     var miss = spans.filter(function (f) { return anchorText[cn[0]].indexOf(f) < 0; });
@@ -7561,8 +7631,34 @@ function checkChannelGate() {
   } else if (i4dSc.total < I4D_SCAN_CELLS_MIN) {
     bad.push('i4d 上游的常挂对照从下限 ' + I4D_SCAN_CELLS_MIN + ' 掉到 ' + i4dSc.total + ' 格 —— 删掉的那格不会自己喊');
   }
-  var i4dPureNames = ['i4dSelfTest', 'i4dScanTest', 'ledgerSections', 'facadeClaimParse', 'i4dJudged'];
+  var i4dPureNames = ['i4dSelfTest', 'i4dScanTest', 'ledgerSections', 'facadeClaimParse', 'i4dJudged',
+    'anchorScanTest', 'dwTail', 'namedPages', 'anchorNorm', 'wsOf', 'anchorJudged', 'countHits'];
   var i4dPureSrc = stripComments(read('tools/check.js'));
+  // ---- 批次 455（队列 #266）：i4／i4b／i4c 共用的那几手（锚名表／口径尾巴／归一／射程）的常挂对照 ----
+  //     补这一族的理由与批次 454 同形：这三支吃同一份 `s.mark`，锚名表与口径正则住在闭包里时外面喂不进去，
+  //     改坏它尺面只会少几枚对象、不会自己红。⛔ 拿实跑枚数当下限（那一枚每轮都涨 = 自指分母）。
+  var ancSc = anchorScanTest();
+  if (!ancSc.total) {
+    bad.push('i4／i4b／i4c 上游的常挂对照一格都没跑成（total=0）—— 合成尾巴压根没喂进去，等于这一维没跑（§5 同一形）');
+  } else if (ancSc.pass !== ancSc.total) {
+    bad.push('i4／i4b／i4c 上游的常挂对照 ' + ancSc.pass + '/' + ancSc.total + ' 格没过 —— 锚名表或口径正则被人改宽／改窄时，' +
+      '这三支只会少几枚对象、不会自己红，所以这一族红才是那一族红的前兆：\n      ' + ancSc.bad.join('\n      '));
+  } else if (ancSc.total < ANCHOR_SCAN_CELLS_MIN) {
+    bad.push('i4／i4b／i4c 上游的常挂对照从下限 ' + ANCHOR_SCAN_CELLS_MIN + ' 掉到 ' + ancSc.total + ' 格 —— 删掉的那格不会自己喊');
+  } else if (!ancSc.untouched) {
+    bad.push('i4／i4b／i4c 上游的常挂对照把喂进去的锚名表改动了 —— 那颗判据不再是纯函数（下一格会被上一格污染）');
+  }
+  // 同一枚口径正则剥完注释后盘上只许有一份源串（收之前是 3 份调用 + 1 份定义 = 4 份）。
+  // 针从源串自己派生，⛔ 在这里再写一份正则字面量 —— 第一版就照抄了那枚前缀当针，结果针自己被数进去，
+  // 尺报「有 2 份字面量」而盘上其实只有 1 份（判据的对象把判据自己算了进去，§5 判据自指同一族）。
+  var litProbe = DW_TAIL_RE_SRC.slice(0, DW_TAIL_RE_SRC.indexOf('[') + 1);
+  var dupLit = countHits(i4dPureSrc, litProbe);
+  if (dupLit === -1) {
+    bad.push('口径正则的独占维读不出（countHits 给了 -1）—— 针是空的，这一维不成立，⛔ 当「没有重复」');
+  } else if (dupLit !== 1) {
+    bad.push('「取回口径」那枚正则剥完注释在 tools/check.js 里有 ' + dupLit + ' 份字面量（要 1 份）—— ' +
+      '多抄一份就是同一件事两种口径，将来谁只改其中一份，i4／i4b／i4c 会各说各话（§2 第 18 条同一族）');
+  }
   i4dPureNames.forEach(function (nm) {
     var body = fnBodyAt(i4dPureSrc, nm);
     if (!body) {
@@ -7748,6 +7844,7 @@ function checkChannelGate() {
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
     'i4d 本体自带 ' + i4dSt.total + ' 格纯内存对照全对（吸收批次 452 那六发一次性夹具），' +
     'i4d 上游自带 ' + i4dSc.total + ' 格（切节／切数字／提 sha／射程边界都走同一份代码，⛔ 闭包内抄件），' +
+    'i4／i4b／i4c 上游自带 ' + ancSc.total + ' 格（锚名表／口径尾巴／去空白剥标签／射程边界同一份代码，外加口径字面量独占 ' + dupLit + ' 份），' +
     '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
     (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
     '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／格里点了当天在册那一发 ' + num.bySha + '／对不上 ' + num.mismatch.length +
