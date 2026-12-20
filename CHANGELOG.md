@@ -4,6 +4,17 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 462 · 2026-12-21 · 队列 #273 收口：那句后台补记实战真落环 2 发 —— 可 `rescues` 是被插件自己的换课导航烧掉的
+
+- **收口（批次 462）**：队列 **#273** —— 批次 460 只证到「部署到位」，本轮在实战环境里读回来了：`study displaced, back on study page` 活环 **2 发**，两条都 `spokeFrom:"worker"`，账同步在涨（第 1 发 `rescues:1`／`awayMs:16871`，第 2 发 `rescues:2`／`awayMs:17465`）。⛔ 12-20 那句「部署到位而这一句实战里仍未真说过」不再成立 —— 说过，而且是换课链路上说的。
+- **⚠️ 这一发不是纯读**：现场没有课在跑，实验用的是一枚**自开**的标签页 —— 第 1 发是**手工**把它推去 `i.mooc.chaoxing.com/space/index`（等价于站点顶下线），第 2 发**发生在插件自己的链路里**（环序：`switch learning card before next unit` → `study next unit` → `course switch probing`）。跑完关掉那一枚，现场回到起手的样子（CDP `targets 4`、`sw-study-mem` 回 `tabCount 0`）。
+- **要改口的一格（六件套③的反向验证就在这）**：带全名现读，页面自己那两格 `study displaced, going back` **0 条**、`study displaced, held back` **0 条**；而裸子串 `going back` 命中 **2 条** —— 那 2 条全是补记自己的 hint 里那句「看到它就等于『going back』真发生过」（真源出口 `grep -n "真发生过" background.js`）。**一句尺的读数里坐着它自己要否认的东西**（§2 #22 命中行数 ≠ 调用次数、日志名对上 ≠ 成因对上）：数这一族必须带全名。批次 460 写的「页面那一发常被这次导航掐掉」在本轮现场是**全掐**，不是"常"。
+- **本轮新登一条（队列 #277，判据带出处）**：两发补记的 `href` 落在**两门不同的课**（两枚 `courseId` 逐枚不同；真实编号按公开面卫生不落这份文件），而 `rescues` 记在**同一枚标签页**的账上（`grep -n "function noteTabStudyUrl" background.js` —— `cameBack` 只看 `old.awayAt` 与 `STUDY_AWAY_WINDOW_MS`，**不问这次导航是谁发起的**）。插件换课必经一次「离开学习页→回学习页」，于是**每换一门白烧一次救援预算**，两次即到 `STUDY_RESCUE_CAP=2`，此后一律走 `reason:"rescue-cap"` 的 `gave up` 永久放手。同一环里那 6 条 `gave up` 都是**实验之前**用户自己那枚 `space/index?ws=8` 留下的（`rescues:2`），与本轮实验无关，⛔ 混成一拨。
+- **现场另两格只读复量**：课表 census 49 门 → `need 6／done 39／nopoints 1／empty 3／unreadable 0／blocked 0`（读不出单独占格，本轮量到 0）；`npm run sw-rev` `verdict=match`（磁盘 `background.js` **77300 字节**／sha 前缀 `afb399a4d6c199`）。⛔ 据此说「换课链整体验过」—— 本轮只动 displacement 这一族的取证。
+- **套件（六件套②）**：`npm test` 退出码 **0**；本轮**零进包改动**（没碰 `src/page/`、`background.js`、答题链路）⇒ 按 §3.1 `npm run e2e` 不强制，**本轮未跑**（单独说话，不是跑崩）；版本仍 **1.3.4**（§3.7 不到五条不升号）。
+- **门面**：不用补（本轮零进包改动，用户看得见的行为一条没变；门面那一页只在 `main` 的 `README.md` 上养一份）
+- **复算口（⛔ 抄旧数）**：本轮之前 `^| #` 表行 **141** 枚、`^## 批次 N 收口` 段 **19** 枚、CHANGELOG `^### 批次 ` **354** 枚、HANDOVER `^### 1\.` **91** 枚（四枚都是本轮起手电量回来的，`npm run floor:series` 同轮读 `not-this-round` —— 尺面 `tools/check.js` 一字没动）；本轮加一段收口与一节交接、另新登 **1** 条（#277）→ 本轮后应 **142 / 20 / 355 / 92**。收尾现读 `grep -c '^| #' .workbuddy/partners/board.md`、`grep -c '^### 批次 ' CHANGELOG.md`、`grep -c '^### 1\.' HANDOVER.md` 三发对上才算这行没抄漂。
+
 ### 批次 461 · 2026-12-21 · 队列 #271 收口：跨轮回量那对数只有散文盯着 —— 同一份尺面「行数」读出两形（13629／13630），差 1 且都"对"
 
 - **收口（批次 461）**：队列 **#271** —— 批次 459 把「每轮记一对」定成形制，却**没有任何尺去读它**：复算口是两枚散在散文里的数。本轮把它做成会红的东西 —— 新尺件 `tools/audit-floor-series.js`（入口 `npm run floor:series`，已挂进 `npm test` 链尾），判据三态各占一格：最新段记了但对不上 `stale`、最新段没记而尺面漂了 `unrecorded-drift`、尺面确实没动 `not-this-round` 放行；另有一格 `no-phrase` 钉「整份一枚都没扫到」（退出码 2，§5 空尺禁令 —— ⛔ 塌进通过）。

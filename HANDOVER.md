@@ -2171,6 +2171,11 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
 
+### 1.91 数一句日志说了几次之前必须带全名 —— 补记的 hint 把上一句的名字原样写进了自己句子里（批次 462，队列 #273）
+
+- **可复用教训**：① **hint 文案是会被 grep 命中的正文**：`study displaced, back on study page` 那条的 hint 写着「看到它就等于『going back』真发生过」，于是裸串 `going back` 报 2 条命中而页面那一发实际 **0 条** —— 报出来的比真相多，多的正好是「拿来说这句话没落地」的那两条。② **计数器要先问「它数的是谁」**：`rescues` 数的是「同一枚标签页自愈回学习页几次」，可换课**天生**要先离开学习页再回学习页 —— 于是「换了 2 门课」与「被站点顶回来 2 次」在盘上是同一个数、语义相反，且烧到 `cap=2` 之后真被顶下线也不再救。现场分辨这两形的唯一证据是 `href` 里的 `courseId` 换没换（本轮：换了）。
+- **接手的人请注意**：① 判据现读 `grep -n "function noteTabStudyUrl" background.js`，上限现读 `grep -n "STUDY_RESCUE_CAP" background.js`；② 量这一族一律带全名（`study displaced, going back`／`study displaced, held back`／`study displaced, back on study page`），裸子串命中数一律不当证人（§2 #22）；③ 本轮那枚实验标签页已关掉，`sw-study-mem` 回 `tabCount 0` —— 下一轮要复现得自己重新起一枚，⛔ 拿 12-21 这 2 发当「现场还在跑」；④ 现场那 6 条 `gave up` 是用户自己的 `space/index?ws=8` 留下的历史，与本轮实验无关。
+
 ### 1.90 跨轮回量的数没有一把尺读它 —— 同一份文件「行数」有两形自然读法，差 1 且都"对"（批次 461，队列 #271）
 
 - **可复用教训**：① **「每轮记一对」的『对』字要钉口径**：换行符数与「按 CRLF 切开的元素数」是两种都合理的读法，恒差 1（尾部空元素）；跨轮比的那个数若两形都可能，第一轮就该钉死一形并解释另一形为什么少 1，否则信号形制自己会造假。② **散文里的可量形等于没做**：形制定完必须挂进 `npm test` 链尾才有牙，否则下一轮只会照抄上一轮的数（本轮实测：批次 459 定的那对数，四轮没人复量）。③ **台账点名一次性取证件 = 给它上锁**：活指针闸核的是「文件还在不在」，收口按规矩清缓存就会顶红 —— 要么留档，要么那句不点名。④ **一把新尺的三态不许压两态**：`stale`／`unrecorded-drift` 是真漂（退出码 1），`no-phrase`／`mixed-eol`／`family-absent`／`unreadable` 是读不出（退出码 2），`not-this-round` 是合法放行（0）——「没扫到」与「对不上」处置方向相反。
