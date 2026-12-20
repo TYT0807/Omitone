@@ -1453,7 +1453,7 @@ legacy/                 已停用代码，不会被加载（原因见 legacy/REA
 | `resources/`（装的是 `table.bin`） | 122 KB (3.0%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
 | `icons/` | 28 KB (0.7%) | 三个尺寸的图标 |
-| `background.js` | 74 KB (1.8%) | service worker：跨域 fetch 代理 |
+| `background.js` | 75 KB (1.9%) | service worker：跨域 fetch 代理 |
 | `runtime-log-store.js` + `popup-log-view.js` | 15 KB (0.4%) | 日志 Worker 工厂 + 前端日志视图 |
 | `manifest.json` | 2 KB (0.0%) | 扩展清单 |
 
