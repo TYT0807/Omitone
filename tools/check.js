@@ -6124,7 +6124,8 @@ function sizeJudge(bytes, lines2, secDate, named, rows, lineOf) {
   return { state: 'otherday', at: at, al: al, hit: hit, hl: lineOf(hit), want: lines2, total: rows.length };
 }
 
-// 常挂对照的格数下限（口径同第 33 项那条「删掉的那格不会自己喊」）：只钉下限，加格不碍事
+// 常挂对照的格数下限（口径同第 33 项那条「删掉的那格不会自己喊」）：**钉到实跑** 14 格（批次 457 现量 == 尺面 14）
+//   ⚠️ 加一格就得同时改这枚数 —— 第 34 项那一支「地板比实跑松」会在没改时当场点名（余量＝「删几格不红」的藏身处）
 var I4D_CELLS_MIN = 14;
 
 /* i4d 判据本体的常挂对照（批次 453，队列 #264）—— **纯内存**：喂合成的尺寸史与合成的量行数口径，
@@ -6243,8 +6244,9 @@ function facadeClaimParse(markText) {
   return { claims: claims, named: txt.match(I4D_SHA_RE) || [] };
 }
 
-// 上游对照的格数下限：口径同第 33 项那条「删掉的那格不会自己喊」—— 只钉下限，加格不碍事
-var I4D_SCAN_CELLS_MIN = 20;
+// 常挂对照的格数下限 —— **钉到实跑**（口径同 5389／5923 那两枚「实测 N 格，删任何一格对照都当场红」）：批次 457 把「留余量」那一形收回这一枚 —— 现量 **26** 格（切节 10／射程 4／切数字与提 sha 12 三段表行，数从 `i4dScanTest` 自己报回来那一枚读回）。
+//   ⚠️ 批次 454 立它时写 20 而尺面已印 26 —— 那 6 格余量不是「防未来加格」，是「删六格不红」的藏身处；本轮钉回去。
+var I4D_SCAN_CELLS_MIN = 26;
 
 /* i4d 上游的常挂对照（批次 454，队列 #265）—— **纯内存**：喂合成的台账文本，⛔ 起 git、⛔ 读盘、⛔ 写台账。
    合成文本照盘上真形状抄（现读 `grep -a -m3 '门面.*字节' CHANGELOG.md`，别自己编格式）。
@@ -6418,7 +6420,9 @@ function countHits(haystack, needle) {
   if (!n) return -1;                       // 空针单独一格，⛔ 不许读成「一份都没有」
   for (;;) { var i = h.indexOf(n, at); if (i < 0) return c; c++; at = i + n.length; }
 }
-var ANCHOR_SCAN_CELLS_MIN = 18;
+// 常挂对照的格数下限 —— **钉到实跑**（口径同 5389／5923 那两枚「实测 N 格，删任何一格对照都当场红」）：批次 457 把「留余量」那一形收回这一枚 —— 现量 **28** 格（`anchorScanTest` 段内 `cell('` 那一形 28 发）。
+//   ⚠️ 批次 455 立它时写 18 而尺面已印 28 —— 同一族；加格要同时把这枚数改上去。
+var ANCHOR_SCAN_CELLS_MIN = 28;
 // 常挂对照（纯内存，⛔ 起 git、⛔ 读盘）：钉的是「尺还找不找得到对象」这一维，不是实跑枚数。
 function anchorScanTest() {
   var keysBefore = ANCHOR_KEYS.map(function (k) { return k[0]; }).join('|');
@@ -6542,11 +6546,14 @@ function numVerdict(bytes, lines2, secDate, named, histOf, histWhyOf, lineOf) {
   return { state: 'unreadable', why: histWhyOf() || '门面尺寸史没建起来' };
 }
 
-// 上游对照的格数下限（口径同批次 454 那枚 `I4D_SCAN_CELLS_MIN`）：只钉下限，加格不碍事；⛔ 抄隔壁那两枚数。
-//   这一枚不是拍的：夹具五族现量 7/6/11/5/3 = 32 格，地板要挡的是「整族被删」（删掉的那格不会自己喊），
-//   最小的那族 3 格 → 删掉任一整族最多剩 29 格，所以地板取 30。⚠️ 地板天生挡不住「每族各删一格」，
-//   那一形由 `pass !== total` 那一支管（改坏判据本体必红，批次 456 注入 8 发全红为证）。
-var FACADE_HIST_CELLS_MIN = 30;
+// 常挂对照的格数下限 —— **钉到实跑**（口径同 5389／5923 那两枚「实测 N 格，删任何一格对照都当场红」）：批次 457 把「留余量」那一形收回这一枚 —— 现量 **32** 格（五族 7／6／11／5／3）。
+//   批次 456 曾按「整族被删还剩几格」推出 30 留余量 —— 那一形挡得住删一整族（3 格），挡不住删**单格**
+//   （31 ≥ 30 照样绿）。本轮把盘上 15 处地板逐枚对账（`.workbuddy/t457-survey-1fd1c8df.py` + 逐工具真跑 selftest）：
+//   外部工具那几枚当场 == 实跑（8／12／16／19／20／37），只有批次 454／455／456 立的三枚低于实跑，
+//   而 sw-loaded-rev（12 vs 22）与 check-concurrency（20 vs 109）证明「留余量」那句注释本身就是衰减机制
+//   ⇒ 家规只有一形。⛔ 抄隔壁的数，也 ⛔ 再拿「结构推导」给自己留余量。
+//   ⚠️ 钉到实跑仍挡不住「把 `pass !== total` 改成恒真」那一形 —— 那一形归对照本体＋purity 名单管（批次 456 注入 8 发全红为证）。
+var FACADE_HIST_CELLS_MIN = 32;
 
 /* 门面尺寸史上游的常挂对照（批次 456，队列 #267）—— **纯内存**：喂合成的 git 文本与合成的「跑 git」回调，
    ⛔ 起 git、⛔ 读盘、⛔ 写台账。它钉的正是批次 455 注入取证里那四形「改坏了尺面不红」的代码本体。 */
@@ -7793,6 +7800,9 @@ function checkChannelGate() {
   } else if (i4dSt.pass !== i4dSt.total) {
     bad.push('i4d 的常挂对照 ' + i4dSt.pass + '/' + i4dSt.total + ' 格没过 —— 判据本体被人改宽或改窄了：\n      ' +
       i4dSt.bad.join('\n      '));
+  } else if (i4dSt.total > I4D_CELLS_MIN) {
+    bad.push('i4d 的常挂对照的地板比实跑松了 ' + (i4dSt.total - I4D_CELLS_MIN) + ' 格（下限 ' + I4D_CELLS_MIN + '，实跑 ' + i4dSt.total +
+      '）—— 盘子涨了地板没跟着钉，那几格余量就是「删掉的那格不会自己喊」的藏身处（口径同 5389／5923 那两枚「实测 N 格，钉到实跑」）：要么把这枚数改到实跑，要么在这条注释里写明为什么留余量');
   } else if (i4dSt.total < I4D_CELLS_MIN) {
     bad.push('i4d 的常挂对照从下限 ' + I4D_CELLS_MIN + ' 掉到 ' + i4dSt.total + ' 格 —— 删掉的那格不会自己喊');
   } else if (!i4dSt.untouched) {
@@ -7809,6 +7819,9 @@ function checkChannelGate() {
   } else if (i4dSc.pass !== i4dSc.total) {
     bad.push('i4d 上游的常挂对照 ' + i4dSc.pass + '/' + i4dSc.total + ' 格没过 —— 切节／切数字／提 sha 任一手被人改坏时，' +
       '实跑只会少几枚对象、不会自己红，所以这一族红才是那一族红的前兆：\n      ' + i4dSc.bad.join('\n      '));
+  } else if (i4dSc.total > I4D_SCAN_CELLS_MIN) {
+    bad.push('i4d 上游的常挂对照的地板比实跑松了 ' + (i4dSc.total - I4D_SCAN_CELLS_MIN) + ' 格（下限 ' + I4D_SCAN_CELLS_MIN + '，实跑 ' + i4dSc.total +
+      '）—— 盘子涨了地板没跟着钉，那几格余量就是「删掉的那格不会自己喊」的藏身处（口径同 5389／5923 那两枚「实测 N 格，钉到实跑」）：要么把这枚数改到实跑，要么在这条注释里写明为什么留余量');
   } else if (i4dSc.total < I4D_SCAN_CELLS_MIN) {
     bad.push('i4d 上游的常挂对照从下限 ' + I4D_SCAN_CELLS_MIN + ' 掉到 ' + i4dSc.total + ' 格 —— 删掉的那格不会自己喊');
   }
@@ -7826,6 +7839,9 @@ function checkChannelGate() {
   } else if (ancSc.pass !== ancSc.total) {
     bad.push('i4／i4b／i4c 上游的常挂对照 ' + ancSc.pass + '/' + ancSc.total + ' 格没过 —— 锚名表或口径正则被人改宽／改窄时，' +
       '这三支只会少几枚对象、不会自己红，所以这一族红才是那一族红的前兆：\n      ' + ancSc.bad.join('\n      '));
+  } else if (ancSc.total > ANCHOR_SCAN_CELLS_MIN) {
+    bad.push('i4／i4b／i4c 上游的常挂对照的地板比实跑松了 ' + (ancSc.total - ANCHOR_SCAN_CELLS_MIN) + ' 格（下限 ' + ANCHOR_SCAN_CELLS_MIN + '，实跑 ' + ancSc.total +
+      '）—— 盘子涨了地板没跟着钉，那几格余量就是「删掉的那格不会自己喊」的藏身处（口径同 5389／5923 那两枚「实测 N 格，钉到实跑」）：要么把这枚数改到实跑，要么在这条注释里写明为什么留余量');
   } else if (ancSc.total < ANCHOR_SCAN_CELLS_MIN) {
     bad.push('i4／i4b／i4c 上游的常挂对照从下限 ' + ANCHOR_SCAN_CELLS_MIN + ' 掉到 ' + ancSc.total + ' 格 —— 删掉的那格不会自己喊');
   } else if (!ancSc.untouched) {
@@ -7842,6 +7858,9 @@ function checkChannelGate() {
   } else if (fhSc.pass !== fhSc.total) {
     bad.push('门面尺寸史上游的常挂对照 ' + fhSc.pass + '/' + fhSc.total + ' 格没过 —— 那几支只在 git 读不回时才走，' +
       '改坏它们实跑尺面逐字不变，所以这一族红才是那一族红的前兆：\n      ' + fhSc.bad.join('\n      '));
+  } else if (fhSc.total > FACADE_HIST_CELLS_MIN) {
+    bad.push('门面尺寸史上游的常挂对照的地板比实跑松了 ' + (fhSc.total - FACADE_HIST_CELLS_MIN) + ' 格（下限 ' + FACADE_HIST_CELLS_MIN + '，实跑 ' + fhSc.total +
+      '）—— 盘子涨了地板没跟着钉，那几格余量就是「删掉的那格不会自己喊」的藏身处（口径同 5389／5923 那两枚「实测 N 格，钉到实跑」）：要么把这枚数改到实跑，要么在这条注释里写明为什么留余量');
   } else if (fhSc.total < FACADE_HIST_CELLS_MIN) {
     bad.push('门面尺寸史上游的常挂对照从下限 ' + FACADE_HIST_CELLS_MIN + ' 掉到 ' + fhSc.total + ' 格 —— 删掉的那格不会自己喊');
   } else if (fhSc.noBatchProof) {
