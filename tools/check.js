@@ -7082,6 +7082,16 @@ function checkChannelGate() {
   //     `--date=short` 把 487 发压成 **56** 天，其中 **47** 天有 ≥2 发、**44** 天当天尺寸**变过**（最多那天 34 发）——
   //     天内「先搬后写」分辨不了。撞上时那一格的结论只说「同一天更早那发」，⛔ 不许说成「别的日子」（§1.57：
   //     报警那一路自己不许说假话）；至于同一天更早那发该不该单独占一格不判谎，排进队列 **#263**。
+  //     批次 452（队列 #263）裁的是**维持红 + 把 sha 变成真出口**，⛔ 不拆成「只报不判」那一格：当天在册哪几发是
+  //     **可枚举**的，拆成只报等于把「那天尺寸搬过」那 44/56 天整族放行。动手前量回两枚（复算口
+  //     `node .workbuddy/t452-sameday.js`）：门面格里 **8** 枚数字声称**所在那 8 节全都手写了 sha**（295 节带门面
+  //     格的里有 **18** 节带 sha），而旧尺对那枚 sha **只印不读** —— 落尺前那一版里那枚 sha 正则的字面串命中
+  //     **0** 次（取证 `.workbuddy/t452-exitph-1fd1c8df.log`，本轮起读才变 **1**）。尺自己建议的动作它不吃：
+  //     照做的那一格照样红。今起读（判据落点现读 `grep -n shaok tools/check.js`）：只认**当天在册**
+  //     那一发，别的日子的 sha 翻不了绿。
+  //     同一轮裁 ⛔ 不立「每条数字声称自带可重跑收据」：射程外那三族今天重数是 别处字节 **3**／秒 **4**／
+  //     当场计数 **530** 枚，而全文带「复算口」字样的只有 **12** 处 —— 分母自己每轮在涨（立尺那轮记的是 504），
+  //     这一族没有第二个来源能算回来（判据自指那一形，§5）；要收据只能要**有比对面**的那一族，就是门面尺寸。
   //     落笔前复量（复算口 `node .workbuddy/t450-nums-1fd1c8df.js`）对着 CHANGELOG 全文数：带日期的节 **336** 枚
   //     （按 `### 批次` 数 **342** 枚 —— 六节标题里没日期）；「**N** 字节」共 **9** 枚，落在门面那一格的 **6** 枚
   //     （批次 444–449）、别处 **3** 枚；「**N** 行」共 **35** 枚，只有 **3** 枚与字节成对。
@@ -7094,7 +7104,7 @@ function checkChannelGate() {
   //     被读成「台账数字都有尺」（§5 空尺那一族的镜像）。
   var NUM_FROM = 450;
   var NUM_RE = /\*\*(\d{4,6})\*\*\s*字节(?:／\*\*(\d{2,4})\*\*\s*行)?/g;
-  var num = { from: NUM_FROM, judged: 0, good: 0, noLines: 0, mismatch: [], unreadable: [],
+  var num = { from: NUM_FROM, judged: 0, good: 0, bySha: 0, noLines: 0, mismatch: [], unreadable: [],
     stock: 0, stockPass: 0, stockWould: 0, hist: [], histDone: false, histCells: 0, histWhy: '',
     byteClaims: 0, otherBytes: 0, otherSec: 0, otherCnt: 0 };
   function facadeSizeHist() {
@@ -7145,7 +7155,7 @@ function checkChannelGate() {
     row.lines = body === null ? -1 : (body.match(/\n/g) || []).length;
     return row.lines;
   }
-  function numCheck(bytes, lines2, secDate) {
+  function numCheck(bytes, lines2, secDate, named) {
     if (!secDate) return { state: 'nodate' };
     var rows = facadeSizeHist();
     if (!rows.length) return { state: 'unreadable', why: num.histWhy || '门面尺寸史没建起来' };
@@ -7167,6 +7177,29 @@ function checkChannelGate() {
       return { state: 'lines', at: at, al: al, want: lines2 };
     }
     if (!hit) return { state: 'never', at: at, al: al, total: rows.length };
+    // ---- 门面格里点了 sha 的那一发（批次 452，队列 #263）----
+    //     天粒度撞车时（同一日门面搬过多次，天内先后尺分不出）作者已经习惯把「我比的是哪一发」写进那一格；
+    //     批次 450 落尺时尺**只印不读**那枚 sha —— 报警那一路建议「把 sha 一起写进那一格」（§1.57 不许说假话），
+    //     可尺自己不吃这枚 sha，照做的那一格照样红。今起尺读它：条件是那一发**当天在册**
+    //     （`date === 那一节的日期` 或就是当天在册那枚本身）—— ⛔ 拿别的日子的 sha 也翻不了绿，
+    //     所以这一枚不是「放宽到天集合」，而是把已经写在格里的证据接上。
+    if (named && named.length) {
+      var bySha = null;
+      for (var j = 0; j < rows.length && !bySha; j++) {
+        var r2 = rows[j];
+        if (r2.bytes !== bytes) continue;
+        if (r2.date !== secDate && r2.full !== at.full) continue;   // 别的日子那一发不算
+        for (var k = 0; k < named.length; k++) {
+          if (r2.full.indexOf(named[k]) === 0 || named[k].indexOf(r2.full) === 0) { bySha = r2; break; }
+        }
+      }
+      if (bySha) {
+        var bl = rowLines(bySha);
+        if (bl < 0) return { state: 'unreadable', why: '门面格里点名的那一发（' + bySha.sha + '）本体读不回，行数量不了' };
+        if (lines2 !== null && lines2 !== bl) return { state: 'lines', at: bySha, al: bl, want: lines2, viaSha: true };
+        return { state: 'shaok', at: at, hit: bySha, al: al, total: rows.length };
+      }
+    }
     return { state: 'otherday', at: at, al: al, hit: hit, hl: rowLines(hit), want: lines2, total: rows.length };
   }
   sections.forEach(function (s) {
@@ -7185,21 +7218,24 @@ function checkChannelGate() {
       var b = Number(g[1]);
       var l = g[2] === undefined ? null : Number(g[2]);
       if (tgt && l === null) num.noLines++;                        // 只报了字节：判得动，但那一格少一枚坐标
-      var r = numCheck(b, l, s.date);
+      // 那一格里点名的 sha（可能有几枚：本轮提交与门面那发常同格出现）—— 尺只拿它当**证据**用
+      var named = String(s.mark).match(/\b[0-9a-f]{7,40}\b/g) || [];
+      var r = numCheck(b, l, s.date, named);
       if (!tgt) {
-        if (r.state === 'good') num.stockPass++; else num.stockWould++;
+        if (r.state === 'good' || r.state === 'shaok') num.stockPass++; else num.stockWould++;
         return;
       }
       if (r.state === 'good') { num.good++; return; }
+      if (r.state === 'shaok') { num.bySha++; return; }            // 天粒度对不上，但格里点了当天在册那一发
       if (r.state === 'unreadable') { num.unreadable.push('批次 ' + s.no + '：' + r.why); return; }
       if (r.state === 'nodate') {
         num.unreadable.push('批次 ' + s.no + '：那一节的标题里没读到日期 —— 「当天门面多大」无从问起（§2 #12 单占一格）');
         return;
       }
       if (r.state === 'lines') {
-        num.mismatch.push('批次 ' + s.no + '（' + s.date + '）写「' + one + '」：字节对得上当天在册那枚（' +
-          r.at.date + ' ' + r.at.sha + '），行数却写着 ' + r.want + '，那一发实量 ' + r.al +
-          ' 行 —— 两个数不同源，等于其中一个没量过');
+        num.mismatch.push('批次 ' + s.no + '（' + s.date + '）写「' + one + '」：字节对得上' +
+          (r.viaSha ? '那一格点名的那枚（' : '当天在册那枚（') + r.at.date + ' ' + r.at.sha + '），行数却写着 ' + r.want +
+          '，那一发实量 ' + r.al + ' 行 —— 两个数不同源，等于其中一个没量过');
         return;
       }
       if (r.state === 'never') {
@@ -7211,8 +7247,12 @@ function checkChannelGate() {
         ' 那枚（' + r.at.bytes + '／' + r.al + '），' + b + ' 字节只属于 ' + r.hit.date + ' ' + r.hit.sha + ' 那发（那发实量 ' +
         (r.want !== null && r.want === r.hl ? r.hl + ' 行，与所写行数一致' : ' ' + r.hl + ' 行，而所写是 ' + (r.want === null ? '没写' : r.want) + ' 行') +
         '）—— ' + (r.hit.date === s.date
-          ? '门面史只比到天粒度，那一格写的是**同一天更早那发**（天内先后量不到；要写准就把 sha 一起写进那一格，⛔ 报警那一路不许说假话 §1.57）'
-          : '拿别的日子的读数当「当天现量」'));
+          ? '门面史只比到天粒度，那一格写的是**同一天更早那发**（天内先后尺量不到）。' +
+            (named.length
+              ? '那一格确实点了 sha（' + named.join('／') + '），可没有一枚是当天在册那一发 —— ' + r.hit.sha +
+                ' 才是，所以照旧不成立（报了 sha 就得报对那一枚）'
+              : '要写准就把当天在册那一发的 sha（' + r.hit.sha + '）写进那一格 —— 批次 452 起尺**读**它，写了就翻绿')
+          : '拿别的日子的读数当「当天现量」（⛔ 点名 sha 也翻不了绿：尺只认**当天在册**那一发）'));
     });
   });
   var ltxt = String(read('CHANGELOG.md') || '');
@@ -7390,7 +7430,7 @@ function checkChannelGate() {
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
     '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
     (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
-    '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／对不上 ' + num.mismatch.length +
+    '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／格里点了当天在册那一发 ' + num.bySha + '／对不上 ' + num.mismatch.length +
     '／读不出 ' + num.unreadable.length + '／只报字节没报行 ' + num.noLines +
     (num.judged ? '' : '（本轮没有可判对象：批次 ≥' + num.from + ' 的门面那一格里一枚数字声称都没写，这一维没跑不等于数字都对过）') +
     '；存量 ' + num.stock + ' 枚只数不判（按现行判据复量：当天就对 ' + num.stockPass + '／会红 ' + num.stockWould +
