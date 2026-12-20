@@ -6463,6 +6463,205 @@ function anchorScanTest() {
   };
 }
 
+/* ---- 批次 456（队列 #267）：门面尺寸史「读不回」那几支搬到模块级，另挂常挂对照 ----
+       补这一族的理由来自批次 455 的注入取证（`.workbuddy/t455-rev2-1fd1c8df.py`）：让 `git log` **真**读不回是红的，
+       可把**读不回那四支自己的代码**改坏（丢 `histWhy`／空史却把 `histCells` 报成非零／`unreadable` 改成 `good`／
+       覆盖率那支吞掉 `histWhy`）四发退出码都是 **0**、尺面逐字一致 —— 正常盘况下那几支永远走不到，
+       于是从来没有东西从外面喂过它们。⚠️ `读不回会红` 不等于 `读不回的代码改坏会红`（台账见批次 455／456）。
+       ⛔ 拿「实跑可判枚数」当分母（那一枚每轮都涨 = 自指尺，批次 454 立的那条）；本族只钉下面那枚地板。*/
+
+/* `git log --format=%H<TAB>%ad --date=short main -- README.md` 的文本 → 史的行。
+   从 `facadeSizeHist` **原样**搬上来（`indexOf('\t')` 那一手遇到没有 tab 的行会切出畸形行、不会跳过它 ——
+   那是既有行为，本轮只把它变成「能从外面喂」；要改判据得单独一轮并配对照，⛔ 顺手改）。 */
+function facadeHistRows(logText) {
+  return String(logText).split('\n').filter(Boolean).map(function (l) {
+    var k = l.indexOf('\t');
+    return { full: l.slice(0, k), sha: l.slice(0, k).slice(0, 7), date: l.slice(k + 1).trim(), bytes: -1, lines: undefined };
+  });
+}
+
+// 喂给 `cat-file --batch-check` 的那一串：一行一枚 `<sha>:README.md`，末尾带换行（照批次 456 之前的写法）。
+function histBatchInput(rows) {
+  return rows.map(function (r) { return r.full + ':README.md'; }).join('\n') + '\n';
+}
+
+/* `cat-file --batch-check` 的文本 → 每行一枚字节数（同样原样搬：只按**位置**配对，⛔ 拿 sha 反查）。
+   「<sha>:README.md missing」是史里一枚**合法空版本**（删过又恢复的页常见），算取回、字节记 0；
+   别的形状进 `stray`。返回 `{got, stray}` 两枚，调用侧据此判「读全之前不许拿来比」。 */
+function facadeHistBytes(batchText, rows) {
+  var out = String(batchText === null || batchText === undefined ? '' : batchText).split('\n');
+  var got = 0, stray = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var ln = String(out[i] || '').replace(/\r$/, '').trim();
+    var sm = ln.match(/^([0-9a-f]{40}) blob (\d+)$/);
+    if (sm) { rows[i].bytes = Number(sm[2]); got++; }
+    else if (ln === rows[i].full + ':README.md missing') { rows[i].bytes = 0; got++; }
+    else stray++;
+  }
+  return { got: got, stray: stray };
+}
+
+/* 尺寸史的**判据本体**：吃两枚「跑 git」的回调，IO 一根都不碰（所以常挂对照能把五态各喂一遍）。
+   五态各占一格（§2 #12）：`ok`／`log-unreadable`／`no-commits`／`batch-unreadable`／`partial`。
+   失败态一律 `rows` 空表、`cells` 0、`why` 非空，且 ⛔ 在 log 那一发就没读回来时去跑 batch-check。
+   `partial` 那态回空表而不是半张史 —— 读全之前拿去比，比出来的是「门面从来没这么大」那句假话。 */
+function facadeHistBuild(runLog, runBatch) {
+  var lg = runLog();
+  if (lg === null || lg === undefined) {
+    return { state: 'log-unreadable', rows: [], cells: 0, why: 'git log main -- README.md 读不回' };
+  }
+  var rows = facadeHistRows(lg);
+  if (!rows.length) {
+    return { state: 'no-commits', rows: [], cells: 0, why: 'main 上 README.md 一发动过提交都没有' };
+  }
+  var b = runBatch(histBatchInput(rows));
+  if (!b || b.text === null || b.text === undefined) {
+    return { state: 'batch-unreadable', rows: [], cells: 0, why: (b && b.why) || 'cat-file --batch-check 读不回' };
+  }
+  var c = facadeHistBytes(b.text, rows);
+  if (c.stray || c.got !== rows.length) {
+    return { state: 'partial', rows: [], cells: 0,
+      why: '门面尺寸史只取回 ' + c.got + '／' + rows.length + ' 发' +
+        (c.stray ? '（' + c.stray + ' 发两种口径都对不上）' : '') + '（读全之前不许拿来比）' };
+  }
+  return { state: 'ok', rows: rows, cells: rows.length, why: '' };
+}
+
+/* 行数只能取本体量（`git show`），把「读不回 = -1」那一手收成纯函数，IO 与缓存留在调用侧。
+   ⛔ 把读不回算成 0 行 —— 0 行是一枚真·空文件，与「没取回来」是两件事（§2 #12）。 */
+function facadeRowLines(body) { return body === null ? -1 : (body.match(/\n/g) || []).length; }
+
+/* 数字维那一格的判定顺序（批次 444 立的规矩，原话在批次 452 落尺那一版）：**没日期先占格**，
+   史读不读得回不该把 `nodate` 那一格盖掉 —— 所以 `histOf` 是**惰性**的，`nodate` 那一支一次都不许调它。 */
+function numVerdict(bytes, lines2, secDate, named, histOf, histWhyOf, lineOf) {
+  if (!secDate) return { state: 'nodate' };
+  var rows = histOf();
+  if (rows && rows.length) return sizeJudge(bytes, lines2, secDate, named, rows, lineOf);
+  // 史没建起来时那一句要说**为什么**（`facadeHistBuild` 记的 why），比 sizeJudge 那句通用话有用 ——
+  // 这一格留在判据尾巴上，纯函数那半边只说「零发」，两侧各自占格、不合并。
+  return { state: 'unreadable', why: histWhyOf() || '门面尺寸史没建起来' };
+}
+
+// 上游对照的格数下限（口径同批次 454 那枚 `I4D_SCAN_CELLS_MIN`）：只钉下限，加格不碍事；⛔ 抄隔壁那两枚数。
+//   这一枚不是拍的：夹具五族现量 7/6/11/5/3 = 32 格，地板要挡的是「整族被删」（删掉的那格不会自己喊），
+//   最小的那族 3 格 → 删掉任一整族最多剩 29 格，所以地板取 30。⚠️ 地板天生挡不住「每族各删一格」，
+//   那一形由 `pass !== total` 那一支管（改坏判据本体必红，批次 456 注入 8 发全红为证）。
+var FACADE_HIST_CELLS_MIN = 30;
+
+/* 门面尺寸史上游的常挂对照（批次 456，队列 #267）—— **纯内存**：喂合成的 git 文本与合成的「跑 git」回调，
+   ⛔ 起 git、⛔ 读盘、⛔ 写台账。它钉的正是批次 455 注入取证里那四形「改坏了尺面不红」的代码本体。 */
+function facadeHistTest() {
+  var out = [];
+  var A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';   // 40 位全 sha 夹具（同 `i4dSelfTest` 那一族的写法）
+  var B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  function cell(name, ok) { out.push({ name: name, ok: !!ok }); }
+  // ---- 一、log 文本 → 行 ----
+  var two = A + '\t2026-12-20\r\n' + B + '\t2026-12-19 \r\n';          // 造 CRLF 与日期尾空格：都该被吃掉
+  var r2 = facadeHistRows(two);
+  cell('两发历史 → 两行且顺序不变（新在前）', r2.length === 2 && r2[0].full === A && r2[1].full === B);
+  cell('sha 短写取前 7 位', r2[0].sha === A.slice(0, 7) && r2[1].sha === B.slice(0, 7));
+  cell('日期尾空格与行尾 CR 都 trim 掉', r2[0].date === '2026-12-20' && r2[1].date === '2026-12-19');
+  cell('空行不进史', facadeHistRows(A + '\t2026-12-20\n\n\n').length === 1);
+  cell('没 tab 的那一行仍产行（既有行为钉住，⛔ 悄悄改成跳过）',
+    (function () { var v = facadeHistRows('no-tab-line\n'); return v.length === 1 && v[0].full === 'no-tab-lin'; })());
+  cell('空文本 → 零行（不等于读不回，那一格在 build 里）', facadeHistRows('').length === 0);
+  cell('行的初值：bytes 未测是 -1、lines 是 undefined',
+    r2[0].bytes === -1 && r2[0].lines === undefined);
+  // ---- 二、batch-check 文本 → 字节 ----
+  var rows2 = facadeHistRows(A + '\t2026-12-20\n' + B + '\t2026-12-19\n');
+  cell('两发应答对位全认 → got=2／stray=0 且字节填上',
+    (function () { var c = facadeHistBytes(A + ' blob 65525\r\n' + B + ' blob 65526\n', rows2);
+      return c.got === 2 && !c.stray && rows2[0].bytes === 65525 && rows2[1].bytes === 65526; })());
+  var rowsM = facadeHistRows(A + '\t2026-12-20\n');
+  cell('原样回显的 `<sha>:README.md missing` 算取回且字节记 0（合法空版本）',
+    (function () { var c = facadeHistBytes(A + ':README.md missing\n', rowsM);
+      return c.got === 1 && !c.stray && rowsM[0].bytes === 0; })());
+  var rowsX = facadeHistRows(A + '\t2026-12-20\n' + B + '\t2026-12-19\n');
+  cell('应答行**只按位置**配对：sha 与史那一枚不符的 blob 行照样算取回（既有行为钉住，⛔ 悄悄改成 sha 反查 —— 翻案另立一轮）',
+    (function () { var c = facadeHistBytes(B + ' blob 111\n' + B + ' blob 222\n', rowsX);
+      return c.got === 2 && !c.stray && rowsX[0].bytes === 111 && rowsX[1].bytes === 222; })());
+  var rowsS = facadeHistRows(A + '\t2026-12-20\n' + B + '\t2026-12-19\n');
+  cell('应答只回一半 → got=1／stray=1（覆盖率那一支的分子分母都在）',
+    (function () { var c = facadeHistBytes(A + ' blob 77\n', rowsS); return c.got === 1 && c.stray === 1; })());
+  var rowsE = facadeHistRows(A + '\t2026-12-20\n');
+  cell('空应答 → got=0 且全部进 stray，⛔ 读成「史里就是零发」',
+    (function () { var c = facadeHistBytes('', rowsE); return c.got === 0 && c.stray === 1; })());
+  var rowsT = facadeHistRows(A + '\t2026-12-20\n');
+  cell('应答尾部多出的行不进判据（按行号配对，⛔ 拿应答行数当史长）',
+    (function () { var c = facadeHistBytes(A + ' blob 88\nzzzz blob 99\n', rowsT); return c.got === 1 && !c.stray; })());
+  // ---- 三、五态判据本体 ----
+  var ranBatch = 0;
+  function noBatch() { ranBatch++; return { text: '' }; }
+  var lgNull = { log: null, batchTxt: null };
+  var stNull = facadeHistBuild(function () { return lgNull.log; }, function () { return { text: null, why: '起不来：假错' }; });
+  cell('log 读不回 → log-unreadable／rows 空／cells 0',
+    stNull.state === 'log-unreadable' && !stNull.rows.length && stNull.cells === 0);
+  cell('log 读不回时 batch-check 一次都不跑（省一发，也不给失败态编数）',
+    (function () { var n0 = ranBatch;
+      facadeHistBuild(function () { return null; }, noBatch); return ranBatch === n0; })());
+  cell('log 读不回也要带 why（M10a 那一形：丢掉 histWhy 从此结构上不可能）',
+    !!stNull.why && stNull.why === 'git log main -- README.md 读不回');
+  var stEmpty = facadeHistBuild(function () { return ''; }, function () { return { text: '' }; });
+  cell('log 读得回但零发 → no-commits（与读不回不同格）且 cells 0',
+    stEmpty.state === 'no-commits' && stEmpty.cells === 0 && !!stEmpty.why);
+  cell('零发那一态同样不跑 batch-check',
+    (function () { var n0 = ranBatch;
+      facadeHistBuild(function () { return ''; }, noBatch); return ranBatch === n0; })());
+  var stBatch = facadeHistBuild(function () { return A + '\t2026-12-20\n'; },
+    function () { return { text: null, why: 'cat-file --batch-check 读不回（退出码 128：boom）' }; });
+  cell('batch 读不回 → batch-unreadable 且 why 原样透传（M10e 那一形）',
+    stBatch.state === 'batch-unreadable' && stBatch.why.indexOf('退出码 128') > 0 && !stBatch.rows.length);
+  var stHalf = facadeHistBuild(function () { return A + '\t2026-12-20\n' + B + '\t2026-12-19\n'; },
+    function (inp) { return { text: A + ' blob 65525\n' }; });
+  cell('只取回一半 → partial 且 why 写了 1／2 两枚数',
+    stHalf.state === 'partial' && stHalf.why.indexOf('1／2') > 0 && stHalf.why.indexOf('读全之前') > 0);
+  cell('partial 态回**空表**（半张史不许拿去比 —— 比出来的是假话）', !stHalf.rows.length && stHalf.cells === 0);
+  var stOk = facadeHistBuild(function () { return A + '\t2026-12-20\n' + B + '\t2026-12-19\n'; },
+    function (inp) { return { text: A + ' blob 65525\n' + B + ' blob 65524\n' }; });
+  cell('读全 → ok／rows 两发／cells 2／why 空串',
+    stOk.state === 'ok' && stOk.rows.length === 2 && stOk.cells === 2 && stOk.why === '');
+  cell('喂进去的 input 就是 `<sha>:README.md` 一行一枚（batch-check 的口径）',
+    (function () { var seen = '';
+      facadeHistBuild(function () { return A + '\t2026-12-20\n' + B + '\t2026-12-19\n'; },
+        function (inp) { seen = inp; return { text: '' }; });
+      return seen === A + ':README.md\n' + B + ':README.md\n'; })());
+  cell('四种失败态每种的 why 都非空（⛔ 有一态只说「读不出」却不给原因）',
+    [stNull, stEmpty, stBatch, stHalf].every(function (v) { return !!v.why; }));
+  // ---- 四、数字维那一格的判定顺序 ----
+  var histCalls = 0;
+  var vNd = numVerdict(65525, 753, '', [], function () { histCalls++; return []; }, function () { return ''; },
+    function () { return -1; });
+  cell('没日期 → nodate 且史一次都没被建（惰性那一手在承重）', vNd.state === 'nodate' && histCalls === 0);
+  var vUn = numVerdict(65525, 753, '2026-12-20', [], function () { return []; },
+    function () { return 'git log main -- README.md 读不回'; }, function () { return -1; });
+  cell('史空 + 有 why → unreadable 且透传那句原因（M10c 那一形：改坏它现在会红）',
+    vUn.state === 'unreadable' && vUn.why === 'git log main -- README.md 读不回');
+  var vUn2 = numVerdict(65525, 753, '2026-12-20', [], function () { return []; }, function () { return ''; },
+    function () { return -1; });
+  cell('史空 + 没 why → unreadable 但要说那句通用话，⛔ 报空串',
+    vUn2.state === 'unreadable' && vUn2.why === '门面尺寸史没建起来');
+  var vGood = numVerdict(65525, 753, '2026-12-20', [],
+    function () { return [{ full: A, sha: A.slice(0, 7), date: '2026-12-20', bytes: 65525, lines: 753 }]; },
+    function () { return ''; }, function (r) { return r.lines; });
+  cell('有史且当天对得上 → 走 sizeJudge 那一手（读数是 good，不是 unreadable）',
+    vGood.state === 'good' && vGood.at && vGood.at.full === A);
+  var vNever = numVerdict(99999, 753, '2026-12-20', [],
+    function () { return [{ full: A, sha: A.slice(0, 7), date: '2026-12-20', bytes: 65525, lines: 753 }]; },
+    function () { return ''; }, function (r) { return r.lines; });
+  cell('有史但对不上 → 交回 sizeJudge 的那个态（never），⛔ 被尾巴改写成 unreadable',
+    vNever.state === 'never' && vNever.total === 1);
+  // ---- 五、行数那一手 ----
+  cell('本体读不回 → -1（⛔ 塌成 0 行）', facadeRowLines(null) === -1);
+  cell('空文件 → 0 行（真·零与读不回是两格）', facadeRowLines('') === 0);
+  cell('两枚换行 → 2 行', facadeRowLines('甲\n乙\n丙') === 2);
+  var pass = out.filter(function (c) { return c.ok; }).length;
+  return {
+    total: out.length, pass: pass,
+    bad: out.filter(function (c) { return !c.ok; }).map(function (c) { return c.name; }),
+    noBatchProof: ranBatch
+  };
+}
+
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -7492,59 +7691,41 @@ function checkChannelGate() {
   function facadeSizeHist() {
     if (num.histDone) return num.hist;                    // 只建一次；建不起来时 hist 恒空，下面单独占一格
     num.histDone = true;
-    var lg = gitOut(['log', '--format=%H\t%ad', '--date=short', 'main', '--', 'README.md']);
-    if (lg === null) { num.histWhy = 'git log main -- README.md 读不回'; return num.hist; }
-    var rows = lg.split('\n').filter(Boolean).map(function (l) {
-      var k = l.indexOf('\t');
-      return { full: l.slice(0, k), sha: l.slice(0, k).slice(0, 7), date: l.slice(k + 1).trim(), bytes: -1, lines: undefined };
-    });
-    if (!rows.length) { num.histWhy = 'main 上 README.md 一发动过提交都没有'; return num.hist; }
-    var cat = null;
-    try {
-      cat = spawnSync('git', ['cat-file', '--batch-check'], {
-        input: rows.map(function (r) { return r.full + ':README.md'; }).join('\n') + '\n',
-        timeout: 180000, cwd: ROOT, maxBuffer: 0x7fffffff, encoding: 'utf8'
+    // 批次 456（队列 #267）：解析与五态判据本体搬到模块级 `facadeHistBuild`，这里只剩「跑 git」那一手 ——
+    // 同发删掉闭包里的旧抄件（分两发会留下 `var` 遮蔽），实跑与常挂对照 `facadeHistTest()` 吃同一份判据。
+    var st = facadeHistBuild(
+      function () { return gitOut(['log', '--format=%H\t%ad', '--date=short', 'main', '--', 'README.md']); },
+      function (input) {
+        var cat = null;
+        try {
+          cat = spawnSync('git', ['cat-file', '--batch-check'], {
+            input: input, timeout: 180000, cwd: ROOT, maxBuffer: 0x7fffffff, encoding: 'utf8'
+          });
+        } catch (eSize) {
+          return { text: null, why: 'cat-file --batch-check 起不来：' + String((eSize && eSize.message) || eSize) };
+        }
+        if (!cat || cat.error || cat.status !== 0) {
+          return { text: null, why: 'cat-file --batch-check 读不回（退出码 ' + (cat ? cat.status : '无进程') + '：' +
+            String((cat && cat.stderr) || '').split(/\r?\n/)[0] + '）' };
+        }
+        return { text: String(cat.stdout || '') };
       });
-    } catch (eSize) {
-      num.histWhy = 'cat-file --batch-check 起不来：' + String((eSize && eSize.message) || eSize); return num.hist;
-    }
-    if (!cat || cat.error || cat.status !== 0) {
-      num.histWhy = 'cat-file --batch-check 读不回（退出码 ' + (cat ? cat.status : '无进程') + '：' +
-        String((cat && cat.stderr) || '').split(/\r?\n/)[0] + '）';
-      return num.hist;
-    }
-    var out = String(cat.stdout || '').split('\n'), got = 0, stray = 0;
-    for (var i = 0; i < rows.length; i++) {
-      var ln = String(out[i] || '').replace(/\r$/, '').trim();
-      var sm = ln.match(/^([0-9a-f]{40}) blob (\d+)$/);
-      if (sm) { rows[i].bytes = Number(sm[2]); got++; }
-      // 「<sha>:<path> missing」与 i4c 同一枚口径：那一发的树里就没有这份文件，是史里一枚**合法空版本**，不是读丢。
-      else if (ln === rows[i].full + ':README.md missing') { rows[i].bytes = 0; got++; }
-      else stray++;
-    }
-    if (stray || got !== rows.length) {
-      num.histWhy = '门面尺寸史只取回 ' + got + '／' + rows.length + ' 发' +
-        (stray ? '（' + stray + ' 发两种口径都对不上）' : '') + '（读全之前不许拿来比）';
-      return num.hist;
-    }
-    num.hist = rows; num.histCells = rows.length;
-    return rows;
+    if (st.state !== 'ok') { num.histWhy = st.why; return num.hist; }   // 五种失败态各占一格，⛔ 塌进「史里就是零发」
+    num.hist = st.rows; num.histCells = st.cells;
+    return num.hist;
   }
   function rowLines(row) {                                // 行数只能取本体量；同一发缓存，绿轮最多一两发
     if (!row) return -1;
     if (row.lines !== undefined) return row.lines;
-    var body = gitOut(['show', row.full + ':README.md']);
-    row.lines = body === null ? -1 : (body.match(/\n/g) || []).length;
+    // 「读不回 = -1」那一手在 `facadeRowLines`：0 行是一枚真·空文件，与没取回来是两件事（§2 #12）
+    row.lines = facadeRowLines(gitOut(['show', row.full + ':README.md']));
     return row.lines;
   }
   function numCheck(bytes, lines2, secDate, named) {
-    if (!secDate) return { state: 'nodate' };   // ⛔ 别挪到 facadeSizeHist 之后：那一节的标题没日期是它自己的事，
-                                                //    史读不读得回不该把这一格盖掉（口径同批次 452 落尺那一版）
-    var rows = facadeSizeHist();
-    if (rows.length) return sizeJudge(bytes, lines2, secDate, named, rows, rowLines);
-    // 史没建起来时那一句要说**为什么**（facadeSizeHist 记的 histWhy），比 sizeJudge 那句通用话有用 ——
-    // 这一格留在 numCheck 里，纯函数那半边只说「零发」，两侧都各自占格、不合并。
-    return { state: 'unreadable', why: num.histWhy || '门面尺寸史没建起来' };
+    // 判定顺序搬到模块级 `numVerdict`（批次 456）：⛔ 别把「没日期」那一格挪到建史之后 —— 标题没日期是它
+    // 自己的事，史读不读得回不该把它盖掉（口径同批次 452 落尺那一版）。史是**惰性**取的，`nodate` 那一支
+    // 一次都不该起 `git log`；两侧各自占格（本体只说「零发」，尾巴说**为什么**零发），⛔ 合并。
+    return numVerdict(bytes, lines2, secDate, named, facadeSizeHist, function () { return num.histWhy; }, rowLines);
   }
   sections.forEach(function (s) {
     if (s.mark === null) return;
@@ -7632,7 +7813,9 @@ function checkChannelGate() {
     bad.push('i4d 上游的常挂对照从下限 ' + I4D_SCAN_CELLS_MIN + ' 掉到 ' + i4dSc.total + ' 格 —— 删掉的那格不会自己喊');
   }
   var i4dPureNames = ['i4dSelfTest', 'i4dScanTest', 'ledgerSections', 'facadeClaimParse', 'i4dJudged',
-    'anchorScanTest', 'dwTail', 'namedPages', 'anchorNorm', 'wsOf', 'anchorJudged', 'countHits'];
+    'anchorScanTest', 'dwTail', 'namedPages', 'anchorNorm', 'wsOf', 'anchorJudged', 'countHits',
+    'facadeHistRows', 'histBatchInput', 'facadeHistBytes', 'facadeHistBuild', 'facadeRowLines',
+    'numVerdict', 'facadeHistTest'];
   var i4dPureSrc = stripComments(read('tools/check.js'));
   // ---- 批次 455（队列 #266）：i4／i4b／i4c 共用的那几手（锚名表／口径尾巴／归一／射程）的常挂对照 ----
   //     补这一族的理由与批次 454 同形：这三支吃同一份 `s.mark`，锚名表与口径正则住在闭包里时外面喂不进去，
@@ -7648,6 +7831,24 @@ function checkChannelGate() {
   } else if (!ancSc.untouched) {
     bad.push('i4／i4b／i4c 上游的常挂对照把喂进去的锚名表改动了 —— 那颗判据不再是纯函数（下一格会被上一格污染）');
   }
+  // ---- 批次 456（队列 #267）：门面尺寸史「读不回」那几支本体的常挂对照（纯内存，⛔ 起 git／读盘）----
+  //     补这一族的理由来自批次 455 的注入取证（`python .workbuddy/t455-rev2-1fd1c8df.py`）：M10d 让 `git log`
+  //     **真**读不回是红的（行为层有人盯），可 M10a 丢 `num.histWhy`、M10b 空史却把 `histCells` 报成非零、
+  //     M10c 把 `unreadable` 改成 `good`、M10e 覆盖率那支吞掉 why —— 四发退出码都是 0、「数字维」那一段与基线
+  //     逐字一致。正常盘况下 git 永远读得回，那几支从来没被东西从外面喂过（`读不回会红` ≠ `读不回的代码改坏会红`）。
+  var fhSc = facadeHistTest();
+  if (!fhSc.total) {
+    bad.push('门面尺寸史上游的常挂对照一格都没跑成（total=0）—— 合成文本压根没喂进去，等于这一维没跑（§5 同一形）');
+  } else if (fhSc.pass !== fhSc.total) {
+    bad.push('门面尺寸史上游的常挂对照 ' + fhSc.pass + '/' + fhSc.total + ' 格没过 —— 那几支只在 git 读不回时才走，' +
+      '改坏它们实跑尺面逐字不变，所以这一族红才是那一族红的前兆：\n      ' + fhSc.bad.join('\n      '));
+  } else if (fhSc.total < FACADE_HIST_CELLS_MIN) {
+    bad.push('门面尺寸史上游的常挂对照从下限 ' + FACADE_HIST_CELLS_MIN + ' 掉到 ' + fhSc.total + ' 格 —— 删掉的那格不会自己喊');
+  } else if (fhSc.noBatchProof) {
+    bad.push('门面尺寸史上游的常挂对照在「log 读不回／零发」那两态里真去跑了 batch-check（' + fhSc.noBatchProof +
+      ' 发）—— 失败态既不该拿半张史去比，也不该白起那一发');
+  }
+
   // 同一枚口径正则剥完注释后盘上只许有一份源串（收之前是 3 份调用 + 1 份定义 = 4 份）。
   // 针从源串自己派生，⛔ 在这里再写一份正则字面量 —— 第一版就照抄了那枚前缀当针，结果针自己被数进去，
   // 尺报「有 2 份字面量」而盘上其实只有 1 份（判据的对象把判据自己算了进去，§5 判据自指同一族）。
@@ -7845,6 +8046,7 @@ function checkChannelGate() {
     'i4d 本体自带 ' + i4dSt.total + ' 格纯内存对照全对（吸收批次 452 那六发一次性夹具），' +
     'i4d 上游自带 ' + i4dSc.total + ' 格（切节／切数字／提 sha／射程边界都走同一份代码，⛔ 闭包内抄件），' +
     'i4／i4b／i4c 上游自带 ' + ancSc.total + ' 格（锚名表／口径尾巴／去空白剥标签／射程边界同一份代码，外加口径字面量独占 ' + dupLit + ' 份），' +
+    '门面尺寸史上游自带 ' + fhSc.total + ' 格（log 文本→行／batch-check 文本→字节／五态判据／数字维判定顺序同一份代码，外加「失败态不跑 batch-check」的证物），' +
     '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
     (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
     '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／格里点了当天在册那一发 ' + num.bySha + '／对不上 ' + num.mismatch.length +
