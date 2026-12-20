@@ -4291,10 +4291,11 @@ async function testDisplacedStudyPageRescue() {
       // 批次 134：`noteTabStudyUrl` 现在写完内存还要落一次盘，这里给一个空壳 ——
       // 落盘那条链在下面的 membox 里用**真函数**跑（㉖㉗㉘），别在这里假装有覆盖。
       harness = new Function('Date', 'return (function () {\n' + varsBlock +
+        '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
         '\nfunction persistTabStudyMemory() {}\n' + fPruneCore + '\n' + fPrune + '\n' + fNote + '\n' + fVerdict +
-        '\nreturn { note: noteTabStudyUrl, verdict: studyRescueVerdict,' +
+        '\nreturn { note: noteTabStudyUrl, verdict: studyRescueVerdict, watch: function () { return __wl; },' +
         ' mem: function () { return tabStudyMemory; },' +
-        ' reset: function () { tabStudyMemory = Object.create(null); } };\n})()')(
+        ' reset: function () { tabStudyMemory = Object.create(null); __wl.length = 0; } };\n})()')(
         { now: function () { return fakeNow; } });
     } catch (eBuild) { harness = null; }
   })();
@@ -4319,12 +4320,15 @@ async function testDisplacedStudyPageRescue() {
     var varsEnd = bg.indexOf('Object.create(null);', varsAt);
     var varsBlock = (varsAt >= 0 && varsEnd > varsAt) ? bg.slice(varsAt, varsEnd + 'Object.create(null);'.length) : '';
     var prelude = varsBlock + '\nvar STUDY_MEMORY_KEY = ' + JSON.stringify(MEM_KEY) +
-      ';\nvar studyMemoryLoaded = false;\nvar studyMemoryQueue = Promise.resolve();\n' + memText.join('\n') +
+      ';\nvar studyMemoryLoaded = false;\nvar studyMemoryQueue = Promise.resolve();\n' +
+      '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
+      memText.join('\n') +
       '\nfunction pruneTabStudyMemory() { tabStudyMemory = pruneStudyMemory(tabStudyMemory, STUDY_MEMORY_MAX); }\n' +
       topFnText(bg, 'noteTabStudyUrl') + '\n' + topFnText(bg, 'studyRescueVerdict') +
       '\nreturn { note: noteTabStudyUrl, queue: queueTabStudyNote, merge: mergeStudyMemory,' +
       ' read: readTabStudyMemory, verdict: studyRescueVerdict, outcome: studyMemoryOutcome,' +
-      ' mem: function () { return tabStudyMemory; }, loaded: function () { return studyMemoryLoaded; } };';
+      ' mem: function () { return tabStudyMemory; }, loaded: function () { return studyMemoryLoaded; },' +
+      ' watch: function () { return __wl; } };';
     return new Function('Date', 'storageGet', 'storageSet', 'return (function () {\n' + prelude + '\n})()')(
       { now: function () { return fakeNow; } },
       o.storageGet || function (area, key) {
@@ -4914,6 +4918,38 @@ async function testDisplacedStudyPageRescue() {
       carriedMeta: { carried: carriedMeta && carriedMeta.carried, age: carriedMeta && carriedMeta.answerAgeMs },
       plainMeta: { carried: plainMeta && plainMeta.carried, age: plainMeta && plainMeta.answerAgeMs }
     }));
+
+  // 批次 460：页面在 `study displaced, going back` 那一格是**先发言再导航**，那条 postMessage 常被这次导航掐掉，
+  // 于是环里查无此事（现场台账 `rescues=2`、环里 0 条，而**不导航**的 `gave up` 那支照样落地）。
+  // 账改由活得过导航的 worker 补一条**另一个名字**的 —— 这里不查注释、只把 noteTabStudyUrl 真跑一遍数日志。
+  harness.reset();
+  fakeNow = N;
+  harness.note(31, STUDY_URL);
+  fakeNow = N + 5000;
+  harness.note(31, PORTAL_URL);
+  fakeNow = N + 9000;
+  harness.note(31, STUDY_URL);
+  var wlBack = harness.watch().slice();
+  fakeNow = N + 12000;
+  harness.note(31, STUDY_URL);
+  var wlStay = harness.watch().slice();
+  harness.reset();
+  fakeNow = N;
+  harness.note(32, STUDY_URL);
+  fakeNow = N + AWAY + 60000;
+  harness.note(32, PORTAL_URL);
+  fakeNow = N + AWAY + 70000;
+  harness.note(32, STUDY_URL);
+  var wlLate = harness.watch();
+  var wlMeta = wlBack[0] && wlBack[0].meta;
+  check('㉛ 「自己把被顶下线那一页送回章节」这一发由后台补记（页面那句常被导航掐掉，环里查无此事）：窗内走回来恰好一条、' +
+    '名字与页面那句不同名、rescues 与离开时长都从账上读回来；一直停在学习页不许重播；' +
+    '超窗才走回来（那是人自己重开的）干脆不冒这条 —— 冒了就把自愈上限算到插件头上，两三次后直接放弃换课',
+    wlBack.length === 1 && wlBack[0].message === 'study displaced, back on study page' &&
+    wlBack[0].level === 'warn' && !!wlMeta && wlMeta.rescues === 1 && wlMeta.awayMs === 4000 &&
+    wlMeta.spokeFrom === 'worker' && wlMeta.href === STUDY_URL &&
+    wlStay.length === 1 && wlLate.length === 0,
+    JSON.stringify({ back: wlBack.length, stay: wlStay.length, late: wlLate.length, meta: wlMeta }));
 }
 
 /** ---- [22] 批次 95：可拖区间还服务不了目标时，不许把一次性机会花在它身上 ---- */
@@ -13657,6 +13693,15 @@ async function testCourseCardEndedByText() {
     fn('开课时间: 2025/01/01~2025/02/01') === true &&
     fn('开课时间：2025-01-01 至 2025-02-01') === true,
     JSON.stringify({ slash: fn('开课时间: 2025/01/01~2025/02/01'), zhi: fn('开课时间：2025-01-01 至 2025-02-01') }));
+  check('49-C 卡片顶上明写「课程已结束」也算失效 —— 没印开课时间那一族同样挡得住（现场真漏掉的那张卡逐字进夹具：它压根没有日期行）',
+    fn('课程已结束 形势与政策 黄凤') === true &&
+    fn('该课程已结束 离散数学 何岸') === true,
+    JSON.stringify({ banner: fn('课程已结束 形势与政策 黄凤'), gai: fn('该课程已结束 离散数学 何岸') }));
+  check('49-D 没声明失效的那一族不许被误挡：进度行 / 工具条 / 只有课名都交 false（挡错一门＝这一轮再也刷不到它，宁放不许挡）',
+    fn('任务点进度: 18/26 本科体育') === false &&
+    fn('移动到 退课 置顶 大学英语3 张敏') === false &&
+    fn('程序设计基础') === false,
+    JSON.stringify({ prog: fn('任务点进度: 18/26 本科体育'), bar: fn('移动到 退课 置顶 大学英语3 张敏'), name: fn('程序设计基础') }));
 }
 
 async function testCourseHomeVeto() {

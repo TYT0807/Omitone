@@ -645,6 +645,24 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
       // 上限的存在是为了挡「回去→被顶→再回去」打转（AGENTS §2 #13：这类账只能在真前进时清零）。
       var cameBack = !!(old && old.awayAt && old.studyHref && (now - (Number(old.studyAt) || 0)) <= STUDY_AWAY_WINDOW_MS);
       tabStudyMemory[tabId] = { studyHref: url, studyAt: now, awayAt: 0, rescues: before + (cameBack ? 1 : 0) };
+      if (cameBack) {
+        // ⚠️ 这一发只能由后台说：页面在 `study displaced, going back` 那一格里是**先发言再导航**的，
+        //    真导航把上一页那条 postMessage 掐掉（同一族的既有记录见 `src/page/64-tasks-loop.js` 里
+        //    omitoneDone/omitoneWhy 那两句），于是「自己把被顶下线那一页送回章节」这件事在日志环里
+        //    查无此事 —— 现场 2026-12-20 实测：台账里 `rescues` 已经 2，环里 `study displaced` 一条没有，
+        //    而同一条链路上**不导航**的那一支（`gave up`）照样落得了地。差别只在导航。
+        //    这一格活得过导航，所以由这里补一条**另一个名字**的账（⛔ 不共用 `going back`，免得数话时两拨混成一拨）。
+        submitWatchdogLog('warn', 'study displaced, back on study page', {
+          rescues: before + 1,
+          awayMs: now - (Number(old.awayAt) || now),
+          href: String(url).slice(0, 90),
+          spokeFrom: 'worker',
+          hint: '这一枚标签页刚才被推到了没有课程结构的地址，插件把它自己送回了学习页（同一枚标签页内导航，' +
+            '没有新开）。页面临走在环里写的那一句常被这次导航掐掉，所以这一条由后台补记 —— 看到它就等于' +
+            '「going back」真发生过',
+          everyMs: 0
+        });
+      }
       pruneTabStudyMemory();
       persistTabStudyMemory();
       return;
