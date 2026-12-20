@@ -6196,6 +6196,196 @@ function i4dSelfTest() {
   return { pass: n, total: cases.length, bad: bad, untouched: JSON.stringify(rows) === snap };
 }
 
+// ---- i4d 的**上游**三手（批次 454，队列 #265）：扫台账 → 切数字 → 提 sha ----
+//     为什么要单独挪到模块级：批次 453 那 14 格喂的是**合成尺寸史**，钉住了判据本体；可它的上游住
+//     在 `checkChannelGate` 的闭包里 —— 闭包里的正则与切节循环，模块级的对照结构上喂不到。
+//     后果是「尺还找不找得到对象」这一维一格都没钉：把任意一枚改坏，尺面只印「可判 0 枚」而**不红**。
+//     ⛔ 拿枚数当判据：那又是一枚自指分母（本轮自己就从 3 涨到 4）。所以钉**代码**，不钉**读数**。
+//     ⛔ 同一件事留两份字面量：全局那枚与非全局那枚从同一串 `I4D_NUM_SRC` 派生（AGENTS §2 #18）。
+var I4D_HEAD_RE = /^### 批次\s+(\d+)(?:\D+(\d{4}-\d{2}-\d{2}))?/;
+var I4D_MARK_RE = /^\s*[-*+]?\s*\*\*门面\*\*\s*[:：]\s*(.+)$/;
+var I4D_NUM_SRC = '\\*\\*(\\d{4,6})\\*\\*\\s*字节(?:／\\*\\*(\\d{2,4})\\*\\*\\s*行)?';
+var I4D_NUM_RE = new RegExp(I4D_NUM_SRC, 'g');
+var I4D_NUM_RE_ONE = new RegExp('^(?:' + I4D_NUM_SRC + ')$');
+var I4D_SHA_RE = /\b[0-9a-f]{7,40}\b/g;
+var I4D_NUM_FROM = 450;   // 数字维只判这一枚往后的轮次；存量只数不判（append-only 台账不许回改）
+
+// 射程判定只留这一个口 —— 常挂对照与实跑比的是同一句，⛔ 两处各写一遍 `>=`
+function i4dJudged(no) { return Number(no) >= I4D_NUM_FROM; }
+
+/* CHANGELOG 切节（批次 454 从 `checkChannelGate` 原样搬上来，判据逐字未动）：
+   一节 = 一枚 `### 批次 N` 标题 + 紧跟它的第一枚 `**门面**：` 行；标题之前出现的门面行无处可挂。
+   ⚠️ 这一份不只喂数字维：i／i2／i4／i4b／i4c／i4d 六维都吃它，它错了从来不是一格的事。 */
+function ledgerSections(text) {
+  var out = [];
+  String(text === null || text === undefined ? '' : text).split(/\r?\n/).forEach(function (ln) {
+    var h = ln.match(I4D_HEAD_RE);
+    if (h) out.push({ no: Number(h[1]), date: h[2] || '', mark: null });
+    if (!out.length) return;                         // 一节标题还没出现 ⇒ 这一行不属于任何一节
+    var s = out[out.length - 1];
+    var m = ln.match(I4D_MARK_RE);
+    if (m && s.mark === null) s.mark = m[1].trim();  // 只认紧跟的第一枚
+  });
+  return out;
+}
+
+/* 门面那一格切成「数字声称 + 格内 sha」（同样原样搬上来）：claims 直接从 hits 派生，
+   ⛔ 全局与非全局各扫一遍台账 —— 两把尺量同一件事，枚数迟早对不上（§2 #18）。
+   `ok:false` 那一支按构造走不到（命中串必然整串自匹配）；留着是因为它不是判据，是**读不出的兜底**，
+   而"它走不到"这一事实本身由下面第 22 格钉住，不许被读成「那一格白写」。 */
+function facadeClaimParse(markText) {
+  var txt = String(markText === null || markText === undefined ? '' : markText);
+  var claims = (txt.match(I4D_NUM_RE) || []).map(function (one) {
+    var g = one.match(I4D_NUM_RE_ONE);
+    if (!g) return { raw: one, ok: false, bytes: null, lines: null };
+    return { raw: one, ok: true, bytes: Number(g[1]), lines: g[2] === undefined ? null : Number(g[2]) };
+  });
+  return { claims: claims, named: txt.match(I4D_SHA_RE) || [] };
+}
+
+// 上游对照的格数下限：口径同第 33 项那条「删掉的那格不会自己喊」—— 只钉下限，加格不碍事
+var I4D_SCAN_CELLS_MIN = 20;
+
+/* i4d 上游的常挂对照（批次 454，队列 #265）—— **纯内存**：喂合成的台账文本，⛔ 起 git、⛔ 读盘、⛔ 写台账。
+   合成文本照盘上真形状抄（现读 `grep -a -m3 '门面.*字节' CHANGELOG.md`，别自己编格式）。
+   它钉的是三手：切节（标题级别、日期捕获、只认第一枚门面行、节前不挂）、切数字（位数档、单位、
+   行数那半枚可选组）、提 sha（7~40 位小写十六进制，⛔ 放宽成 `[0-9a-z]` 或加大写）。 */
+function i4dScanTest() {
+  var n = 0;
+  var bad = [];
+  var REAL = '- **门面**：不用补（本轮动的是 `tools/check.js` 那一把尺加两份台账，用户看得见的页面' +
+    '一个字节没改；门面那一页当天在册 **65525** 字节／**753** 行 —— 取回口径：`git cat-file -s` 对' +
+    '`main:README.md` 那枚 `00d91e6`（2026-12-19 那发），两个数同源）';
+  function add(name, msg, got) {
+    if (msg) bad.push(name + '：' + msg + '（读到 ' + String(JSON.stringify(got)).slice(0, 150) + '）');
+    else n++;
+  }
+  // ---- 一、切节 ----
+  var secCases = [
+    ['标准一节（带日期 + 门面格报了字节与行）',
+      '### 批次 455 · 2026-12-21 · 队列 #265 收口\n\n' + REAL,
+      function (v) {
+        return v.length !== 1 ? '只该一枚' : (v[0].no !== 455 || v[0].date !== '2026-12-21' ||
+          String(v[0].mark).indexOf('65525') < 0) ? '号／日期／门面格没一对上' : '';
+      }],
+    ['标题里没日期（date 恒空串 —— 它喂的是 nodate 那一格，⛔ 压成「没这一节」）',
+      '### 批次 456 · 收尾\n\n' + REAL,
+      function (v) { return v.length === 1 && v[0].date === '' ? '' : '空日期那一格被并掉了'; }],
+    ['错一级标题（####）不算节',
+      '#### 批次 457 · 2026-12-21\n\n' + REAL,
+      function (v) { return v.length === 0 ? '' : '级别没咬住'; }],
+    ['标题写「批次」不带号不算节',
+      '### 批次 收尾\n\n' + REAL,
+      function (v) { return v.length === 0 ? '' : '缺号也当成节了'; }],
+    ['门面行出现在第一节标题之前（无处可挂，⛔ 造出一枚假节或崩在这里）',
+      '**门面**：早于任何批次标题的那一枚\n\n### 批次 458 · 2026-12-21\n\n正文',
+      function (v) { return v.length === 1 && v[0].mark === null ? '' : '节前那枚被挂上了，或节数不对'; }],
+    ['同一节里两枚门面行：只认紧跟的第一枚',
+      '### 批次 459 · 2026-12-21\n- **门面**：甲那一句\n- **门面**：乙那一句',
+      function (v) { return v.length === 1 && v[0].mark === '甲那一句' ? '' : 'first-only 那条规则丢了'; }],
+    ['门面标记的四种写法都认（中文冒号／英文冒号／列表符星号／行首缩进两格）',
+      '### 批次 460 · 2026-12-21\n**门面**：一\n### 批次 461 · 2026-12-21\n**门面**: 二\n' +
+      '### 批次 462 · 2026-12-21\n* **门面**：三\n### 批次 463 · 2026-12-21\n  - **门面**：四',
+      function (v) {
+        if (v.length !== 4) return '切成 ' + v.length + ' 节';
+        for (var i = 0; i < 4; i++) if (v[i].mark === null) return '第 ' + (i + 1) + ' 节没认出门面行';
+        return (v[1].mark === '二' && v[3].mark === '四') ? '' : '冒号或前缀 trim 没做对';
+      }],
+    ['冒号后什么都不写 → 门面格不落地（走「缺标记」那一格，⛔ 读成空字符串 = 已登记）',
+      '### 批次 464 · 2026-12-21\n- **门面**：',
+      function (v) { return v.length === 1 && v[0].mark === null ? '' : '空值被当成登记过了'; }],
+    ['CRLF 台账与 LF 台账切出同一形状（台账两份口径不同：CHANGELOG 全 CRLF，板全 LF）',
+      '### 批次 465 · 2026-12-21\r\n\r\n' + REAL.replace(/\n/g, '\r\n'),
+      function (v) {
+        var w = ledgerSections('### 批次 465 · 2026-12-21\n\n' + REAL);
+        return JSON.stringify(v) === JSON.stringify(w) ? '' : '换行口径一分叉，同一节就切两样';
+      }],
+    ['多节按盘上顺序全读到，号／日期／门面各归各（⛔ 后面的节顶着前一节的门面）',
+      '### 批次 466 · 2026-12-18\n- **门面**：A\n### 批次 467 · 2026-12-19\n- **门面**：B\n' +
+      '### 批次 468 · 2026-12-20\n- **门面**：C',
+      function (v) {
+        if (v.length !== 3) return '切成 ' + v.length + ' 节';
+        var want = [[466, '2026-12-18', 'A'], [467, '2026-12-19', 'B'], [468, '2026-12-20', 'C']];
+        for (var i = 0; i < 3; i++) {
+          if (v[i].no !== want[i][0] || v[i].date !== want[i][1] || v[i].mark !== want[i][2]) {
+            return '第 ' + (i + 1) + ' 节串了';
+          }
+        }
+        return '';
+      }]
+  ];
+  secCases.forEach(function (c) {
+    var got = null, err = null;
+    try { got = ledgerSections(c[1]); } catch (e) { err = String((e && e.message) || e); }
+    add(c[0], err ? '抛了 ' + err : c[2](got), got);
+  });
+  // ---- 二、射程边界（只钉比较方向，⛔ 钉住 450 这个数 —— 挪它是政策，反过来才是 bug） ----
+  var rng = [[I4D_NUM_FROM, true], [I4D_NUM_FROM - 1, false], [I4D_NUM_FROM - 2, false],
+    [I4D_NUM_FROM + 1, true]];
+  rng.forEach(function (c) {
+    var g = i4dJudged(c[0]);
+    add('批次 ' + c[0] + ' 该' + (c[1] ? '进射程' : '只数不判'), g === c[1] ? '' : '读到 ' + g, g);
+  });
+  // ---- 三、切数字与提 sha ----
+  var clCases = [
+    ['字节与行都对（盘上那一格的形状）',
+      '当天在册 **65525** 字节／**753** 行',
+      function (r) {
+        var c = r.claims;
+        return c.length === 1 && c[0].ok && c[0].bytes === 65525 && c[0].lines === 753 ? '' : '两个数没同源切出来';
+      }],
+    ['只报字节没报行（判得动，但那一格少一枚坐标 —— 尺要单独印 noLines）',
+      '现量 **65525** 字节',
+      function (r) {
+        return r.claims.length === 1 && r.claims[0].ok && r.claims[0].lines === null ? '' : '可选那半枚没留空';
+      }],
+    ['散文里的「字节」不带星号 ⇒ 0 枚（证明它不是子串匹配）',
+      '用户看得见的页面一个字节没改，门面 65525 字节', function (r) {
+        return r.claims.length === 0 ? '' : '裸数字也被当成声称';
+      }],
+    ['三位数 ⇒ 0 枚（位数下界没被放宽）', '只差 **99** 字节 与 **999** 字节', function (r) {
+      return r.claims.length === 0 ? '' : '下界松了';
+    }],
+    ['七位数 ⇒ 0 枚（位数上界没被放宽）', '**1234567** 字节', function (r) {
+      return r.claims.length === 0 ? '' : '上界松了';
+    }],
+    ['同一位数的上界仍在射程（**123456** 字节）', '**123456** 字节', function (r) {
+      return r.claims.length === 1 && r.claims[0].bytes === 123456 ? '' : '上界那一档掉出射程';
+    }],
+    ['单位换成「秒」⇒ 0 枚（这一维只咬字节族）', '整尺三发 **13200** 秒', function (r) {
+      return r.claims.length === 0 ? '' : '秒族被吞进字节族';
+    }],
+    ['行数写成五位 ⇒ 只切到字节（坐标静默掉，正是 noLines 那一格的成因）',
+      '**65525** 字节／**12345** 行', function (r) {
+        return r.claims.length === 1 && r.claims[0].lines === null ? '' : '可选组失败时整枚声称跟着没了';
+      }],
+    ['两枚声称同格 ⇒ 都判（⛔ 只取第一枚会漏）',
+      '在册 **65525** 字节／**753** 行，上一发是 **65180** 字节', function (r) {
+        return r.claims.length === 2 && r.claims[1].bytes === 65180 && r.claims[1].lines === null ? '' : '只吃到一枚';
+      }],
+    ['提 sha：7 位小写十六进制认；6 位、含 g、大写、非 hex 词都不认',
+      '同一枚 `00d91e6`，另有 `abcdef` 与 `DEADBEEF` 与 `checkjs`', function (r) {
+        return r.named.length === 1 && r.named[0] === '00d91e6' ? '' : 'sha 那枚字符类被放宽了';
+      }],
+    ['40 位全 sha 与 7 位短 sha 同格 ⇒ 两枚都提到（短 sha 是 40 位的前缀，⛔ 只留一枚）',
+      '`aaaaaaa` 与 ' + 'b'.repeat(40), function (r) {
+        return r.named.length === 2 && r.named[1].length === 40 ? '' : '位数上界或枚数不对：' + r.named.length;
+      }],
+    ['每一枚 hits 都能被非全局那枚切开（两支同源，走不到 ok:false 那一支）', REAL, function (r) {
+      var raw = String(REAL).match(new RegExp(I4D_NUM_SRC, 'g')) || [];
+      if (raw.length !== r.claims.length) return '枚数与全局切法不一致';
+      for (var i = 0; i < r.claims.length; i++) if (!r.claims[i].ok) return '第 ' + (i + 1) + ' 枚切不出两个数';
+      return raw.length ? '' : '对面那枚全局正则也松了（这一格失去意义）';
+    }]
+  ];
+  clCases.forEach(function (c) {
+    var got = null, err = null;
+    try { got = facadeClaimParse(c[1]); } catch (e) { err = String((e && e.message) || e); }
+    add(c[0], err ? '抛了 ' + err : c[2](got), got);
+  });
+  return { pass: n, total: secCases.length + rng.length + clCases.length, bad: bad };
+}
+
 // ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
@@ -6526,15 +6716,7 @@ function checkChannelGate() {
   });
   var ledger = { total: 0, cited: 0, waived: 0, missing: [], weak: [], notFound: [],
     pending: [], rolled: [], rollUnreadable: [] };
-  var sections = [];
-  String(read('CHANGELOG.md') || '').split(/\r?\n/).forEach(function (ln) {
-    var h = ln.match(/^### 批次\s+(\d+)(?:\D+(\d{4}-\d{2}-\d{2}))?/);
-    if (h) sections.push({ no: Number(h[1]), date: h[2] || '', mark: null });
-    if (!sections.length) return;
-    var s = sections[sections.length - 1];
-    var m = ln.match(/^\s*[-*+]?\s*\*\*门面\*\*\s*[:：]\s*(.+)$/);
-    if (m && s.mark === null) s.mark = m[1].trim();
-  });
+  var sections = ledgerSections(read('CHANGELOG.md') || '');   // 批次 454 抽到模块级，好让常挂对照喂到同一份代码
   var inRange = sections.filter(function (s) { return s.no >= FACADE_FROM; });
   ledger.total = inRange.length;
   inRange.forEach(function (s) {
@@ -7231,8 +7413,9 @@ function checkChannelGate() {
   //     日志文件的字节数随每发变、diff 净增行数要对着当轮提交才量得回（sha 并非每格都写）、秒数取决于跑它的
   //     那台机器、当场计数落完盘没有第二个来源 —— 全部**只数不判**并把枚数印进同一行，⛔ 免得这一维绿
   //     被读成「台账数字都有尺」（§5 空尺那一族的镜像）。
-  var NUM_FROM = 450;
-  var NUM_RE = /\*\*(\d{4,6})\*\*\s*字节(?:／\*\*(\d{2,4})\*\*\s*行)?/g;
+  //     批次 454：射程号与那两枚正则抽到模块级（`I4D_NUM_FROM` / `I4D_NUM_RE` / `I4D_SHA_RE`），
+  //     为的是让常挂对照喂**同一份代码** —— 闭包里的正则，模块级摸不到，那一族就永远只能测判据本体。
+  var NUM_FROM = I4D_NUM_FROM;
   var num = { from: NUM_FROM, judged: 0, good: 0, bySha: 0, noLines: 0, mismatch: [], unreadable: [],
     stock: 0, stockPass: 0, stockWould: 0, hist: [], histDone: false, histCells: 0, histWhy: '',
     byteClaims: 0, otherBytes: 0, otherSec: 0, otherCnt: 0 };
@@ -7295,22 +7478,24 @@ function checkChannelGate() {
   }
   sections.forEach(function (s) {
     if (s.mark === null) return;
-    var hits = String(s.mark).match(NUM_RE) || [];
+    // 切数字与提 sha 都走 `facadeClaimParse`（批次 454 抽上去）—— 常挂对照喂的就是这一手，⛔ 在这里再抄一份
+    var parsed = facadeClaimParse(s.mark);
+    var hits = parsed.claims;
+    var named = parsed.named;
+    var tgt = i4dJudged(s.no);                                     // 存量只数不判（append-only 台账不许回改）
     if (!hits.length) return;
-    hits.forEach(function (one) {
-      var tgt = s.no >= NUM_FROM;                                  // 存量只数不判（append-only 台账不许回改）
-      var g = one.match(/^\*\*(\d{4,6})\*\*\s*字节(?:／\*\*(\d{2,4})\*\*\s*行)?$/);
+    hits.forEach(function (c) {
+      var one = c.raw;                                             // 报警文案里引用的还是原文那一枚
       if (tgt) num.judged++; else num.stock++;
-      if (!g) {
+      if (!c.ok) {
         if (tgt) num.unreadable.push('批次 ' + s.no + '：那一枚「字节」声称切不出两个数（读到：' + one.slice(0, 30) + '）');
         else num.stockWould++;
         return;
       }
-      var b = Number(g[1]);
-      var l = g[2] === undefined ? null : Number(g[2]);
+      var b = c.bytes;
+      var l = c.lines;
       if (tgt && l === null) num.noLines++;                        // 只报了字节：判得动，但那一格少一枚坐标
       // 那一格里点名的 sha（可能有几枚：本轮提交与门面那发常同格出现）—— 尺只拿它当**证据**用
-      var named = String(s.mark).match(/\b[0-9a-f]{7,40}\b/g) || [];
       var r = numCheck(b, l, s.date, named);
       if (!tgt) {
         if (r.state === 'good' || r.state === 'shaok') num.stockPass++; else num.stockWould++;
@@ -7362,12 +7547,32 @@ function checkChannelGate() {
   } else if (!i4dSt.untouched) {
     bad.push('i4d 的常挂对照把喂进去的尺寸史改动了 —— 那颗判据不再是纯函数（下一格的合成史会被上一格污染）');
   }
-  var i4dBody = fnBodyAt(stripComments(read('tools/check.js')), 'i4dSelfTest');
-  if (!i4dBody) {
-    bad.push('tools/check.js 里找不到 i4dSelfTest 的函数体 —— 那一族对照格是否纯内存无从可查');
-  } else if (/\b(gitOut|facadeSizeHist|rowLines|spawnSync|execSync|execFile|readFileSync|writeFileSync|require)\s*\(/.test(i4dBody)) {
-    bad.push('i4dSelfTest 的函数体里真调了 IO 的那一手 —— 常挂对照每轮都跑，那等于每次自检都在读 git/改盘');
+  // ---- 批次 454（队列 #265）：i4d 的**上游**常挂对照 —— 切节／切数字／提 sha 三手 ----
+  //     为什么补这一族：453 那 14 格喂的是合成尺寸史，判据本体钉住了，可「尺还找不找得到对象」一格都没有。
+  //     上游那几枚正则原本住在闭包里，模块级的对照喂不到，改坏它们的表现是尺面印「可判 0 枚」而**不红**
+  //     —— 与「判据被放宽」同一个表现，却没有任何东西盯着（AGENTS §5 空尺那一族的另一面）。
+  //     ⛔ 不拿实跑枚数当下限：那一枚每轮都涨（本轮量回 4 节 / 10 枚），把它写进判据 = 又一枚自指分母。
+  var i4dSc = i4dScanTest();
+  if (!i4dSc.total) {
+    bad.push('i4d 上游的常挂对照一格都没跑成（total=0）—— 合成台账没喂进去，等于这一维没跑（§5 同一形）');
+  } else if (i4dSc.pass !== i4dSc.total) {
+    bad.push('i4d 上游的常挂对照 ' + i4dSc.pass + '/' + i4dSc.total + ' 格没过 —— 切节／切数字／提 sha 任一手被人改坏时，' +
+      '实跑只会少几枚对象、不会自己红，所以这一族红才是那一族红的前兆：\n      ' + i4dSc.bad.join('\n      '));
+  } else if (i4dSc.total < I4D_SCAN_CELLS_MIN) {
+    bad.push('i4d 上游的常挂对照从下限 ' + I4D_SCAN_CELLS_MIN + ' 掉到 ' + i4dSc.total + ' 格 —— 删掉的那格不会自己喊');
   }
+  var i4dPureNames = ['i4dSelfTest', 'i4dScanTest', 'ledgerSections', 'facadeClaimParse', 'i4dJudged'];
+  var i4dPureSrc = stripComments(read('tools/check.js'));
+  i4dPureNames.forEach(function (nm) {
+    var body = fnBodyAt(i4dPureSrc, nm);
+    if (!body) {
+      bad.push('tools/check.js 里找不到 ' + nm + ' 的函数体 —— 这一手是否纯内存无从可查');
+      return;
+    }
+    if (/\b(gitOut|facadeSizeHist|rowLines|spawnSync|execSync|execFile|readFileSync|writeFileSync|require)\s*\(/.test(body)) {
+      bad.push(nm + ' 的函数体里真调了 IO 的那一手 —— 常挂对照每轮都跑，那等于每次自检都在读 git/改盘');
+    }
+  });
   var ltxt = String(read('CHANGELOG.md') || '');
   num.byteClaims = (ltxt.match(/\*\*\d{4,6}\*\*\s*字节/g) || []).length;
   num.otherBytes = num.byteClaims - num.judged - num.stock;
@@ -7542,11 +7747,14 @@ function checkChannelGate() {
     (claim.judged ? '' : '（本轮没有可判对象，这一维没跑不等于声称维都对了）') +
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
     'i4d 本体自带 ' + i4dSt.total + ' 格纯内存对照全对（吸收批次 452 那六发一次性夹具），' +
+    'i4d 上游自带 ' + i4dSc.total + ' 格（切节／切数字／提 sha／射程边界都走同一份代码，⛔ 闭包内抄件），' +
     '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
     (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
     '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／格里点了当天在册那一发 ' + num.bySha + '／对不上 ' + num.mismatch.length +
     '／读不出 ' + num.unreadable.length + '／只报字节没报行 ' + num.noLines +
-    (num.judged ? '' : '（本轮没有可判对象：批次 ≥' + num.from + ' 的门面那一格里一枚数字声称都没写，这一维没跑不等于数字都对过）') +
+    (num.judged ? '' : '（本轮没有可判对象：批次 ≥' + num.from + ' 的门面那一格里一枚数字声称都没写，这一维没跑不等于数字都对过；' +
+      '但也不等于尺找不到对象 —— 切节／切数字／提 sha 那 ' + i4dSc.total + ' 格常挂对照就在下面同一行自证跑过；' +
+      '实跑枚数⛔不当判据：它每轮都在涨，钉住它 = 又一枚自指分母）') +
     '；存量 ' + num.stock + ' 枚只数不判（按现行判据复量：当天就对 ' + num.stockPass + '／会红 ' + num.stockWould +
     ' —— 会红那几枚是立尺之前的账，⛔ 不回改）；同一份台账里射程外的数字型声称 = 别处字节族 ' + num.otherBytes +
     ' 枚／秒族 ' + num.otherSec + ' 枚／当场计数族 ' + num.otherCnt +
