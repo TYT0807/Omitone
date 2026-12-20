@@ -6068,6 +6068,135 @@ function checkProfileSweep() {
 //         真跑 print-gate-selftest，格数从工具自己打印那行读回，地板 14（读不出当失败）；
 //         tools/README.md 登记这一子命令（toolsReadme 不在本函数作用域，就地读一份）
 // ---------------------------------------------------------------------------
+// i4d 那颗判据的本体（批次 453，队列 #264 把它从 checkChannelGate 里挪到顶层）
+//   挪的唯一理由是**常挂**：判据全吃注入的参数（尺寸史 rows + 量行数的口径 lineOf），自己不碰 git 也不碰盘，
+//   于是 i4dSelfTest 能在同一进程里喂合成史把它逐格钉住。批次 452 的反向验证是往**真 CHANGELOG** 插一节
+//   再跑整尺（七发整尺，且崩在半路会把台账留在脏面上）—— 那一形只能一次性跑，挂不进套件。
+//   ⛔ 这条函数里出现任何一手真 IO（facadeSizeHist / rowLines / 起进程）都会把常挂那一族变成「跑自检=改盘」；
+//   第 34 项里那一格用 fnBodyAt + stripComments 机器拦着，不靠人记得。
+// ---------------------------------------------------------------------------
+function sizeJudge(bytes, lines2, secDate, named, rows, lineOf) {
+  if (!secDate) return { state: 'nodate' };
+  if (!rows || !rows.length) {
+    return { state: 'unreadable', why: '门面尺寸史零发 —— 没有比对面，这一枚数字声称判不动（不是它对，也不是它错）' };
+  }
+  var at = null, hit = null;                            // rows 新在前：第一个 date<=D 就是当天在册那枚
+  for (var i = 0; i < rows.length; i++) {
+    if (!at && rows[i].date && rows[i].date <= secDate) at = rows[i];
+    if (!hit && rows[i].bytes === bytes) hit = rows[i];
+    if (at && hit) break;
+  }
+  if (!at) {
+    return { state: 'unreadable', why: '门面史里最晚一发（' + rows[rows.length - 1].date +
+      '）也晚于那一节的 ' + secDate + ' —— 那天 README.md 还没进库，无从问当天多大' };
+  }
+  var al = lineOf(at);
+  if (al < 0) return { state: 'unreadable', why: '当天那一发（' + at.date + ' ' + at.sha + '，' + at.bytes +
+    ' 字节）本体读不回，行数量不了' };
+  if (bytes === at.bytes) {
+    if (lines2 === null || lines2 === al) return { state: 'good', at: at };
+    return { state: 'lines', at: at, al: al, want: lines2 };
+  }
+  if (!hit) return { state: 'never', at: at, al: al, total: rows.length };
+  // ---- 门面格里点了 sha 的那一发（批次 452，队列 #263）----
+  //     天粒度撞车时（同一日门面搬过多次，天内先后尺分不出）作者已经习惯把「我比的是哪一发」写进那一格；
+  //     批次 450 落尺时尺**只印不读**那枚 sha —— 报警那一路建议「把 sha 一起写进那一格」（§1.57 不许说假话），
+  //     可尺自己不吃这枚 sha，照做的那一格照样红。今起尺读它：条件是那一发**当天在册**
+  //     （`date === 那一节的日期` 或就是当天在册那枚本身）—— ⛔ 拿别的日子的 sha 也翻不了绿，
+  //     所以这一枚不是「放宽到天集合」，而是把已经写在格里的证据接上。
+  if (named && named.length) {
+    var bySha = null;
+    for (var j = 0; j < rows.length && !bySha; j++) {
+      var r2 = rows[j];
+      if (r2.bytes !== bytes) continue;
+      if (r2.date !== secDate && r2.full !== at.full) continue;   // 别的日子那一发不算
+      for (var k = 0; k < named.length; k++) {
+        if (r2.full.indexOf(named[k]) === 0 || named[k].indexOf(r2.full) === 0) { bySha = r2; break; }
+      }
+    }
+    if (bySha) {
+      var bl = lineOf(bySha);
+      if (bl < 0) return { state: 'unreadable', why: '门面格里点名的那一发（' + bySha.sha + '）本体读不回，行数量不了' };
+      if (lines2 !== null && lines2 !== bl) return { state: 'lines', at: bySha, al: bl, want: lines2, viaSha: true };
+      return { state: 'shaok', at: at, hit: bySha, al: al, total: rows.length };
+    }
+  }
+  return { state: 'otherday', at: at, al: al, hit: hit, hl: lineOf(hit), want: lines2, total: rows.length };
+}
+
+// 常挂对照的格数下限（口径同第 33 项那条「删掉的那格不会自己喊」）：只钉下限，加格不碍事
+var I4D_CELLS_MIN = 14;
+
+/* i4d 判据本体的常挂对照（批次 453，队列 #264）—— **纯内存**：喂合成的尺寸史与合成的量行数口径，
+   ⛔ 起 git、⛔ 读盘、⛔ 改台账，所以挂在每次 `npm run check` 上都几乎不要钱（这一族是纯内存循环；
+   对面那一形要起 `git log` + `cat-file --batch-check` 整表 + `git show`，量过是三发合计不到 0.1 秒 ——
+   挂不起的理由从来不是秒数，是它得往**真台账**落盘，见批次 453 的裁定）。
+   合成史照着盘上真形状造（同一天两发、新在前），⛔ 编不出来：12-15 那天门面真搬过 4 发两枚
+   （189953／189907，取证 `.workbuddy/t452-rev-1fd1c8df.py` 那一版），批次 452 的六发一次性夹具
+   钉的就是同一组事实 —— 这一族把那六发**吸收**进来，另补它没覆盖的三态（史零发／当天本体读不回／点名那枚读不回）。 */
+function i4dSelfTest() {
+  var A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';   // 12-19 那发（比 2026-12-15 那一节晚，不该当「当天在册」）
+  var B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';   // 12-18 同上
+  var C = 'cccccccccccccccccccccccccccccccccccccccc';   // 12-15 在册那枚（189953）
+  var D = 'dddddddddddddddddddddddddddddddddddddddd';   // 12-15 更早那枚（189907）—— 天粒度分不出，靠 sha 才接得上
+  var E = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';   // 12-10 别的日子那枚（60000）
+  var rows = [
+    { full: A, sha: 'aaaaaaa', date: '2026-12-19', bytes: 66000 },
+    { full: B, sha: 'bbbbbbb', date: '2026-12-18', bytes: 65525 },
+    { full: C, sha: 'ccccccc', date: '2026-12-15', bytes: 189953 },
+    { full: D, sha: 'ddddddd', date: '2026-12-15', bytes: 189907 },
+    { full: E, sha: 'eeeeeee', date: '2026-12-10', bytes: 60000 }
+  ];
+  var LN = {};
+  LN[A] = 820; LN[B] = 753; LN[C] = 1180; LN[D] = 1179; LN[E] = 1100;
+  function lineOf(r) { return LN[r.full] === undefined ? -1 : LN[r.full]; }
+  var DAY = '2026-12-15';
+  // [名, 字节, 行数, 那一节的日期, 格内点名的 sha, 期望态, 期望附带断言]
+  var cases = [
+    ['当天就对（只报字节没报行仍判得动）', 189953, null, DAY, [], 'good', function (r) { return r.at.full === C; }],
+    ['当天就对（字节与行数都对）', 189953, 1180, DAY, [], 'good', function (r) { return r.at.full === C; }],
+    ['字节对得上当天，行数却不同源', 189953, 1179, DAY, [], 'lines', function (r) { return r.al === 1180 && r.want === 1179 && !r.viaSha; }],
+    ['同一天更早那发＋点了对的那枚（批次 452 新增那一格）', 189907, 1179, DAY, ['ddddddd'], 'shaok',
+      function (r) { return r.hit.full === D && r.at.full === C; }],
+    ['点了对的那枚，但行数没跟着换', 189907, 1180, DAY, ['ddddddd'], 'lines',
+      function (r) { return r.viaSha === true && r.al === 1179 && r.at.full === D; }],
+    ['同一天更早那发＋没点 sha（该红，且要给出该写哪枚）', 189907, null, DAY, [], 'otherday',
+      function (r) { return r.hit.full === D && r.at.full === C; }],
+    ['同一天另一枚点错了 sha（报了 sha 就得报对那一枚）', 189907, 1179, DAY, ['ccccccc'], 'otherday',
+      function (r) { return r.hit.full === D; }],
+    ['别的日子＋点名那日子那一枚（⛔ 新出口不许把它洗白）', 60000, 1100, DAY, ['eeeeeee'], 'otherday',
+      function (r) { return r.hit.full === E && r.hit.date !== DAY; }],
+    ['别的日子、没点 sha（同一只咬人）', 60000, null, DAY, [], 'otherday', function (r) { return r.hit.date !== DAY; }],
+    ['史上逐字没有过这枚字节', 999999, null, DAY, [], 'never', function (r) { return r.total === 5; }],
+    ['那一节标题里没日期（单占一格，⛔ 不压成「通过」或「0 枚」）', 189953, 1180, '', [], 'nodate', null],
+    ['尺寸史零发（读不出，不是对）', 189953, 1180, DAY, [], 'unreadable',
+      function (r) { return /零发/.test(r.why || ''); }, { rows: [] }],
+    ['那一节晚于史里最晚一发（无从问当天多大）', 189953, 1180, '2025-01-01', [], 'unreadable',
+      function (r) { return /还没进库/.test(r.why || ''); }],
+    ['当天那一发本体读不回（行数量不了，单独占一格）', 65525, null, '2026-12-18', [], 'unreadable',
+      function (r) { return /读不回/.test(r.why || ''); }]
+  ];
+  var n = 0, bad = [];
+  var snap = JSON.stringify(rows);
+  for (var i = 0; i < cases.length; i++) {
+    var c = cases[i];
+    var ln = lineOf;
+    if (c[0].indexOf('本体读不回') >= 0) {
+      ln = function (r2) { return r2.full === B ? -1 : LN[r2.full]; };
+    }
+    var useRows = (c[7] && c[7].rows) ? c[7].rows : rows;   // 零发那一格要喂空史，⛔ 拿满史假装没建起来
+    var got = null, err = null;
+    try { got = sizeJudge(c[1], c[2], c[3], c[4], useRows, ln); } catch (e) { err = String((e && e.message) || e); }
+    if (err) { bad.push(c[0] + '：抛了 ' + err); continue; }
+    if (got.state !== c[5]) { bad.push(c[0] + '：该是 ' + c[5] + '，读到 ' + got.state); continue; }
+    if (c[6] && !c[6](got)) { bad.push(c[0] + '：态对上了但字段不对（' + JSON.stringify({
+      at: got.at && got.at.sha, hit: got.hit && got.hit.sha, al: got.al, want: got.want, viaSha: got.viaSha }) + '）'); continue; }
+    n++;
+  }
+  return { pass: n, total: cases.length, bad: bad, untouched: JSON.stringify(rows) === snap };
+}
+
+// ---------------------------------------------------------------------------
 function checkChannelGate() {
   var bad = [];
   var cells = null;
@@ -7156,51 +7285,13 @@ function checkChannelGate() {
     return row.lines;
   }
   function numCheck(bytes, lines2, secDate, named) {
-    if (!secDate) return { state: 'nodate' };
+    if (!secDate) return { state: 'nodate' };   // ⛔ 别挪到 facadeSizeHist 之后：那一节的标题没日期是它自己的事，
+                                                //    史读不读得回不该把这一格盖掉（口径同批次 452 落尺那一版）
     var rows = facadeSizeHist();
-    if (!rows.length) return { state: 'unreadable', why: num.histWhy || '门面尺寸史没建起来' };
-    var at = null, hit = null;                            // rows 新在前：第一个 date<=D 就是当天在册那枚
-    for (var i = 0; i < rows.length; i++) {
-      if (!at && rows[i].date && rows[i].date <= secDate) at = rows[i];
-      if (!hit && rows[i].bytes === bytes) hit = rows[i];
-      if (at && hit) break;
-    }
-    if (!at) {
-      return { state: 'unreadable', why: '门面史里最晚一发（' + rows[rows.length - 1].date +
-        '）也晚于那一节的 ' + secDate + ' —— 那天 README.md 还没进库，无从问当天多大' };
-    }
-    var al = rowLines(at);
-    if (al < 0) return { state: 'unreadable', why: '当天那一发（' + at.date + ' ' + at.sha + '，' + at.bytes +
-      ' 字节）本体读不回，行数量不了' };
-    if (bytes === at.bytes) {
-      if (lines2 === null || lines2 === al) return { state: 'good', at: at };
-      return { state: 'lines', at: at, al: al, want: lines2 };
-    }
-    if (!hit) return { state: 'never', at: at, al: al, total: rows.length };
-    // ---- 门面格里点了 sha 的那一发（批次 452，队列 #263）----
-    //     天粒度撞车时（同一日门面搬过多次，天内先后尺分不出）作者已经习惯把「我比的是哪一发」写进那一格；
-    //     批次 450 落尺时尺**只印不读**那枚 sha —— 报警那一路建议「把 sha 一起写进那一格」（§1.57 不许说假话），
-    //     可尺自己不吃这枚 sha，照做的那一格照样红。今起尺读它：条件是那一发**当天在册**
-    //     （`date === 那一节的日期` 或就是当天在册那枚本身）—— ⛔ 拿别的日子的 sha 也翻不了绿，
-    //     所以这一枚不是「放宽到天集合」，而是把已经写在格里的证据接上。
-    if (named && named.length) {
-      var bySha = null;
-      for (var j = 0; j < rows.length && !bySha; j++) {
-        var r2 = rows[j];
-        if (r2.bytes !== bytes) continue;
-        if (r2.date !== secDate && r2.full !== at.full) continue;   // 别的日子那一发不算
-        for (var k = 0; k < named.length; k++) {
-          if (r2.full.indexOf(named[k]) === 0 || named[k].indexOf(r2.full) === 0) { bySha = r2; break; }
-        }
-      }
-      if (bySha) {
-        var bl = rowLines(bySha);
-        if (bl < 0) return { state: 'unreadable', why: '门面格里点名的那一发（' + bySha.sha + '）本体读不回，行数量不了' };
-        if (lines2 !== null && lines2 !== bl) return { state: 'lines', at: bySha, al: bl, want: lines2, viaSha: true };
-        return { state: 'shaok', at: at, hit: bySha, al: al, total: rows.length };
-      }
-    }
-    return { state: 'otherday', at: at, al: al, hit: hit, hl: rowLines(hit), want: lines2, total: rows.length };
+    if (rows.length) return sizeJudge(bytes, lines2, secDate, named, rows, rowLines);
+    // 史没建起来时那一句要说**为什么**（facadeSizeHist 记的 histWhy），比 sizeJudge 那句通用话有用 ——
+    // 这一格留在 numCheck 里，纯函数那半边只说「零发」，两侧都各自占格、不合并。
+    return { state: 'unreadable', why: num.histWhy || '门面尺寸史没建起来' };
   }
   sections.forEach(function (s) {
     if (s.mark === null) return;
@@ -7255,6 +7346,28 @@ function checkChannelGate() {
           : '拿别的日子的读数当「当天现量」（⛔ 点名 sha 也翻不了绿：尺只认**当天在册**那一发）'));
     });
   });
+  // ---- 批次 453（队列 #264）：i4d 那颗判据本体的常挂对照 ----
+  //     为什么常挂而不是留一次性脚本：shaok 那一格是批次 452 才加的，谁把它改成「任意日子都认」，
+  //     套件不会红 —— 没有尺盯着判据本身的放宽，等于那格白立（AGENTS §5「判据自指 = 永远绿的空尺」）。
+  //     形状照第 33 项那一族：格数**从函数自己报回来的数**读，⛔ 不吃这里的常数；只钉下限；
+  //     纯内存那一维用函数体字面拦（真起 IO 的自检 = 每次 npm run check 都在改盘）。
+  var i4dSt = i4dSelfTest();
+  if (!i4dSt.total) {
+    bad.push('i4d 的常挂对照一格都没跑成（total=0）—— 一格都没扫到不等于全对（§5 判据自指那一形）');
+  } else if (i4dSt.pass !== i4dSt.total) {
+    bad.push('i4d 的常挂对照 ' + i4dSt.pass + '/' + i4dSt.total + ' 格没过 —— 判据本体被人改宽或改窄了：\n      ' +
+      i4dSt.bad.join('\n      '));
+  } else if (i4dSt.total < I4D_CELLS_MIN) {
+    bad.push('i4d 的常挂对照从下限 ' + I4D_CELLS_MIN + ' 掉到 ' + i4dSt.total + ' 格 —— 删掉的那格不会自己喊');
+  } else if (!i4dSt.untouched) {
+    bad.push('i4d 的常挂对照把喂进去的尺寸史改动了 —— 那颗判据不再是纯函数（下一格的合成史会被上一格污染）');
+  }
+  var i4dBody = fnBodyAt(stripComments(read('tools/check.js')), 'i4dSelfTest');
+  if (!i4dBody) {
+    bad.push('tools/check.js 里找不到 i4dSelfTest 的函数体 —— 那一族对照格是否纯内存无从可查');
+  } else if (/\b(gitOut|facadeSizeHist|rowLines|spawnSync|execSync|execFile|readFileSync|writeFileSync|require)\s*\(/.test(i4dBody)) {
+    bad.push('i4dSelfTest 的函数体里真调了 IO 的那一手 —— 常挂对照每轮都跑，那等于每次自检都在读 git/改盘');
+  }
   var ltxt = String(read('CHANGELOG.md') || '');
   num.byteClaims = (ltxt.match(/\*\*\d{4,6}\*\*\s*字节/g) || []).length;
   num.otherBytes = num.byteClaims - num.judged - num.stock;
@@ -7428,6 +7541,7 @@ function checkChannelGate() {
     (claim.rolled.length ? '（逐枚：' + claim.rolled.join('；') + '）' : '') +
     (claim.judged ? '' : '（本轮没有可判对象，这一维没跑不等于声称维都对了）') +
     '；存量「不用补」已带口径与原话的 ' + claim.stockWaived + ' 枚只数不判，' +
+    'i4d 本体自带 ' + i4dSt.total + ' 格纯内存对照全对（吸收批次 452 那六发一次性夹具），' +
     '数字维（只判批次 ≥' + num.from + '，按「那一节的日期」问当天在册那枚，比对面 = main:README.md ' +
     (num.histCells ? '的 ' + num.histCells + ' 发尺寸史' : num.histWhy ? '尺寸史读不回（' + num.histWhy + '）' : '的尺寸史本轮没建') +
     '）：可判 ' + num.judged + ' 枚 → 当天就对 ' + num.good + '／格里点了当天在册那一发 ' + num.bySha + '／对不上 ' + num.mismatch.length +
