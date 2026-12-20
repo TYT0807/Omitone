@@ -4,6 +4,19 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 456 · 2026-12-20 · 队列 #267 收口：门面尺寸史「读不回」那 11 格终于能从外面喂 —— 常挂对照 32 格，注入 8 发全红
+
+- **收口（批次 456）**：队列 **#267**（提交 `6d086d0`「读不回那几支代码改坏了，尺面照样一个字不变」，numstat 现读 `git show --numstat --format= HEAD` = `tools/check.js +248/-46`）—— 把 `facadeSizeHist` 的解析段与五态判据搬到模块级（`facadeHistRows`／`histBatchInput`／`facadeHistBytes`／`facadeHistBuild`／`facadeRowLines`／`numVerdict`），闭包只剩「跑 git」那一手；另挂 `facadeHistTest()` **32** 格纯内存对照进第 34 项，四支各占一格（total=0／pass≠total／掉到地板下／失败态真跑了 batch-check）。第 34 项仍**八格**、⛔ 没新开项号。
+- **① 地板取多少（#267 问的第一件）**：`FACADE_HIST_CELLS_MIN = 30`，**从结构推出来的**，⛔ 拍的也 ⛔ 抄隔壁 —— 夹具五族盘上现量 7/6/11/5/3 = **32** 格（只数 `facadeHistTest` 那一段里的 `cell('` 调用点；第一发按全文件数拿到 8 枚分节注释，别的夹具同一形制，等于数了别人家的格子 —— 断言拦住没改盘）；地板要挡的是**整族被删**（删掉的那格不会自己喊），最小那族 3 格 → 删任一整族最多剩 29 格 → 取 30。对照：批次 455 那枚 `ANCHOR_SCAN_CELLS_MIN = 18` 而实跑 28 格，松到删两族都不红 —— 那一枚本轮不动（它钉的是另一族），但 ⛔ 拿它当通用形制。⚠️ 地板天生挡不住「每族各删一格」，那一形归 `pass !== total` 那支管。
+- **② `rowLines` 与 `numCheck` 是不是同一族（#267 问的第二件，本轮量了不是猜）**：**判据层一支、IO 层一支，不并**。`numCheck(bytes, lines2, secDate, named)` 吃的是调用循环里 `facadeClaimParse(s.mark)` 已经切好的四枚值 —— 它自己**不再扫一遍**台账；`rowLines(row)` 是给 `sizeJudge` 当**回调**的取数手（`git show` 那一发），与 `facadeSizeHist` 同属 IO 层。所以本轮把判据那半边（含「没日期先占格」与惰性建史）抽成 `numVerdict`、IO 那半边留在闭包当回调 —— 两支各有各的 needle，⛔ 硬并成一支（并了就得在纯函数里起 `git show`，那是 §5「常挂对照每轮都读盘」那一形）。
+- **③ 两条禁令都没碰（#267 问的第三件）**：⛔ 放宽后台竞争闸 —— 本轮没有并发轮次，`.workbuddy/` 那三台命名 profile 一台没起（现场浏览器 CDP 9334 归主会话，用户没点头）；⛔ 拿实跑枚数当分母 —— 实跑那枚 32 只印在尺面，判据用的是①那枚结构地板。
+- **等价性怎么证的（重构不许改判定）**：`node tools/check.js` 搬家前后整份输出逐行 diff，只差**我新加那一句**（取证 `.workbuddy/t456-check-beforeB-1fd1c8df.log` vs `-afterB-`）；「数字维」两边都是「比对面 = main:README.md 的 487 发尺寸史／可判 6 枚 → 当天就对 6／对不上 0／读不出 0」，锚维、声称维、回翻三段逐字未动。
+- **反向验证（注入 → 跑整把尺 → 还原复量）**：`python .workbuddy/t456-rev-1fd1c8df.py` = **8 红／0 绿／0 跳过** —— 批次 455 当年同一批形是「四发退出码全 0、尺面逐字一致」，本轮把本体改坏（丢 why／假装有史／`unreadable` 改 `good`／覆盖率吞 why／partial 回半张史／失败态白跑 batch-check／拆掉惰性）每一发整把尺都 **EXIT=1**。`python .workbuddy/t456-rev-cells-1fd1c8df.py` 再证「红要能追溯到被改坏的那一手」= **点名 7／8 形**；没点名的那一形是 runner 真读不回，按设计只归整把尺管（夹具喂不到 IO 那层）。两本还原后都复量到逐字节一致（907917 字节／CR 13526／裸LF 0，一致=True）。
+- **被自家的尺咬（记账，三枚）**：① 上一轮板脚本里我写了那条「表行不许点第二枚条目号」的正则却填了 `pass` —— **判据空转**，于是 #266 那一行带着 `#267` 落了盘；本轮 `node tools/check.js` 第 34 项当场点名（归属尺遇到「一行几枚号」把 owner **整枚丢掉**，只数 ambiguous，那一枚的归属就读不出来），修法是把那枚改写成「条目号由表行行首自己带」，⛔ 放宽尺（取证 `.workbuddy/t456-boardfix-1fd1c8df.py`）。② 夹具第一版我把**搬过来的既有行为**判反了：`facadeHistBytes` 只按**位置**配对、从不反查 sha，我却断言「另一枚 sha 的 blob 行 → stray」—— 那是给代码新增了一条它没有的规矩；本轮 ⛔ 顺手翻案，把那格改成钉住既有行为（`got=2`），翻案要另立一轮。③ 定地板那一发先按全文件数分节注释（8 枚）—— 断言在写盘之前拦住；复算口重放现在是 NO-OP，不再第二次改盘。
+- **门面**：不用补（用户看得见的页面一个字节没改，本轮只动 `tools/check.js` 与这两份台账）；当天在册 **65525** 字节／**753** 行 —— 同源取回门面那枚 blob 的**字节数**与 `\n` 枚数（发 `00d91e6`，与批次 455 同一发，证门面真没动），⛔ 抄上一轮的数、也 ⛔ 先 strip 再量。出口句：地板号现读 `grep -n FACADE_HIST_CELLS_MIN tools/check.js` 命中 **3** 行。
+- **进包 0 处**：现量 `zipfile.namelist()`（`dist/omitone-1.3.4.zip`，2514763 字节，sha256 前缀 `22c7ba38419f`，`npm run build` 两发同哈希）—— `tools/` 前缀 **0** 枚、`CHANGELOG` **0** 枚、`.workbuddy` **0** 枚，顶层只剩 11 项：LICENSE, background.js, content.js, icons, libs, manifest.json, page.js, popup, popup-log-view.js, resources, runtime-log-store.js。证法不是「我以为白名单没列」，是把 zip 打开数回来。
+- **套件（六件套②）**：`npm test` 两发退出码 **0**（改完尺那一发、两份台账落完之后那一发）；`npm run e2e` 本轮不点单 —— 动的是尺与台账，浏览器行为一枚没碰。
+- **复算口（⛔ 抄旧数）**：本轮之前 `^| #` 表行 **132** 枚、`^## 批次 N 收口` 段 **13** 枚；本轮把 #267 翻成已收口、再登记 #268 一枚 → 应为 **133** 枚表行。跑 `grep -c '^| #' .workbuddy/partners/board.md` 对上才算这行没抄漂。
 ### 批次 455 · 2026-12-20 · 队列 #266 收口：锚维与声称维那几手也搬到模块级，`取回口径` 那枚正则从 4 份收成 1 份
 
 - **收口（批次 455）**：队列 **#266**（提交 `06ac83c`「同一枚口径正则再抄第二份会被点名」）—— 批次 454 只钉了 i4d 的上游，这一轮把 i4／i4b／i4c **共用**的那几手（`ANCHOR_KEYS` 锚名表／`wsOf`／`anchorNorm`／`namedPages`／口径尾巴）搬到模块级，另加 `dwTail()` 与 `anchorJudged()` 两枚新入口，挂 `anchorScanTest()` **28** 格纯内存对照（实跑与对照吃同一份代码；地板 `ANCHOR_SCAN_CELLS_MIN = 18`，号现读 `grep -n ANCHOR_SCAN_CELLS_MIN tools/check.js` 命中 **3** 行）。第 34 项仍**八格**、⛔ 没新开项号。
