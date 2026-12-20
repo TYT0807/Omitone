@@ -5388,14 +5388,14 @@ function checkProfileSweep() {
   // 「自检：N / N 格通过」），不是手抄（手抄格数正是批次 142 那一族）。
   var PORT_CELLS_MIN = 37;   // 实测 37 格，钉到实际值：删任何一格对照都当场红
   var portCells = null;
-  // 名单真源（tools/list-edge-user-data-dirs.ps1）的对照格下限（批次 325 / 队列 #126 起有尺）。
+  // 名单真源（tools/list-edge-user-data-dirs.ps1）的对照格（批次 325 / 队列 #126 起有尺；批次 458 起钉到实跑）。
   // 为什么这一族以前一条尺都没有：**没有任何东西跑过那份自证** —— 16 格对照只活在人想起来手跑的那一次，
   // 与 §7.9 那句「可手动删除」是同一族（写在日志里、从来没人执行的承诺）。
   var PS1_CELLS_MIN = 16;
   var ps1Cells = null;
 
   // ---- a. 逐闸自证 ----
-  // 本轮实测 8 格（闸 1 的两半各一格），只钉下限：有人删对照格就红，加格不会碍事
+  // 实测 8 格（闸 1 的两半各一格），**钉到实跑**：删对照格要响，加格不回来钉也要响（批次 458 把这一族收成一形）
   var CELLS_MIN = 8;
   var script = path.join(__dirname, 'clean-e2e-profiles.js');
   if (!exists('tools/clean-e2e-profiles.js')) {
@@ -5423,6 +5423,9 @@ function checkProfileSweep() {
     } else if (Number(m[1]) !== Number(m[2])) {
       bad.push('逐闸自证自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等，却退出 ' + stStatus +
         ' —— 有格没过还被当成通过');
+    } else if (Number(m[2]) > CELLS_MIN) {
+      bad.push('清理工具逐闸对照' + '的地板比实跑松了 ' + (Number(m[2]) - CELLS_MIN) + ' 格（下限 ' + CELLS_MIN + '，实跑 ' + m[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(m[2]) < CELLS_MIN) {
       bad.push('对照格数从下限 ' + CELLS_MIN + ' 掉到 ' + m[2] + ' —— 删掉的那格不会自己喊，' +
         '四道闸里少一格对照，闸坏了也照样绿');
@@ -5503,6 +5506,9 @@ function checkProfileSweep() {
           JSON.stringify(pstOut.trim().split(/\r?\n/).pop()) + '）');
       } else if (Number(pm[1]) !== Number(pm[2])) {
         bad.push('端口自收自证自己报了 ' + pm[1] + ' / ' + pm[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+      } else if (Number(pm[2]) > PORT_CELLS_MIN) {
+        bad.push('端口自收的对照' + '的地板比实跑松了 ' + (Number(pm[2]) - PORT_CELLS_MIN) + ' 格（下限 ' + PORT_CELLS_MIN + '，实跑 ' + pm[2] +
+          '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
       } else if (Number(pm[2]) < PORT_CELLS_MIN) {
         bad.push('端口自收的对照格数从下限 ' + PORT_CELLS_MIN + ' 掉到 ' + pm[2] +
           ' —— 删掉的那格不会自己喊（"现场那台不许杀"那一格正是这一族最贵的一格）');
@@ -5581,6 +5587,9 @@ function checkProfileSweep() {
         } else if (rsStatus !== 0) {
           bad.push('名单取径自证全绿却退出码 ' + rsStatus + ' —— 读数与退出码反着说，这一格不许读成通过（末行=' +
             JSON.stringify(rsOut.trim().split(/\r?\n/).pop()) + '）');
+        } else if (Number(psm[2]) > PS1_CELLS_MIN) {
+          bad.push('名单取径的对照' + '的地板比实跑松了 ' + (Number(psm[2]) - PS1_CELLS_MIN) + ' 格（下限 ' + PS1_CELLS_MIN + '，实跑 ' + psm[2] +
+            '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
         } else if (Number(psm[2]) < PS1_CELLS_MIN) {
           bad.push('名单取径的对照格数从下限 ' + PS1_CELLS_MIN + ' 掉到 ' + psm[2] +
             ' —— 删掉的那格不会自己喊（现场逐字那一形正躺在里面）');
@@ -5920,7 +5929,7 @@ function checkProfileSweep() {
   //   登记 #248 时量到的假红面决定了这一组**只管档口在不在、不管盘子多大**（裁决见 CHANGELOG 批次 435）：
   //   年龄当判据没有射程（>60 天只剩 2 份）、体量当判据一响就要人删 5,000+，所以这里钉的是
   //   "有没有一条能把一次件收掉的路，以及那条路有没有把闸装在删除之前"，不是"堆到多少 MB 报警"。
-  var WB_CELLS_MIN = 19;   // 实测 19 格，钉下限：删一格对照当场红，加格不碍事（口径同 PORT_CELLS_MIN）
+  var WB_CELLS_MIN = 19;   // 实测 19 格，**钉到实跑**：删一格对照当场红，加格不回来钉也当场红（口径同 5389）
   var wbCells = null;
   if (!exists('tools/clean-workbuddy.js')) {
     bad.push('一次件档口的真源不存在：tools/clean-workbuddy.js —— 队列 #248 登记时是"一把尺都不量它、也没有清理入口"，' +
@@ -5940,6 +5949,9 @@ function checkProfileSweep() {
       bad.push('一次件档口自证红 ' + (Number(wm[2]) - Number(wm[1])) + ' / ' + wm[2] + ' 格（退出码 ' + wr.status + '）');
     } else if (wr.status !== 0) {
       bad.push('一次件档口自证全绿却退出码 ' + wr.status + ' —— 读数与退出码反着说，不许读成通过');
+    } else if (Number(wm[2]) > WB_CELLS_MIN) {
+      bad.push('一次件档口的对照' + '的地板比实跑松了 ' + (Number(wm[2]) - WB_CELLS_MIN) + ' 格（下限 ' + WB_CELLS_MIN + '，实跑 ' + wm[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(wm[2]) < WB_CELLS_MIN) {
       bad.push('一次件档口的对照格数从下限 ' + WB_CELLS_MIN + ' 掉到 ' + wm[2] +
         ' —— 删掉的那格不会自己喊（备份类豁免与引用闸正是这一族最贵的两格）');
@@ -6702,6 +6714,9 @@ function checkChannelGate() {
     } else if (Number(gm[1]) !== Number(gm[2])) {
       bad.push('通道闸自证自己报了 ' + gm[1] + ' / ' + gm[2] + ' 两数不等，却退出 ' + gStatus +
         ' —— 有格没过还被当成通过');
+    } else if (Number(gm[2]) > CELLS_MIN) {
+      bad.push('通道闸对照' + '的地板比实跑松了 ' + (Number(gm[2]) - CELLS_MIN) + ' 格（下限 ' + CELLS_MIN + '，实跑 ' + gm[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(gm[2]) < CELLS_MIN) {
       bad.push('通道闸对照格数从下限 ' + CELLS_MIN + ' 掉到 ' + gm[2] + ' —— 删掉的那格不会自己喊，' +
         '少一格「放行」的对照，闸把正式版一起挡死也照样绿');
@@ -7792,7 +7807,7 @@ function checkChannelGate() {
   // ---- 批次 453（队列 #264）：i4d 那颗判据本体的常挂对照 ----
   //     为什么常挂而不是留一次性脚本：shaok 那一格是批次 452 才加的，谁把它改成「任意日子都认」，
   //     套件不会红 —— 没有尺盯着判据本身的放宽，等于那格白立（AGENTS §5「判据自指 = 永远绿的空尺」）。
-  //     形状照第 33 项那一族：格数**从函数自己报回来的数**读，⛔ 不吃这里的常数；只钉下限；
+  //     形状照第 33 项那一族：格数**从函数自己报回来的数**读，⛔ 不吃这里的常数；地板钉到实跑（批次 457 收的口）；
   //     纯内存那一维用函数体字面拦（真起 IO 的自检 = 每次 npm run check 都在改盘）。
   var i4dSt = i4dSelfTest();
   if (!i4dSt.total) {
@@ -7931,6 +7946,9 @@ function checkChannelGate() {
     bad.push('verify 通道期望自测退出 ' + veStatus + '，或那句「自测通过（共 N 格）」根本没打印（末行=' +
       JSON.stringify(String(veOut).split(/\r?\n/).filter(Boolean).slice(-1)[0] || '') +
       '）—— 退出码 0 而读不出格数就是"没跑到"，不是通过（口径同 a 格）');
+  } else if (Number(veGrid[1]) > VERIFY_EXPECT_MIN) {
+    bad.push('verify 通道期望自测' + '的地板比实跑松了 ' + (Number(veGrid[1]) - VERIFY_EXPECT_MIN) + ' 格（下限 ' + VERIFY_EXPECT_MIN + '，实跑 ' + veGrid[1] +
+      '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
   } else if (Number(veGrid[1]) < VERIFY_EXPECT_MIN) {
     bad.push('verify 通道期望自测格数从下限 ' + VERIFY_EXPECT_MIN + ' 掉到 ' + veGrid[1] +
       ' —— 删掉的那一格不会自己喊，而这一族每一格各挡一种假绿（缺额／越界／prerelease／空清单／认不出的 tag）');
@@ -8270,6 +8288,7 @@ function checkDiagnoseRuleTable(manifest) {
   }
 
   // ---- b. 审计自带的逐格对照真跑一遍（含真仓库那一格）----
+    // 本仓「打印数 == 独立数回来的枚数」那一形的现成先例（右值 = gotPins.length）；地板只在等式右值读不出时兜底。
   var CELLS_MIN = 16;
   var script = path.join(__dirname, 'audit-diagnose-needles.js');
   var stOut = '', stStatus = null, stErr = null;
@@ -8599,10 +8618,10 @@ function checkBridgeVerdictGrids() {
   var cells = {};
   var fieldCells = 0;   // 现场读数那一栏实际有几格（pass 那句不许手抄）
 
-  // ---- a. 两份逐格对照都真跑（只钉下限：加格不碍事，删格要响） ----
+    // ---- a. 两份逐格对照都真跑（钉到实跑：删格要响，加格不回来钉也要响 —— 批次 458） ----
   // logs 那一档从 23 提到 **54**（队列 #109 现场量回来的读数，不是拍的）：
   // 那一轮给命中数加了 20 格（两个出口同源 / -1 与 null 各占一格 / needle 不进 JSON）。
-  // 下限写死是故意的 —— 删一格当场红，而"格数只比代码里的下限"量不到散文里手抄的那个数（AGENTS §3.8 同一族）。
+    // 地板写死是故意的 —— 删一格当场红；批次 458 起还挡「工具涨了地板没跟」，因为余量正是「删几格不红」的藏身处。
   // ---- a0. 启动器的顺序闸 —— 排在 spawn 之前，因为本项自己就要 spawn 它 ----
   // 反直觉的那半：加了第三档之后，`npm run check` 每次提交都会跑 `field-browser.js --selftest`。
   // 若那一支被挪到读参数之后（改名、换行、整段重排都会），本项拿到的不是「这一栏没格可数」，
@@ -8625,7 +8644,7 @@ function checkBridgeVerdictGrids() {
       '报出来像"工具坏了"而不是"顺序反了"，所以这一栏先点名成因、并且连那一发 spawn 都不做');
   }
 
-  var MIN = { bridge: 39, logs: 54, browser: 24 };
+  var MIN = { bridge: 39, logs: 77, browser: 24 };   // 三档全部**钉到实跑**（批次 458 现读）
   // 每一档的"掉了格会怎样"各写一份 —— 旧那句「桥判定少一格」硬编在循环体里，
   // 加第三档时它会把现场启动器的掉格说成桥的事（同一句话指两个真源，AGENTS §2 #18 同一族）。
   var PAIRS =
@@ -8650,6 +8669,9 @@ function checkBridgeVerdictGrids() {
         JSON.stringify(out.trim().split(/\r?\n/).pop()) + '）');
     } else if (Number(m[1]) !== Number(m[2])) {
       bad.push(file + ' 自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(m[2]) > MIN[name]) {
+      bad.push(file + ' 的对照' + '的地板比实跑松了 ' + (Number(m[2]) - MIN[name]) + ' 格（下限 ' + MIN[name] + '，实跑 ' + m[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(m[2]) < MIN[name]) {
       bad.push(file + ' 的对照格数从下限 ' + MIN[name] + ' 掉到 ' + m[2] +
         ' —— 删掉的那一格不会自己喊，' + pair[2]);
@@ -9079,7 +9101,7 @@ function checkBridgeVerdictGrids() {
   // 那两发读数（sha 对上 + startedAt >= mtime）当时**都成立**，跑着的仍是缺 42 行考试族的旧那份。
   // 新尺落进 tools/ 之后若没有任何东西跑它的 --selftest，就是批次 46 那一族：留在链外的套件无声腐烂。
   var SWREV = 'tools/sw-loaded-rev.js';
-  var SWREV_FLOOR = 12;   // 只钉下限：加格不碍事，删格要响（口径同第 38 项 a 格）
+  var SWREV_FLOOR = 22;   // 实测 22 格，**钉到实跑**：删格要响，加格不回来钉也要响（50db5f0 写下 12，次日 7253ed3 把工具养到 22 格而地板一个字没动 ⇒ 余量＝「删掉的那格不会自己喊」的藏身处）
   if (!exists(SWREV)) {
     bad.push('现场 SW 运行身份的真源不存在：' + SWREV + ' —— 读不出当失败，不许当通过');
   } else {
@@ -9094,6 +9116,9 @@ function checkBridgeVerdictGrids() {
         JSON.stringify(swrOut.trim().split(/\r?\n/).pop()) + '）');
     } else if (Number(swrM[1]) !== Number(swrM[2])) {
       bad.push(SWREV + ' 自己报了 ' + swrM[1] + ' / ' + swrM[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(swrM[2]) > SWREV_FLOOR) {
+      bad.push(SWREV + ' 的对照' + '的地板比实跑松了 ' + (Number(swrM[2]) - SWREV_FLOOR) + ' 格（下限 ' + SWREV_FLOOR + '，实跑 ' + swrM[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(swrM[2]) < SWREV_FLOOR) {
       bad.push(SWREV + ' 的对照格数从下限 ' + SWREV_FLOOR + ' 掉到 ' + swrM[2] +
         ' —— 被删掉的那一格不会自己喊，"读不出"与"这份过期了"就是这样被压成一格的');
@@ -9180,7 +9205,7 @@ function checkBridgeVerdictGrids() {
 function checkConcurrencyGate() {
   var bad = [];
   var SRC = 'tools/check-concurrency.js';
-  var CELL_FLOOR = 20;   // 只钉下限：加格不碍事，删格要响（同第 37 项那一族）
+  var CELL_FLOOR = 109;   // 实测 109 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减）
   var mod = null;
 
   // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。
@@ -9209,6 +9234,9 @@ function checkConcurrencyGate() {
         JSON.stringify(out.trim().split(/\r?\n/).pop()) + '）');
     } else if (Number(m[1]) !== Number(m[2])) {
       bad.push(SRC + ' 自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(m[2]) > CELL_FLOOR) {
+      bad.push(SRC + ' 的对照' + '的地板比实跑松了 ' + (Number(m[2]) - CELL_FLOOR) + ' 格（下限 ' + CELL_FLOOR + '，实跑 ' + m[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(m[2]) < CELL_FLOOR) {
       bad.push(SRC + ' 的对照格数从下限 ' + CELL_FLOOR + ' 掉到 ' + m[2] +
         ' —— 被删掉的那一格不会自己喊，"腿 2 命中"与"读不出"就是这样静默没的');
@@ -10017,7 +10045,7 @@ function checkConcurrencyGate() {
 function checkDarkThemePairing() {
   var bad = [];
   var SRC = 'tools/audit-dark-theme.js';
-  var PIN_FLOOR = 12;     // 只钉下限：加格不碍事，删格要响（口径同第 38 项）
+  var PIN_FLOOR = 12;     // 实测 12 格，**钉到实跑**：删格要响，加格不回来钉也要响（口径同第 38 项 a 格）
   var CELL_IDS = ['sky-twin', 'ramp-pair', 'ramp-contrast', 'sky-contrast', 'token-bare', 'token-fallback', 'unreadable'];
   var mod = null;
 
@@ -10036,6 +10064,9 @@ function checkDarkThemePairing() {
         JSON.stringify(out.trim().split(/\r?\n/).pop()) + '）');
     } else if (Number(m[1]) !== Number(m[2])) {
       bad.push(SRC + ' 自己报了 ' + m[1] + ' / ' + m[2] + ' 两数不等却退出 0 —— 有格没过还被当成通过');
+    } else if (Number(m[2]) > PIN_FLOOR) {
+      bad.push(SRC + ' 的对照' + '的地板比实跑松了 ' + (Number(m[2]) - PIN_FLOOR) + ' 格（下限 ' + PIN_FLOOR + '，实跑 ' + m[2] +
+        '）—— 工具加了格子没人回来钉地板，那几格余量就是「删掉的那格不会自己喊」的藏身处（批次 458 把第 34 项那一族的「钉到实跑」推广到外工具 selftest，口径同 5389／5923）：要么把这枚常量钉到实跑，要么在它上方写明为什么留余量');
     } else if (Number(m[2]) < PIN_FLOOR) {
       bad.push(SRC + ' 的对照格数从下限 ' + PIN_FLOOR + ' 掉到 ' + m[2] +
         ' —— 被删掉的那一格不会自己喊，"摘错靶照样全绿"那一族就是这样静默没的');
@@ -13079,7 +13110,9 @@ function checkCtrlChars() {
     try { res = JSON.parse(jr.stdout); } catch (e) { res = null; }
     if (!res) bad.push('真仓那一发的 JSON 读不回 —— 读数缺失单独说，不许读成「0 枚」');
   }
-  var CTRL_SCOPED_MIN = 120;
+  // ⚠️ 这一枚**不是夹具格数**，是当场扫盘的射程份数（批次 458 现读 scoped 156／files 263）：多一份文本文件它就涨，所以 ⛔ 不许改成等式 —— 等式会让任何人提交一份 .md 都把第 53 项点红。
+  //     挡「射程被悄悄收窄」那一形靠的是上面 `roster !== res.files` 那枚尺外证人（队列 #269 问题③的答案）。
+  var CTRL_SCOPED_MIN = 120;   // 只挡「掉到地板之下」（这一族的正确形制），当场余量 36 份
   if (res) {
     var roster = -1;
     var g = spawnSync('git', ['ls-files', '-z'], { encoding: 'utf8', timeout: 60000, cwd: path.join(__dirname, '..') });
