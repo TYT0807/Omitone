@@ -324,9 +324,15 @@ function numEq(docVal, expVal) {
 // 5. 现场测量
 // ---------------------------------------------------------------------------
 
-function measure() {
-  var manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8').replace(/^﻿/, ''));
-  var zipName = 'omitone-' + manifest.version + '.zip';
+// `zipNameOverride`：量**别一包**发出来的字节。main 门面描述的是稳定版（用户从默认入口
+// 下到的那一枚），实验支线的 `dist/omitone-<当前>.zip` 不是同一通道，拿它逐条量门面必然失真
+// —— 门面那一格要拿**那一版**的包来量（队列 #275）。不传仍按工作树 manifest 的当前版本。
+function measure(zipNameOverride) {
+  var zipName = zipNameOverride || null;
+  if (!zipName) {
+    var manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8').replace(/^﻿/, ''));
+    zipName = 'omitone-' + manifest.version + '.zip';
+  }
   var zipPath = path.join(ROOT, 'dist', zipName);
   var out = { zipName: zipName, zipPath: zipPath, verdict: '' };
   if (!fs.existsSync(zipPath)) {
@@ -479,6 +485,18 @@ function runSelfTest() {
   var unwired = needles.filter(function (s) { return checkSrc.indexOf(s) === -1; });
   cells.push(['check.js 真的挂了这把尺（挂载对照）', checkSrc && unwired.length === 0 ? 'ok' :
     (checkSrc ? '缺：' + unwired.join(' / ') : '读不到 tools/check.js —— 读不出当失败')]);
+  // 门面那一格也得有尺（队列 #275）：以前 check.js 在实验支线上只写一句「main 门面由稳定工作树
+  // 自核」就放行，而全仓没有任何一条 check 跑过稳定工作树 —— 用户默认看到的那一页其实没人量。
+  var facadeMount = /readTruth\(\)/.test(checkSrc) && /\.measure\(\s*[^)\s]/.test(checkSrc);
+  cells.push(['门面那一格对着稳定包量（挂载对照）', checkSrc ? (facadeMount ? 'ok' :
+    'check.js 里没扫到 readTruth() + 带包名的 measure(...) 那一发 —— 门面又退回没有尺盯着') :
+    '读不到 tools/check.js —— 读不出当失败']);
+  // 传包名时必须量**那一枚**，不许被工作树 manifest 顶掉（顶掉了门面量的还是实验包）
+  var ghost = measure('omitone-0.0.0-selftest.zip');
+  cells.push(['指定包名时按那一枚取真源（override 对照）',
+    ghost && ghost.verdict === 'missing-zip' && ghost.zipName === 'omitone-0.0.0-selftest.zip' ? 'ok' :
+      '传 omitone-0.0.0-selftest.zip 却交回 ' + JSON.stringify(ghost && (ghost.zipName + '/' + ghost.verdict)) +
+        ' —— 包名 override 没生效']);
   // 登记对照：下一轮的人找不到真源，就会照着 README 那句话再写第二把尺（口径同 check.js 第 35 项
   // 要求 tools/README.md 认得 audit-diagnose-needles.js）。
   var toolsDoc = '';

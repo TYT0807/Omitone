@@ -796,7 +796,7 @@ function checkUserEntryPoints() {
     var stRes = spawnSync(process.execPath, [sizePath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
     var stTxt = String(stRes.stdout || '') + String(stRes.stderr || '');
     var stM = stTxt.match(/自检\s*(\d+)\s*\/\s*(\d+)\s*格通过/);
-    var SIZE_LEDGER_SELF_MIN_CELLS = 18;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    var SIZE_LEDGER_SELF_MIN_CELLS = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
     if (stRes.error) {
       problemsHere.push('体积账本的逐格对照没跑成：' + String(stRes.error.code || stRes.error.message));
     } else if (!stM) {
@@ -834,10 +834,31 @@ function checkUserEntryPoints() {
             problemsHere.push('体积账本没量到门面那一份（' + sizeFacade.why + '）—— 门面是用户默认看到的' +
               '那一页，读不到就单独占一格，不许只量工作树那一份就打印通过');
           } else {
-            // 实验支线的 zip 不是 main 门面承诺的那份字节（main 门面描述的是稳定版）；
-            // 拿实验包逐条量 main 门面，必然在几百字节的舍入上失真，而且它也不是同一条发布通道。
-            // main 门面的体积由稳定工作树那条 check 自己核；这里只确认门面读得到并印出通道。
-            sizeFacadeNote = '；main 门面是稳定版承诺，由稳定工作树自核（实验包不量它）';
+            // 门面写的是**稳定版**的承诺，要量就得拿那一版发出来的字节量（队列 #275）。
+            // 旧注释在这里写「由稳定工作树那条 check 自己核」—— 但全仓 grep「稳定工作树」只命中
+            // 那句注释自己，`tools/` 里没有任何一条 check 跑过稳定工作树：门面那一格其实零把尺盯着。
+            // ⛔ 拿工作树（实验包）的数逐条量门面必然失真：用户从默认入口下到的是稳定包。
+            var sizeTruth = require('./audit-release-line-claims.js').readTruth();
+            var sizeStableZip = (sizeTruth.stable && sizeTruth.stable.version)
+              ? 'omitone-' + sizeTruth.stable.version + '.zip' : '';
+            if (!sizeStableZip) {
+              warn('门面体积那一格本轮没量到：读不出稳定版版本号（' + (sizeTruth.stableWhy || 'readTruth 没交回 stable') + '）');
+              sizeFacadeNote = '；main 门面那一格本轮**没量到**（读不出稳定版版本号）';
+            } else {
+              var sizeStable = sizeAudit.measure(sizeStableZip);
+              if (sizeStable.verdict !== 'ok') {
+                // ⛔ 换机没包就红：稳定包的 zip 是发版那一刻的产物，不随仓库走；
+                //    读不出单独占一格（写进 warn 与 pass 那行），但不许压成"这一格过了"
+                warn('门面体积那一格本轮没量到：' + sizeStable.verdict + '（要 ' + sizeStableZip + '）');
+                sizeFacadeNote = '；main 门面那一格本轮**没量到**（' + sizeStable.verdict + ' ' + sizeStableZip + '）';
+              } else {
+                var sizeFacadeRes = sizeAudit.auditPages(
+                  [{ text: sizeFacade.text, from: sizeFacade.from + '（稳定版 ' + sizeTruth.stable.version + ' 承诺）' }], sizeStable);
+                sizeFacadeRes.problems.forEach(function (p) { problemsHere.push(p); });
+                sizeFacadeNote = '；main 门面另对着 ' + sizeStable.zipName + '（' + sizeStable.entries + ' 个条目）逐格比过 ' +
+                  sizeFacadeRes.readouts.join(' + ');
+              }
+            }
           }
         }
         var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);

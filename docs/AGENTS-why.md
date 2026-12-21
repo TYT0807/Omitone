@@ -1202,9 +1202,10 @@ git 便一直挂着那句 `LF will be replaced by CRLF the next time Git touches
 
 - [ ] **README 里的体积 / 行数声明与实际对得上** ——
       体积那一族**自批次 143 起有尺**：`npm run check` 第 5 项「用户入口守卫」第 8 格，真源
-      `tools/audit-readme-size.js`（自带十八格对照），对着 `npm run build` 那份 `dist/omitone-<版本>.zip`
+      `tools/audit-readme-size.js`（自带二十格对照），对着 `npm run build` 那份 `dist/omitone-<版本>.zip`
       的**中央目录逐条目解压字节**重算（不是磁盘目录、不是 `du` —— 磁盘上躺着不打包的件），
-      按通道把门面那一页一起量（支线上工作树与 `main:README.md` 两份都量）。
+      按通道把门面那一页一起量（支线上工作树与 `main:README.md` 两份都量；门面那一份按
+      **稳定版那一枚包**量 —— 用户从默认入口下到的是它，不是实验包；批次 464 之前这里只读不量）。
       行数与方法数仍对 `wc -l page.js` 与实际方法数（片段侧由第 15/26 项看住）。
       实测踩过两次：① 这两处停在「约 350 KB / 约 9600 行 / 320 多个方法」很久没人发现
       （实际已是 370 KB / 10534 行 / 335 个方法）；② 批次 143 量出来 §12.1 那五个手抄数从
