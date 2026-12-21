@@ -1574,7 +1574,7 @@ npm run release -- verify  <tag>
 npm run release -- replace-asset <tag>           # 附件过期时按同名替换，不必重发整版
 npm run release -- check-msg <提交信息文件>      # 只校验提交信息形状，不联网、不需要令牌
 npm run release -- retry-selftest               # 只核对退避重试那张表，不联网也不读令牌（第 42 项）
-npm run release -- preview-selftest             # 只核对预览 tag 落点四态，不联网也不读令牌（同第 42 项）
+npm run release -- preview-selftest             # 只核对预览 tag 落点四态与本机那枚 ref，不联网也不读令牌（同第 42 项）
 npm run release -- swap-selftest                # 只核对换附件「先传新再删旧」，不联网也不读令牌（同第 42 项）
 npm run release -- push-selftest                # 只核对提交目标分支的判定，不联网也不读令牌（第 46 项）
 npm run release -- push-align-selftest           # 只核对「远端写成 / 本地对齐」两本账，不联网也不起 git（同第 46 项）
@@ -1687,13 +1687,27 @@ node tools/github-release.js retry-selftest     # 28 格逐格对照，不联网
 `GET /git/ref/tags/preview` → 若是标签对象再解一层 `GET /git/tags/<sha>` → 交回提交号。
 「复查本身失败」单独占一格，且**永远压过"号对上了"**：那一句只说明没能复查，不等于 tag 没移动。
 
+⚠️ 但「线上读回来了」不等于**本机**那枚 tag 也动了 —— 本工具只写线上，`refs/tags/preview` 从不跟着挪
+（队列 #276 现场复量：批次 464 发完，线上 peel 到 `9647c14`，本机 `git rev-list -n1 preview` 仍是 `4da0550`，
+**线上多 50 发**；批次 461 那一回量到的是差 3 发）。于是那句「tag preview 已移动」天生缺一个主语，
+谁照 `git tag` 取证就读旧 ⇒ 发完再补一行 `本机 tag ref`，四格各说各的：本机也指在这一发 / 本机停在旧发
+（带两个号 + 线上多几发 + `git fetch --tags --force`）/ 本机没有那一枚 / 那一格没读成（⛔ 压成前三格任何一种）。
+落后发数由 `git rev-list --count preview..远端头` 现读，读不到印「读不出」，⛔ 压成 0（"线上多 0 发"听着像没落后）。
+⛔ 工具**不**替人挪本机 ref：那是往用户的仓库里写引用，且 `behind` 那一格立的规矩就是"这一发你自己推"。
+
+最后那一格本身也要有人调 —— 挂载探针写在**同一个文件**里，天生容易自指（AGENTS §5）：
+第一版拿整段 `indexOf('previewLocalTagNotice(localTagPeel')` 当探针，摘刀把调用行**注释掉**后子串还躺在原处，
+30 格全绿，等于一把空尺。现在的判据改成在 `cmdPreview()` 到 `cmdPreviewSelftest()` 之间**逐行**找
+以 `console.log(previewLocalTagNotice(` 开头的有效行，`//` 与 `*` 开头的行先跳过 —— 于是"删掉调用行"和
+"注释掉调用行"两发都红（针脚本身用片段拼出来，⛔ 整串写死，否则拼接前那半截自己就命中）。
+
 ```bash
 node tools/github-release.js preview-selftest   # 逐格对照，不联网、不读令牌、纯内存
 ```
 
 接线同样由 `npm run check` **第 42 项**守着（不新开项号，口径同批次 148 / 151 / 157 / 168 / 184 / 273）：
 它当场真跑上面那条、**格数从工具自己打印的那一行读回来**（文档里不抄数，口径同批次 142），
-再静态问 `cmdPreview()` 真的调那三个函数、不再留裸的 `if (remoteHead !== localHead)`、
+再静态问 `cmdPreview()` 真的调那四个函数（落点判据 / 落点那句 / 线上回读 / **本机那枚 ref**）—— 问句只对着**有效行**，把调用行注释掉也算摘（批次 465）、不再留裸的 `if (remoteHead !== localHead)`、
 按 `fatal` 那半截挡线、把**本地头**与那一格的判定都印进日志、回读失败留下原因、
 挡线那句仍点名"工具不替你 push"。摘掉任意一格都要红。
 

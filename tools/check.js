@@ -10736,26 +10736,32 @@ function checkReleaseRetryBackoff() {
       else pvBody = pvAfter.slice(0, pvEnd);
     }
     if (pvBody) {
-      ['previewHeadVerdict(', 'previewHeadNotice(', 'previewReadbackNotice('].forEach(function (fn) {
-        if (pvBody.indexOf(fn) < 0) {
+      // 挂载问句只对着**有效行**：整段 indexOf 抓不住"把调用行注释掉"这一发偷懒（批次 465 摘刀现场，
+      // 同一族还包含下面那几格静态问句 —— 针脚在函数体里，注释掉以后子串照旧躺在原处）。
+      var pvCode = pvBody.split('\n').filter(function (r) {
+        var t = r.replace(/^\s+/, '');
+        return t.indexOf('//') !== 0 && t.indexOf('*') !== 0;
+      }).join('\n');
+      ['previewHeadVerdict(', 'previewHeadNotice(', 'previewReadbackNotice(', 'previewLocalTagNotice('].forEach(function (fn) {
+        if (pvCode.indexOf(fn) < 0) {
           bad.push('`cmdPreview()` 不再调用 `' + fn.slice(0, -1) + '` —— 四态判据从函数外面看等于没接，' +
             '发完照样打印成功，只是日志读不出 tag 落在哪');
         }
       });
-      if (pvBody.indexOf('if (remoteHead !== localHead) {') >= 0) {
+      if (pvCode.indexOf('if (remoteHead !== localHead) {') >= 0) {
         bad.push('`cmdPreview()` 里还留着裸的 `if (remoteHead !== localHead)` —— 两态判据会把"短号显示串"与"REST 回退重签"' +
           '都读成"本轮没推"（§2 #12 禁止压成两态）');
       }
-      if (pvBody.indexOf('if (headNotice.fatal)') < 0) {
+      if (pvCode.indexOf('if (headNotice.fatal)') < 0) {
         bad.push('`cmdPreview()` 没按 `fatal` 那半截挡线 —— behind / unreadable 两态只剩一句话、不再拦线上动作');
       }
-      if (pvBody.indexOf("'本地 HEAD") < 0 || pvBody.indexOf("'tag 落点判定 '") < 0) {
+      if (pvCode.indexOf("'本地 HEAD") < 0 || pvCode.indexOf("'tag 落点判定 '") < 0) {
         bad.push('`cmdPreview()` 不再把**本地头**与那一格的判定印进日志 —— 队列 #106 要的正是"日志能读出这一发的 tag 落在哪"');
       }
-      if (pvBody.indexOf('readbackErr = eRead.message') < 0) {
+      if (pvCode.indexOf('readbackErr = eRead.message') < 0) {
         bad.push('`cmdPreview()` 的回读把异常咽了（没留下原因）—— 「复查没做成」与「tag 没移动」必须分得开（§2 #12）');
       }
-      if (pvBody.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
+      if (pvCode.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
         bad.push('挡线那句不再点名「工具不替你 push」—— 自动替人 push 会把未审的提交推上线（队列 #106 明确排除的做法）');
       }
     }
@@ -10778,7 +10784,7 @@ function checkReleaseRetryBackoff() {
         break;
       }
     }
-    var PREVIEW_SELF_MIN_CELLS = 23;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 459 钉到实跑（现读 23）
+    var PREVIEW_SELF_MIN_CELLS = 30;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 465 钉到实跑（现读 30）
     if (pvErr) {
       bad.push('预览 tag 落点的逐格对照没跑成或本身是红的：' + String(pvErr) +
         '\n      读不出当失败 —— 「四态都测到了」这句话不能靠上一轮的绿灯续着');

@@ -1905,6 +1905,35 @@ function previewReadbackNotice(tagTarget, localHead, errText) {
   return '  tag 回读       ' + t.slice(0, 7) + '（本地头 ' + l.slice(0, 7) + '）' +
     (t === l ? ' ✓ 同一发' : ' ⚠ 不同 —— 线上 tag 指的不是盘上这一发');
 }
+
+/**
+ * 发完再补一句**本机**那枚 tag 的状态（队列 #276）。
+ * 本工具只写线上，⛔ 替人挪本机 ref —— 于是 `refs/tags/preview` 会一直停在旧提交上，
+ * 谁拿 `git rev-list -n1 preview` 当证人就读旧（批次 464 现场：线上 `9647c14`、本机 `4da0550`，差 50 发）。
+ * `lagCount` = 线上比本机多出的发数，读不到传 null；`errText` = 本机这一格根本没读成。
+ */
+function previewLocalTagNotice(localPeel, remoteHead, lagCount, errText) {
+  var l = String(localPeel == null ? '' : localPeel).trim();
+  var r = String(remoteHead == null ? '' : remoteHead).trim();
+  var err = String(errText == null ? '' : errText).trim();
+  if (err) {
+    return '  本机 tag ref   没读成（' + err + '）—— 这一格判不了，⛔ 读成"本机跟上了"也读成"本机旧着"';
+  }
+  if (!l) {
+    return '  本机 tag ref   本机没有 refs/tags/' + PREVIEW_TAG + ' 那一枚 —— 发版只动线上，本机想要就跑 `git fetch --tags --force`';
+  }
+  if (!isFullSha(l)) {
+    return '  本机 tag ref   读数不是完整 40 位（"' + l.slice(0, 12) + '"）—— 单独占一格，不猜新旧';
+  }
+  if (isFullSha(r) && l === r) {
+    return '  ✓ 本机 tag ref 也指在这一发（' + l.slice(0, 7) + '）';
+  }
+  var lag = (lagCount === null || lagCount === undefined || !isFinite(Number(lagCount)))
+    ? '读不出' : (Number(lagCount) + ' 发');
+  return '  ⚠ 本机 tag ref 仍停在 ' + l.slice(0, 7) + '（线上 ' + r.slice(0, 7) + '，线上多 ' + lag +
+    '）—— 上面那句「已移动」说的是**线上**，本机这枚从不跟着挪；拿 `git rev-list -n1 ' + PREVIEW_TAG +
+    '` 当证人会读旧，要本机跟上跑 `git fetch --tags --force`';
+}
 var PREVIEW_ASSETS = [
   { src: null, name: 'omitone-preview.zip' },                 // src 在运行时按 manifest.version 推出
   { src: '使用说明.pdf', name: 'Omitone-manual-preview.pdf' }
@@ -2023,6 +2052,23 @@ async function cmdPreview() {
     readbackErr = eRead.message;
   }
   console.log(previewReadbackNotice(tagTarget, localHead, readbackErr));
+
+  // 本机那枚 ref 只读不动（队列 #276）：上面「已移动」说的是线上
+  var localTagPeel = '';
+  var localTagErr = '';
+  try {
+    localTagPeel = String(git(['rev-list', '-n1', PREVIEW_TAG], true) || '').trim();
+  } catch (eTag) {
+    localTagErr = String((eTag && eTag.stderr) || (eTag && eTag.message) || eTag).split(/\r?\n/)[0].slice(0, 120);
+  }
+  var localTagLag = null;
+  if (!localTagErr && isFullSha(localTagPeel) && localTagPeel !== remoteHead) {
+    try {
+      localTagLag = Number(String(git(['rev-list', '--count', PREVIEW_TAG + '..' + remoteHead], true) || '').trim());
+      if (!isFinite(localTagLag)) localTagLag = null;
+    } catch (eLag) { localTagLag = null; }
+  }
+  console.log(previewLocalTagNotice(localTagPeel, remoteHead, localTagLag, localTagErr));
 
   // ---- Release（prerelease:true 是不抢 /releases/latest 的唯一保证）----
   var payload = {
@@ -2586,6 +2632,55 @@ function cmdPreviewSelftest() {
   var ok4 = previewReadbackNotice(LOCAL7, LOCAL, '');
   cell('回读拿到的是短号 → 走读不出，不许判成"不同"（凭空多一条断言）',
     ok4.indexOf('读不出') >= 0 && ok4.indexOf('⚠ 不同') < 0, 'line=' + ok4);
+
+  // ---- 本机那枚 ref（队列 #276：发版只动线上，本机 `refs/tags/preview` 从不跟着挪）----
+  var ltSame = previewLocalTagNotice(LOCAL, LOCAL, null, '');
+  cell('本机也指在同一发 → 说 ✓ 且不许出现"从不跟着挪"（别把没事说成有事）',
+    ltSame.indexOf('✓') >= 0 && ltSame.indexOf('从不跟着挪') < 0 && ltSame.indexOf(LOCAL7) >= 0, 'line=' + ltSame);
+  var ltOld = previewLocalTagNotice(LOCAL, REMOTE, 50, '');
+  cell('本机旧着 → 两个号、落后发数、`git fetch --tags --force` 三样都在场，且写明"已移动"说的是线上',
+    ltOld.indexOf(LOCAL7) >= 0 && ltOld.indexOf(REMOTE7) >= 0 && ltOld.indexOf('50 发') >= 0 &&
+    ltOld.indexOf('git fetch --tags --force') >= 0 && ltOld.indexOf('**线上**') >= 0, 'line=' + ltOld);
+  cell('落后发数读不出 → 印"读不出"，⛔ 压成 0（"线上多 0 发"是一句自明的假话）',
+    previewLocalTagNotice(LOCAL, REMOTE, null, '').indexOf('线上多 读不出') >= 0 &&
+    previewLocalTagNotice(LOCAL, REMOTE, null, '').indexOf('0 发') < 0,
+    'line=' + previewLocalTagNotice(LOCAL, REMOTE, null, ''));
+  var ltErr = previewLocalTagNotice(LOCAL, LOCAL, null, 'unknown revision');
+  cell('本机那一格没读成 → 压过"号相等"，且两头结论都不许出现（§2 #12 单独占一格）',
+    ltErr.indexOf('没读成') >= 0 && ltErr.indexOf('unknown revision') >= 0 &&
+    ltErr.indexOf('✓') < 0 && ltErr.indexOf('仍停在') < 0, 'line=' + ltErr);
+  var ltAbsent = previewLocalTagNotice('', REMOTE, null, '');
+  cell('本机没有那一枚 → 单独一句"本机没有"，不许塌进没读成也不许塌进旧着',
+    ltAbsent.indexOf('本机没有') >= 0 && ltAbsent.indexOf('没读成') < 0 && ltAbsent.indexOf('仍停在') < 0,
+    'line=' + ltAbsent);
+  var ltShort = previewLocalTagNotice(LOCAL7, REMOTE, null, '');
+  cell('本机读数不是完整 40 位 → 走"不猜新旧"，不许拿短号比出落后（同上那条 §2 #2 的形状）',
+    ltShort.indexOf('不猜新旧') >= 0 && ltShort.indexOf('落后') < 0 && ltShort.indexOf('仍停在') < 0,
+    'line=' + ltShort);
+  // 挂载对照：判据写好却没人调 = 本机那一格永远不会出声（AGENTS §5「留在链外的判据」同一族）
+  var previewSrc = '';
+  try { previewSrc = fs.readFileSync(path.join(__dirname, 'github-release.js'), 'utf8'); } catch (eSrc) { previewSrc = ''; }
+  // 挂载判据要抓得住两种偷懒：删掉调用行、把调用行注释掉。
+  // ⛔ 整段 indexOf：注释掉以后子串还在原处，探针照样绿（批次 465 摘刀现场）。
+  var callHead = ['console', '.log(', 'previewLocalTagNotice', '('].join('');
+  var callLine = -1;
+  for (var li = previewSrc.indexOf('async function cmdPreview()'); li >= 0; li = -1) {
+    var rows = previewSrc.slice(li, previewSrc.indexOf('function cmdPreviewSelftest()')).split('\n');
+    for (var ri = 0; ri < rows.length; ri++) {
+      var t = rows[ri].replace(/^\s+/, '');
+      if (t.indexOf('//') === 0 || t.indexOf('*') === 0) continue;
+      if (t.indexOf(callHead) === 0) { callLine = ri; break; }
+    }
+  }
+  var readNeedle = ['git([', "'rev-list', '-n1', PREVIEW_TAG"].join('');
+  var bodyStart = previewSrc.indexOf('async function cmdPreview()');
+  var selfStart = previewSrc.indexOf('function cmdPreviewSelftest()');
+  var readAt = previewSrc.indexOf(readNeedle);
+  cell('`cmdPreview()` 真的把这一格打印出来（挂载对照，源码现读）',
+    !!previewSrc && bodyStart >= 0 && selfStart > bodyStart && callLine >= 0 &&
+    readAt > bodyStart && readAt < selfStart,
+    previewSrc ? 'callLine=' + callLine + ' read=' + readAt + ' body=' + bodyStart + '/' + selfStart :
+      '读不到本文件 —— 读不出当失败');
 
   var fails = cells.filter(function (c) { return !c.ok; });
   fails.forEach(function (c) { console.log('  [FAIL] ' + c.name + ' → ' + c.detail); });

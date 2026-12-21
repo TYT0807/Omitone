@@ -4,6 +4,21 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 465 · 2026-12-21 · 队列 #276 收口：那句「tag preview 已移动」天生缺主语 —— 本机 ref 从不跟着挪，拿它当证人就读旧
+
+- **收口（批次 464 点名的下一个承重问题）**：队列 **#276** —— 发完预览包，`tools/github-release.js` 只说一句「远端 tag `preview` 已移动」，而 `refs/tags/preview` 从来不动。本轮现场复量：线上 peel = `9647c14`、本机 `git rev-list -n1 preview` = `4da0550`、`git rev-list --count preview..远端头` 现读 **50 发**（批次 461 那一回量到差 **3 发** —— 同一条链，两次都涨）。
+- **这一枚判的是证人陷阱，不是产物错**：全仓 grep 没有任何工具或文档消费本机 tag（附件、Release 说明、线上包都不读它），⛔ 据此说「所以无所谓」—— 谁照 `git tag` / `git rev-list -n1 preview` 取证就会拿旧发当本轮那发（§2 #18 同一件事两个基准）。
+- **裁的出路（只说不挪）**：发完补一行 `本机 tag ref`，四格各说各的 —— 本机也指在这一发 / 本机停在旧发（带两个号 + 线上多几发 + `git fetch --tags --force`）/ 本机没有那一枚 / 那一格**没读成**。⛔ 工具替人挪本机 ref：那是往用户仓库写引用，且 `behind` 那一格立的规矩就是「这一发你自己推」。落后发数由 `git rev-list --count preview..远端头` 现读，读不到印「读不出」，⛔ 压成 0。
+- **断言（六件套①）**：`node tools/github-release.js preview-selftest` **23 → 30 格**，新增七格＝同一发 ✓ 支／停在旧发（三样都在场）／落后读不出不许塌成 0／那一格没读成压过一切／本机没有单独占格／短号不猜新旧／**挂载对照**。地板常数 `PREVIEW_SELF_MIN_CELLS` **23 → 30**（比较与红名同读这一枚，队列 #163）。⚠️ `tools/check.js` 第 42 项的静态问句原本只问**三**个函数，而 `tools/README.md` 一直写着「真的调那四个函数」—— 批次 464 刚立的「注释派活要 grep 得到落点」同族，本轮自己踩上，已补成四枚。
+- **挂载格先是一把空尺（本轮最贵的一格）**：第一版判据写成整段 `previewSrc.indexOf('previewLocalTagNotice(localTagPeel')`，摘刀把调用行**注释掉**后 —— **30 格全绿、退出码 0**（证人 `.workbuddy/reverse465a0-1fd1c8df.log`）。子串躺在函数体里，注释不掉它自己。改成在 `cmdPreview()` 与 `cmdPreviewSelftest()` 之间**逐行**找以 `console.log(previewLocalTagNotice(` 开头的有效行（`//`、`*` 开头的行先跳过，针脚用片段拼出来），于是「删行」与「注释掉」两发都红。同一枚有效行过滤器也补进了 `check.js` 第 42 项那六个静态问句。
+- **反向验证（六件套③）五刀**：刀 1 注释掉调用行 → 「`cmdPreview()` 真的把这一格打印出来」红、**1 / 30 格红**、EXIT=**1**（`callLine=-1`，`.workbuddy/reverse465a-1fd1c8df.log`）；刀 2 直接删掉那一行 → 同一格红、EXIT=**1**（`.workbuddy/reverse465a2-1fd1c8df.log`）；刀 3 把「读不出」压成 `0` → 「落后发数读不出」点名红（那一句印出「线上多 0 发」），EXIT=**1**（`.workbuddy/reverse465b-1fd1c8df.log`）；刀 4／5 从**外部**闸打：注释掉 `console.log(previewReadbackNotice(...))` 与 `console.log(previewLocalTagNotice(...))`，`node tools/check.js` 各自点名「`cmdPreview()` 不再调用 `previewReadbackNotice`／`previewLocalTagNotice`」、EXIT=**1**（`.workbuddy/reverse465c-1fd1c8df.log`／`.workbuddy/reverse465d-1fd1c8df.log`）。还原后两份都与改前 **sha256 前缀相同**（`tools/github-release.js` `550cc088c8339ffc`／`tools/check.js` `5e0d7d703b6b2bc8`，备份 `.workbuddy/bak465-gr5-1fd1c8df.js`／`.workbuddy/bak465-check-1fd1c8df.js`）。
+- **顺带抓到一族（本轮新登 #280）**：这套「挂载问句抓不住注释掉」不只这一处 —— 本轮实测：把 `tools/check.js` 里门面那一发的 `sizeAudit.auditPages(` 与 `require('./audit-readme-size.js')` 一起注释掉，再跑 `node tools/audit-readme-size.js --selftest`，**20 格全绿、退出码 0**（`.workbuddy/reverse465e-1fd1c8df.log`）—— 那两格挂载对照（`.workbuddy/bak465-check-1fd1c8df.js` 还原后现读 needles 仍命中）认的是子串在场，不是调用生效。已带这枚证人排进队尾，⛔ 本轮顺手扩到全仓所有 `.test(xSrc)` 问句（先量假红面再立尺）。
+- **尺面现读（`tools/audit-floor-series.js` 要的那一句）**：尺面 **13657 行／地板总和 430／20 枚**（改前 13651／423／20 —— 地板 +7 正是 `PREVIEW_SELF_MIN_CELLS`，行数 +6 是那枚有效行过滤器；取证 `.workbuddy/floor465-1fd1c8df.log`）。`tools/README.md` 现 **2440 行**，登记同步：`preview-selftest` 专节补上「本机那枚 ref 四格」与「挂载格逐行判（注释掉也算摘）」两段，`node tools/audit-doc-selftest-counts.js` 通过 **8 格**（对上 9／漂 0／读不出 0，EXIT=**0**，`.workbuddy/selfcnt465-1fd1c8df.log`）。
+- **套件（六件套②）**：`node tools/github-release.js preview-selftest` 现读「自测通过（共 **30** 格）」退出码 **0**（`.workbuddy/selftest465final-1fd1c8df.log`）；`npm test` 退出码 **0**（终树那一发 `.workbuddy/npmtest465c-1fd1c8df.log`）。⚠️ 写台账**之前**那一发退出码 **1**，红的只有 `audit-floor-series` 一格「记 423／现读 430」—— 那把尺量的正是本轮自己该登记的那一句（`.workbuddy/npmtest465-1fd1c8df.log`）；活指针闸现读「取证件 最新段点名 **15** 枚（在场 15／不在盘 0）」（同一份绿日志第 54 行）。本轮零进包改动（没碰 `src/`、`background.js`），按 §3.1 `npm run e2e` 不强制，**本轮未跑**（单独说话，不是跑崩）；版本仍 **1.3.4**（§3.7 本轮零条用户侧 bug，不升号）。
+- **门面**：不用补（本轮改的全在发版工具那一族与文档，用户看得见的插件行为一条没变；`main` 那一页没有任何一句写「本机 tag」）
+- **下一个承重问题**：**#277**（插件自己换课被读成「被顶下线后自愈」，每换一门白烧一次 `rescues`，到 `cap=2` 后真被顶也不再救）。
+- **复算口（⛔ 抄旧数）**：本轮之前 `^| #` 表行 **144** 枚、`^## 批次 N 收口` 段 **22** 枚、CHANGELOG `^### 批次 ` **357** 枚、HANDOVER `^### 1\.` **94** 枚；本轮之后应当是 **145／23／358／95**（净增：表行 +1（新登 #280）、收口段 +1、批次节 +1、经验节 +1）。
+
 ### 批次 464 · 2026-12-21 · 队列 #275 收口：门面那句「由稳定工作树自核」是张空支票 —— 全仓没人跑过稳定工作树
 
 - **收口（批次 464）**：队列 **#275** —— 用户入口守卫第 8 格（体积账本）在实验支线上只量工作树那份 README，门面 `main:README.md` 挂一句「main 门面的体积由稳定工作树那条 check 自己核」就放行。本轮取证：`grep -rn 稳定工作树 tools/` 只命中那句注释**自己**，`grep -rn worktree tools/` 里没有任何一条 check 调用过稳定工作树 —— 用户默认看到的那一页那一格**零把尺盯着**（尺的注释写得像有人管，是 §5 那一族空心绿）。
