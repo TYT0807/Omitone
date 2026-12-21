@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '39207c13b6';
+var OMITONE_CODE_REV_BRIDGE = '8ecc743b5a';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2200,6 +2200,20 @@ var OMITONE_CODE_REV_BRIDGE = '39207c13b6';
         state = 'warn';
         task = '刷完不换下一门';
         detail = '这一次已经连着看过 ' + (Number(data.sw) || 0) + '/' + (Number(data.limit) || 30) + ' 门，到封顶了；六小时后重新起账，现在要接着刷请手动进下一门';
+      } else if (/no course card yet/.test(msg)) {
+        // 批次 463（队列 #274）：用户中心的卡片是站点拿到数据之后才拼的，「一张都没扫到」先等它
+        // 长出来。这一刻插件**正要往下换课**，不是停下来等人拿主意，所以是 wait 不是 warn
+        // （和上面 probing 那一族同一个理由；漏了它会落进兜底那句「没往下换课」，说反了）。
+        // 秒数从那条日志的 meta 换算，不许在这儿再抄一遍等待常量（AGENTS §4）。
+        state = 'wait';
+        task = '这一门刷完了';
+        detail = '用户中心的课程卡片还没拼出来，最多等 ' + (data.waitSec == null ? '-' : data.waitSec) +
+          ' 秒（已空等 ' + (data.waitedMs == null ? '-' : Math.round(Number(data.waitedMs) / 1000)) + ' 秒）';
+      } else if (/no course card on this page/.test(msg)) {
+        state = 'warn';
+        task = '刷完不换下一门';
+        detail = '等满 ' + (data.waitSec == null ? '-' : data.waitSec) +
+          ' 秒，这一页还是一张课程卡片都没扫到 —— 要么账号里确实没课，要么站点没把卡片放出来；手动打开一次用户中心看看';
       } else if (/no course with unfinished/.test(msg)) {
         state = 'warn';
         task = '刷完不换下一门';

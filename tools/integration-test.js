@@ -7240,6 +7240,137 @@ async function testCourseHomeProbeSignals() {
         /- 门/.test(panelNull.detail) && /- 秒/.test(panelNull.detail),
       JSON.stringify({ bare: panelBare, nul: panelNull }));
   }
+
+  // ---- 批次 463（队列 #274）：一张课程卡片都没扫到时，先等它长出来，别当场说「没有下一门」 ----
+  var waitRaw = (loop.match(/_COURSE_CARD_WAIT_MS: (\d+)/) || [])[1];
+  var spokeRaw = (loop.match(/_COURSE_CARD_SPOKE_MS: (\d+)/) || [])[1];
+  var limitRaw = (loop.match(/_COURSE_SWITCH_LIMIT: (\d+)/) || [])[1];
+  var cardWaitFn = buildFrom(loop, '_courseCardWaitVerdict', {});
+  var budgetFn = buildFrom(loop, '_courseSwitchBudget', {});
+  var pickerFn = buildFrom(loop, '_pickNextCourseFromUserCenter', { emitRuntimeLog: emit, location: { search: '?omitonePick=1' } });
+  check('㉑ 等待判据 / 换课预算 / 挑课主函数三件都从 `src/page/64-tasks-loop.js` 原样取出来跑，两枚等待常量与预算下限也读得回来（取不出来下面几格全是「没执行」，而它和「通过」在报告里长得一模一样 —— AGENTS §5）',
+    typeof cardWaitFn === 'function' && typeof budgetFn === 'function' && typeof pickerFn === 'function' &&
+      Number(waitRaw) > 0 && Number(spokeRaw) > 0 && Number(limitRaw) > 0,
+    JSON.stringify({ wait: typeof cardWaitFn, budget: typeof budgetFn, picker: typeof pickerFn, waitMs: waitRaw, spokeMs: spokeRaw, limit: limitRaw }));
+
+  if (typeof cardWaitFn === 'function') {
+    var WAIT = Number(waitRaw);
+    var mkWaitSelf = function () {
+      return { _COURSE_CARD_WAIT_MS: WAIT, _courseCardEmptySince: 0, _courseCardEmptySpoke: 0 };
+    };
+    var w1 = mkWaitSelf();
+    var wEmpty = cardWaitFn.call(w1, { scanned: 0 });
+    var wEmptyAgain = cardWaitFn.call(w1, { scanned: 0 });
+    w1._courseCardEmptySince = Date.now() - WAIT;
+    var wSpent = cardWaitFn.call(w1, { scanned: 0 });
+    var wCards = cardWaitFn.call(w1, { scanned: 7 });
+    var sinceAfterCards = w1._courseCardEmptySince;
+    var spokeAfterCards = w1._courseCardEmptySpoke;
+    var wAfterCards = cardWaitFn.call(w1, { scanned: 0 });
+    check('㉒ 三格不许互塌：有卡片 → `has-cards`；空 → 第一拍 `waiting`（已等 ' + wEmpty.waitedMs + ' 毫秒）；等到 ' + WAIT + ' 毫秒那一拍才 `spent`。' +
+      'hint 里那句「最多等 N 秒」的 N 必须由真源常量换算（' + wSpent.waitSec + ' = ' + WAIT + '/1000），不许测试自己抄一个数（AGENTS §4）。' +
+      '⛔ 清零只认「卡片真长出来」：有卡片那一拍之后记账复位，下一拍空读回 `waiting` 且已等归零 —— 不是接着上一轮的账往下烧（AGENTS §2 #13）',
+      wEmpty.verdict === 'waiting' && wEmptyAgain.verdict === 'waiting' && wSpent.verdict === 'spent' &&
+        wSpent.waitSec === Math.round(WAIT / 1000) && wCards.verdict === 'has-cards' &&
+        sinceAfterCards === 0 && spokeAfterCards === 0 &&
+        wAfterCards.verdict === 'waiting' && wAfterCards.waitedMs === 0,
+      JSON.stringify({ first: wEmpty, again: wEmptyAgain.waitedMs, spent: wSpent, cards: wCards,
+        reset: [sinceAfterCards, spokeAfterCards], next: wAfterCards }));
+  }
+
+  if (typeof pickerFn === 'function' && typeof cardWaitFn === 'function' && typeof budgetFn === 'function') {
+    var mkPickSelf = function (scanned, picked, tried) {
+      var s = Object.assign({}, app, {
+        _COURSE_CARD_WAIT_MS: Number(waitRaw), _COURSE_CARD_SPOKE_MS: Number(spokeRaw),
+        _COURSE_SWITCH_LIMIT: Number(limitRaw),
+        configs: { autoNextCourse: true },
+        _courseCardWaitVerdict: cardWaitFn,
+        _courseSwitchBudget: budgetFn,
+        _coursePickRequested: function () { return true; },
+        _coursePickDone: false,
+        _courseCardEmptySince: 0, _courseCardEmptySpoke: 0,
+        _codeRev: function () { return 'itest'; },
+        _readSessionLedger: function () { return { sw: 0, tried: (tried || []).slice(), at: Date.now() }; },
+        _writeSessionLedger: function () {},
+        _gotoUrl: function () { throw new Error('不该导航'); },
+        _readCourseCards: function () {
+          return {
+            picked: picked || [], unknown: [], scanned: scanned,
+            noProg: 0, noClazz: 0, docs: 1, ended: 0
+          };
+        }
+      });
+      return s;
+    };
+    // 现场形状：刚导航过来的那一拍 —— 翻遍了文档，卡片一枚都没拼出来
+    logs.length = 0;
+    var z1 = mkPickSelf(0, [], []);
+    var r1 = pickerFn.call(z1);
+    var spokeEmpty = logs.filter(function (l) { return l.message === 'course switch waiting: no course card yet'; });
+    var liedSpent = logs.filter(function (l) { return /no course with unfinished/.test(l.message); });
+    logs.length = 0;
+    var r1again = pickerFn.call(z1);
+    check('㉓ **改前就是这一格说谎**：卡片一枚都没扫到的第一拍，旧代码直接走到「用户中心里的卡片这一轮**都进过了**…要么真的全刷完了」——' +
+      '主语是假的（一张都没进过）。现在：出 `course switch waiting: no course card yet`、**认领这一拍**（返回 true，别再打「认不出课程结构」），' +
+      '但**不置** `_coursePickDone`（置了这一页从此不再挑课，AGENTS §2 #14「不许停在决定不做」），且**一条 declined 都不许多说**；' +
+      '同一拍立刻再进来不许重复刷屏（静音闸 ' + Number(spokeRaw) + ' 毫秒）',
+      r1 === true && spokeEmpty.length === 1 && liedSpent.length === 0 && z1._coursePickDone === false &&
+        logs.length === 0 && r1again === true,
+      JSON.stringify({ r1: r1, spoke: spokeEmpty.length, lied: liedSpent.map(function (l) { return l.message; }), done: z1._coursePickDone, secondLogs: logs.length }));
+
+    // 等满那一拍：改口成「这一页压根没卡片」，并只在这一格锁死这一页
+    logs.length = 0;
+    var z2 = mkPickSelf(0, [], []);
+    pickerFn.call(z2);
+    z2._courseCardEmptySince = Date.now() - Number(waitRaw);
+    logs.length = 0;
+    var r2 = pickerFn.call(z2);
+    var declined = logs.filter(function (l) { return l.message === 'course switch declined: no course card on this page'; });
+    var dMeta = declined.length === 1 ? declined[0].meta : null;
+    var dHint = dMeta ? String(dMeta.hint || '') : '';
+    check('㉔ 等满 ' + Number(waitRaw) + ' 毫秒那一拍才说「一张卡片都没扫到」：**这一格才置** `_coursePickDone`（页面已经判死，下一拍不必再读）；' +
+      'meta 里 `scanned`／`docs`／`waitedMs`／`waitSec` 四格各占一格（读不出不许压成 0，AGENTS §2 #12），' +
+      'hint 那句秒数取自真源常量（' + (dMeta && dMeta.waitSec) + '），且**不许**出现「都进过了」「全刷完」这种把空页说成学完的字样',
+      r2 === true && declined.length === 1 && z2._coursePickDone === true &&
+        dMeta && Number(dMeta.scanned) === 0 && Number(dMeta.docs) === 1 &&
+        Number(dMeta.waitedMs) >= Number(waitRaw) && Number(dMeta.waitSec) === Math.round(Number(waitRaw) / 1000) &&
+        dHint.indexOf('都进过') < 0 && dHint.indexOf('全刷完') < 0,
+      JSON.stringify({ r2: r2, n: declined.length, done: z2._coursePickDone, meta: dMeta, hint: dHint.slice(0, 90) }));
+
+    // ⛔ 新支不许把「真没课可换」那一格吞掉
+    logs.length = 0;
+    var z3 = mkPickSelf(1, [{ courseId: '777001', clazzId: '888002', done: 5, total: 5 }], ['777001']);
+    var r3 = pickerFn.call(z3);
+    var oldDecline = logs.filter(function (l) { return l.message === 'course switch declined: no course with unfinished task points'; });
+    var newSpeak = logs.filter(function (l) { return /no course card/.test(l.message); });
+    check('㉕ 卡片扫得到（scanned=1）而候选都进过 → 新支**一步都不干涉**：照旧落那句老话 `no course with unfinished task points`，' +
+      '新名字一条都不许多说（把「真没课可换」也吞进等待支 = 换课永远停在用户中心不动，AGENTS §2 #26 落点由现场读数选）',
+      r3 === true && oldDecline.length === 1 && newSpeak.length === 0 && z3._coursePickDone === true,
+      JSON.stringify({ r3: r3, old: oldDecline.length, newNames: newSpeak.map(function (l) { return l.message; }), done: z3._coursePickDone }));
+
+    // 面板那一头**真跑**这两条（漏点名就会落进兜底那句「没往下换课」—— 说的正好是反话）
+    var ppc2 = extractPanelClassifier(cnt);
+    check('㉖a 两条新日志都拿得到 meta，且面板分类器取得出来（取不出来这一格是「没执行」，不是「通过」）',
+      spokeEmpty.length === 1 && dMeta && typeof ppc2.fn === 'function',
+      JSON.stringify({ waiting: spokeEmpty.length, declined: !!dMeta, at: ppc2.at, err: ppc2.err }));
+    if (spokeEmpty.length === 1 && dMeta && typeof ppc2.fn === 'function') {
+      var pWait = ppc2.fn('info', 'course switch waiting: no course card yet', spokeEmpty[0].meta);
+      var pDecl = ppc2.fn('warn', 'course switch declined: no course card on this page', dMeta);
+      var pBare = ppc2.fn('info', 'course switch waiting: no course card yet', { hint: 'x' });
+      check('㉖b 面板读法：等待那一格是 **wait**「这一门刷完了」（它正要往下换课，点亮「注意」并说「没往下换课」= 反话），' +
+        '等满那一格是 **warn**「刷完不换下一门」；两条都点名、都不许落进兜底那句；' +
+        '秒数从页面算出来的 meta 读回（' + spokeEmpty[0].meta.waitSec + '），缺字段写「-」不许压成 0 —— ' +
+        '「最多等 0 秒」是一条听起来很具体的假承诺',
+        pWait.state === 'wait' && pWait.task === '这一门刷完了' && pWait.named === true &&
+          String(pWait.detail).indexOf('没往下换课') < 0 &&
+          String(pWait.detail).indexOf(String(spokeEmpty[0].meta.waitSec)) >= 0 &&
+          pDecl.state === 'warn' && pDecl.task === '刷完不换下一门' && pDecl.named === true &&
+          String(pDecl.detail).indexOf('没往下换课') < 0 &&
+          String(pDecl.detail).indexOf('都进过') < 0 &&
+          /- 秒/.test(pBare.detail) && String(pBare.detail).indexOf('0 秒') < 0,
+        JSON.stringify({ wait: pWait, decl: pDecl, bare: pBare, metaWaitSec: spokeEmpty[0].meta.waitSec }));
+    }
+  }
 }
 
 async function testPetChatRequest() {

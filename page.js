@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = '88ac90adec';
+var OMITONE_CODE_REV = 'c9f059963a';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -12130,6 +12130,13 @@ var OMITONE_CODE_REV = '88ac90adec';
     // 卡片也会进去问一次目录，课多的人（现场 38 张卡）不该被 8 门挡在"请手动"上。
     _COURSE_SWITCH_LIMIT: 30,
 
+    // 批次 463：用户中心的卡片是 ajax 后拼的，「一张都没扫到」先等这么久再说话。
+    // 现场参照：批次 460 观测到「约 60 秒内没渲染出卡片」，而 12-21 复量同一页 49 枚都在。
+    _COURSE_CARD_WAIT_MS: 45000,
+
+    // 「还在等卡片」这一句最多每这么久重复一次 —— 主循环几百毫秒一拍，不设闸会把日志环吃光。
+    _COURSE_CARD_SPOKE_MS: 120000,
+
     /**
      * 批次 86：换课预算按**用户中心里实际有多少门可进的课**来给，取它和 `_COURSE_SWITCH_LIMIT` 的较大值。
      *
@@ -12141,6 +12148,33 @@ var OMITONE_CODE_REV = '88ac90adec';
       var c = cards || { picked: [], unknown: [] };
       var navigable = (c.picked || []).length + (c.unknown || []).length;
       return Math.max(this._COURSE_SWITCH_LIMIT, navigable);
+    },
+
+    /**
+     * 批次 463（队列 #274）：一张课程卡片都没扫到时先等它长出来，别当场把「没有下一门」说出口。
+     *
+     * 现场（2026-12-21 只读量回）：用户中心顶层文档 `.course` **恒 0 枚**，49 枚卡片全在
+     * 同源 iframe `mooc2-ans.chaoxing.com/visit/interaction` 里，而那份卡片是站点 ajax
+     * （`/mooc2-ans/visit/courselistdata`）之后才拼的 —— 于是「刚导航过来」的那一拍
+     * `scanned=0` 有两种真相：**真没课** vs **卡片还没渲染**。旧代码把后者读成前者，
+     * 还落进「这一轮都进过了」那句（方向是"没课可刷"，等于叫用户以为全刷完了）。
+     * 清零只认「卡片真长出来」这一格（AGENTS §2 #13：跨轮的防空转记账不许被同一轮动作抹掉）。
+     * @param {{scanned:number}} cards
+     * @returns {{verdict:string, waitedMs:number, waitSec:number}} verdict 三格：`has-cards`／`waiting`／`spent`
+     */
+    _courseCardWaitVerdict: function (cards) {
+      var out = { verdict: 'has-cards', waitedMs: 0, waitSec: 0 };
+      if (!cards || !(Number(cards.scanned) > 0)) {
+        var now = Date.now();
+        if (!this._courseCardEmptySince) this._courseCardEmptySince = now;
+        out.waitedMs = now - Number(this._courseCardEmptySince) || 0;
+        out.waitSec = Math.round(this._COURSE_CARD_WAIT_MS / 1000);
+        out.verdict = out.waitedMs >= this._COURSE_CARD_WAIT_MS ? 'spent' : 'waiting';
+        return out;
+      }
+      this._courseCardEmptySince = 0;
+      this._courseCardEmptySpoke = 0;
+      return out;
     },
 
     /**
@@ -12735,7 +12769,7 @@ var OMITONE_CODE_REV = '88ac90adec';
     },
 
     _readCourseCards: function () {
-      var res = { picked: [], unknown: [], noProg: 0, noClazz: 0, docs: 0, ended: 0 };
+      var res = { picked: [], unknown: [], scanned: 0, noProg: 0, noClazz: 0, docs: 0, ended: 0 };
       var docs = [];
       try { docs.push(document); } catch (eTop) { docs = []; }
       try {
@@ -12751,6 +12785,9 @@ var OMITONE_CODE_REV = '88ac90adec';
         res.docs++;
         try { list = docs[k].querySelectorAll('.course'); } catch (eQ) { continue; }
         if (!list) continue;
+        // ⛔ 这是**扫到几张卡片**，不是「有几门课」：卡片是站点 ajax 后拼的，
+        //    0 枚既可能是真没课，也可能是那一拍还没长出来（两者不许压成一格）。
+        res.scanned += list.length;
         for (var j = 0; j < list.length; j++) {
           var txt = '';
           try { txt = String(list[j].innerText || '').replace(/\s+/g, ' '); } catch (eT) { txt = ''; }
@@ -13019,6 +13056,38 @@ var OMITONE_CODE_REV = '88ac90adec';
             '插件停在这里不再自动换课 —— 想继续就手动进下一门，或者关掉再打开刷课让它重新起账',
           everyMs: 0
         }, ev));
+        return true;
+      }
+      // 批次 463（队列 #274）：一枚卡片都没扫到 → 先分清「真没课」与「站点还没把卡片拼出来」。
+      // ⛔ `waiting` 那一格绝不置 `_coursePickDone`（下一拍要重读，§2 #14「决定不做」不许停），
+      //    也绝不放行到下面那句「卡片这一轮都进过了」—— 一张都没扫到时那句的主语是假的。
+      var cardWait = this._courseCardWaitVerdict(cards);
+      if (cardWait.verdict !== 'has-cards') {
+        var emptyEv = Object.assign({}, ev, {
+          scanned: cards.scanned, docs: cards.docs,
+          waitedMs: cardWait.waitedMs, waitSec: cardWait.waitSec
+        });
+        if (cardWait.verdict === 'spent') {
+          this._coursePickDone = true;
+          emitRuntimeLog('warn', 'course switch declined: no course card on this page', Object.assign({
+            hint: '这一页是插件自己为了换课导航过来的，等了 ' + cardWait.waitSec + ' 秒还是' +
+              '**一张课程卡片都没扫到**（翻了 ' + cards.docs + ' 份文档）。' +
+              '有两种真相：账号里确实没有课，或者站点那段拼卡片的脚本没跑出来 —— ' +
+              '手动打开一次用户中心看有没有课，有课就刷新这一页，插件会重新起账',
+            everyMs: 0
+          }, emptyEv));
+          return true;
+        }
+        if (!this._courseCardEmptySpoke || Date.now() - Number(this._courseCardEmptySpoke) >= this._COURSE_CARD_SPOKE_MS) {
+          this._courseCardEmptySpoke = Date.now();
+          emitRuntimeLog('info', 'course switch waiting: no course card yet', Object.assign({
+            hint: '这一页刚导航过来，用户中心里的课程卡片是站点拿到数据后才拼的，这一刻还没长出来。' +
+              '插件先等最多 ' + cardWait.waitSec + ' 秒再判「没有下一门」（已经空等 ' +
+              Math.round(cardWait.waitedMs / 1000) + ' 秒），每 ' +
+              Math.round(this._COURSE_CARD_SPOKE_MS / 1000) + ' 秒报一次',
+            everyMs: this._COURSE_CARD_SPOKE_MS
+          }, emptyEv));
+        }
         return true;
       }
       var best = null;
