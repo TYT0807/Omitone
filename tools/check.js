@@ -730,6 +730,7 @@ function checkUserEntryPoints() {
   }
 
   // 6) README 写的说明书页数必须与 PDF 实际页数一致
+  var pageReadout = '';
   //
   // 这条以前是"等下次有人发现"的：README 长期写着 13 页而 PDF 是 14 页，
   // 后来又写成 14 页而 PDF 变成 20 页。页数会随内容变，**必须机器核对**。
@@ -745,17 +746,34 @@ function checkUserEntryPoints() {
     //   2) 固定窗口也**不够** —— 从文件名往后数 40 字才刚够到「PDF 版**」，
     //      那个「（20 页」的括号落在窗口外，于是照样静默通过。
     //   改成：先定位**整行**（到换行符为止），再在这一行里找「N 页」。
-    var claim = null;
+    // 队列 #278（批次 467 现场探针 `.workbuddy/probe278c-1fd1c8df.log`）：这一格以前**只在「数字抄错」那一形出声** ——
+    // 删掉那枚数字／改写成中文数字／数字前加字／整行换个说法，四种形状实测全部静默通过（当时 EXIT=0）。
+    // 尺扫到 0 处与扫到 1 处且对上是同一个绿，那正是 AGENTS §2 第 21 条点名的形状。
+    // ⇒ 现在「那一行不在」「行在但扫不到『（N 页』」「PDF 数不出页」各占一格，只有量到且相等才打印通过。
+    var claim = null, claimLine = '';
     var at = readme.indexOf(MANUAL_FILE);
+    var claimAt = at >= 0 ? readme.slice(0, at).split('\n').length : -1;
     if (at >= 0) {
       var nl = readme.indexOf('\n', at);
-      var line = readme.slice(at, nl < 0 ? readme.length : nl);
-      var cm = line.match(/（\s*(\d+)\s*页/);
+      claimLine = readme.slice(at, nl < 0 ? readme.length : nl);
+      var cm = claimLine.match(/（\s*(\d+)\s*页/);
       if (cm) claim = cm[1];
     }
-    if (claim && realPages && Number(claim) !== realPages) {
+    if (at < 0) {
+      problemsHere.push('README 里扫不到 `' + MANUAL_FILE + '` 那一行 —— 说明书页数的承诺不在门面表里了，' +
+        '第 6 格**没量到**（读不到单独占一格，不许读成"已核对"）');
+    } else if (!claim) {
+      problemsHere.push('README 第 ' + claimAt + ' 行带 `' + MANUAL_FILE + '` 却扫不到「（N 页」这个形状 —— ' +
+        '页数承诺被改写或删掉了，第 6 格**当场失明**（证人：' +
+        claimLine.slice(0, 36).replace(/\s+/g, ' ') + '…）');
+    } else if (!realPages) {
+      problemsHere.push('使用说明.pdf 里数不出 `/Type /Page` —— 没有基准可比 README 那句 ' + claim +
+        ' 页（读不出单独占一格，不许读成"已核对"）');
+    } else if (Number(claim) !== realPages) {
       problemsHere.push('README 说说明书 ' + claim + ' 页，而 使用说明.pdf 实际是 ' +
         realPages + ' 页 —— 改完说明书要跑 `npm run manual` 并同步这一处');
+    } else {
+      pageReadout = '，说明书页数 README 第 ' + claimAt + ' 行 ' + claim + ' 页 = PDF ' + realPages + ' 页';
     }
   }
   // 7) 说明书**自己**也要能点着下载
@@ -965,7 +983,7 @@ function checkUserEntryPoints() {
   }
 
   if (problemsHere.length) fail('用户入口检查未通过:\n      ' + problemsHere.join('\n      '));
-  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + '）');
+  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + pageReadout + '）');
 }
 
 // ---------------------------------------------------------------------------
