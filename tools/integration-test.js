@@ -4286,13 +4286,14 @@ async function testDisplacedStudyPageRescue() {
     var fPruneCore = topFnText(bg, 'pruneStudyMemory');
     var fNote = topFnText(bg, 'noteTabStudyUrl');
     var fVerdict = topFnText(bg, 'studyRescueVerdict');
-    if (!varsBlock || !fPrune || !fPruneCore || !fNote || !fVerdict) return;
+    var fKey = topFnText(bg, 'urlCourseKey');
+    if (!varsBlock || !fPrune || !fPruneCore || !fNote || !fVerdict || !fKey) return;
     try {
       // 批次 134：`noteTabStudyUrl` 现在写完内存还要落一次盘，这里给一个空壳 ——
       // 落盘那条链在下面的 membox 里用**真函数**跑（㉖㉗㉘），别在这里假装有覆盖。
       harness = new Function('Date', 'return (function () {\n' + varsBlock +
         '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
-        '\nfunction persistTabStudyMemory() {}\n' + fPruneCore + '\n' + fPrune + '\n' + fNote + '\n' + fVerdict +
+        '\nfunction persistTabStudyMemory() {}\n' + fPruneCore + '\n' + fPrune + '\n' + fKey + '\n' + fNote + '\n' + fVerdict +
         '\nreturn { note: noteTabStudyUrl, verdict: studyRescueVerdict, watch: function () { return __wl; },' +
         ' mem: function () { return tabStudyMemory; },' +
         ' reset: function () { tabStudyMemory = Object.create(null); __wl.length = 0; } };\n})()')(
@@ -4311,7 +4312,10 @@ async function testDisplacedStudyPageRescue() {
   var memText = memFns.map(function (n) { return topFnText(bg, n); });
   var keyM = bg.match(/var STUDY_MEMORY_KEY = '([^']+)'/);
   var MEM_KEY = keyM ? keyM[1] : null;
-  var memBroken = !MEM_KEY || memText.some(function (t) { return !t; });
+  // 批次 466（队列 #277）：`noteTabStudyUrl` 现在要问「回来的这一枚还是不是同一门课」，
+  // 那把尺（`urlCourseKey`）漏接进盒子时整条链会红成 ReferenceError —— 先在这里说话。
+  var keyFnText = topFnText(bg, 'urlCourseKey');
+  var memBroken = !MEM_KEY || !keyFnText || memText.some(function (t) { return !t; });
   var memLog = { sets: [], areas: [] };
   /** @param over.storageGet 可以换成一条会挂的读，用来量「问不到存储」那一格 */
   var buildMemBox = function (sessions, over) {
@@ -4324,6 +4328,7 @@ async function testDisplacedStudyPageRescue() {
       '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
       memText.join('\n') +
       '\nfunction pruneTabStudyMemory() { tabStudyMemory = pruneStudyMemory(tabStudyMemory, STUDY_MEMORY_MAX); }\n' +
+      keyFnText + '\n' +
       topFnText(bg, 'noteTabStudyUrl') + '\n' + topFnText(bg, 'studyRescueVerdict') +
       '\nreturn { note: noteTabStudyUrl, queue: queueTabStudyNote, merge: mergeStudyMemory,' +
       ' read: readTabStudyMemory, verdict: studyRescueVerdict, outcome: studyMemoryOutcome,' +
@@ -4950,6 +4955,73 @@ async function testDisplacedStudyPageRescue() {
     wlMeta.spokeFrom === 'worker' && wlMeta.href === STUDY_URL &&
     wlStay.length === 1 && wlLate.length === 0,
     JSON.stringify({ back: wlBack.length, stay: wlStay.length, late: wlLate.length, meta: wlMeta }));
+
+  // ── 批次 466（队列 #277）：换课链路走的那次非学习页导航不许烧救援预算 ──────────
+  // 现场口径：插件自己「这一门刷完了，去用户中心领下一门」也是离开学习页，回来时 `awayAt` 已置、
+  // 还在 30 分钟窗内 —— 旧判据只看「之前在刷课 + 走回来了」，于是每换一门就白记一次自愈，
+  // 两三门之后 `rescue-cap` 把**真被顶下线**那一格也一起挡掉（用户看到的成了「被推到用户中心后不再回去」）。
+  harness.reset();
+  fakeNow = N;
+  harness.note(41, STUDY_URL);
+  fakeNow = N + 3000;
+  harness.note(41, 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=8&clazzid=3&ut=s&omitonePick=1');
+  fakeNow = N + 6000;
+  harness.note(41, 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=8&clazzid=3&cpi=9');
+  var switched = snap(41);
+  var spokeSwitch = harness.watch().length;
+  // 同一门课**换章节**仍算走回来，紧接着换到别门时账要换新主人（⛔ 沿用上一门烧掉的那一次）：
+  // 这一支同时挡两发偷懒 —— 把 `sameCourse !== false` 摘掉，换课会加一（读回 2）；
+  // 把「归零」摘掉，换课后仍躺着上一门那笔账（读回 1）。
+  harness.reset();
+  fakeNow = N;
+  harness.note(42, 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=111&courseId=7&clazzid=3&cpi=9');
+  fakeNow = N + 2000;
+  harness.note(42, PORTAL_URL);
+  fakeNow = N + 4000;
+  harness.note(42, 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=222&courseId=7&clazzid=3&cpi=9');
+  var sameCourse = snap(42);
+  var metaSame = harness.watch().slice();
+  fakeNow = N + 6000;
+  harness.note(42, PORTAL_URL);
+  fakeNow = N + 8000;
+  harness.note(42, 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=333&courseId=8&clazzid=3&cpi=9');
+  var afterSwitch = snap(42);
+  var metaAfterSwitch = harness.watch().slice();
+  // 课号相同、**班号不同**（同一门课挂在两个班）也是换主人：只比 `courseId` 会把这一格读成走回来
+  harness.reset();
+  fakeNow = N;
+  harness.note(44, 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=7&clazzid=3');
+  fakeNow = N + 2000;
+  harness.note(44, PORTAL_URL);
+  fakeNow = N + 4000;
+  harness.note(44, 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=7&clazzid=9');
+  var otherClazz = snap(44);
+  // 只读到一半（缺 `clazzid`）→ ⛔ 塌进「不是这门课」：那一格照旧加一，宁保守也别把上限拆了（§2 #12）
+  harness.reset();
+  fakeNow = N;
+  harness.note(43, 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=9');
+  fakeNow = N + 2000;
+  harness.note(43, PORTAL_URL);
+  fakeNow = N + 4000;
+  harness.note(43, 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=9');
+  var halfKey = snap(43);
+  var metaHalf = harness.watch().slice();
+  check('㉜ 换课那一趟（课号+班号成对**变了**）不把自愈记到插件头上：不加 rescues、不开那条「back on study page」，' +
+    '但账要换新主人（studyHref 换成新一门、awayAt 归零、上一门烧掉的那一笔跟着清零）；同一门课换章节仍加一' +
+    '（比的是成对身份，不是整条地址）；只比一半参数（班号换了）也算换主人；身份只读到一半不许判成换课（§2 #12 的「读不出」单独占格）；' +
+    '补记那一格的正文里不嵌页面那句的裸名字（§2 #22）',
+    switched.rescues === 0 && switched.awayAt === 0 && switched.studyHref.indexOf('courseId=8') > 0 &&
+    spokeSwitch === 0 && sameCourse.rescues === 1 && afterSwitch.rescues === 0 &&
+    afterSwitch.studyHref.indexOf('chapterId=333') > 0 && otherClazz.rescues === 0 && halfKey.rescues === 1 &&
+    metaSame.length === 1 && metaSame[0].meta.courseMatch === 'same' &&
+    // 文案卫生（§2 #22）：补记那一格的正文里⛔ 不许躺页面那句的英文原名 —— 裸子串会被按名字数话的尺一起数进去
+    /正在回去/.test(String(metaSame[0].meta.hint)) && String(metaSame[0].meta.hint).indexOf('going back') < 0 &&
+    metaAfterSwitch.length === 1 && metaHalf.length === 1 && metaHalf[0].meta.courseMatch === 'unreadable',
+    JSON.stringify({
+      switched: switched, spokeSwitch: spokeSwitch, sameCourse: sameCourse,
+      afterSwitch: afterSwitch, otherClazz: otherClazz, halfKey: halfKey,
+      courseMatch: [metaSame[0] && metaSame[0].meta.courseMatch, metaHalf[0] && metaHalf[0].meta.courseMatch]
+    }));
 }
 
 /** ---- [22] 批次 95：可拖区间还服务不了目标时，不许把一次性机会花在它身上 ---- */

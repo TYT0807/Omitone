@@ -643,8 +643,26 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
     if (STUDY_URL_RE.test(url)) {
       // 「这一枚之前在别处（awayAt 已记）」且上一次刷课还在时间窗内 —— 走回来就算自愈一次，
       // 上限的存在是为了挡「回去→被顶→再回去」打转（AGENTS §2 #13：这类账只能在真前进时清零）。
-      var cameBack = !!(old && old.awayAt && old.studyHref && (now - (Number(old.studyAt) || 0)) <= STUDY_AWAY_WINDOW_MS);
-      tabStudyMemory[tabId] = { studyHref: url, studyAt: now, awayAt: 0, rescues: before + (cameBack ? 1 : 0) };
+      // ⚠️ 但「走回来」还得**成对认出同一门课**（批次 466，队列 #277）：插件自己那一族换课导航
+      //   （刷完这门去用户中心领下一门 / 去下一门的课程主页）同样是一次「离开学习页再回来」，
+      //   旧判据只看时刻窗，于是每换一门白记一次自愈 —— 两三扇门之后 `rescue-cap` 把**真被顶下线**
+      //   那一格一起挡掉，用户看到的就是「被推到用户中心之后再也不回去」。课号+班号成对**不同**
+      //   = 这一枚换了主人，账跟着换新主人（rescues 归零，⛔ 沿用上一门的预算）；成对**相同**才加一。
+      //   ⚠️ 比的是课号+班号，不是整条地址：现场同一门课每节 `chapterId` 都变（`.workbuddy/b71-shape.log`）。
+      //   ⚠️ 只读到一半 → 不许塌进「不是这门课」（§2 #12），保守照旧加一，上限不能被读不出拆掉。
+      var goneKey = old ? urlCourseKey(old.studyHref) : null;
+      var backKey = urlCourseKey(url);
+      var sameCourse = (goneKey && goneKey.ok && backKey.ok)
+        ? (goneKey.courseId === backKey.courseId && goneKey.clazzId === backKey.clazzId)
+        : null;
+      var cameBack = !!(old && old.awayAt && old.studyHref && sameCourse !== false &&
+        (now - (Number(old.studyAt) || 0)) <= STUDY_AWAY_WINDOW_MS);
+      tabStudyMemory[tabId] = {
+        studyHref: url,
+        studyAt: now,
+        awayAt: 0,
+        rescues: sameCourse === false ? 0 : before + (cameBack ? 1 : 0)
+      };
       if (cameBack) {
         // ⚠️ 这一发只能由后台说：页面在 `study displaced, going back` 那一格里是**先发言再导航**的，
         //    真导航把上一页那条 postMessage 掐掉（同一族的既有记录见 `src/page/64-tasks-loop.js` 里
@@ -654,12 +672,15 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
         //    这一格活得过导航，所以由这里补一条**另一个名字**的账（⛔ 不共用 `going back`，免得数话时两拨混成一拨）。
         submitWatchdogLog('warn', 'study displaced, back on study page', {
           rescues: before + 1,
+          // 加这一笔的依据：成对认出同一门课才算走回来；读不出也要说话，⛔ 静默按「同一门」记账（§2 #12）
+          courseMatch: sameCourse === true ? 'same' : 'unreadable',
           awayMs: now - (Number(old.awayAt) || now),
           href: String(url).slice(0, 90),
           spokeFrom: 'worker',
           hint: '这一枚标签页刚才被推到了没有课程结构的地址，插件把它自己送回了学习页（同一枚标签页内导航，' +
-            '没有新开）。页面临走在环里写的那一句常被这次导航掐掉，所以这一条由后台补记 —— 看到它就等于' +
-            '「going back」真发生过',
+            '没有新开，且课号+班号成对认得出还是这一门）。页面临走在环里写的那一句常被这次导航掐掉，' +
+            '所以这一条由后台补记 —— 看到它就等于那一次「正在回去」真发生过（⛔ 这一格不写页面那句的英文原名：' +
+            '正文里的裸子串会被按名字数话的尺一起数进去，AGENTS §2 #22）',
           everyMs: 0
         });
       }
