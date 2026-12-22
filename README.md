@@ -1447,13 +1447,13 @@ legacy/                 已停用代码，不会被加载（原因见 legacy/REA
 | 文件 | 体积 | 说明 |
 | --- | --- | --- |
 | `popup/`（100 张立绘 + 界面） | 约 1.86 MB (47.2%) | 立绘是主体：48 套服装 / 25 表情 / 28 姿势，每张 8~24 KB |
-| `page.js` | 1.33 MB (33.7%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
+| `page.js` | 1.33 MB (33.6%) | 全部页面侧逻辑（构建产物，源码在 `src/page/` 的 16 个片段里） |
 | `libs/` | 243 KB (6.0%) | 字体解析 Typr 96 KB + 报错分类 / 提示词 / 地址构造 / 字形表 / 联网搜索那把尺 |
 | `content.js` | 252 KB (6.2%) | 桥接层（字体解密 / 日志路由 / 上课页伴侣） |
 | `resources/`（装的是 `table.bin`） | 122 KB (3.0%) | 20902 条「字形哈希 → 字符」映射，字体反爬用 |
 | `LICENSE` | 35 KB (0.9%) | GPL-3.0 全文，**分发时必须随附**，不能删 |
 | `icons/` | 28 KB (0.7%) | 三个尺寸的图标 |
-| `background.js` | 77 KB (1.9%) | service worker：跨域 fetch 代理 |
+| `background.js` | 78 KB (1.9%) | service worker：跨域 fetch 代理 |
 | `runtime-log-store.js` + `popup-log-view.js` | 15 KB (0.4%) | 日志 Worker 工厂 + 前端日志视图 |
 | `manifest.json` | 2 KB (0.0%) | 扩展清单 |
 
