@@ -5009,13 +5009,17 @@ async function testDisplacedStudyPageRescue() {
   check('㉜ 换课那一趟（课号+班号成对**变了**）不把自愈记到插件头上：不加 rescues、不开那条「back on study page」，' +
     '但账要换新主人（studyHref 换成新一门、awayAt 归零、上一门烧掉的那一笔跟着清零）；同一门课换章节仍加一' +
     '（比的是成对身份，不是整条地址）；只比一半参数（班号换了）也算换主人；身份只读到一半不许判成换课（§2 #12 的「读不出」单独占格）；' +
-    '补记那一格的正文里不嵌页面那句的裸名字（§2 #22）',
+    '补记那一格的正文里不嵌页面那句的裸名字（§2 #22），也不说成「插件把它自己送回的」—— 这一格只证回来了、不证是谁送的（批次 473，队列 #282）',
     switched.rescues === 0 && switched.awayAt === 0 && switched.studyHref.indexOf('courseId=8') > 0 &&
     spokeSwitch === 0 && sameCourse.rescues === 1 && afterSwitch.rescues === 0 &&
     afterSwitch.studyHref.indexOf('chapterId=333') > 0 && otherClazz.rescues === 0 && halfKey.rescues === 1 &&
     metaSame.length === 1 && metaSame[0].meta.courseMatch === 'same' &&
     // 文案卫生（§2 #22）：补记那一格的正文里⛔ 不许躺页面那句的英文原名 —— 裸子串会被按名字数话的尺一起数进去
     /正在回去/.test(String(metaSame[0].meta.hint)) && String(metaSame[0].meta.hint).indexOf('going back') < 0 &&
+    // 批次 473（队列 #282）同一族的第二形：SW 这头压根读不到"起因"，所以正文不许替「是谁送的」作证
+    // （AGENTS §2 #21：「这一格没资格说这句话」≠「这话不该存在」—— 改的是措辞，日志与数值一个字没动）
+    String(metaSame[0].meta.hint).indexOf('插件把它自己送回') < 0 &&
+    /不证「是谁把它送回来的」/.test(String(metaSame[0].meta.hint)) &&
     metaAfterSwitch.length === 1 && metaHalf.length === 1 && metaHalf[0].meta.courseMatch === 'unreadable',
     JSON.stringify({
       switched: switched, spokeSwitch: spokeSwitch, sameCourse: sameCourse,
