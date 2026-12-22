@@ -27,6 +27,13 @@
  *                                                       同一套参数**再问一发**并对账（批次 406 / 队列 #209）：
  *                                                       两发逐字段一致才承认这一发放行；给出不同判定＝按没放行（1），
  *                                                       只跑到一发＝读不出（2）—— 拿不到"第二次同样的读数"就当证据不足。
+ *   node tools/check-concurrency.js --no-remote         起手第三腿（批次 470 / 队列 #281）默认**现读远端那一发**：
+ *                                                       匿名 `git ls-remote --heads` 问一次当前分支在远端的 sha，
+ *                                                       与本机 `HEAD` 比出九格（`equal`／`behind`／`ahead`／`diverged`／
+ *                                                       `unknown-direction`／`branch-absent`／`detached`／`unreadable`／`skipped`）。
+ *                                                       它**只打印、永不拦线**：治的是批次 465 那一族 —— 提交走 REST 出口
+ *                                                       被重签成新 sha，下一轮拿本机头当"远端那一发"就读旧了。
+ *                                                       离线或通道已知不通才带这一枚；带了也只会少打印那一行。
  *
  * ## 为什么仓库里要有这一件（2026-11-22 现场，`notes/ledger-165-draft.md`）
  *
@@ -92,6 +99,9 @@
 var fs = require('fs');
 var path = require('path');
 var spawnSync = require('child_process').spawnSync;
+// 剥注释只有一把尺（AGENTS §5 / 第 45 项）：接线那一族要问的是**有效行**，
+// 所以这里薄委托真源，⛔ 不抄第二把（批次 469 实测：不剥注释时把那一行整段注释掉照旧绿）。
+var stripComments = require('./strip-comments.js');
 
 var ROOT = path.join(__dirname, '..');
 var STAMP = path.join(ROOT, '.workbuddy', 'main-active.stamp');
@@ -100,6 +110,21 @@ var DEFAULT_WINDOW_MS = 12 * 60 * 1000;
 // `window=999999` 这种写法会把 repo 永久锁死，而一把恒红的闸与没有闸一样害人（AGENTS §5）。
 var WINDOW_CAP_MS = 180 * 60 * 1000;
 var GIT_TIMEOUT_MS = 15000;
+
+// ---- 起手第三腿：远端那一发（批次 470 / 队列 #281）----
+// 现场那一案（批次 465）：提交走仓里那条 REST 出口，远端被**重签**成新的一发，本机头原地不动；
+// 通道恢复前谁拿 `git rev-parse HEAD` 当「远端那一发」就会读旧。这一腿只为一句承诺存在：
+// **远端那一发必须由起手这一发命令现读，不许从本机头推**。
+// 三条边界，缺一条这一腿就比没有更贵：
+// ① 只读、只打印 —— ⛔ 参与退出码（网络抖一下就把全场锁死，与恒红的闸一样害人，AGENTS §5）；
+// ② ⛔ 替人 `fetch` / `reset` —— 那两条动盘，而这一件打印的是「一个字节都没写」（AGENTS §7.1）；
+// ③ 匿名读 —— 凭据不进 argv 也不进打印（AGENTS §7.3 那条「输出可能带令牌」在这一腿是同一条规矩）。
+var REMOTE_TIMEOUT_MS = 6000;
+var REMOTE_STATES = ['equal', 'behind', 'ahead', 'diverged', 'unknown-direction',
+  'branch-absent', 'detached', 'unreadable', 'skipped'];
+var REMOTE_WHYS = ['no-url', 'no-branch', 'local-head', 'timeout', 'spawn', 'auth', 'net'];
+// 冻结那一发的前缀（与 `GIT_STATUS_ARGV` 同一族）：URL 与分支是读数，只能接在后面，不在调用点手敲命令名。
+var LS_REMOTE_PREFIX = Object.freeze(['-c', 'credential.helper=', 'ls-remote', '--heads']);
 
 // ---- 条子的**盘证**那一维（批次 406 / 队列 #209）----
 // 立这一维之前，全文一次都没有问过 `main-active.stamp` 的 mtime（`grep -n "STAMP" | grep statSync` 命中 0 发）：
@@ -873,6 +898,182 @@ function parsePorcelain(text) {
   return rows;
 }
 
+// ---------------------------------------------------------------------------
+// 起手第三腿（批次 470 / 队列 #281）：判定是纯函数，读盘／读网只在 gatherRemote 那一发
+// ---------------------------------------------------------------------------
+
+/** URL 里带 userinfo（`x-access-token:TOKEN@` 那一形）就摘掉：第三腿只走匿名读，凭据不进 argv 也不进 label */
+function stripUrlCreds(url) {
+  var s = String(url == null ? '' : url).trim();
+  var m = /^([a-zA-Z+][a-zA-Z0-9+.-]*:\/\/)([^\s/]*@)?(.*)$/.exec(s);
+  if (!m) return { url: s, label: s };
+  return { url: m[1] + m[3], label: m[3] };
+}
+
+/** 从子进程读回来的任何文本，落地／打印前先过这一发：已知令牌值与 URL 里的 userinfo 一律替掉 */
+function redactCreds(text, secrets) {
+  var t = String(text == null ? '' : text);
+  var list = Array.isArray(secrets) ? secrets : [];
+  for (var i = 0; i < list.length; i++) {
+    var v = String(list[i] == null ? '' : list[i]).replace(/[\r\n]+$/, '');
+    if (v.length >= 6 && t.indexOf(v) >= 0) t = t.split(v).join('<redacted>');
+  }
+  return t.replace(/([a-zA-Z+][a-zA-Z0-9+.-]*:\/\/)[^\s/]*@/g, '$1<redacted>@');
+}
+
+/** sha 打印成短形；不是 sha 的读数原样留着（读不出要说得出自己读到了什么，不许糊成"无"） */
+function shortSha(s) {
+  var v = String(s == null ? '' : s).trim();
+  if (!v) return '(读不出)';
+  return /^[0-9a-f]{7,40}$/i.test(v) ? v.slice(0, 7) : v.slice(0, 12);
+}
+
+function netWhyPhrase(w) {
+  var m = {
+    timeout: '超时（这一腿封顶 ' + Math.round(REMOTE_TIMEOUT_MS / 1000) + ' 秒）',
+    spawn: 'git 本身起不来',
+    auth: '要凭据或被拒（匿名读被挡）',
+    net: '网络那一层不通'
+  };
+  return m[String(w)] || ('读数 ' + JSON.stringify(String(w || '(空)').slice(0, 40)));
+}
+
+/** `ls-remote` 那一段文本里取 refs/heads/ 的 sha（认不到就交空串，由判定那一格说"远端没这一支"） */
+function firstRemoteSha(text) {
+  var lines = String(text || '').split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^\s*([0-9a-f]{7,40})\s+refs\/heads\//i.exec(lines[i]);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+/**
+ * 第三腿的**纯**判定：只吃读数，不碰盘也不碰网 —— `--selftest` 那一路量到的就是这一发。
+ * 每一态都自带 `exit: 0` 与 `gates: false`：这一腿的结论再难看也不许改成"本轮不能动文件"，
+ * 那是腿 1 / 腿 2 的职责（把两维压成一维 = 断网即全场停工）。
+ * r = { skipped, urlWhy, noBranch, branchWhy, localWhy, netWhy, branch, urlLabel,
+ *       localSha, remoteSha, ahead, behind, ms }  —— ahead／behind 算不出必须是 undefined，不许填 0
+ */
+function remoteVerdict(r) {
+  r = r || {};
+  var o = {
+    state: '', note: '', fix: '', why: '', gates: false, exit: 0,
+    branch: String(r.branch || ''), urlLabel: String(r.urlLabel || ''),
+    localSha: String(r.localSha || ''), remoteSha: String(r.remoteSha || ''),
+    ahead: typeof r.ahead === 'number' ? r.ahead : null,
+    behind: typeof r.behind === 'number' ? r.behind : null,
+    ms: typeof r.ms === 'number' ? r.ms : null
+  };
+  var tag = '分支 ' + (o.branch || '(读不出)') + '／' + (o.urlLabel || '(URL 读不出)') +
+    (typeof o.ms === 'number' ? '／' + o.ms + 'ms' : '');
+  function done(state, note, fix, why) {
+    o.state = state; o.note = note; o.fix = fix || ''; o.why = why || '';
+    return o;
+  }
+  if (r.skipped) {
+    return done('skipped', '这一发没问远端（带了 --no-remote）—— 这一格是"没读"，不是"一致"。',
+      '只在离线或通道已知不通时用它；每轮起手都带等于这一腿从来没有证人。');
+  }
+  if (r.urlWhy) {
+    return done('unreadable', '远端 URL 读不出（' + r.urlWhy + '）—— 没有基准就没得比，这一格不许塌进"一致"。',
+      '手跑 `git config --get remote.origin.url` 看这一支仓挂在哪；仓里没有 origin 就按 AGENTS §7.3 那串 URL 手读一次。', 'no-url');
+  }
+  if (r.noBranch) {
+    return done('detached', 'HEAD 不在分支上（分离检出，读到 `' + (o.branch || '(空)') + '`），谈不上"远端那一支"。',
+      '先看清自己站在哪：`git rev-parse --abbrev-ref HEAD`；要比对就切回有上游的那一条。');
+  }
+  if (r.branchWhy) {
+    return done('unreadable', '当前分支读不出（' + r.branchWhy + '）—— 这一格不许读成"和远端一样"。',
+      '手跑 `git rev-parse --abbrev-ref HEAD`；连这一发都起不来就是 git 不通，与远端无关。', 'no-branch');
+  }
+  if (r.localWhy) {
+    return done('unreadable', '本机头读不出（' + r.localWhy + '）—— 没有本机那一枚就没得比。',
+      '手跑 `git rev-parse HEAD`（仓里一个提交都没有时本来就没有本机头）。', 'local-head');
+  }
+  if (r.netWhy) {
+    return done('unreadable', '远端那一发问不到：' + netWhyPhrase(r.netWhy) + '（' + tag + '）—— 这一格是"没读到"，不是"比过了"（AGENTS §2 #12）。',
+      '通道不通时按 AGENTS §7.3 走 REST 出口，⛔ 把这一格读成"远端和我一样"。', String(r.netWhy));
+  }
+  if (!o.remoteSha) {
+    return done('branch-absent', '远端没有 `' + (o.branch || '(读不出)') + '` 这一支（ls-remote 返回空，' + tag + '）—— 这一支还没推过，与"比过了"是两件事。',
+      '首推之前本机头就是全部真相；要确认手跑一发 `git ls-remote --heads <URL> ' + (o.branch || '<分支>') + '`。');
+  }
+  var shas = '本机 ' + shortSha(o.localSha) + ' / 远端 ' + shortSha(o.remoteSha) + ' ';
+  if (o.localSha && o.remoteSha && o.localSha === o.remoteSha) {
+    return done('equal', shas + '逐字同一发（' + tag + '）');
+  }
+  if (typeof o.ahead !== 'number' || typeof o.behind !== 'number') {
+    return done('unknown-direction', shas + '不同，方向却量不出：远端那一发不在本地仓里（' + tag + '）—— 这一格只说"量不出"，不说谁新谁旧。',
+      '要判方向只读地问两句：`git -c credential.helper= fetch <URL> ' + o.branch + '`，然后 `git rev-list --left-right --count FETCH_HEAD...HEAD`；' +
+      '⛔ 这一腿不替你 fetch，更不替你挪指针（AGENTS §7.1）。');
+  }
+  if (o.ahead === 0 && o.behind === 0) {
+    return done('equal', shas + '两枚计数都是 0（' + tag + '）—— 这格出现说明上面的逐字比对漏了什么，来对照表加一格而不是改判据。');
+  }
+  if (o.ahead === 0) {
+    return done('behind', shas + '远端有 ' + o.behind + ' 发本机没有、本机一发都不多（' + tag + '）—— 起手这一轮踩的是旧底。',
+      '先只读对账（fetch 那一发 + `git log --oneline HEAD..FETCH_HEAD`）再决定怎么对齐；' +
+      '⛔ 工具绝不替你 `reset --hard`：挪的是本地指针，撞别人未提交的活就是销毁（AGENTS §7.1）。');
+  }
+  if (o.behind === 0) {
+    return done('ahead', shas + '本机有 ' + o.ahead + ' 发还没推上去（' + tag + '）—— 这一格说的是"没交出去"，不是"没人写"。',
+      '收口那一发按 AGENTS §7.3 推；预览包按 §3.8 只走支线。');
+  }
+  return done('diverged', shas + '两边各有（本机多 ' + o.ahead + ' 发／远端多 ' + o.behind + ' 发，' + tag + '）—— 谁都不是谁的祖先，压成"落后"就丢了另一半。',
+    '先只读对账：`git log --oneline --left-right <远端头>...HEAD`；⛔ 不许在工具里替人挪指针，也不许据此说远端那几发"不影响包"。');
+}
+
+/** 真起一发 git：与 `gitJsonish` 同族但**区分超时／起不来／被拒**，且出口一律过 redactCreds */
+function gitRaw(args, ms) {
+  var r = spawnSync('git', args, {
+    cwd: ROOT, encoding: 'utf8', timeout: Number(ms) > 0 ? Number(ms) : REMOTE_TIMEOUT_MS,
+    windowsHide: true, env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' })
+  });
+  if (r.error) {
+    var e = String((r.error && (r.error.code || r.error.message)) || r.error);
+    return { err: /ETIMEDOUT|timed out/i.test(e) ? 'timeout' : 'spawn' };
+  }
+  if (r.signal) return { err: 'timeout' };
+  if (r.status !== 0) {
+    var se = redactCreds(String(r.stderr || ''), []);
+    return { err: /could not read Username|Authentication failed|terminal prompts disabled|Permission denied|invalid username or password/i.test(se) ? 'auth' : 'net' };
+  }
+  return { out: redactCreds(String(r.stdout || ''), []) };
+}
+
+/**
+ * 读盘／读网那一发：**只跑只读命令**（config / rev-parse / ls-remote / cat-file / rev-list）。
+ * 任何一步量不到都交回"缺哪一枚"，判定归 remoteVerdict —— 两边分开是因为混在一起时
+ * `--selftest` 就没法在不碰网的前提下钉住那九格（AGENTS §5「接线与判据各自要有证人」）。
+ */
+function gatherRemote() {
+  var t0 = Date.now();
+  var el = function (o) { o.ms = Date.now() - t0; return o; };
+  var u = gitJsonish(['config', '--get', 'remote.origin.url']);
+  if (u.err || !String(u.out || '').trim()) return el({ urlWhy: u.err || 'config 里没有 remote.origin.url' });
+  var clean = stripUrlCreds(String(u.out).trim());
+  var b = gitJsonish(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (b.err) return el({ urlLabel: clean.label, branchWhy: b.err });
+  var branch = String(b.out || '').trim();
+  if (!branch || branch === 'HEAD') return el({ urlLabel: clean.label, branch: branch, noBranch: true });
+  var h = gitJsonish(['rev-parse', 'HEAD']);
+  if (h.err) return el({ urlLabel: clean.label, branch: branch, localWhy: h.err });
+  var localSha = String(h.out || '').trim();
+  var net = gitRaw(LS_REMOTE_PREFIX.concat([clean.url, branch]), REMOTE_TIMEOUT_MS);
+  if (net.err) return el({ urlLabel: clean.label, branch: branch, localSha: localSha, netWhy: net.err });
+  var out = { urlLabel: clean.label, branch: branch, localSha: localSha, remoteSha: firstRemoteSha(net.out) };
+  if (!out.remoteSha) return el(out);                                  // 远端没这一支
+  if (gitJsonish(['cat-file', '-e', out.remoteSha + '^{commit}']).err) return el(out);  // 对象不在本地 ⇒ 方向量不出
+  var rl = gitJsonish(['rev-list', '--left-right', '--count', out.remoteSha + '...HEAD']);
+  if (rl.err) return el(out);
+  var mm = String(rl.out || '').trim().split(/\s+/);
+  var behind = Number(mm[0]);
+  var ahead = Number(mm[1]);
+  if (isFinite(behind) && isFinite(ahead)) { out.behind = behind; out.ahead = ahead; }
+  return el(out);
+}
+
 function probe(opts) {
   opts = opts || {};
   var now = Number(opts.now) || Date.now();
@@ -935,6 +1136,13 @@ function probe(opts) {
 
   var v = classify(g);
   v.raw = g;
+  // 第三腿：**只有显式要**才读远端（`opts.remote === true`）—— require 进来的调用方（第 38 项、
+  // 别家工具）不该因为谁 require 了一次就去碰网。CLI 起手那一发显式带 true。
+  // 显式带 false 时仍要打一行 `skipped`：§2 #14「这一拍什么都不说」不许当实现 —— 沉默会被下一轮
+  // 读成"问过且一样"。而 `opts.remote` 缺席（程序化调用）时一个字节都不多，老那几行逐字节不变。
+  // 结论一律挂在 v.remote 上，不参与 v.exit / v.blocked（拦线那一维只有腿 1 / 腿 2）。
+  if (opts.remote === true) v.remote = remoteVerdict(gatherRemote());
+  else if (opts.remote === false) v.remote = remoteVerdict({ skipped: true });
   // 条目归属：只在真问了那一发才读板（没人问时一个字节都不多读，与 --task 之前逐字节相同）。
   if (opts.task !== undefined && String(opts.task) !== '') {
     var bd = readBoard();
@@ -1135,6 +1343,23 @@ function rcV(o) {
     }
   };
 }
+
+// 第三腿夹具用的两枚假 sha（各 40 位十六进制，短形打印才量得到前 7 位）。
+// ⛔ 别换成真 sha：夹具里躺着一枚真 sha，下一轮会有人以为这一格对过盘（AGENTS §5 自指那一族）。
+var SHA_LOCAL = '1111111111111111111111111111111111111111';
+var SHA_REMOTE = '2222222222222222222222222222222222222222';
+// 每一态至少一枚能合成出来的读数（第 121 格遍历它，同时钉"永不拦线"与"夹具与判据对得上"）。
+var REMOTE_FIXTURES = {
+  'equal': { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_LOCAL, ahead: 0, behind: 0 },
+  'behind': { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2 },
+  'ahead': { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 3, behind: 0 },
+  'diverged': { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 1, behind: 1 },
+  'unknown-direction': { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE },
+  'branch-absent': { branch: 'exp/9.9.9', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: '' },
+  'detached': { branch: 'HEAD', urlLabel: 'github.com/x/y.git', noBranch: true, localSha: SHA_LOCAL },
+  'unreadable': { urlWhy: 'config 里没有 remote.origin.url' },
+  'skipped': { skipped: true }
+};
 
 var CELLS = [
   {
@@ -2008,6 +2233,95 @@ var CELLS = [
     a: rcV({ verdict: 'quiet', via: 'clean', exit: 0, stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
     b: rcV({ verdict: 'writing', via: 'stamp-fresh', exit: 1, stampAgeMs: 10 * 60000, stampMtimeMs: 10 * 60000 }),
     same: false, exit: 1, driftHas: '判定 quiet→writing', noteHas: '不同判定'
+  },
+  // ---- 批次 470 / 队列 #281：起手第三腿（远端那一发）----
+  //      起因是批次 465 现场：REST 出口把远端重签成新的一发，本机头原地不动，而下一轮起手没有任何东西
+  //      现读过远端（`check-concurrency` 当时只问条子与 mtime）。九格里最贵的不是 `behind`，是
+  //      `unknown-direction` —— 量不出方向时把它猜成"落后"，就等于把这条腿接成一个会说谎的证人（§2 #12）。
+  {
+    kind: 'remote',
+    tag: '110本机头与远端逐字同一发 → equal，且不派"处置"那句话（正常起手每轮就该看到这一行）',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/TYT0807/Omitone.git', localSha: SHA_LOCAL, remoteSha: SHA_LOCAL, ahead: 0, behind: 0, ms: 900 },
+    state: 'equal', why: '', noteHas: '逐字同一发', fixBan: ['fetch', 'reset --hard']
+  },
+  {
+    kind: 'remote',
+    tag: '111远端多两发、本机一发不多 → behind：说的是"起手踩了旧底"，处置只给只读对账',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 1200 },
+    state: 'behind', noteHas: '远端有 2 发本机没有', noteHas2: '踩的是旧底',
+    fixHas: 'fetch', fixHas2: 'reset --hard', noteBan: ['还没推']
+  },
+  {
+    kind: 'remote',
+    tag: '112本机多三发没推 → ahead：与 behind 反方向，不许共用一句话',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 3, behind: 0, ms: 800 },
+    state: 'ahead', noteHas: '还没推上去', noteBan: ['踩的是旧底', '两边各有']
+  },
+  {
+    kind: 'remote',
+    tag: '113两边各有（1 对 1）→ diverged：压成"落后"就丢了对面那一半（批次 465 的 A／B 两账正是这个形状）',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 1, behind: 4, ms: 700 },
+    state: 'diverged', noteHas: '两边各有', noteHas2: '远端多 4 发', noteBan: ['踩的是旧底', '还没推上去']
+  },
+  {
+    kind: 'remote',
+    tag: '114两枚 sha 不同但远端对象不在本地仓 → unknown-direction 单独占一格，方向不许猜（§2 #12）',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ms: 950 },
+    state: 'unknown-direction', noteHas: '方向却量不出', noteBan: ['落后', '超前', '踩的是旧底', '还没推'],
+    fixHas: '不替你 fetch'
+  },
+  {
+    kind: 'remote',
+    tag: '115远端 ls-remote 返回空 → branch-absent："这支还没推"，不许读成"落后 0 发"或"一致"',
+    r: { branch: 'exp/9.9.9', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: '', ms: 600 },
+    state: 'branch-absent', noteHas: '还没推过', noteBan: ['逐字同一发', '落后']
+  },
+  {
+    kind: 'remote',
+    tag: '116分离检出（rev-parse 读回 HEAD）→ detached：没有"远端那一支"可比，也不算读不出',
+    r: { branch: 'HEAD', urlLabel: 'github.com/x/y.git', noBranch: true, localSha: SHA_LOCAL, ms: 400 },
+    state: 'detached', noteHas: '不在分支上', noteBan: ['逐字同一发', '问不到']
+  },
+  {
+    kind: 'remote',
+    tag: '117通道超时 → unreadable 且 why=timeout：与"网络不通""要凭据"同态不同因，各占一格说话',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, netWhy: 'timeout', ms: 6000 },
+    state: 'unreadable', why: 'timeout', noteHas: '超时', noteBan: ['逐字同一发', '一致']
+  },
+  {
+    kind: 'remote',
+    tag: '118匿名读被挡（要凭据）→ unreadable 且 why=auth：不许被读成"这一支不存在"',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, netWhy: 'auth', ms: 1500 },
+    state: 'unreadable', why: 'auth', noteHas: '凭据', noteBan: ['还没推过']
+  },
+  {
+    kind: 'remote',
+    tag: '119仓里根本没有 origin → unreadable 且 why=no-url：基准都读不出时最保守，且不碰网',
+    r: { urlWhy: 'config 里没有 remote.origin.url', ms: 30 },
+    state: 'unreadable', why: 'no-url', noteHas: 'URL 读不出'
+  },
+  {
+    kind: 'remote',
+    tag: '120带 --no-remote → skipped："没读"这一格永远不许被读成"一致"（离线轮的唯一形状）',
+    r: { skipped: true },
+    state: 'skipped', noteHas: '"没读"', noteBan: ['逐字同一发', '落后'], print: true
+  },
+  {
+    kind: 'remote',
+    tag: '121九态全遍历：任何一态都不改出口码、gates 恒假、句子非空（这一腿只打印 —— 网络抖一下不许把全场锁死）',
+    every: true
+  },
+  {
+    kind: 'remote',
+    tag: '122第三腿在场时老那四行逐字节不动，只在后面追加；缺席时一个字节都不多（第 40／50／89 格的老口径）',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 900 },
+    state: 'behind', print: true
+  },
+  {
+    kind: 'remote',
+    tag: '123带凭据的 origin URL：剥净进 argv／label，令牌值进不了打印（AGENTS §7.3「输出可能带令牌」在这一腿同规）',
+    r: { branch: 'exp/1.3.4', urlLabel: '', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 900 },
+    state: 'behind', creds: true
   }
 ];
 
@@ -2097,6 +2411,84 @@ function checkOut(c, tag, bad) {
     bad.push(tag + ' 默认出口的句子变了：期望 ' + JSON.stringify(c.wantLines) + '，实际 ' + JSON.stringify(got) +
       ' —— 起手那一发对每一轮都是这几行字；若这是**有意**改口径，就来这一格同步钉句，别改判据迁就红项');
   }
+}
+
+/**
+ * 第三腿那一型（批次 470 / 队列 #281）→ 只问 `remoteVerdict` 与打印形状，**不进 classify**。
+ * 单独占一型的理由与 `kind:'win'`／`'task'` 同一句：这一族的失败形状是"读得出却没接到出口上"
+ * 或"某一态被压进另一态"，拿 classify 量它量到的是文件那一维，第三腿整条坏了照样绿
+ * （AGENTS §5「根本没走到那一层」）。
+ */
+function checkRemote(c, tag, bad) {
+  var why = [];
+  var has = function (hay, needle, label) {
+    if (needle && String(hay).indexOf(needle) === -1) why.push(label + '里找不到「' + needle + '」（实际 ' + JSON.stringify(String(hay).slice(0, 90)) + '）');
+  };
+  var ban = function (hay, list, label) {
+    var hit = (list || []).filter(function (s) { return String(hay).indexOf(s) >= 0; });
+    if (hit.length) why.push(label + '里说了不属于这一格的话：' + hit.join(' / ') + '（那是别的态的形状，压格从这里开始）');
+  };
+  if (c.every) {
+    REMOTE_STATES.forEach(function (s) {
+      var f = REMOTE_FIXTURES[s];
+      if (!f) { why.push('名单上有 ' + s + ' 却没有合成夹具 —— 这一态的"永不拦线"根本没有证人'); return; }
+      var r = remoteVerdict(f);
+      if (r.state !== s) why.push(s + ' 的夹具被判成 ' + r.state + ' —— 夹具与判据对不上，这一格测的是别的东西');
+      if (r.exit !== 0) why.push(s + ' 那一态把出口码改成了 ' + r.exit + ' —— 第三腿只打印，网络抖一发就全场停工等于把它接成了拦线');
+      if (r.gates !== false) why.push(s + ' 那一态的 gates 不是假 —— "只打印"这句话从此没有机器在说');
+      if (!r.note) why.push(s + ' 那一态没交出句子 —— 空读数会被下一轮读成"这一格不存在"');
+    });
+    var extra = Object.keys(REMOTE_FIXTURES).filter(function (k) { return REMOTE_STATES.indexOf(k) === -1; });
+    if (extra.length) why.push('夹具表里有名单外的态：' + extra.join(' / ') + ' —— 名单与夹具必须一起改，少一边就是假绿');
+  }
+  if (c.r !== undefined) {
+    var v = remoteVerdict(c.r);
+    if (c.state && v.state !== c.state) why.push('期望 state=' + c.state + '，实际 ' + v.state + '（note=' + JSON.stringify(String(v.note).slice(0, 70)) + '）');
+    if (REMOTE_STATES.indexOf(v.state) === -1) why.push('判出的 ' + JSON.stringify(v.state) + ' 不在 REMOTE_STATES 名单上 —— 加一态不落名单，文档与普查都会静默失明');
+    if (v.exit !== 0 || v.gates !== false) why.push('state=' + v.state + ' 那一格想拦线（exit=' + v.exit + ' gates=' + v.gates + '）—— 第三腿只许打印');
+    if (typeof c.why === 'string' && v.why !== c.why) why.push('期望 why=' + JSON.stringify(c.why) + '，实际 ' + JSON.stringify(v.why) + '（同一态的成因混成一格，取证就只剩一句话）');
+    has(v.note, c.noteHas, 'note');
+    has(v.note, c.noteHas2, 'note');
+    ban(v.note, c.noteBan, 'note');
+    has(v.fix, c.fixHas, '处置');
+    has(v.fix, c.fixHas2, '处置');
+    ban(v.fix, c.fixBan, '处置');
+    if (c.print) {
+      var gg = { windowMs: 720000, stampState: 'absent', stampCorr: 'absent', dirty: [], freshCleanBuild: 0 };
+      var plainBase = reportLines(Object.assign(classify(gg), { raw: gg }), {});
+      var withR = reportLines(Object.assign(classify(gg), { raw: gg, remote: v }), {});
+      if (withR.slice(0, plainBase.length).join('\n') !== plainBase.join('\n')) {
+        why.push('第三腿挤动了老那几行的字 —— 起手那几行是每一轮都看到的（第 40／50／89 格逐字节钉着），要改口径去那几格同步，别在这里插队');
+      }
+      var want = plainBase.length + (v.fix ? 2 : 1);
+      if (withR.length !== want) why.push('第三腿在场时应当打印 ' + want + ' 行（老 ' + plainBase.length + ' 行 + 那一发' + (v.fix ? '＋处置' : '') + '），实际 ' + withR.length);
+      if (withR[plainBase.length].indexOf('  远端那一发：' + v.state + ' ') !== 0) {
+        why.push('第三腿那一行开头不是「  远端那一发：<state> 」（实际 ' + JSON.stringify(String(withR[plainBase.length]).slice(0, 40)) + '）—— 没有状态名就没有可对的口径');
+      }
+      var none = reportLines(Object.assign(classify(gg), { raw: gg, remote: null }), {});
+      if (none.join('\n') !== plainBase.join('\n')) why.push('remote 缺席时却多打了字 —— 第 40／50／89 格钉的老口径被改动，require 不问远端的人也会看到新行');
+    }
+    if (c.creds) {
+      var secret = 'ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5';
+      var dirtyUrl = 'https://x-access-token:' + secret + '@github.com/TYT0807/Omitone.git';
+      var st = stripUrlCreds(dirtyUrl);
+      if (st.url.indexOf(secret) >= 0 || st.url.indexOf('x-access-token') >= 0) {
+        why.push('带凭据的 URL 没剥干净（实读 ' + JSON.stringify(st.url.slice(0, 40)) + '）—— 凭据会进 argv，也会被进程列表读到');
+      }
+      var red = redactCreds('fatal: unable to access ' + dirtyUrl + ' with token ' + secret, [secret]);
+      if (red.indexOf(secret) >= 0) why.push('redactCreds 没把已知令牌值替掉 —— §7.3 那句"输出可能带令牌"在这一腿没有执行者');
+      var withLabel = remoteVerdict(Object.assign({}, c.r, { urlLabel: st.label }));
+      var gg2 = { windowMs: 720000, stampState: 'absent', stampCorr: 'absent', dirty: [], freshCleanBuild: 0 };
+      var printed = reportLines(Object.assign(classify(gg2), { raw: gg2, remote: withLabel }), {}).join('\n');
+      if (printed.indexOf(secret) >= 0 || printed.indexOf('x-access-token') >= 0) {
+        why.push('打印里出现了凭据（令牌值或 `x-access-token` 那一形）—— 起手那一发的输出会被抄进台账与日志');
+      }
+      if (printed.indexOf('github.com/TYT0807/Omitone.git') === -1) {
+        why.push('剥完凭据后连"问的是哪台仓"都读不回来了（打印 ' + JSON.stringify(printed.slice(-160)) + '）—— 匿名读要能证人，也要能证人它问的是哪一支');
+      }
+    }
+  }
+  if (why.length) bad.push(tag + ' 第三腿那一格走岔：' + why.join('；'));
 }
 
 /**
@@ -2299,6 +2691,9 @@ function selftest() {
     // 让它们过 classify 只会验到"拦线那一步"，对撞/对账函数本身坏了照样绿。
     if (c.kind === 'corr') { checkCorr(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     if (c.kind === 'rc') { checkRc(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    // 第三腿那一型不碰条子也不碰脏文件（它问的是远端那一发），且**结构上不碰网**：
+    // 只喂合成读数给 remoteVerdict —— 让 selftest 去跑 gatherRemote 就等于把逐格对照挂在网络上。
+    if (c.kind === 'remote') { checkRemote(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -2327,7 +2722,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv' || c.kind === 'corr' || c.kind === 'rc') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv' || c.kind === 'corr' || c.kind === 'rc' || c.kind === 'remote') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -2362,6 +2757,19 @@ function selftest() {
   STAMP_CORRS.forEach(function (k) {
     if (!seenCorr[k]) bad.push('盘证 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（文本与 mtime 一旦换口径就静默失灵）');
   });
+  // 第三腿同样要"每一态都有证人"（批次 470 / 队列 #281，照抄上面 `STAMP_CORRS` 那一族）。
+  // 只数 remote 型那些格：把 verdict 的对照格算进来，等于用文件那一维的覆盖冒充远端那一维已证过。
+  var seenRemote = {};
+  CELLS.filter(function (c) { return c.kind === 'remote'; }).forEach(function (c) {
+    if (c.state) seenRemote[c.state] = 1;
+    if (c.state && REMOTE_STATES.indexOf(c.state) === -1) {
+      bad.push('第三腿格 ' + c.tag + ' 期望 ' + JSON.stringify(c.state) + ' 不在 REMOTE_STATES 名单上 —— 名单与格子必须一起改，少一边就是假绿');
+    }
+    if (!c.state && !c.every) bad.push('第三腿格 ' + c.tag + ' 既没写期望 state 也不是遍历格 —— 无预期等于这一格只打印不承重');
+  });
+  REMOTE_STATES.forEach(function (k) {
+    if (!seenRemote[k]) bad.push('远端 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（远端换写法、或分支被删，就这样静默失灵）');
+  });
   // ---- 接线（批次 406 / 队列 #209）：两维都得证明"真的在扫盘"，不是函数写完挂在模块里 ----
   // 现场那一条命令之所以能印「条子距今 14 分钟」，正是因为 probe() 从来没问过 mtime —— 加函数不等于接线。
   var wire = fs.readFileSync(__filename, 'utf8');
@@ -2386,6 +2794,72 @@ function selftest() {
     bad.push('CLI 起手那一路只 probe 了 ' + probeCalls + ' 发 —— `--recheck` 要的是**再问一发**，' +
       '拿同一发读数和自己对撞，漂移结构上量不到');
   }
+  // ---- 第三腿的接线（批次 470 / 队列 #281）：函数写完挂在模块里 ≠ 起手那一发真读了远端 ----
+  // 与上面 corr／recheck 那一族同一手法，且**一律先剥注释**：批次 469 摘刀实测，不剥注释时
+  // 把承重那一行整段注释掉，针脚照旧被注释里的字喂饱（AGENTS §5「判据自指 = 永远绿的空尺」）。
+  var wireCode = stripComments.strip(wire);
+  var pCodeAt = wireCode.indexOf('function probe(');
+  var pBodyCode = pCodeAt < 0 ? '' : wireCode.slice(pCodeAt, wireCode.indexOf('\nfunction ', pCodeAt));
+  var rvNeedle = 'remoteVerdict' + '(';                    // 运行时拼：判据自己那行不许成为自己的证人
+  var ggNeedle = 'gatherRemote' + '(';
+  if (pBodyCode.indexOf(rvNeedle) < 0 || pBodyCode.indexOf(ggNeedle) < 0) {
+    bad.push('probe() 的**有效行**里没有真的去读远端（remoteVerdict／gatherRemote 缺一）—— 第三腿只是模块里两个没人执行的函数，' +
+      '每轮起手照旧谁都不问远端（剥注释后比：注释里本来就写着这两个名字）');
+  }
+  if (pBodyCode.indexOf('opts.remote === true') < 0) {
+    bad.push('probe() 里的第三腿不再由 `opts.remote === true` 把关 —— require 这件的人（第 38 项、别家工具）会跟着碰网，' +
+      '而"起手问一次"的承诺也变成了"谁调谁上网"');
+  }
+  // 显式带 `--no-remote` 必须**照样打一行** `skipped`：只把这一腿静掉，下一轮会把沉默读成"问过且一样"（§2 #14）。
+  if (pBodyCode.indexOf('opts.remote === false') < 0) {
+    bad.push('probe() 里读不出 `opts.remote === false` 那一支 —— `--no-remote` 退化成"什么都不印"，' +
+      '而 `skipped` 这一态在实跑里再也见不到，对照表里那格只能在合成夹具上空转');
+  }
+  var cliCode = '';
+  var cliAnchor = /^if \(require\.main === module\)/m.exec(wireCode);
+  if (!cliAnchor) {
+    bad.push('剥注释后的源码里读不出行首那一句 `if (require.main === module)` —— CLI 接线那一格没有可比的东西（' +
+      '⚠️ 不能拿 `indexOf(' + "'if (require.main" + ")` 当锚点：那一发自指的是本文件里搜锚点的那行字符串本身，" +
+      '切片会把判据自己的源码也算进"CLI 那一路"）');
+  } else {
+    cliCode = stripComments.strip(wire.slice(cliAnchor.index));
+  }
+  var nrNeedle = 'hasFlag(' + "'no-remote'" + ')';
+  if (cliCode.indexOf(nrNeedle) < 0) {
+    bad.push('CLI 的有效行里没有 `--no-remote` 那一发接线 —— 开关只活在文档与注释里，等于承诺了一条谁都不执行的出口（同 --quiet 那一族）');
+  }
+  var remoteAssign = (cliCode.match(/remote:/g) || []).length;
+  if (remoteAssign !== 1) {
+    bad.push('CLI 起手那一路的 `remote:` 赋值现读 ' + remoteAssign + ' 处（要正好 1 处）—— 多于 1 处说明 --done 或复跑那一发也被接上了网，' +
+      '一把只读探针开始碰网就再没人敢在离线轮跑它');
+  }
+  var doneAt2 = cliCode.indexOf('done');
+  var doneEnd2 = doneAt2 < 0 ? -1 : cliCode.indexOf('} else {', doneAt2);
+  var doneSeg = doneAt2 < 0 ? '' : cliCode.slice(doneAt2, doneEnd2 > doneAt2 ? doneEnd2 : doneAt2 + 700);
+  if (doneAt2 < 0 || doneEnd2 < 0) {
+    bad.push('CLI 里读不出 `--done` 那一段的边界（锚点漂了）—— 接线那一格没量到东西，单独占一格，不许塌进"交回不碰网"');
+  } else if (doneSeg.indexOf('rem' + 'ote:') >= 0 || doneSeg.indexOf(ggNeedle) >= 0) {
+    bad.push('--done 那一路掺进了第三腿 —— 交回那一发不该碰网（打印那句承诺的是"一个字节都没写"，多花一次网络同样是不该花的成本）');
+  }
+  var rcKeyBlob = RECHECK_KEYS.map(function (k) { return String(k[0]) + '=' + String(k[1]); }).join(' | ');
+  if (/remote/i.test(rcKeyBlob)) {
+    bad.push('复跑对账的字段表里掺进了第三腿（' + rcKeyBlob.slice(0, 80) + '）—— 网络抖一发就把一次放行对账成漂移，' +
+      '那是把"只打印"偷偷接成"拦线"');
+  }
+  // 文件头那句「比出九格」是手抄的数量词：它与名单长度对不上时，文档就在替一把改过的尺说谎（§2 #21）。
+  var CN = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+  var claimM = /比出([一二两三四五六七八九十\d]+)格/.exec(wire);
+  if (!claimM) {
+    bad.push('文件头里那句「与本机 `HEAD` 比出 N 格」读不到了（现读正则 /比出(... )格/）—— 措辞整段改写时扫描静默变成 0 命中，那是最坏的一种绿');
+  } else {
+    var claimN = /^\d+$/.test(claimM[1]) ? Number(claimM[1]) : CN[claimM[1]];
+    if (!claimN) bad.push('头里那枚数量词「' + claimM[1] + '」读不出数 —— 不许猜，单独占一格');
+    else if (claimN !== REMOTE_STATES.length) {
+      bad.push('文件头写「比出 ' + claimM[1] + ' 格」，而 REMOTE_STATES 有 ' + REMOTE_STATES.length +
+        ' 态（' + REMOTE_STATES.join(' / ') + '）—— 要改头里那句话，不许删名单凑数');
+    }
+  }
+
   // 「--quiet 只看退出码」这句承诺（AGENTS §1.05）以前没有任何东西执行它 —— 下面四格分别钉
   // 打印函数的三格形状 + CLI 那一发接线，缺一格就回到"文档里有、盘上没有"。
   var sampleQ = classify(cellG(CELLS[0], -1, []));
@@ -2426,9 +2900,11 @@ function selftest() {
     CELLS.filter(function (c) { return c.kind === 'task'; }).length + ' 格（条目归属 --task=#NN） + ' +
     CELLS.filter(function (c) { return c.kind === 'argv'; }).length + ' 格（那一发 argv 的形状） + ' +
     CELLS.filter(function (c) { return c.kind === 'corr'; }).length + ' 格（条子文本 × 盘上 mtime 的盘证对撞） + ' +
-    CELLS.filter(function (c) { return c.kind === 'rc'; }).length + ' 格（同一套参数复跑两发的对账）' +
+    CELLS.filter(function (c) { return c.kind === 'rc'; }).length + ' 格（同一套参数复跑两发的对账） + ' +
+    CELLS.filter(function (c) { return c.kind === 'remote'; }).length + ' 格（第三腿：远端那一发）' +
     '，覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '）与 state ' + TASK_STATES.length + ' 种、盘证 ' +
-    STAMP_CORRS.length + ' 态（' + STAMP_CORRS.join(' / ') + '），出口码 0/1/2 分家');
+    STAMP_CORRS.length + ' 态（' + STAMP_CORRS.join(' / ') + '）、远端 ' + REMOTE_STATES.length + ' 态（' +
+    REMOTE_STATES.join(' / ') + '），出口码 0/1/2 分家；第三腿不参与出口码');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
   return 0;
@@ -2458,6 +2934,14 @@ function reportLines(v, opts) {
       // 少这一枚，require 进来的人拿不到"是条目挡的还是文件挡的"，只能重新猜一遍。
       blockedFiles: typeof v.blockedFiles === 'boolean' ? v.blockedFiles : !!v.blocked,
       task: v.task || null,
+      // 第三腿也要机器读得回（同 stampCorr 那一族）：散文那行是给人看的，require 的人只看
+      // verdict 分不出"远端和我一样"与"这一发压根没问远端"。
+      remote: (v.remote && v.remote.state) ? {
+        state: v.remote.state, why: v.remote.why || '', gates: v.remote.gates === true,
+        exit: v.remote.exit, branch: v.remote.branch, urlLabel: v.remote.urlLabel,
+        localSha: v.remote.localSha, remoteSha: v.remote.remoteSha,
+        ahead: v.remote.ahead, behind: v.remote.behind, ms: v.remote.ms
+      } : null,
       windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
       windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
       stampState: raw.stampState, stampAgeMs: raw.stampAgeMs,
@@ -2491,6 +2975,13 @@ function reportLines(v, opts) {
     '  窗口 ' + winMin(raw.windowMs) + ' 分钟（--window=<秒> / --window-min=<分> 可换；条子里 window=<分> 只能放宽，封顶 ' +
       winMin(WINDOW_CAP_MS) + ' 分钟）；这一件只读，一个字节都没写。'
   ];
+  // 第三腿那一行排在**文件那一维之后、条目那一维之前**：前面那四行是每一轮起手都看到的字
+  // （第 40／50／89 格逐字节钉着），插进去等于改动老口径；排在最后又会把条目那一维挤离末尾。
+  var rm = v.remote || null;
+  if (rm && rm.state) {
+    out.push('  远端那一发：' + rm.state + ' ' + rm.note);
+    if (rm.fix) out.push('  远端处置：' + rm.fix);
+  }
   // 条目那一维的话追加在**末尾**，不插进文件那一维的四行里 —— 插进去，老那四行就不再是
   // 「起手那一发对每一轮都是这几行字」（第 38 项 out 格钉的是逐字节，位置变了同样红）。
   if (asked) {
@@ -2521,6 +3012,9 @@ if (require.main === module) {
       session: argStr('session', ''),
       stampMine: hasFlag('stamp-mine'),
       mine: argStr('mine', ''),
+      // 第三腿默认开（每轮起手都要现读远端那一发，队列 #281）；`--no-remote` 只让这一腿少打印一行，
+      // 它改不了 verdict / 退出码 —— 这一条由对照表里那几格钉着，不靠这句注释。
+      remote: !hasFlag('no-remote'),
       // 只在起手读取那一发问条目归属；--done 那一支不接 --task（交回只看条子，不板块上的 owner，
       // 否则"替别人删条子"那一族会多一条把板读成许可的路径）。
       task: argStr('task', '')
@@ -2532,6 +3026,9 @@ if (require.main === module) {
     // 现场那一族是「同一条命令两分钟给出两种判定」—— 换判定的人拿的是不可复跑的放行依据。
     // 复跑只拿到一发＝读不出（2），不许塌进"一致"；两发不一致＝按没放行（1），不许挑一发绿的用。
     if (hasFlag('recheck')) {
+      // 复跑那一发不重问远端：同一轮里对 github.com 发两回只是把网络成本翻倍，而第三腿
+      // 天生不在 `RECHECK_KEYS` 里（网络抖动不该把一次放行对账成漂移 —— 对照表里有一格钉这句）。
+      probeOpts.remote = false;
       var v2 = probe(probeOpts);
       var cen = recheckCensus(recheckShape(v), recheckShape(v2));
       if (hasFlag('json')) {
@@ -2570,5 +3067,10 @@ module.exports = {
   // 条子的**盘证**与**复跑对账**（批次 406 / 队列 #209）：判据只许有一份 —— 第 38 项与 CLI 都问这里，
   // 别在调用方再抄一份对撞逻辑（抄一份就会有两套口径，#209 那一族正是这么藏的）。
   stampCorr: stampCorr, STAMP_CORRS: STAMP_CORRS, STAMP_CORR_TOL_MS: STAMP_CORR_TOL_MS, CORR_NOW: CORR_NOW, STAMP: STAMP,
-  recheckShape: recheckShape, recheckCensus: recheckCensus, RECHECK_KEYS: RECHECK_KEYS, RECHECK_SOFT: RECHECK_SOFT, rcV: rcV
+  recheckShape: recheckShape, recheckCensus: recheckCensus, RECHECK_KEYS: RECHECK_KEYS, RECHECK_SOFT: RECHECK_SOFT, rcV: rcV,
+  // 起手第三腿（批次 470 / 队列 #281）：判定与读盘分开导出 —— 第 38 项问的是**纯函数**的性质，
+  // 不靠跑一次网络当证人（跑一次网络当证人 = 每轮 CI 都挂在 github.com 上）。
+  remoteVerdict: remoteVerdict, REMOTE_FIXTURES: REMOTE_FIXTURES, REMOTE_STATES: REMOTE_STATES, REMOTE_WHYS: REMOTE_WHYS,
+  stripUrlCreds: stripUrlCreds, redactCreds: redactCreds, shortSha: shortSha, firstRemoteSha: firstRemoteSha,
+  gatherRemote: gatherRemote, REMOTE_TIMEOUT_MS: REMOTE_TIMEOUT_MS, LS_REMOTE_PREFIX: LS_REMOTE_PREFIX
 };

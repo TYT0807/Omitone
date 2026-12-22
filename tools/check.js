@@ -9262,7 +9262,7 @@ function checkBridgeVerdictGrids() {
 function checkConcurrencyGate() {
   var bad = [];
   var SRC = 'tools/check-concurrency.js';
-  var CELL_FLOOR = 109;   // 实测 109 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减）
+  var CELL_FLOOR = 123;   // 实测 123 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减；批次 470 随第三腿 14 格钉到 123）
   var mod = null;
 
   // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。
@@ -10070,6 +10070,106 @@ function checkConcurrencyGate() {
     }
   }
 
+  // ---- k. 起手第三腿（批次 470 / 队列 #281）：那一腿得真接在进程出口上 ----
+  //
+  // 为什么这一维要由**外部**问，而不是只靠工具自己那张对照表：判据写在同一个文件里就得躲自己的字
+  // （selftest 里那句 needle 必须运行时拼，否则它搜到的是判据自己那一行），而本项与真源是两份文件，
+  // 拿字面量问一句"起手真的默认会去读远端吗"不需要任何拼装 —— 同一族口径（f／i／j 格都是这么立的）。
+  var kStates = mod && Object.prototype.toString.call(mod.REMOTE_STATES) === '[object Array]' ? mod.REMOTE_STATES : null;
+  if (!kStates || !kStates.length) {
+    bad.push(SRC + ' 读不回 REMOTE_STATES 那份名单 —— 文档里那句「远端 N 态」没有基准可比，单独红（§2 #12）');
+  } else {
+    var kDup = kStates.filter(function (s, i) { return kStates.indexOf(s) !== i; });
+    if (kDup.length) {
+      bad.push('REMOTE_STATES 里有重名：' + kDup.join(' / ') + ' —— 普查按名字配对，重名那一态永远有人替它过（与 b 格同一族）');
+    }
+    var kPrint = String(typeof out === 'string' ? out : '').match(/远端\s+(\d+)\s+态/);
+    if (!kPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「远端 N 态」—— 这一维的覆盖态数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (Number(kPrint[1]) !== kStates.length) {
+      bad.push(SRC + ' 打印远端 ' + kPrint[1] + ' 态，而 REMOTE_STATES 有 ' + kStates.length +
+        ' 态（' + kStates.join(' / ') + '）—— 新加那一态没进对照表就是"那一态坏了没人知道"');
+    }
+    var kFix = mod.REMOTE_FIXTURES;
+    if (!kFix) {
+      bad.push(SRC + ' 读不回 REMOTE_FIXTURES —— 那几态的"永不拦线"到底有没有夹具，量不到（不许因名单在就当作有证人）');
+    } else {
+      var kNoFix = kStates.filter(function (s) { return !kFix[s]; });
+      if (kNoFix.length) bad.push('名单上这几态没有合成夹具：' + kNoFix.join(' / ') + ' —— 它们只在通网的机器上出现过，离线轮一格都证不了');
+    }
+    // 复跑对账里掺进第三腿＝把"只打印"偷偷接成"拦线"：网络抖一发，一次放行就被对账成漂移（exit 1）。
+    var rkBlob = (mod.RECHECK_KEYS || []).map(function (r) { return String(r[0]) + '=' + String(r[1]); }).join(' | ');
+    if (/remote/i.test(rkBlob)) {
+      bad.push(SRC + ' 的复跑对账字段表里掺进了第三腿（' + rkBlob.slice(0, 80) + '）—— 只打印那一维一旦进对账就跟着改出口码');
+    }
+    // 真跑 CLI 那一发（`--no-remote` 全程不碰网）：证明第三腿接在**进程**上，不是模块里两个没人执行的函数。
+    var kr = spawnSync(process.execPath, [path.join(__dirname, path.basename(SRC)), '--json', '--no-remote'],
+      { encoding: 'utf8', timeout: 30000 });
+    var kj = null;
+    try {
+      // 那一发交回的是**一整段** json（`reportLines` 的 json 分支带缩进，打印出来天然多行），
+      // 所以整段 parse：多印一行别的字就 parse 不回来，正是这一问要的形状。
+      kj = JSON.parse(String(kr.stdout || '').trim());
+    } catch (e) {
+      kj = null;
+    }
+    if (kr.error || !kj) {
+      bad.push(SRC + ' --json --no-remote 那一发跑不成，或 stdout 不是一整段能 parse 的 json（退出码 ' + kr.status + '）—— 第三腿的出口形状量不到');
+    } else if (!kj.remote || !kj.remote.state) {
+      bad.push('--json 里读不出 `remote` 那一块 —— CLI 起手那一发根本没把第三腿接上打印（函数写完挂在模块里不算接）');
+    } else if (kj.remote.state !== 'skipped') {
+      bad.push('带 `--no-remote` 却报 ' + kj.remote.state + '（要 skipped）—— "这一发没问"与"问了且一样"混成一格，正是 #281 要挡的那句话');
+    } else if (kj.remote.gates !== false || kj.remote.exit !== 0) {
+      bad.push('skipped 那一格自己就想拦线（gates=' + kj.remote.gates + ' exit=' + kj.remote.exit + '）—— 这一腿的承诺是只打印');
+    } else if ([0, 1, 2].indexOf(kj.exit) === -1 || !kj.verdict) {
+      bad.push('第三腿在场时把起手那两样改坏了：verdict=' + JSON.stringify(kj.verdict) + ' exit=' + kj.exit +
+        ' —— 少问一次远端不许动判定层的形状');
+    }
+    // 默认得是**开**的：写成默认关，起手那一发谁都不问远端，这一枚等于没立（字面量从外部问，无需拼装）。
+    var kSrc = exists(SRC) ? read(SRC) : '';
+    if (!kSrc) {
+      bad.push('读不回 ' + SRC + ' 的源码 —— 第三腿"默认开"那一问没有可比的东西，单独占一格');
+    } else if (kSrc.indexOf("remote: !hasFlag('no-remote')") < 0) {
+      bad.push(SRC + ' 的 CLI 起手那一发不再默认读远端（读不到那句默认开）—— ' +
+        '改成默认关，#281 那条"每轮起手现读远端头"就回到没人盯的状态，而尺照样绿');
+    }
+    // 三页登记同源。⚠️ AGENTS.md **不在名单里**：§0 给那份文件定了 12000 字硬上限（现读 `node tools/check-agents-bloat.js`
+    //    末行的「余」），本批次量回余 15 —— 塞不进一句带出口的登记；这一腿既不拦线也不改起手判据，
+    //    所以把它登记在工具表行／专节／HANDOVER 三页，并在这里写明排除理由，而不是偷偷少扫一页。
+    var kPages = (hVerdictPages || []).slice(1);
+    var kReg = [];
+    if (!kPages.length) {
+      bad.push('三页登记的名单取不到（那份页表为空）—— 第三腿有没有写在人看得见的页上，量不到');
+    }
+    kPages.forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 第三腿在那一页登记了没有，量不到，不许塌进"文档没提就当一致"');
+        return;
+      }
+      var kDocM = p.body.match(/远端\s*([一二两三四五六七八九十\d]+)\s*态/);
+      if (p.body.indexOf('--no-remote') < 0) {
+        bad.push(p.name + ' 没提 `--no-remote` 这一问 —— 出口只活在代码里，下一轮没人知道有这条退路（同 j 格那句盘证）');
+      } else if (p.body.indexOf('第三腿') < 0 || p.body.indexOf('远端') < 0) {
+        bad.push(p.name + ' 写了 `--no-remote` 却没说这一腿读的是**远端**、是起手那发的**第三腿** —— 开关名与判据分开写，读者只会以为它关的是日志');
+      } else if (!kDocM) {
+        bad.push(p.name + ' 那句里找不到「远端 N 态」这个数量词 —— 只写态名不写数，加一态时这一页不会自己变红（批次 142 那一族）');
+      } else {
+        var kDocN = /^\d+$/.test(kDocM[1]) ? Number(kDocM[1]) : CN_NUM[kDocM[1]];
+        if (!kDocN) {
+          bad.push(p.name + ' 那句里的数量词「' + kDocM[1] + '」读不出数 —— 不许猜，单独占一格');
+        } else if (kDocN !== kStates.length) {
+          bad.push(p.name + ' 写「远端 ' + kDocM[1] + ' 态」，而 REMOTE_STATES 有 ' + kStates.length +
+            ' 态（' + kStates.join(' / ') + '）—— 要改文档，不许改判据');
+        } else {
+          kReg.push(p.name);
+        }
+      }
+    });
+    if (kPages.length && !kReg.length) {
+      bad.push('三页登记里没有一处把第三腿讲全（`--no-remote` + 第三腿 + 「远端 N 态」那句数量词）—— 一把只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中（§2 #21 同一族）');
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
@@ -10084,7 +10184,9 @@ function checkConcurrencyGate() {
     '`--mine=` 两处 CLI 各接一发且四页那句"N 格"与 VERDICTS 同源，' +
     '`--task=#NN` 只接起手那一发且条目归属那一维（state 名单 ' + ((iStates && iStates.length) || 0) +
     ' 型 / blockedFiles 单独一格）四页都教了；' +
-    '那一发 git status 的 argv 收成**冻住的一份常数**、由 probe() 消费（门自己 kind:argv 那一格 + 本项问形状、反面证人与调用点普查）');
+    '那一发 git status 的 argv 收成**冻住的一份常数**、由 probe() 消费（门自己 kind:argv 那一格 + 本项问形状、反面证人与调用点普查）' +
+    '；起手第三腿（远端那一发）默认开、' + (kStates ? kStates.length : 0) +
+    ' 态各占一格且**只打印不拦线**（本项真跑 `--json --no-remote` 问出口形状，三页登记与名单同源）');
 }
 
 // ---------------------------------------------------------------------------
