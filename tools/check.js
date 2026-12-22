@@ -2095,6 +2095,20 @@ function stripComments(source) {
   });
 }
 
+/**
+ * 接线族针脚专用的一面（批次 476 / 队列 #287）：只问「有效行里那一发还在不在」。
+ *
+ * 队列 #280 把挂载问句硬化成「剥注释 + 形状 + 邻接窗」，批次 469 只收了「调用点」那一族，其余拿
+ * **另一份文件的源码**当证人的针脚照旧在裸面上问「这串字在场吗」。本轮现场反例（四枚都量回过，
+ * 证件 `.workbuddy/probe287-1fd1c8df.log`）：把守卫那一句写成等价形、原句留在注释里，接线那一格
+ * 一句没提；把取证件那一发整行注释掉，第 43 项照样绿 —— 那一整维就地失效而没人出声。
+ * ⛔ 不许扩到字样对账：本文件「用法头有没有提条子里那句 claimedAt=」那一格证的**就是注释**，
+ * 把三味药抄过去等于把那几格判据抽空。名单由第 45 项那一格点名钉，剥注释仍只有真源那一份。
+ */
+function wiringFace(text) {
+  return stripComments(String(text == null ? '' : text));
+}
+
 function checkUndefinedMethods(jsFiles) {
   var targets = ['page.js', 'content.js'];
   var problemsPerFile = [];
@@ -3025,10 +3039,11 @@ function checkFixtureParsable() {
   // ---- 接线自证：守卫写好了但没人调用 = 没有守卫 ----
   var e2eSrc = read('tools/browser-e2e.js');
   var wiring = [];
-  if (e2eSrc.indexOf("require('./fixture-parse-guard.js')") < 0) wiring.push('没有 require 这个守卫');
-  if (e2eSrc.indexOf('scanFixture(urlPath, fixtureHtml)') < 0) wiring.push('serve 那一步没把正要发出去的 HTML 交给 scanFixture()');
-  if (e2eSrc.indexOf('FIXTURE_PROBLEMS.length') < 0) wiring.push('收尾没有把 FIXTURE_PROBLEMS 报出来');
-  if (e2eSrc.indexOf('--validate-fixtures') < 0) wiring.push('没有 --validate-fixtures 全表入口');
+  var e2eWiring = wiringFace(e2eSrc);   // 队列 #287：接线只问有效行
+  if (e2eWiring.indexOf("require('./fixture-parse-guard.js')") < 0) wiring.push('没有 require 这个守卫');
+  if (e2eWiring.indexOf('scanFixture(urlPath, fixtureHtml)') < 0) wiring.push('serve 那一步没把正要发出去的 HTML 交给 scanFixture()');
+  if (e2eWiring.indexOf('FIXTURE_PROBLEMS.length') < 0) wiring.push('收尾没有把 FIXTURE_PROBLEMS 报出来');
+  if (e2eWiring.indexOf('--validate-fixtures') < 0) wiring.push('没有 --validate-fixtures 全表入口');
   if (wiring.length) {
     fail('夹具守卫在 tools/browser-e2e.js 里没接到位：' + wiring.join('、'));
     return;
@@ -5886,12 +5901,12 @@ function checkProfileSweep() {
         'selfTest 的夹具是假路径，合法留在那儿');
     }
   });
-  var fbSrc = read('tools/field-browser.js');
-  if (!/module\.exports\s*=[^;]*profileDir:\s*PROFILE/.test(fbSrc)) {
+  var fbWiring = wiringFace(read('tools/field-browser.js'));   // 队列 #287：导出接线只问有效行
+  if (!/module\.exports\s*=[^;]*profileDir:\s*PROFILE/.test(fbWiring)) {
     bad.push('tools/field-browser.js 不再导出 profileDir —— 清端口那一支只能回去抄路径，' +
       '「现场那台是哪一枚」就又是两份口径（§2 #23）');
   }
-  if (!/module\.exports\s*=[^;]*fieldPort:\s*PORT/.test(fbSrc)) {
+  if (!/module\.exports\s*=[^;]*fieldPort:\s*PORT/.test(fbWiring)) {
     bad.push('tools/field-browser.js 不再导出 fieldPort —— 9334 那一枚口没人交出来，点名行里的端口归属会漂');
   }
   // ④ 入口：npm run e2e:unblock:named 必须存在、指向真源、带 --named，且**不带 --apply**
@@ -9622,25 +9637,26 @@ function checkConcurrencyGate() {
   // **行为那半截不在这里**：条子 raw 串整条过 `parseStamp → applyWindow → applyStamp` 由对照表
   // 第 41~49 格钉（含"放宽只改打印、不改 verdict"那一格），这里只钉接线与可复用性。
   var srcTxt = exists(SRC) ? read(SRC) : '';
+  var srcWiring = wiringFace(srcTxt);   // 队列 #287：接线那一族只问有效行；用法头那一格仍读裸面 srcTxt —— 它证的正是注释
   if (!srcTxt) {
     bad.push(SRC + ' 那份源码读不出（空）—— 窗口接线没有可比的东西，单独占一格，不许当通过（§2 #12）');
   } else {
-    var wireHits = srcTxt.split("windowMin: argStr('window-min', null)").length - 1;
+    var wireHits = srcWiring.split("windowMin: argStr('window-min', null)").length - 1;
     if (wireHits !== 2) {
       bad.push('窗口口子的接线只数到 ' + wireHits + " 处（该是 2 处：起手与收尾交回 `--done` 两条 CLI 路径）—— " +
         '少一处就是那条路上 `--window-min=` 静默无效，而 `--selftest` 照样整表全绿');
     }
-    if (srcTxt.indexOf('cliWindow(opts.windowSec, opts.windowMin)') < 0) {
+    if (srcWiring.indexOf('cliWindow(opts.windowSec, opts.windowMin)') < 0) {
       bad.push('probe() 没把两个口子交给 cliWindow —— 参数收下了却没人换算，等于口子只对打印开着');
     }
     // 反向验证 K5 量出来的那一格：把 probe() 里 `applyWindow(g, s, cw);` 整行摘掉，**自证表照样 50/50 全绿**
     // （第 41~49 格是直接调那三个纯函数的，不经过 probe），而真跑那一条路上条子里的 window= 就读不回来了。
     // 这就是 §5「摘掉某道闸、没有任何一格会红，那一格就是要补的对照」现场撞上的形状。
-    var probeAt = srcTxt.indexOf('function probe(');
+    var probeAt = srcWiring.indexOf('function probe(');
     if (probeAt < 0) {
       bad.push('源码里读不出 `function probe(` —— 接线判据没有可比的东西，单独占一格，不许塌进"接线没问题"');
     } else {
-      var probeBody = srcTxt.slice(probeAt, srcTxt.indexOf('\n}', probeAt) > 0 ? srcTxt.indexOf('\n}', probeAt) : srcTxt.length);
+      var probeBody = srcWiring.slice(probeAt, srcWiring.indexOf('\n}', probeAt) > 0 ? srcWiring.indexOf('\n}', probeAt) : srcWiring.length);
       var awAt = probeBody.indexOf('applyWindow(g, s, cw);');
       var asAt = probeBody.indexOf('applyStamp(g, s, now);');
       if (awAt < 0) {
@@ -9766,7 +9782,7 @@ function checkConcurrencyGate() {
     if (!srcTxt) {
       bad.push(SRC + ' 读不回源码 —— `--mine` 接线与用法头这一族量不到，单独红');
     } else {
-      var mineHits = srcTxt.split("mine: argStr('mine', '')").length - 1;
+      var mineHits = srcWiring.split("mine: argStr('mine', '')").length - 1;
       if (mineHits !== 2) {
         bad.push('`mine: argStr(...)` 在 ' + SRC + ' 里命中 ' + mineHits +
           ' 处，应为 2 处（起手探针 + `--done` 那一路各一发）—— 少接一支，同一条命令换个入口 `--mine=` 就是不生效，而 selftest 全绿');
@@ -9843,20 +9859,20 @@ function checkConcurrencyGate() {
   if (!srcTxt) {
     bad.push(SRC + ' 读不回源码 —— 条目归属那一维的接线量不到，单独红');
   } else {
-    var taskHits = srcTxt.split("task: argStr('task', '')").length - 1;
+    var taskHits = srcWiring.split("task: argStr('task', '')").length - 1;
     if (taskHits !== 1) {
       bad.push('`task: argStr(...)` 在 ' + SRC + ' 里命中 ' + taskHits + ' 处，应为 **1** 处 —— ' +
         '这一枚与 `--mine=` 不同，只许接在起手读取那一发；0 处则是 CLI 根本没接，selftest 全绿而现场读不到归属');
     }
-    var doneAt = srcTxt.indexOf('hasFlag(\'done\')');
-    var doneHits = srcTxt.split("hasFlag('done')").length - 1;
+    var doneAt = srcWiring.indexOf('hasFlag(\'done\')');
+    var doneHits = srcWiring.split("hasFlag('done')").length - 1;
     var doneWin = '';
     if (doneAt >= 0) {
       // 取的是那一发 probe 的**实参对象**，不是"往后数若干字符"—— 定长窗会越过 `} else {`
       // 一直吃到起手那一支里的 `task:`，于是干净树上恒红（§5「取证窗要按节切，不按定长字符窗」同族）。
-      var dpAt = srcTxt.indexOf('probe({', doneAt);
-      var dpEnd = dpAt < 0 ? -1 : srcTxt.indexOf('});', dpAt);
-      if (dpAt >= 0 && dpEnd > dpAt) doneWin = srcTxt.slice(dpAt, dpEnd);
+      var dpAt = srcWiring.indexOf('probe({', doneAt);
+      var dpEnd = dpAt < 0 ? -1 : srcWiring.indexOf('});', dpAt);
+      if (dpAt >= 0 && dpEnd > dpAt) doneWin = srcWiring.slice(dpAt, dpEnd);
     }
     if (doneHits !== 1 || doneAt < 0) {
       bad.push(SRC + ' 里 `hasFlag(\'done\')` 命中 ' + doneHits + ' 处（应为 1）—— 交回那一支读不出来，' +
@@ -10000,7 +10016,7 @@ function checkConcurrencyGate() {
       bad.push('classify() 那道闸没写明「归本会话 + 文本比盘新」两个条件 —— 无条件拦会把只读轮也锁死，不拦则现场那一族照旧过关');
     }
   }
-  if (srcTxt.indexOf("hasFlag('recheck')") < 0 || srcTxt.indexOf('recheckCensus(recheckShape(v), recheckShape(v2))') < 0) {
+  if (srcWiring.indexOf("hasFlag('recheck')") < 0 || srcWiring.indexOf('recheckCensus(recheckShape(v), recheckShape(v2))') < 0) {
     bad.push(SRC + ' 的 CLI 没有 `--recheck` 那发对账（开关或 recheckCensus(两发) 读不回）—— 复跑只是模块里的函数，命令行上没人执行得到');
   }
   if (mod && typeof mod.stampCorr === 'function' && typeof mod.classify === 'function') {
@@ -11333,6 +11349,7 @@ function checkLivePointers() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
@@ -11345,7 +11362,7 @@ function checkLivePointers() {
     //    ⚠️ 边界（说清才不算又一把空尺）：这一格只拦「调用点被搬走／缩进／改名」那一族 ——
     //    **整行删掉时本函数压根不跑**，那一族由「自检 N 项」那把尺兜（它数执行段里的 `checkXxx(` 调用，
     //    与 HANDOVER 承诺的项数比）。两族各有一刀反向验证，谁都不许替谁说话。
-    var execAt43 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt43 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt43 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
     } else {
@@ -11354,12 +11371,12 @@ function checkLivePointers() {
       //    `var … = function ()` 之后它照样 ≥0 —— 是一条恒绿的空尺。批次 313 的 K3c 照这个形状注入，
       //    红 0 条才把它逮住（§5「自述 0 处的那句话自己就带着那个 needle」的反面同族）。
       //    消息与注释里也不许原样抄那一整句字面量，否则这一族在**本行**又自指一次。
-      if (!/^function checkLivePointers\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkLivePointers\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkLivePointers` 这个定义，可它正在跑 —— 名字或写法被改过' +
           '（声明行被改名／缩进／挪进条件里），台账里那条「第 43 项」指的实现已经不叫这个名' +
           '（定义与调用各占一格，压成一格就分不清是谁动了）');
       }
-      if (selfSrc.slice(execAt43).indexOf('\ncheckLivePointers();') < 0) {
+      if (selfWiring.slice(execAt43).indexOf('\ncheckLivePointers();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkLivePointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有（整行删掉那一族由「自检 N 项」那把尺拦）');
       }
@@ -11367,19 +11384,19 @@ function checkLivePointers() {
       // 「30 格自测照样全绿、真页对账照样绿」—— 那一整维就地失效而没人出声。
       // ⚠️ 锚写成**转义正则**而不是字面串：字面串躺在这两行里，删掉调用点后 indexOf 仍会命中自己那条消息（§5 自指空尺）。
       var exCall43 = /exRes\s*=\s*mod\.auditExitFaces\(\);/;
-      if (!exCall43.test(selfSrc)) {
+      if (!exCall43.test(selfWiring)) {
         bad.push('check.js 里找不到出口句那一维的调用点（`auditExitFaces` 被改名／挪走／整块删了）—— ' +
           '第 43 项此刻只剩「行号没写死」那一半，而自测 30 格照样全绿：判据在库里跑，闸却没接');
       }
-      if (!/if \(mod && typeof mod\.auditExitFaces === 'function'\)/.test(selfSrc)) {
+      if (!/if \(mod && typeof mod\.auditExitFaces === 'function'\)/.test(selfWiring)) {
         bad.push('出口句那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
       }
       // 取证件那一维同理（批次 436／队列 #249）：锚写成转义正则，⛔ 不许把字面串躺在自己那两行里（§5 自指空尺）
-      if (!/evRes43\s*=\s*mod\.auditEvidence\(\{\}\);/.test(selfSrc)) {
+      if (!/evRes43\s*=\s*mod\.auditEvidence\(\{\}\);/.test(selfWiring)) {
         bad.push('check.js 里找不到取证件那一维的调用点（`auditEvidence` 被改名／挪走／整块删了）—— ' +
           '第 43 项此刻又只剩前两半，而自测 49 格照样全绿：判据在库里跑，闸却没接');
       }
-      if (!/if \(mod && typeof mod\.auditEvidence === 'function'\)/.test(selfSrc)) {
+      if (!/if \(mod && typeof mod\.auditEvidence === 'function'\)/.test(selfWiring)) {
         bad.push('取证件那一维的「读不出真源单独占一格」那一手不在了 —— 真源缺失时它会静悄悄变成绿（§2 #12）');
       }
     }
@@ -11608,21 +11625,22 @@ function checkTokenPolicy() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
     // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 43 项 c 格
     //    （整行删掉这一发时本函数压根不跑，那一族由「自检 N 项」那把尺兜）。
-    var execAt44 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt44 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt44 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
     } else {
       // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）。
-      if (!/^function checkTokenPolicy\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkTokenPolicy\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkTokenPolicy` 这个定义，可它正在跑 —— 名字或写法被改过' +
           '（声明行被改名／缩进／挪进条件里），台账里那条「第 44 项」指的实现已经不叫这个名');
       }
-      if (selfSrc.slice(execAt44).indexOf('\ncheckTokenPolicy();') < 0) {
+      if (selfWiring.slice(execAt44).indexOf('\ncheckTokenPolicy();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkTokenPolicy();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
       }
@@ -11886,28 +11904,78 @@ function checkCommentStripper() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
-    var execAt45 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt45 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt45 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（不许塌进通过，也不许塌进"没接线"）');
     } else {
-      if (!/^function checkCommentStripper\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkCommentStripper\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkCommentStripper` 这个定义，可它正在跑 —— 名字或写法被改过' +
           '（声明行被改名／缩进／挪进条件里），台账里那条「第 45 项」指的实现已经不叫这个名');
       }
-      if (selfSrc.slice(execAt45).indexOf('\ncheckCommentStripper();') < 0) {
+      if (selfWiring.slice(execAt45).indexOf('\ncheckCommentStripper();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkCommentStripper();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
       }
     }
     // 委托那一手要留在 check.js 里（真源没了要说话，不是悄悄换尺）
-    if (!/require\(\s*['"]\.\/strip-comments\.js['"]\s*\)/.test(selfSrc)) {
+    if (!/require\(\s*['"]\.\/strip-comments\.js['"]\s*\)/.test(selfWiring)) {
       bad.push('check.js 里没有一句 require 拿到 ./strip-comments.js —— 本文件的剥注释判据到底走的哪一份字节读不出来');
     }
   }
 
+  // ---- e2. 接线族那几枚扫的面（批次 476 / 队列 #287）----
+  // 名单是**手敲的**：每一枚都是「拿另一份文件的源码问那一发调用/导出在不在」的落点。
+  // ⛔ 字样对账那一族不进名单 —— 它们的语义就是 presence（现场证人：本文件「用法头」那一格读的是
+  // 注释块），换上剥注释面等于把判据自己抽空。三味药形状不同：调用点靠邻接窗，字样靠名单。
+  var WIRING_FACE_ROSTER = [['checkFixtureParsable', 'e2eWiring'], ['checkProfileSweep', 'fbWiring'],
+    ['checkConcurrencyGate', 'srcWiring'], ['checkLivePointers', 'selfWiring'],
+    ['checkTokenPolicy', 'selfWiring'], ['checkCommentStripper', 'selfWiring'],
+    ['checkRingRestated', 'selfWiring'], ['checkRuleShape', 'selfWiring'],
+    ['checkLedgerPointers', 'selfWiring']];
+  var faceWired = 0, faceNaked = [];
+  if (!selfSrc) {
+    bad.push('读不回 check.js 自己 —— 接线族那几枚扫的什么面量不到，单独占一格，不许塌进"面都对"（§2 #12）');
+  } else {
+    // 函数体切片：锚串按段拼，⛔ 把整句字面躺进本文件（§5 自指空尺同族）
+    var wiringBody = function (name) {
+      var a = selfWiring.indexOf('\nfunction ' + name + '() {');
+      if (a < 0) return '';
+      var b = selfWiring.indexOf('\nfunction ', a + 1);
+      return b < 0 ? selfWiring.slice(a) : selfWiring.slice(a, b);
+    };
+    WIRING_FACE_ROSTER.forEach(function (pair) {
+      var body = wiringBody(pair[0]);
+      if (!body) {
+        faceNaked.push(pair[0] + '（函数体切不出 —— 量不到面，不等于面是对的）');
+        return;
+      }
+      var def = new RegExp('var\\s+' + pair[1] + '\\s*=\\s*wiringFace\\(');
+      if (!def.test(body)) {
+        faceNaked.push(pair[0] + ' 的 ' + pair[1] + ' 不是从 wiringFace 取的（回潮成裸面）');
+        return;
+      }
+      if (body.split(pair[1]).length - 1 - 1 < 1) {   // 定义那一枚不算消费（针脚可写 `面.` 也可写 `.test(面)`）
+        faceNaked.push(pair[0] + ' 的 ' + pair[1] + ' 一枚针脚都没消费（名单里的面成了摆设）');
+        return;
+      }
+      faceWired++;
+    });
+    if (faceNaked.length) {
+      bad.push('接线族那几枚面有 ' + faceNaked.length + ' 枚不对（名单共 ' + WIRING_FACE_ROSTER.length +
+        ' 枚，面都对 ' + faceWired + ' 枚）：\n      ' + faceNaked.join('\n      ') +
+        '\n      注释掉的调用行仍然算证人 —— 那正是队列 #280／批次 465 的假绿形状；要改的是那一枚面，' +
+        '⛔ 把名单删短、也⛔ 顺手把字样对账那一族一起换面');
+    }
+    // 夹具：wiringFace 退化成原样返回时，名单那九枚其实还是裸面
+    var fx45 = "var a = require('./x.js');\n// var b = require('./x.js');\n/* var c = require('./x.js'); */";
+    if (wiringFace(fx45).split("require('./x.js')").length - 1 !== 1) {
+      bad.push("wiringFace 没真剥（夹具里三枚只该数到 1）—— 名单形同虚设，接线族又回到「注释也算证人」");
+    }
+  }
   // ---- f. 登记面：AGENTS 把规矩指到尺，tools/README 登记第 45 项 ----
   var agentsText = '';
   try { agentsText = fs.readFileSync(path.join(__dirname, '..', 'AGENTS.md'), 'utf8'); } catch (e) { agentsText = ''; }
@@ -11982,7 +12050,7 @@ function checkCommentStripper() {
     '真盘 候选 ' + (res ? res.stats.defs : '读不出') + ' / 委托 ' + (res ? res.stats.delegators : '?') +
     ' / 别名 ' + (res ? res.stats.aliases : '?') + ' / 未登记副本 ' + (res ? res.stats.impls : '?') +
     ' / 豁免 ' + (res ? res.stats.exempted : '?') + ' / 语料 ' + (res ? res.stats.corpus : '?') + ' 份；' +
-    '本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在）');
+    '接线族名单 ' + WIRING_FACE_ROSTER.length + ' 枚里面都对 ' + faceWired + ' 枚；本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在）');
 }
 
 // ---------------------------------------------------------------------------
@@ -12651,20 +12719,21 @@ function checkRingRestated() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
     // ⚠️ 割的是**执行段**那一发，不是"全文件出现几次"；锚点写法与口径同第 44 项 c 格
-    var execAt50 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt50 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt50 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
     } else {
       // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
-      if (!/^function checkRingRestated\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkRingRestated\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkRingRestated` 这个定义，可它正在跑 —— 名字或写法被改过，' +
           '台账里那条「第 50 项」指的实现已经不叫这个名');
       }
-      if (selfSrc.slice(execAt50).indexOf('\ncheckRingRestated();') < 0) {
+      if (selfWiring.slice(execAt50).indexOf('\ncheckRingRestated();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkRingRestated();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
       }
@@ -12843,19 +12912,20 @@ function checkRuleShape() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
-    var execAt51 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt51 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt51 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
     } else {
       // ⚠️ 定义那一支按**行首锚**（裸 indexOf 是自指空尺，口径同第 43 项 c 格那条注释）
-      if (!/^function checkRuleShape\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkRuleShape\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkRuleShape` 这个定义，可它正在跑 —— 名字或写法被改过，' +
           '台账里那条「第 51 项」指的实现已经不叫这个名');
       }
-      if (selfSrc.slice(execAt51).indexOf('\ncheckRuleShape();') < 0) {
+      if (selfWiring.slice(execAt51).indexOf('\ncheckRuleShape();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkRuleShape();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
       }
@@ -13153,18 +13223,19 @@ function checkLedgerPointers() {
   try {
     selfSrc = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8');
   } catch (e) { selfSrc = ''; }
+  var selfWiring = wiringFace(selfSrc);   // 队列 #287：定义锚／执行段锚／委托锚都只问有效行
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 这一项接没接线量不到，单独说话（不许塌进通过）');
   } else {
-    var execAt52 = selfSrc.indexOf("console.log('\\nOmitone 工程自检");
+    var execAt52 = selfWiring.indexOf("console.log('\\nOmitone 工程自检");
     if (execAt52 < 0) {
       bad.push('读不出 check.js 的执行段锚点 —— 接没接线量不到，单独说话（也不许塌进"没接线"）');
     } else {
-      if (!/^function checkLedgerPointers\(\) \{/m.test(selfSrc)) {
+      if (!/^function checkLedgerPointers\(\) \{/m.test(selfWiring)) {
         bad.push('check.js 行首没有 `function checkLedgerPointers` 这个定义，可它正在跑 —— 名字或写法被改过，' +
           '台账里那条「第 52 项」指的实现已经不叫这个名');
       }
-      if (selfSrc.slice(execAt52).indexOf('\ncheckLedgerPointers();') < 0) {
+      if (selfWiring.slice(execAt52).indexOf('\ncheckLedgerPointers();') < 0) {
         bad.push('执行段里没有**顶格**那一发 `checkLedgerPointers();` —— 调用点被搬进条件里／缩进了／改名了，' +
           '这一项要么不跑要么看人脸色才跑，而输出里连一句"跳过"都没有');
       }
