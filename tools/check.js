@@ -736,44 +736,54 @@ function checkUserEntryPoints() {
   // 后来又写成 14 页而 PDF 变成 20 页。页数会随内容变，**必须机器核对**。
   //
   // ⚠️ 只在 PDF 存在时才查 —— 缺 PDF 那件事上面第 1 条已经报过了，
-  // 这里再报一次只会让同一个故障出现两条信息。
+  //    这里再报一次只会让同一个故障出现两条信息。
+  // 形状上的两枚坑（不能拿 `\.pdf\*{0,2}` 起头、固定窗口够不到括号）与批次 467 那四种静默形状
+  // 都随判据一起搬进真源 `tools/audit-manual-pages.js`，本处只管接线与打印（队列 #285 / 批次 472）。
   if (exists(MANUAL_FILE)) {
-    var pdfText = fs.readFileSync(path.join(ROOT, MANUAL_FILE)).toString('latin1');
-    var realPages = (pdfText.match(/\/Type \/Page[^s]/g) || []).length;
-    // ⚠️ 这段踩过两次坑，别再改回去：
-    //   1) 不能写 `使用说明\.pdf\*{0,2}\s*\|...` —— 实际那格是
-    //      `**\`使用说明.pdf\`** | ...（反引号+星号+竖线），放行星号匹配不上；
-    //   2) 固定窗口也**不够** —— 从文件名往后数 40 字才刚够到「PDF 版**」，
-    //      那个「（20 页」的括号落在窗口外，于是照样静默通过。
-    //   改成：先定位**整行**（到换行符为止），再在这一行里找「N 页」。
-    // 队列 #278（批次 467 现场探针 `.workbuddy/probe278c-1fd1c8df.log`）：这一格以前**只在「数字抄错」那一形出声** ——
-    // 删掉那枚数字／改写成中文数字／数字前加字／整行换个说法，四种形状实测全部静默通过（当时 EXIT=0）。
-    // 尺扫到 0 处与扫到 1 处且对上是同一个绿，那正是 AGENTS §2 第 21 条点名的形状。
-    // ⇒ 现在「那一行不在」「行在但扫不到『（N 页』」「PDF 数不出页」各占一格，只有量到且相等才打印通过。
-    var claim = null, claimLine = '';
-    var at = readme.indexOf(MANUAL_FILE);
-    var claimAt = at >= 0 ? readme.slice(0, at).split('\n').length : -1;
-    if (at >= 0) {
-      var nl = readme.indexOf('\n', at);
-      claimLine = readme.slice(at, nl < 0 ? readme.length : nl);
-      var cm = claimLine.match(/（\s*(\d+)\s*页/);
-      if (cm) claim = cm[1];
+    var pageAudit = require('./audit-manual-pages.js');
+    // 门面那一份按通道取：支线上门面 = `git show main:README.md`，稳定线上门面就是工作树那一份，
+    // ⛔ 在稳定线上凭空指认 `main:`（那会把读到的工作树写成别人的页）—— 口径同第 8 格体积与第 41 项。
+    var pageIsExp = (function () {
+      try { var pg = require('./channel-gate.js'); return pg.isExperimental(pg.readChannelNames().version_name); }
+      catch (e) { return true; }
+    })();
+    var pagePages = [{
+      from: 'README.md（工作树）', role: 'worktree', text: readme,
+      baseline: pageAudit.realPagesFromFile(ROOT)
+    }];
+    if (pageIsExp) {
+      var pageFacade = pageAudit.facadeText();
+      var pageFacadeBase = null;
+      // 门面压根没写承诺就不必读那 2.3 MB；写了就必须读**门面那一通道**的 PDF，⛔ 拿工作树那枚顶上。
+      if (pageFacade.text && pageAudit.scan(pageFacade.text).claims.length) pageFacadeBase = pageAudit.realPagesFromRef();
+      pagePages.push({ from: pageFacade.from, role: 'facade', text: pageFacade.text, why: pageFacade.why, baseline: pageFacadeBase });
     }
-    if (at < 0) {
-      problemsHere.push('README 里扫不到 `' + MANUAL_FILE + '` 那一行 —— 说明书页数的承诺不在门面表里了，' +
-        '第 6 格**没量到**（读不到单独占一格，不许读成"已核对"）');
-    } else if (!claim) {
-      problemsHere.push('README 第 ' + claimAt + ' 行带 `' + MANUAL_FILE + '` 却扫不到「（N 页」这个形状 —— ' +
-        '页数承诺被改写或删掉了，第 6 格**当场失明**（证人：' +
-        claimLine.slice(0, 36).replace(/\s+/g, ' ') + '…）');
-    } else if (!realPages) {
-      problemsHere.push('使用说明.pdf 里数不出 `/Type /Page` —— 没有基准可比 README 那句 ' + claim +
-        ' 页（读不出单独占一格，不许读成"已核对"）');
-    } else if (Number(claim) !== realPages) {
-      problemsHere.push('README 说说明书 ' + claim + ' 页，而 使用说明.pdf 实际是 ' +
-        realPages + ' 页 —— 改完说明书要跑 `npm run manual` 并同步这一处');
-    } else {
-      pageReadout = '，说明书页数 README 第 ' + claimAt + ' 行 ' + claim + ' 页 = PDF ' + realPages + ' 页';
+    var pageRes = pageAudit.auditPages(pagePages, pageIsExp);
+    pageRes.problems.forEach(function (p) { problemsHere.push(p); });
+    if (pageRes.ok && pageRes.readouts.length) {
+      var wtClaims = pageAudit.scan(readme).claims;
+      // 绿线证人的句式是历史出口句指着的（HANDOVER 批次 467 那一节），⛔ 为省事改写法
+      pageReadout = '，说明书页数 README 第 ' + wtClaims[0].line + ' 行 ' + wtClaims[0].claim + ' 页 = PDF ' +
+        pagePages[0].baseline.pages + ' 页；' + pageRes.readouts.slice(1).join(' + ');
+    }
+
+    // 6b) 这把尺自己得跑过逐格对照，且格数钉到实跑（批次 458 那一族的口径：加格不回来钉也要响）
+    var MANUAL_PAGE_CELLS_MIN = 15;   // 实测 15 格 —— 数是从 `--selftest` 打印那行读回来的，⛔ 手抄
+    var pageSelf = spawnSync(process.execPath, [path.join(__dirname, 'audit-manual-pages.js'), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    var pageSelfTxt = String(pageSelf.stdout || '') + String(pageSelf.stderr || '');
+    var pageSelfM = pageSelfTxt.match(/自检：(\d+)\s*\/\s*(\d+)\s*格通过/);
+    if (pageSelf.error) {
+      problemsHere.push('页数对账的逐格对照没跑成：' + String(pageSelf.error.code || pageSelf.error.message));
+    } else if (pageSelf.status !== 0 || !pageSelfM) {
+      problemsHere.push('页数对账自测退出码 ' + pageSelf.status + '，或那句「自检：N / M 格通过」根本没打印（末行=' +
+        JSON.stringify(pageSelfTxt.trim().split(/\r?\n/).pop()) + '）—— 读不出当失败，不当通过');
+    } else if (Number(pageSelfM[1]) !== Number(pageSelfM[2])) {
+      problemsHere.push('页数对账自测自己报了 ' + pageSelfM[1] + ' / ' + pageSelfM[2] + ' 两数不等，却退出 ' +
+        pageSelf.status + ' —— 有格没过还被当成通过');
+    } else if (Number(pageSelfM[2]) !== MANUAL_PAGE_CELLS_MIN) {
+      problemsHere.push('页数对账的对照格数与地板 ' + MANUAL_PAGE_CELLS_MIN + ' 不符（实跑 ' + pageSelfM[2] +
+        '）—— 少了就是有人删格（删掉的那格不会自己喊），多了就是没人回来钉地板，两向都堵');
     }
   }
   // 7) 说明书**自己**也要能点着下载
