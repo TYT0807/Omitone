@@ -29008,7 +29008,15 @@ SCENARIOS.push({
         '    PM.play=function(){window.__b177Counts.play++;return Promise.resolve();};' +
         '    app._finishCurrentMedia=function(){window.__b177Counts.finish++;' +
         '      return old.finish.apply(this,arguments);};' +
-        '    app.nextUnit=function(){window.__b177Counts.next++;return old.next.apply(this,arguments);};' +
+        // 调用栈探针（批次 471 / 队列 #284）：`study next unit` 只在 17 个 `nextUnit()` 点位里的 2 个前面写，
+        // 所以"计数器动了"根本不回答"是哪一支把页推走的"。这里只取证，不改判定 —— 计数与断言一个字没动。
+        '    app.nextUnit=function(){window.__b177NextTrace=window.__b177NextTrace||[];' +
+        '      window.__b177NextTrace.push({at:Date.now(),' +
+        '        hadNextLog:(window.__b177i||[]).filter(function(m){return String(m.message||"")==="study next unit";}).length,' +
+        '        lastMsg:(window.__b177i||[]).slice(-1).map(function(m){return String(m.message||"");})[0]||"",' +
+        '        stack:String((new Error()).stack||"").split("\\n").slice(1,6).join(" <- ")});' +
+        '      window.__b177Counts.next++;return old.next.apply(this,arguments);};' +
+        '    window.__b177NextTrace=[];' +
         '    window.open=function(){window.__b177Counts.open++;return old.open.apply(this,arguments);};' +
         '    window.__b177i=[];' +
         '    window.__b177OnLog=function(e){var m=e.data;if(m&&m.source==="xxt_app"&&m.type==="runtime_log"){' +
@@ -29154,6 +29162,8 @@ SCENARIOS.push({
         runnerStart.preservedGiveUp === true && runnerStart.waitMs >= 13000,
         JSON.stringify(runnerStart));
       var handoff = null;
+      var nextSeenAt = 0;
+      var logSeenAt = 0;
       var deadline = Date.now() + (runnerStart ? runnerStart.waitMs : 18000);
       while (Date.now() < deadline) {
         await sleep(250);
@@ -29165,10 +29175,21 @@ SCENARIOS.push({
           '  nextClicks:Number(window.__b177NextClicks||0),open:window.__b177Counts.open,' +
           '  finish:window.__b177Counts.finish,finishJob:Number(window.__b177FinishJob||0),' +
           '  path:String(location.pathname),logs:logs.map(function(m){return String(m.message||"");}),' +
+          '  trace:(window.__b177NextTrace||[]).slice(0,3),' +
           '  counts:Object.assign({},window.__b177Counts)};})()'
         );
-        if (handoff && handoff.next >= 1) break;
+        if (handoff && handoff.next >= 1 && !nextSeenAt) nextSeenAt = Date.now();
+        if (handoff && handoff.nextLog >= 1 && !logSeenAt) logSeenAt = Date.now();
+        // 出库条件并上「日志那一维」（批次 471 / 队列 #284 的裁定）：`__b177Counts.next` 在 `nextUnit()`
+        // 那一拍**同步**自增，`study next unit` 却经 `window.postMessage` 下一拍才进环 —— 只认计数器就会
+        // 把样取在「页已被推走、日志还没送进环」那一格里（e2e466c 那一次红正是这一格，见备案）。
+        // ⛔ 断言一个字都没松：177-F 照旧要求 `nextLog === 1`；这里只把**取样时刻**挪到两枚读数同真之后。
+        if (handoff && handoff.next >= 1 && handoff.nextLog >= 1) break;
       }
+      // 落定读数（取证，不参与红绿）：日志比计数器晚被看见多少毫秒。
+      //   0＝同一拍就齐；>0＝晚 N 毫秒（测试台自伤，投递竞态）；-1＝窗口耗尽仍没见到（那一支真没写）；
+      //   null＝压根没交页，这一枚不适用 —— 不许塌进 0。
+      if (handoff) handoff.nextLogLateMs = nextSeenAt ? (logSeenAt ? logSeenAt - nextSeenAt : -1) : null;
       check('177-F runner 真跳过放弃名单里的坏任务点并交页：skip task point in give-up list、' +
         'study finished on page、study next unit 各一条，真实 nextUnit 与页面下一节按钮各增一次；' +
         '没有 _finishCurrentMedia、finishJob 或 window.open，场景页没有另开学习页',
@@ -29177,6 +29198,15 @@ SCENARIOS.push({
         handoff.finish === 0 && handoff.finishJob === 0 &&
         handoff.path === '/ppt-decoy-media-177',
         JSON.stringify(handoff));
+      // 常印一行取证（批次 471 / 队列 #284）：`check` 只在红的时候才吐 detail，而这一枚要回答的是
+      // 「把页推走的那一发来自哪一支」—— 绿的跑也必须看得见，否则下一次红仍然是猜。
+      var tr = (handoff && handoff.trace && handoff.trace[0]) || null;
+      var lm = handoff ? handoff.nextLogLateMs : undefined;
+      console.log('  [trace] 177-F 交页那一发：' + (tr
+        ? 'nextLog@call=' + tr.hadNextLog + '｜点前一条=' + (tr.lastMsg || '(无)') + '｜栈=' + tr.stack
+        : '(没抓到 nextUnit 调用)') +
+        '｜lateMs=' + (lm === 0 ? '0(同一拍)' : lm > 0 ? lm : lm === -1 ? '-1(窗口内没等到)'
+          : lm === null ? '未交页' : '读数缺失'));
       if (!handoff || handoff.next < 1) return;
 
       var after = await ctx.client.evaluate(
