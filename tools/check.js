@@ -9287,7 +9287,7 @@ function checkBridgeVerdictGrids() {
 function checkConcurrencyGate() {
   var bad = [];
   var SRC = 'tools/check-concurrency.js';
-  var CELL_FLOOR = 123;   // 实测 123 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减；批次 470 随第三腿 14 格钉到 123）
+  var CELL_FLOOR = 128;   // 实测 128 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减；批次 470 随第三腿 14 格钉到 123；批次 479 随 `unreadable` 成因那一维 5 格钉到 128）
   var mod = null;
 
   // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。

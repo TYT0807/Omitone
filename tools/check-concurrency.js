@@ -2302,24 +2302,57 @@ var CELLS = [
   },
   {
     kind: 'remote',
-    tag: '120带 --no-remote → skipped："没读"这一格永远不许被读成"一致"（离线轮的唯一形状）',
+    tag: '120分支名读不出 → unreadable 且 why=no-branch：git 那一路起不来时不许读成"远端没这一支"（批次 479 补的四枚成因之一）',
+    r: { branchWhy: 'rev-parse --abbrev-ref HEAD 退出码 128', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ms: 200 },
+    state: 'unreadable', why: 'no-branch', noteHas: '当前分支读不出',
+    noteBan: ['还没推过', '逐字同一发', '远端那一发问不到'], fixHas: 'rev-parse --abbrev-ref HEAD'
+  },
+  {
+    kind: 'remote',
+    tag: '121本机头读不出 → unreadable 且 why=local-head：没有本机那一枚就没得比，与"分支读不出"各占一句',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localWhy: '仓里一个提交都没有', remoteSha: SHA_REMOTE, ms: 250 },
+    state: 'unreadable', why: 'local-head', noteHas: '本机头读不出',
+    noteBan: ['当前分支读不出', 'URL 读不出', '逐字同一发'], fixHas: 'git rev-parse HEAD'
+  },
+  {
+    kind: 'remote',
+    tag: '122git 本身起不来 → unreadable 且 why=spawn：与 timeout／net 同态不同因，三句各说各的处置',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, netWhy: 'spawn', ms: 5000 },
+    state: 'unreadable', why: 'spawn', noteHas: 'git 本身起不来',
+    noteBan: ['超时', '网络那一层不通', '要凭据', '逐字同一发']
+  },
+  {
+    kind: 'remote',
+    tag: '123网络那一层不通 → unreadable 且 why=net：既不是超时也不是要凭据（压成"网络不行"就丢了处置）',
+    r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, netWhy: 'net', ms: 2500 },
+    state: 'unreadable', why: 'net', noteHas: '网络那一层不通',
+    noteBan: ['git 本身起不来', '超时', '要凭据', '逐字同一发']
+  },
+  {
+    kind: 'remote',
+    whyEvery: true,
+    tag: '124成因普查：`REMOTE_WHYS` 每一枚都在对照表里有自己的夹具、名单外没有野生成因（名单加一枚不落格当场红 —— 队列 #290 的根形）'
+  },
+  {
+    kind: 'remote',
+    tag: '125带 --no-remote → skipped："没读"这一格永远不许被读成"一致"（离线轮的唯一形状）',
     r: { skipped: true },
     state: 'skipped', noteHas: '"没读"', noteBan: ['逐字同一发', '落后'], print: true
   },
   {
     kind: 'remote',
-    tag: '121九态全遍历：任何一态都不改出口码、gates 恒假、句子非空（这一腿只打印 —— 网络抖一下不许把全场锁死）',
+    tag: '126九态全遍历：任何一态都不改出口码、gates 恒假、句子非空（这一腿只打印 —— 网络抖一下不许把全场锁死）',
     every: true
   },
   {
     kind: 'remote',
-    tag: '122第三腿在场时老那四行逐字节不动，只在后面追加；缺席时一个字节都不多（第 40／50／89 格的老口径）',
+    tag: '127第三腿在场时老那四行逐字节不动，只在后面追加；缺席时一个字节都不多（第 40／50／89 格的老口径）',
     r: { branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 900 },
     state: 'behind', print: true
   },
   {
     kind: 'remote',
-    tag: '123带凭据的 origin URL：剥净进 argv／label，令牌值进不了打印（AGENTS §7.3「输出可能带令牌」在这一腿同规）',
+    tag: '128带凭据的 origin URL：剥净进 argv／label，令牌值进不了打印（AGENTS §7.3「输出可能带令牌」在这一腿同规）',
     r: { branch: 'exp/1.3.4', urlLabel: '', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 900 },
     state: 'behind', creds: true
   }
@@ -2440,6 +2473,33 @@ function checkRemote(c, tag, bad) {
     });
     var extra = Object.keys(REMOTE_FIXTURES).filter(function (k) { return REMOTE_STATES.indexOf(k) === -1; });
     if (extra.length) why.push('夹具表里有名单外的态：' + extra.join(' / ') + ' —— 名单与夹具必须一起改，少一边就是假绿');
+  }
+  if (c.whyEvery) {
+    // **成因那一维**（批次 479 / 队列 #290）：`every` 只遍历 `REMOTE_STATES`，证到的是"unreadable 这一态有句子"；
+    // 而这一态靠 `why` 再分七枚（`tools/README.md` 专节写着的那句）。三枚夹具撑起七枚名单 ⇒ 另外四枚
+    // 的处置句坏了也照样全绿（同一态不同成因混成一句，正是 §2 第 12 条要挡的形状）。
+    // 读数只从**内存里那张表**取（⛔ 换成读本文件源码再切片 —— 那是批次 478 那一族自指锚的坏法）。
+    if (!REMOTE_WHYS.length) {
+      bad.push('`REMOTE_WHYS` 自己读不出（名单空了）—— 普查没有可比的东西，不许塌进"通过"（AGENTS §5 自指空尺）');
+    } else {
+      var seenW = {};
+      CELLS.forEach(function (o) {
+        if (o.kind !== 'remote') return;
+        if (typeof o.why !== 'string' || !o.why) return;      // equal 那一格的 why 是空串，不算证人
+        seenW[o.why] = 1;
+        if (!o.r) {
+          bad.push('第三腿格 ' + o.tag + ' 只写了期望成因 ' + JSON.stringify(o.why) + ' 却没有 `r` 那份输入 —— 普查会把"没人产出过的一句"记成已覆盖（AGENTS §5 自指空尺）');
+        }
+        if (REMOTE_WHYS.indexOf(o.why) === -1) {
+          bad.push('第三腿格 ' + o.tag + ' 期望成因 ' + JSON.stringify(o.why) + ' 不在 REMOTE_WHYS 名单上 —— 名单与格子必须一起改，少一边就是假绿');
+        }
+      });
+      var missW = REMOTE_WHYS.filter(function (k) { return !seenW[k]; });
+      if (missW.length) {
+        bad.push('名单上这些成因在对照表里一格都没有：' + missW.join(' / ') + '（共 ' + missW.length + '／' +
+          REMOTE_WHYS.length + ' 枚）—— 每一枚的处置句坏了都不会有人知道；补夹具（⛔ 删名单里的项让普查变绿）');
+      }
+    }
   }
   if (c.r !== undefined) {
     var v = remoteVerdict(c.r);
@@ -2775,7 +2835,7 @@ function selftest() {
     if (c.state && REMOTE_STATES.indexOf(c.state) === -1) {
       bad.push('第三腿格 ' + c.tag + ' 期望 ' + JSON.stringify(c.state) + ' 不在 REMOTE_STATES 名单上 —— 名单与格子必须一起改，少一边就是假绿');
     }
-    if (!c.state && !c.every) bad.push('第三腿格 ' + c.tag + ' 既没写期望 state 也不是遍历格 —— 无预期等于这一格只打印不承重');
+    if (!c.state && !c.every && !c.whyEvery) bad.push('第三腿格 ' + c.tag + ' 既没写期望 state 也不是遍历格／成因普查格 —— 无预期等于这一格只打印不承重');
   });
   REMOTE_STATES.forEach(function (k) {
     if (!seenRemote[k]) bad.push('远端 state ' + k + ' 在对照表里一格都没有 —— 那一格坏了也不会有人知道（远端换写法、或分支被删，就这样静默失灵）');
