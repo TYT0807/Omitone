@@ -8827,6 +8827,49 @@ async function testLocalDoctor() {
     JSON.stringify({ says: hBlocked.says.length, skip: hBlocked.api.skip(),
       logs: hBlocked.logs.map(function (l) { return l.level + ':' + l.msg; }) }));
 
+  // ---- ㉚-d 医生这一族四枚上限的**关系**（批次 474 / 队列 #283）----
+  // 每一枚单独都有人量（气泡 78、卡片取证 96、回话 280 都进过现场与夹具），⚠️ 但**它们互相之间**
+  // 没有一把尺 —— 而"用户看不看得见整句话"恰好住在关系上，不住在单枚上：
+  //   ① 问不出模型时照本地结论说（`line = f.title`），那一支最坏是 `TITLE_MAX + '体检：'`，
+  //      必须仍装得进医生档；否则连"不花钱也会说一句"都变成缺半截（AGENTS §2 #14：决定不做也要有话说完）。
+  //   ② 落账那份 `full` 要过 `libs/log-redact.js` 的 `MAX_STRING` 才进弹窗「查看日志／复制日志」——
+  //      回话封顶一旦超过行宽，整句出口就被剪成 `…`，而气泡／日志／行为断言**全都不会红**：
+  //      「静音≠忘记」的另一半是"翻得回来的那份也必须是真的整句"。
+  //   ③ 长回话必咬是设计（正因为有 ② 才敢只显 78）；这一格反向说明有人把回话压进气泡里了，
+  //      那 ①② 两本的账要跟着重算，不许悄悄换语义。
+  // ⚠️ 判据做成**关系函数 + 合成对照**，不是 presence 尺（AGENTS §5 批次 315）：
+  //    三枚读数各自都要有「读不出」那一格，且合成那一发必须真能把它判反 —— 否则这是一把永远绿的空尺。
+  var capVerdicts = function (t) {
+    var fb = Number(t.title) + Number(t.prefix);
+    var ask = Number(t.ask), doc = Number(t.doc), width = Number(t.width), pre = Number(t.prefix);
+    var blind = !(isFinite(ask) && isFinite(doc) && isFinite(pre));
+    return {
+      fallback: (isFinite(fb) && isFinite(doc)) ? (fb <= doc ? 'kept' : 'bitten') : 'unreadable',
+      exit: (isFinite(ask) && isFinite(width)) ? (ask <= width ? 'whole' : 'clipped') : 'unreadable',
+      longSays: blind ? 'unreadable' : (ask + pre > doc ? 'bites' : 'fits')
+    };
+  };
+  var capFixtures = [
+    ['合成·有人把医生档压到 20 字（兜底那句开始咬）', { title: 26, prefix: 3, doc: 20, ask: 280, width: 300 }, 'fallback', 'bitten'],
+    ['合成·有人把回话封顶抬到超过脱敏行宽（整句出口被剪）', { title: 26, prefix: 3, doc: 78, ask: 320, width: 300 }, 'exit', 'clipped'],
+    ['合成·回话封顶压进气泡（长回话不再必咬 → 语义换了）', { title: 26, prefix: 3, doc: 300, ask: 280, width: 300 }, 'longSays', 'fits'],
+    ['合成·行宽读不出（不许塌进"出口完整"）', { title: 26, prefix: 3, doc: 78, ask: 280, width: NaN }, 'exit', 'unreadable']
+  ];
+  var capFixOk = capFixtures.every(function (c) { return capVerdicts(c[1])[c[2]] === c[3]; });
+  var RED_SRC = read('libs/log-redact.js');
+  var docPrefix = contentSrc.match(/pagePetSayFrom\('diagnose',\s*'([^']*)'\s*\+/);
+  var capNow = capVerdicts({
+    title: Number(L.TITLE_MAX), prefix: docPrefix ? docPrefix[1].length : NaN,
+    doc: DOC_CAP_PAGE, ask: constOf(contentSrc, 'DOCTOR_ASK_MAX_CHARS'), width: constOf(RED_SRC, 'MAX_STRING')
+  });
+  check('㉚-d 医生这一族的上限关系（批次 474 / 队列 #283）：本地兜底那句装得进气泡、问模型的封顶留在脱敏行宽之内、' +
+    '长回话仍靠日志那条整句出口 —— 三格各占一格，任一枚读不出就是 unreadable（⛔ 读成"关系成立"）；' +
+    '判据是关系函数自己，四发合成对照逐枚判反才算数',
+    capFixOk && capNow.fallback === 'kept' && capNow.exit === 'whole' && capNow.longSays === 'bites',
+    JSON.stringify({ now: capNow, 合成对照: capFixOk,
+      limits: { titleMax: L.TITLE_MAX, docCap: DOC_CAP_PAGE, askCap: constOf(contentSrc, 'DOCTOR_ASK_MAX_CHARS'),
+        maxWidth: constOf(RED_SRC, 'MAX_STRING') } }));
+
   // ==================== 联网搜索接进「她自己体检」（任务 #183）====================
   // 三处花钱的出口（弹窗聊天 / 让她解释 / 医生）里，**只有弹窗在 [26] 测到**的话，
   // manifest 漏登记 `libs/web-search.js` 这一族就永远没人报警：症状是"她从来不搜"，
