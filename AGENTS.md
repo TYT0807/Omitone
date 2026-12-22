@@ -2,7 +2,7 @@
 
 **技术细节不在这份文件里** —— 全部集中在 [`README.md`](README.md)（唯一真源）；这份文件只规定"怎么做事"。
 
-> ⚠️ **本守则的体量是设计出来的**：全文硬上限 **12000 字**，尺是 `node tools/check-agents-bloat.js`（已挂进 `npm test`）。超了就往 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) **下沉**（同 §N 标题下逐字落档、只追加不回改、原位留一行指针占住编号），**不许删判据、不许重编号 §N、不许为省字改写措辞**。
+> ⚠️ **本守则的体量是设计出来的**：全文硬上限 **12000 字**，尺是 `node tools/check-agents-bloat.js`（已挂进 `npm test`）。超了就往 [`docs/AGENTS-why.md`](docs/AGENTS-why.md) **下沉**（同 §N 标题下逐字落档、只追加不回改、原位留一行指针占住编号），**不许删判据、不许重编号 §N、不许为省字改写措辞**。⚠️ **只打印、永不改判定的一维不落本文件**：口径住工具页；腾字数只许靠下沉，不许靠放宽上限。
 
 ## 0. 它会告诉你"别通读代码"
 
@@ -129,7 +129,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（175 个场景 / 1899 项）
 比基线用 `git diff` 或整目录备份；多发改动前先**提交**
 
 ### 7.2 换 shell 会让 `npm run e2e` 全线失败 —— 但错不在扩展
-打包扩展 ID = `SHA256(目录绝对路径, UTF-16LE)`，大小写敏感。判据：先看 `扩展 ID:` 那一行再怀疑代码。
+判据：先看 `扩展 ID:` 那一行再怀疑代码（算法逐字见存档 §7.2）。
 
 ### 7.3 `git push` 用不了 —— 但**先分凭据与通路两格**
 ```bash
@@ -140,10 +140,10 @@ git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT08
 - ⛔ 绝不裸跑 `git push origin <分支>`（弹登录框，取消后退出码 128）；联网的 `push`/`ls-remote` 一律带 `-c credential.helper=` 与令牌 URL；**输出可能带令牌，需要就打码**。
 - ⚠️ `api()` 对传输层抖动（`fetch failed` / `socket hang up`）自己做退避重试（第 42 项，`node tools/github-release.js retry-selftest`）；`404`/`403`/`401` 一个字都不重试。
 - ⚠️ 预览那一发的 tag 落点四态 `match`/`reflow`/`behind`/`unreadable`，后两态一律挡线、⛔ 不许自动替人 push（`node tools/github-release.js preview-selftest`）；换附件**先传新、证到位才删旧**（`swap-selftest`）。
-- 子命令 `push` / `release` / `notes` / `verify`（**发完必须跑**）/ `replace-asset`，登记在 `tools/README.md`。
+- 子命令清单住在 `tools/README.md`；`verify` 发完必须跑，五枚清单原文见存档 §7.3。
 
 ### 7.4 令牌经**环境变量**传入在本机不可靠 —— 走文件
-本机经环境变量传令牌会读到空值，写进文件立刻可用 —— **别去查「为什么是空的」**（本机环境特性）。
+令牌经环境变量读空是本机特性，原文见存档 §7.4。
 
 ### 7.5 令牌要等整件事做完再谈清理 —— 但**不许催用户 revoke**
 顺序是「发版 → 核验远端 → 再谈令牌」。

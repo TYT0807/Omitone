@@ -17,7 +17,7 @@
  *   ⚠️ 别写成「去 CR + (行数−1) + CR 枚数」：那个式子在 LF 输入上刚好对，喂 CRLF 就会每行多算一枚，
  *   于是"改完刚好过、装机就红"。自测里「LF 与 CRLF 的含 CR 相同」那格钉的就是这个。
  *
- * 判据为什么只剩这五格（**故意做窄**，口径同 `tools/audit-live-pointers.js`）：
+ * 判据为什么只剩这六格（**故意做窄**，口径同 `tools/audit-live-pointers.js`）：
  *   ① 只量**字数**，不量"内容好不好" —— 后者没有尺，认了就是空心；
  *   ② 只钉**八枚节标题按序不重编号**（规则 B：节沉下去时原位留一行指针占住编号），
  *      不钉每一节写了什么 —— 那归 `tools/check.js` 的登记面那些项；
@@ -26,11 +26,15 @@
  *   ④ **定位规矩**：提到 `README.md` / `docs/AGENTS-why.md` 的行里若出现「通读 / 整份读 / 整份 / 读全部」，
  *      同一行必须有 `grep -n` 或 `offset`；且两份大文件各有一处 `grep -n` 定位行。
  *      这一格钉的是"别整份读"那句话有没有**出口**（只讲道理不指尺，等于没有尺）；
- *   ⑤ 相对 markdown 链接指得到的文件真在盘上。
+ *   ⑤ 相对 markdown 链接指得到的文件真在盘上；
+ *   ⑥ **下沉指针 ↔ 档案切片成对**（批次 480）：`AGENTS.md` 里每一枚「存档/why §N」都要在档案里
+ *      指到一条**底下有正文（≥40 字）**的切片。第 ③ 格只数块数与片数 —— 那是 presence 尺，
+ *      指针改指不存在的节时①②③④⑤ 全绿（修前实测），于是"判据搬走了却没落档"这件事没人知道。
  *
  * ⚠️ **一处都没扫到就单独说话**（口径同批次 315「判据自指 = 永远绿的空尺」）：
- *   链接 0 枚会让 ⑤ 空转成绿、定位行 0 处会让 ④ 空转成绿、档案块 0 块会让 ③ 空转成红。
- *   所以第 ⑥ 格专门数这三样的**命中枚数**，任一为 0 就单独报出来，不许塌进"通过"。
+ *   链接 0 枚会让 ⑤ 空转成绿、定位行 0 处会让 ④ 空转成绿、下沉指针 0 枚会让 ⑥ 空转成绿、
+ *   档案块 0 块会让 ③ 空转成红。
+ *   所以第 ⑦ 格专门数这四样的**命中枚数**，任一为 0 就单独报出来，不许塌进"通过"。
  *
  * 用法：
  *   node tools/check-agents-bloat.js              只量（已挂进 `npm test` 链尾）
@@ -129,16 +133,69 @@ function analyze(raw, whyRaw) {
   const rel = links.filter(p => !/^https?:/.test(p));
   const bad = rel.filter(p => !fs.existsSync(path.join(process.cwd(), p)));
   cell('links', '⑤ 相对链接 ' + rel.length + ' 枚都指得到', bad.length === 0,
-    bad.length ? '指不到：' + bad.join('、') : (rel.length ? '全在盘上' : '一枚都没有（见第 ⑥ 格）'));
+    bad.length ? '指不到：' + bad.join('、') : (rel.length ? '全在盘上' : '一枚都没有（见第 ⑦ 格）'));
 
-  // ⑥ 「一处都没扫到就单独说话」—— 防 ③④⑤ 空转成绿
+  // ⑥ 「见存档 §N」指针 ↔ 档案切片（批次 480 / 队列 #291）—— 补第 ③ 格的盲区。
+  //   ③ 只数块数与片数，是 presence 尺：把指针改指档案里根本没有的节，③ 与 ①②④⑤ 全绿
+  //   （修前实测 `见存档 §7.99` 退出码 0）。§0 要求「原位留一行指针占住编号」—— 占住编号这一手
+  //   有没有真把原文接住，此前没有尺。读数只从**两份文件的标题行**取（⛔ 拿本文件源码切片，
+  //   那是批次 478 那一族自指锚；节号边界走 (?![0-9]) 与 (?![0-9]|\.)，防 §3 认错 §3.4）。
+  const ptrs = [];
+  L.forEach((line, i) => {
+    const re = /(?:存档|why)\s*§\s*([0-9]+(?:\.[0-9]+)*)/g;
+    let x;
+    while ((x = re.exec(line)) !== null) ptrs.push({ n: x[1], at: i + 1 });
+  });
+  const sinkBad = [];
+  const shells = [];
+  if (whyErr !== '') {
+    sinkBad.push(WHY + ' 读不到 —— 指针无从对账，不许塌进通过（§2 #12）');
+  } else {
+    const wn = String(whyRaw).replace(/\r\n/g, '\n').split('\n');
+    const hs = [];
+    wn.forEach((l, i) => { if (/^#{2,3}\s/.test(l)) hs.push({ t: l, at: i + 1 }); });
+    hs.forEach((h, i) => { h.end = i + 1 < hs.length ? hs[i + 1].at - 1 : wn.length; });
+    const bodyOf = (h) => {
+      let s = '';
+      for (let i = h.at; i < h.end; i++) s += wn[i].replace(/\s+/g, '');
+      return s.length;
+    };
+    ptrs.forEach((p) => {
+      const esc = p.n.replace(/\./g, '\\.');
+      const tail = p.n.indexOf('.') >= 0 ? '(?![0-9])' : '(?![0-9]|\\.)';
+      const rx = new RegExp('(^|[^0-9.])' + esc + tail);
+      const hits = hs.filter((h) => rx.test(h.t));
+      if (!hits.length) { sinkBad.push('§' + p.n + '（AGENTS 第 ' + p.at + ' 行指过去没有对应切片）'); return; }
+      // ⚠️ 同名切片可以不止一枚（档案里 `### 7.10` 有三枚，第一枚是 31 字的空壳引子）：
+      //   **任一接得住原文就放行** —— 只认第一枚会把尺指到错的那一节；一律判红又逼人回改
+      //   历史档案（§0「只追加不回改」）。接不住的那几枚进 `shells`，由详情照印。
+      hits.forEach((h) => {
+        const n = bodyOf(h);
+        if (n < 40) shells.push('§' + p.n + '@' + h.at + '（剩 ' + n + ' 字）');
+      });
+      if (Math.max.apply(null, hits.map(bodyOf)) < 40) {
+        sinkBad.push('§' + p.n + '（AGENTS 第 ' + p.at + ' 行指过来，' +
+          (hits.length > 1 ? hits.length + ' 枚同名切片' : '那枚切片') + '都接不住原文 —— 标题有了、正文没落档：' +
+          hits.map((h) => '档案第 ' + h.at + ' 行剩 ' + bodyOf(h) + ' 字').join('；') + '）');
+      }
+    });
+  }
+  cell('sink', '⑥ 每一枚「存档/why §N」指针都对着有正文的档案切片', sinkBad.length === 0,
+    sinkBad.length ? '对不上：' + sinkBad.join('、')
+      : (ptrs.length ? '指针 ' + ptrs.length + ' 枚全对得到（切片正文 ≥40 字）' +
+        (shells.length ? '；⚠️ 同名空壳 ' + shells.length + ' 枚只报不红：' + shells.join('、') +
+          ' —— 指针认的是有正文那一枚，空壳那几枚只登记不判红（现读 `grep -n "同名切片" tools/README.md`）' : '')
+        : '一枚都没有（见第 ⑦ 格）'));
+
+  // ⑦ 「一处都没扫到就单独说话」—— 防 ③④⑤⑥ 空转成绿
   const zero = [];
   if (links.length === 0) zero.push('相对链接 0 枚（⑤ 会空转成绿）');
+  if (whyErr === '' && ptrs.length === 0) zero.push('存档指针 0 枚（⑥ 会被读成"没有下沉"而不是"尺没扫到"）');
   if (BIG_FILES.some(f => loc[f] === 0)) zero.push('定位行缺 ' + BIG_FILES.filter(f => loc[f] === 0).join('、'));
   if (whyErr === '' && blocks === 0) zero.push('档案块 0 块（③ 会被读成"没有档案"而不是"尺没扫到"）');
-  cell('scanned', '⑥ 三样尺面都真扫到了东西（链接 / 定位行 / 档案块）', zero.length === 0,
+  cell('scanned', '⑦ 四样尺面都真扫到了东西（链接 / 定位行 / 档案块 / 存档指针）', zero.length === 0,
     zero.length ? zero.join('；') : ('链接 ' + links.length + ' 枚 / 定位行 ' +
-      BIG_FILES.map(f => loc[f]).join('+') + ' 处 / 档案块 ' + blocks + ' 块'));
+      BIG_FILES.map(f => loc[f]).join('+') + ' 处 / 档案块 ' + blocks + ' 块 / 指针 ' + ptrs.length + ' 枚'));
 
   // 附：按节偏移表（**只印不断言** —— 它是验收用的读数，不是判据）。
   // ⚠️ 行号一律 1-based，`from` 就是那枚 `## N.` **自己**所在的行，`to` 是下一节首行**之前**那一行
@@ -164,10 +221,15 @@ function selftest() {
   const good = [
     '# T', '', '## 0. 甲', '见 [`README.md`](README.md)：`grep -n "x" README.md`。', '',
     '## 1. 乙', '见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md)：`grep -n "^## §7" docs/AGENTS-why.md`。', '',
-    '## 2. 丙', '', '## 3. 丁', '', '## 4. 戊', '', '## 5. 己', '', '## 6. 庚', '', '## 7. 辛', '',
+    '## 2. 丙', '', '## 3. 丁', '', '## 4. 戊', '', '## 5. 己', '', '## 6. 庚', '', '## 7. 辛',
+    '附件命名与改名口径见存档 §7.6。', '',
   ].join('\n');
-  const goodWhy = '## AGENTS.md 第五批搬出的完整原文（12-11）\n\n' +
+  const goodWhy0 = '## AGENTS.md 第五批搬出的完整原文（12-11）\n\n' +
     [1, 2, 3, 4, 5, 6, 7, 8].map(n => '### 原第 ' + (n * 8 - 7) + '–' + (n * 8) + ' 行 · ## ' + (n - 1) + '. 节\n\nx\n').join('\n');
+  // 第八批那一种形状：切片标题带「（§N）」，底下紧跟一段逐字原文 —— 第 ⑥ 格认的就是它
+  const SLICE = '### 原第 155 行（§7.6）：附件命名与改名\n\n> README 顶部下载入口按附件名取最新一版，' +
+    '这一句足够长以便"只剩标题"那一格与它有正文区分开。\n';
+  const goodWhy = goodWhy0 + '\n' + SLICE;
   const cases = [];
   // 每一格都要能红：期望值写死在调用处，不许从标签文字里推（那一推会把红判成绿）
   function t(label, id, expected, raw, whyRaw) {
@@ -175,10 +237,10 @@ function selftest() {
     const hit = r.cells.filter(c => c.id === id);
     cases.push({ label: label, pass: hit.length === 1 && hit[0].pass === expected });
   }
-  // 基线：七格全绿（这一格红了说明夹具自己坏了，后面每一格都不可信）
+  // 基线：八格全绿（这一格红了说明夹具自己坏了，后面每一格都不可信）
   {
     const r = analyze(good, goodWhy);
-    cases.push({ label: '基线七格全绿', pass: r.ok && r.cells.length === 7 });
+    cases.push({ label: '基线八格全绿', pass: r.ok && r.cells.length === 8 });
   }
   t('红 字数超预算', 'budget', false, good + '字'.repeat(LIMIT + 10), goodWhy);
   t('绿 字数在预算内', 'budget', true, good, goodWhy);
@@ -190,15 +252,43 @@ function selftest() {
   t('红 缺 docs/AGENTS-why.md 的定位行', 'locator', false,
     good.replace('见 [`docs/AGENTS-why.md`](docs/AGENTS-why.md)：`grep -n "^## §7" docs/AGENTS-why.md`。', '见存档。'), goodWhy);
   t('红 链接断', 'links', false, good.replace('README.md)', 'NOPE.md)'), goodWhy);
-  // ⚠️ 空转自证：把链接全删之后 ⑤ 是**空转的绿**（0 枚断链），只有 ⑥ 还说话
+  // ⚠️ 空转自证：把链接全删之后 ⑤ 是**空转的绿**（0 枚断链），只有 ⑦ 还说话
   {
     const stripped = good.replace(/\[[^\]]*\]\([^)]*\)/g, '');
     const r = analyze(stripped, goodWhy);
     const five = r.cells.filter(c => c.id === 'links')[0];
     const six = r.cells.filter(c => c.id === 'scanned')[0];
-    cases.push({ label: '链接 0 枚时 ⑤ 空转成绿、⑥ 必须红', pass: five.pass === true && six.pass === false });
+    cases.push({ label: '链接 0 枚时 ⑤ 空转成绿、⑦ 必须红', pass: five.pass === true && six.pass === false });
   }
-  t('红 档案块 0 块时 ⑥ 单独说话', 'scanned', false, good, '## 别的标题\n\n没有搬出块\n');
+  t('红 档案块 0 块时 ⑦ 单独说话', 'scanned', false, good, '## 别的标题\n\n没有搬出块\n');
+  // 第 ⑥ 格（批次 480 / 队列 #291）：指针 ↔ 切片。修前这一族整维没人守 —— 反证见证件
+  // `.workbuddy/trap480-1fd1c8df.log` 的 P1（把 `见存档 §7.10` 改成 `§7.99`，旧尺印「通过（7 格）」、退出码 0）。
+  t('绿 存档指针都对得到有正文的切片', 'sink', true, good, goodWhy);
+  t('红 指针指向档案里没有的节', 'sink', false, good.replace('见存档 §7.6。', '见存档 §7.99。'), goodWhy);
+  t('红 切片只剩标题、底下没有原文', 'sink', false, good,
+    goodWhy.replace(SLICE, '### 原第 155 行（§7.6）：附件命名与改名\n'));
+  t('红 §7.6 不许认错档案里更长的 §7.61', 'sink', false, good,
+    goodWhy.replace('（§7.6）：附件命名', '（§7.61）：附件命名'));
+  t('红 档案读不到时第 ⑥ 格单独说话（不塌进通过）', 'sink', false, good, null);
+  // 现场形状（本轮第 ⑥ 格上线第一发红就是它）：档案里 `### 7.10` 有三枚同名切片，第一枚是空壳。
+  // ⛔ 只认第一枚 —— 那样会把有正文的那枚挡在尺外，尺反倒指错地方。
+  {
+    const shell = '\n### 7.6 附件命名另有一枚\n\n批次 170 实测（不是推的）：\n';
+    const a = analyze(good, goodWhy + shell);
+    const twoThin = goodWhy.replace(SLICE, '### 原第 155 行（§7.6）：附件命名\n\n引子：\n') + shell;
+    const b = analyze(good, twoThin);
+    cases.push({ label: '同名两枚切片：任一有正文即绿、两枚都空则红',
+      pass: a.cells.filter(c => c.id === 'sink')[0].pass === true &&
+        b.cells.filter(c => c.id === 'sink')[0].pass === false });
+  }
+  // 空转自证：把指针全删之后 ⑥ 是**空转的绿**（0 枚对不上），只有 ⑦ 还说话
+  {
+    const r = analyze(good.replace('附件命名与改名口径见存档 §7.6。', '附件命名口径另有一页。'), goodWhy);
+    const six = r.cells.filter(c => c.id === 'sink')[0];
+    const seven = r.cells.filter(c => c.id === 'scanned')[0];
+    cases.push({ label: '存档指针 0 枚时 ⑥ 空转成绿、⑦ 必须红',
+      pass: six.pass === true && seven.pass === false });
+  }
   // 口径自证：同内容 LF 与 CRLF 量出来的「含 CR」必须相同（否则"改完刚好过、装机就红"）
   {
     const a = analyze(good, goodWhy), b = analyze(good.split('\n').join('\r\n'), goodWhy);
