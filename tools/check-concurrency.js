@@ -2678,6 +2678,16 @@ function checkRc(c, tag, bad) {
   if (why.length) bad.push(tag + ' 复跑格走岔：' + why.join('；'));
 }
 
+/** CLI 那一段的切片起点：只认**行首**那一句 `if (require.main === module)`，读不出回 -1。
+ *  ⛔ 改回 `text.indexOf('if (require.main === module)')` —— 自检拿本文件当扫描面时，那种写法的第一处命中
+ *  正是判据自己那一行（真 CLI 在它后面两百来行），切片起点早 ⇒ needle 由判据源码喂饱、摘掉真接线也不会红
+ *  （队列 #289／批次 470 修 k 格时现场撞出，批次 478 摘刀 K1 实测：修前摘掉 CLI 那一发仍 123／123 全绿）。
+ *  口径同 AGENTS §2 #18：形状只住一处，⛔ 手抄第二份正则。*/
+function cliAnchorAt(text) {
+  var m = /^if \(require\.main === module\)/m.exec(String(text == null ? '' : text));
+  return m ? m.index : -1;
+}
+
 function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
@@ -2782,11 +2792,16 @@ function selftest() {
   // ⚠️ needle 里那对引号**运行时拼**：判据自己那一行也写着 `hasFlag('recheck')`，
   //    直接写死的 needle 会被检查器自身的源码命中 ⇒ 掰断 CLI 也照样绿（反向验证实测出来的）。
   var rcNeedle = 'hasFlag(' + "'recheck'" + ')';
-  var cliAt = wire.indexOf('if (require.main === module)');
+  var cliAt = cliAnchorAt(wire);
   var cliBody = cliAt < 0 ? '' : wire.slice(cliAt);
-  if (cliAt < 0) bad.push('读不回 CLI 那一段（require.main 锚点没了）—— 接线那一格没量到任何东西');
-  if (cliBody.indexOf(rcNeedle) < 0 || cliBody.indexOf('recheckCensus(') < 0) {
-    bad.push('CLI 里没有 `--recheck` 那一发接线（开关 / recheckCensus 缺一）—— 复跑对账只是模块里的函数，命令行上没人执行得到（同 §1.05 --quiet 那一族）');
+  if (cliAt < 0) bad.push('读不回 CLI 那一段（行首的 require.main 锚点没了）—— 接线那一格没量到任何东西，单独占一格');
+  // 两枚 needle 逐枚点名（⛔ 合成一句）：合并成"缺一"时，**哪一半不承重**量不到 —— 队列 #289 的 K1 就这么躲过去的。
+  // needle 一律运行时拼：判据自己那一行不许成为自己的证人（同下面 rcNeedle 那对引号的口径）。
+  var missSwitch = cliAt >= 0 && cliBody.indexOf(rcNeedle) < 0;
+  var missCensus = cliAt >= 0 && cliBody.indexOf('recheckCensus' + '(') < 0;
+  if (missSwitch || missCensus) {
+    bad.push('CLI 里没有 `--recheck` 那一发接线（缺' + (missSwitch ? '开关' : 'recheckCensus 调用') +
+      '）—— 复跑对账只是模块里的函数，命令行上没人执行得到（同 §1.05 --quiet 那一族）');
   }
   // 两发才是"复跑"：只 probe 一发再和自己对撞 = 恒绿（§5「判据自指 = 永远绿的空尺」在这一维的形状）
   var probeCalls = (cliBody.match(/probe\(probeOpts\)/g) || []).length;
@@ -2815,14 +2830,60 @@ function selftest() {
     bad.push('probe() 里读不出 `opts.remote === false` 那一支 —— `--no-remote` 退化成"什么都不印"，' +
       '而 `skipped` 这一态在实跑里再也见不到，对照表里那格只能在合成夹具上空转');
   }
-  var cliCode = '';
-  var cliAnchor = /^if \(require\.main === module\)/m.exec(wireCode);
-  if (!cliAnchor) {
-    bad.push('剥注释后的源码里读不出行首那一句 `if (require.main === module)` —— CLI 接线那一格没有可比的东西（' +
-      '⚠️ 不能拿 `indexOf(' + "'if (require.main" + ")` 当锚点：那一发自指的是本文件里搜锚点的那行字符串本身，" +
-      '切片会把判据自己的源码也算进"CLI 那一路"）');
+  // ---- 切片锚自指那一格（批次 478 / 队列 #289）----
+  // 判据只认形状，不认「这串字在不在」：**切片里若含它自己那一行定义**，起点就一定落在判据那一段里 ⇒ 早了。
+  // 三枚切片锚一起问（probe 那两枚今天没坏，但坏法与 CLI 这一枚同形：判据写在目标之前）。
+  var SLICE_MARKS = [
+    ['probe() 的切片', pBody, 'var pSt' + 'art = '],
+    ['probe() 剥注释后的切片', pBodyCode, 'var pCo' + 'deAt = '],
+    ['CLI 那一路的切片', cliBody, 'var cl' + 'iBody = ']
+  ];
+  var selfAnchored = [];
+  SLICE_MARKS.forEach(function (m) {
+    if (m[1].indexOf(m[2]) >= 0) selfAnchored.push(m[0]);
+  });
+  if (selfAnchored.length) {
+    bad.push('切片锚命中在判据自身那一行（' + selfAnchored.join(' / ') + ' 里含它自己那行定义）—— 起点早于判据，' +
+      'needle 现读数会被判据源码喂饱、摘掉真接线也不会红；锚点只认行首那一句（号现读 `grep -n "function cliAnchorAt" tools/check-concurrency.js`）');
+  }
+  // 夹具（合成，⛔ 换成读真文件那一份）：把真 bug 那一发重演一遍 —— 朴素 indexOf 的起点落在**判据行内**，
+  // 于是它后面那行「拿 needle 问切片」的判据自己被算进切片：摘掉真接线后，早切片照样命中（＝静默通过），
+  // 行首正则那一发命中不到（＝会红）。两形同侧＝这一格测的是别的东西（AGENTS §5 自指空尺）。
+  var fx289 = '  var at = src.indexOf("if (require.main === module)");\n' +
+              '  var body = src.slice(at);\n' +
+              "  if (body.indexOf('censusFn" + "(') < 0) fail();\n" +
+              'if (require.main === module) {\n  flagOn();\n  censusFn();\n}\n';
+  var fxAnchor = cliAnchorAt(fx289);
+  var fxCut = fx289.replace('  c' + 'ensusFn();\n', '  null;\n');      // 摘掉真接线那一发＝摘刀 K1 的形状
+  var fxCutAnchor = cliAnchorAt(fxCut);
+  if (fxAnchor < 0 || fxCutAnchor < 0) {
+    bad.push('289 那枚夹具自己读不出行首锚点（整发 ' + fxAnchor + '／摘线后 ' + fxCutAnchor +
+      '）—— 这一格没有可比的东西，不许塌进"通过"');
   } else {
-    cliCode = stripComments.strip(wire.slice(cliAnchor.index));
+    var fxNaive = fx289.indexOf('if (require.main' + ' === module)');
+    var naiveOfCut = fxCut.indexOf('if (require.main' + ' === module)');
+    var earlyFeeds = fxCut.slice(naiveOfCut).indexOf('censusFn' + '(') >= 0;
+    var lateFeeds = fxCut.slice(fxCutAnchor).indexOf('censusFn' + '(') >= 0;
+    if (!(fxAnchor > fxNaive)) {
+      bad.push('锚点形状那一格没抓到自指：夹具里行首正则命中 ' + fxAnchor + '，朴素 indexOf 命中 ' + fxNaive +
+        ' —— 要正则那一发**更晚**（判据行在前）');
+    } else if (!earlyFeeds || lateFeeds) {
+      bad.push('夹具与判据对不上（摘掉真接线后：早切片仍命中 ' + earlyFeeds + '／晚切片仍命中 ' + lateFeeds +
+        '）—— 要的是"早切片被自己的判据行喂饱、晚切片读不到"，同侧说明锚点两形没分开');
+    }
+  }
+  if (cliAnchorAt('  if (require.main' + ' === module) {') !== -1) {
+    bad.push('`cliAnchorAt` 认了非行首的命中 —— 它已退化成 indexOf，上面那一格随之失效（队列 #289 的根因回潮）');
+  }
+
+  var cliCode = '';
+  var cliCodeAt = cliAnchorAt(wireCode);
+  if (cliCodeAt < 0) {
+    bad.push('剥注释后的源码里读不出行首那一句 `if (require.main === module)` —— CLI 接线那一格没有可比的东西（' +
+      '⛔ 不能拿 `wire.indexOf(' + "'if (require.main" + ")` 当锚点：那一发自指的是本文件里搜锚点的那行字符串本身，" +
+      '切片会把判据自己的源码也算进"CLI 那一路"（批次 478 摘刀 K1 实测：修前摘掉 CLI 那一发仍 123／123 全绿）');
+  } else {
+    cliCode = stripComments.strip(wire.slice(cliCodeAt));
   }
   var nrNeedle = 'hasFlag(' + "'no-remote'" + ')';
   if (cliCode.indexOf(nrNeedle) < 0) {

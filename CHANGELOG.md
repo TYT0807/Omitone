@@ -4,6 +4,20 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 478 · 2026-12-22 · 队列 #289 收口：把并发闸自己的复跑接线摘掉，自检照样 123／123 全绿 —— 切片锚命中在判据自身那一行
+
+- **这一枚以前卡在哪**：`tools/check-concurrency.js` 的自检以**本文件源码**为扫描面，CLI 接线那一格拿 `wire.indexOf('if (require.main === module)')` 起切片。真 CLI 在这枚锚的判据之后两百来行，而该串字面量的第一处命中正是判据自己那一行 ⇒ 切片起点早，把「下面这些 needle 的源码行」一起吞进来。**起点早不是少算，是多算，方向是通过**：`recheckCensus(` 这枚 needle 由判据那行 `cliBody.indexOf('recheckCensus(')` 自己喂饱。
+- **B 档反证先跑（板上要的就是这一发）**：修前把真 CLI 里 `var cen = recheckCensus(recheckShape(v), recheckShape(v2));` 整发摘掉 → 自检印「对照格数: 123／自检：123 / 123 格通过」、退出码 0，**一句都没提**（证件 `.workbuddy/trap289-before-1fd1c8df.log`）。同一发里 K2（摘 `hasFlag('recheck')` 开关）与 K3（复跑那一发不调 `probe(probeOpts)`）都当场点名 —— 只有 census 那一半是聋的。
+- **裁定（板上留的三档）**：走 **A（旧锚换成同形正则 + 加一格挡「锚点命中在判据自身那一行」）+ C（写下边界）**，⛔ B「只留反证不改」—— 反证已经证明这一格不承重，留着等于给下一轮一枚假绿的放行依据；⛔ 顺手全仓扫 `indexOf('`（板上明令：只有**切片锚**危险，普通存在性判断命中哪一行都一样）。
+- **落点（进包 0 处）**：① 纯函数 `cliAnchorAt(text)` —— 只认行首那一句 `/^if \(require\.main === module\)/m`，读不出回 `-1`；两处 CLI 锚（裸面那一发与剥注释那一发）都改走它，⛔ 手抄第二份正则（§2 #18）。② 新增那一格 `SLICE_MARKS` 问三枚切片锚（`pBody`／`pBodyCode`／`cliBody`）：**切片里含它自己那一行定义就算自指**（判据只认形状，不认「这串字在不在」）。③ CLI 接线那句改成**逐枚点名**（缺开关／缺 recheckCensus 调用）—— 合并成「缺一」时哪一半不承重量不到，K1 正是这么躲过去的。号现读 `grep -n "var missCensus = " tools/check-concurrency.js`。
+- **断言（六件套①）**：夹具 `fx289`（合成，⛔ 换成读真文件那一份）把真 bug 那一发重演：朴素 indexOf 的起点落在判据行内 ⇒ 摘掉真接线后**早切片仍命中、行首正则那一发命中不到**；另有「行首正则不许认非行首的命中」一格（`cliAnchorAt('  if (require…')` 必须回 `-1`）。⚠️ **夹具第一发红在自己头上**：我原本断言「早切片应含判据行本身」，而真形状是「早切片含判据行**之后**的 needle 行」—— 按真形状重写后才闭合（这不是笔误，是把形状写错的证据；同族见交接件 1.105）。自检现读 **123／123 格通过**（号现读 `node tools/check-concurrency.js --selftest` 最后一行，本页不抄格数账）。
+- **反向验证（六件套③）**：五把刀都动 `tools/check-concurrency.js`（逐字节还原 + sha 复量，起手＝收尾同为 `286e898edd78…`、CR 3137 裸LF 0）—— K1 摘 census → 点名「缺 recheckCensus 调用」；K2 摘开关 → 点名「缺开关」；K3 改复跑那一发 → 点名「只 probe 了 1 发」；K4 锚点回潮成 indexOf → 点名「切片锚命中在判据自身那一行」；K5 `cliAnchorAt` 退化成 indexOf → 同时点名「锚点形状那一格没抓到自指」「认了非行首的命中」与 `remote:` 现读那一格（**修前那两格压根不存在**，证新格真承重）。还原后复绿，证件 `.workbuddy/trap289-after-1fd1c8df.log`（6／6 成立）。
+- **边界（C 档落下）**：本轮只钉这一把尺里**会起切片的**锚；其余 `.indexOf('` 命中哪一行都不改变判断，按板上明令**不动**。普查现读 `grep -c "cliBody.indexOf(" tools/check-concurrency.js` = 2 枚，全部落在行首正则起出来的那一段上（= 真 CLI 之后）；全仓同形只剩注释与夹具那几处（现读 `grep -rn "indexOf(.if (require.main" tools/*.js` = 4 处：1 处写在⛔禁句里、3 处住在夹具的朴素对照里，全都不是行首 ⇒ 行首正则一律不理）。**没收的两格另登队尾 #302**：CLI 接线那一格仍读**裸面** `wire`（第三腿那一族读 `wireCode`，本轮现场量到裸面不污染，但要按批次 476 的口径逐枚分档），以及这把闸自己的 123 格 `--selftest` 既不在 `npm test` 链上、也没有 `*_SELF_MIN_CELLS` 地板盯着 —— 删格不会红。
+- **套件**：`node tools/check-concurrency.js --selftest` 全绿、`npm test` 退出码 **0**。本轮**没动扩展行为**（`content.js`／`background.js` 一个字节未改），按 AGENTS §3.1 不重跑 `npm run e2e`；itest 项数不变，门面一个字没动。
+- **门面**：不用补（理由：改动全在 `tools/check-concurrency.js` 与本页登记，打包按白名单排除整个 `tools/`，装扩展的人拿到的字节没变；`main:README.md` 未碰）
+- 尺面 **13864 行／地板总和 442／20 枚**（现读 `npm run floor:series`；本轮没动 `tools/check.js`，那一族地板只盯 `check.js` 里的 `*_SELF_MIN_CELLS`）。
+- **下一个承重问题**：按板上顺序领队尾之后第一条未收口（现读 `grep -c "已收口成批次" .workbuddy/partners/board.md` 比表行总数）。
+
 ### 批次 477 · 2026-12-22 · 队列 #288 收口：文档写「跑二十六格」不再被判成数错了 —— 数词表改成单位表加解析
 
 - **这一枚以前卡在哪**：`tools/audit-doc-selftest-counts.js` 的中文数词是一张逐枚列死的表（`零…二十`），而字符类 `NUM` 是贪婪的 `[零一二三四五六七八九十两]+` —— 于是「二十六」被**整枚吃进**、再由表判 `null`，走的是「读不出」那一格（退码 2）。症状不是绿，是**假红**：作者写了一句完全自然的中文，尺说「数不清」，人只能把中文数改成阿拉伯数字去迁就尺（批次 469 现场取证：现读 `grep -n "认得的数字写法" .workbuddy/dsc469-1fd1c8df.log`）。

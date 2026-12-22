@@ -1290,6 +1290,8 @@ npm run field-bridge                                                            
 不许塌进"一致"。年龄按分钟取整比、±1 分钟走软带（跨分钟边界的墙钟抖动不是漂移，否则这把尺自己就是假红）。
 两发反证都在格：**同一发与它自己对撞必须"一致"**（恒红证人）、**改一个字段必须报漂移**（恒绿证人）。
 
+⚠️ **切片锚只认行首那一句（批次 478 / 队列 #289 立）**：`tools/check-concurrency.js` 的自检拿**本文件源码**当扫描面，于是 `text.indexOf('if (require.main === module)')` 这种写法的第一处命中往往是**判据自己那一行**（真 CLI 在它后面两百来行）—— 起点早了不算少，算**多**：切片把后面的 needle 判据行一起吞进来，摘掉真接线也照样全绿（修前反证：现读 `.workbuddy/trap289-before-1fd1c8df.log` 里 K1 那一发 123／123 通过）。锚点收进 `cliAnchorAt()`（号现读 `grep -n "function cliAnchorAt" tools/check-concurrency.js`），只认**行首**那一句，读不出回 `-1`；另有一格专问「切片里是否含它自己那行定义」—— 三枚切片锚一起问（probe 那两枚今天没坏，坏法同形）。⛔ 顺手把 `tools/` 全仓的 `indexOf('` 都当成同类去改：只有**切片锚**危险，普通存在性判断命中哪一行都一样。
+
 ✅ **第三道问的是「这一枚条目归谁」**（批次 319 / 队列 #121）：`node tools/check-concurrency.js --session=<本会话号> --task=#NN`。
 判据读 `.workbuddy/partners/board.md`「条目归属」那张表里的 `owner=`，**十一型 state 各占一格**：
 `not-asked` 没问这一维 / `bad-task` 问法坏了（`--task=` 后面没写号、写的不是 `#数字`）/ `no-board` 板读不出 /
