@@ -281,6 +281,33 @@ function runSelfTest() {
       ? 'ok' : '不成立：' + JSON.stringify(r.readouts[1] || r.problems[0] || '');
   })(both(WT_CLEAN, FACADE_CLEAN + '\n`图文说明书`（5 页面）排过；旧版 `使用说明.pdf`（41 页）是历史数字。', B42, null))]);
 
+  // 批次 475 / 队列 #286：重印那一发的收尾必须自己比账 —— 判据住在本件，那一发只**委托**。
+  // 七格恒打印（读不到也只让格子里点名，⛔ 少格：地板与实跑两向都要红）
+  var mpMod = null;
+  try { mpMod = require('./manual-pdf.js'); } catch (eE) { mpMod = null; }
+  var PG = (mpMod && typeof mpMod.pageGate === 'function') ? mpMod.pageGate : null;
+  var noGate = '读不到 manual-pdf.js 交回的 pageGate —— 读不出当失败，不许当已比过';
+  cells.push(['重印收尾那一枚交得出判定函数', PG ? 'ok' : noGate]);
+  cells.push(['pageGate 干净 42／42 判 match', !PG ? noGate
+    : (PG(WT_CLEAN, 42).verdict === 'match' ? 'ok' : '不成立：' + JSON.stringify(PG(WT_CLEAN, 42)))]);
+  cells.push(['重印把页数顶到 42 而 README 还写 41 → stale 且点名那一行', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'stale' && /第 3 行/.test(r.problems.join(''))) ? 'ok' : '不成立：' + JSON.stringify(r.problems);
+    })(PG(WT_CLEAN.replace('（42 页', '（41 页'), 42))]);
+  cells.push(['承诺那一行整行删掉 → blind（⛔ 读成"没承诺就不用比"）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'blind' && r.problems.length) ? 'ok' : '不成立：' + JSON.stringify(r);
+    })(PG(WT_CLEAN.split('\n').filter(function (l) { return l.indexOf(MANUAL_PDF) < 0; }).join('\n'), 42))]);
+  cells.push(['README 读不到 → unreadable（⛔ 塌进 match）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'unreadable' && r.problems.length) ? 'ok' : '不成立：' + JSON.stringify(r);
+    })(PG(null, 42))]);
+  cells.push(['刚印那份数不出 → nopages（⛔ 拿 README 自己的数当基准）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'nopages' && r.problems.length) ? 'ok' : '不成立：' + JSON.stringify(r);
+    })(PG(WT_CLEAN, NaN))]);
+  cells.push(['挂载对照：manual-pdf.js 收尾真调那一发', mountVerdictManual()]);
+
   var mres = mountVerdictReal();
   cells.push(['挂载对照：check.js 有效行里真调本尺两页', mres]);
 
@@ -298,6 +325,25 @@ function mountVerdictReal() {
   var res = sizeMod.mountWiring(src, MOUNT_PROBES);
   return sizeMod.mountVerdict(res, MOUNT_PROBES.map(function (p) { return p.name; }), 'tools/check.js');
 }
+
+/** 第二页挂载：`manual-pdf.js` 的收尾有没有真调那一发（机械同样薄委托 `audit-readme-size.js`）。 */
+function mountVerdictManual() {
+  var sizeMod = null;
+  try { sizeMod = require('./audit-readme-size.js'); }
+  catch (e) { return '读不到 audit-readme-size.js —— 挂载 machinery 没有副本，读不出当失败'; }
+  var src = '';
+  try { src = fs.readFileSync(path.join(__dirname, 'manual-pdf.js'), 'utf8'); }
+  catch (e) { return '读不到 tools/manual-pdf.js —— 读不出当失败，不许当没挂'; }
+  var probes = [
+    { name: '收尾调 runPageCheck', res: [/runPageCheck\s*\(ROOT,\s*info\.pages\s*\)/] },
+    { name: '非 match 就置退出码', res: [/pc\.verdict\s*!==\s*'match'/, /process\.exitCode\s*=\s*1/], win: 8 },
+    { name: '判定委托真源而非自写', res: [/P\.auditPages\s*\(/, /P\.scan\s*\(/], win: 12 }
+  ];
+  return sizeMod.mountVerdict(sizeMod.mountWiring(src, probes),
+    probes.map(function (p) { return p.name; }), 'tools/manual-pdf.js');
+}
+
+
 
 function main() {
   var argv = process.argv.slice(2);

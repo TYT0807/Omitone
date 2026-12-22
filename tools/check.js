@@ -768,7 +768,7 @@ function checkUserEntryPoints() {
     }
 
     // 6b) 这把尺自己得跑过逐格对照，且格数钉到实跑（批次 458 那一族的口径：加格不回来钉也要响）
-    var MANUAL_PAGE_CELLS_MIN = 15;   // 实测 15 格 —— 数是从 `--selftest` 打印那行读回来的，⛔ 手抄
+    var MANUAL_PAGE_CELLS_MIN = 22;   // 实测 22 格（批次 475 补了重印收尾那 7 格）—— 数是从 `--selftest` 打印那行读回来的，⛔ 手抄
     var pageSelf = spawnSync(process.execPath, [path.join(__dirname, 'audit-manual-pages.js'), '--selftest'],
       { encoding: 'utf8', timeout: 60000 });
     var pageSelfTxt = String(pageSelf.stdout || '') + String(pageSelf.stderr || '');

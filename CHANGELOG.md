@@ -4,6 +4,21 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 475 · 2026-12-22 · 队列 #286 收口：重印说明书那一发从此自己当场比页数那一句账
+
+- **这一枚以前卡在哪**：比页数的尺**早就有**（`tools/check.js` 第 34 项第 6 格，真源 `tools/audit-manual-pages.js`），但它排在**换产物之后** —— 批次 464 那一发实测就是 `npm run manual` 把页数从 41 顶到 42，README 那句静默旧了一整轮，直到下一轮有人跑 `npm run check` 才撞出来。**巡检尺抓的是"下一个人记不记得"，不是"改产物这一发"**，所以那一族（体积／页数／项数）里 build 已先修过（收尾当场比体积账本），说明书这一路一直空着。
+- **合案还是分案（板上留的问句）**：**分案先落** —— 比账长在改产物那一发的收尾（本轮），⛔ 抽成发布链公共收尾。理由：公共收尾要先知道"这一发改了哪个产物"，那一层住在 build/release 里、还没收成一份账；先把两枚各自接死，等门面那一族的旧账（现读 `grep -n "本机 .main. ref" .workbuddy/partners/board.md`）收了再谈合。
+- **落点（进包 0 处）**：`tools/manual-pdf.js` 新增 `pageGate`（纯函数）与 `runPageCheck`（从盘上取读数），`main()` 印完落记录之后**当场**比，判定五格各占一格 `match`／`stale`／`blind`／`unreadable`／`nopages`，**只有 `match` 退 0**；另给一个不开浏览器的入口 `npm run manual -- pagecheck [--root=<目录>]`，发布链复量与摘刀都能指着夹具目录跑，⛔ 为了测这一枚再印一份两兆多的 PDF。
+- **判据只有一份**：`pageGate` 薄委托真源 `scan`（认承诺）与 `auditPages`（下判定），本轮**不写第三份页数口径**（AGENTS §2 #18 那一族；同 build 比体积账本时"zip 读回薄委托"那个做法）。⚠️ 顺手量到真源对 `role:'worktree'` 传空文本是**静默返回**（只有门面那一发会报读不到），所以 `pageGate` 自己补了 `unreadable` 那一格 —— 补的是接线层，⛔ 改真源判据去迁就。
+- **断言（六件套①）**：逐格对照补 **7 格**（页数地板从 15 钉到现读 **22**，`node tools/audit-manual-pages.js --selftest` 打印那行为准，文档不抄）：交得出判定函数（现读 `grep -c "runPageCheck" tools/manual-pdf.js`）、干净 42／42 判 match、顶到 42 而 README 写 41 判 stale **且点名承诺所在那一行**（该格题面现读 `grep -c "重印把页数顶到 42" tools/audit-manual-pages.js`）、承诺那一行删掉判 blind、README 读不到判 unreadable、刚印那份数不出判 nopages、以及**挂载对照**（本件复用 `audit-readme-size.js` 的 `mountWiring` 机械去剥注释后的 `manual-pdf.js` 有效行里找三枚探针：收尾调 `runPageCheck(ROOT, info.pages)`、非 match 附近置 `process.exitCode = 1`、判定走 `P.auditPages`／`P.scan`）。地板两向都红：少格＝有人删对照，多格＝加完没回来钉。
+- **摘刀（六件套③）**：四把刀都动 `tools/manual-pdf.js`（逐字节还原，起手＝收尾 `a75ba03ae2fe…`、CR 363 裸LF 0）—— K1 把收尾那一发注释掉 → 挂载格红（印证的正是"接线被删"这一形）；K2 判定写死 match → stale 与 blind 两格同时红；K3 读不到塌进 match → unreadable 格红；K4 非 match 不再置退出码 → 挂载格点名第二枚探针红；还原后复绿 **22／22**。证件 `.workbuddy/trap475-1fd1c8df.log`（5／5 成立）。
+- **现场复量**：`node tools/manual-pdf.js pagecheck` 判定 **match** 退 **0**（盘上 README 那句页数 = 刚印那一份，逐枚对上）—— 本轮**没有新的用户可见症状**，因为盘上这两枚本来就一致；尺要拦的是下一次不一致。
+- **新登一枚**：`pageGate` 只比工作树那一份 README。门面现在 0 处页数承诺（**当场量到**，非写死），所以这一维量不到东西；等门面真写了页数，重印那一发不会提醒去同步门面 —— 队尾最后一行接着跟。
+- **套件**：`node tools/check.js` 退出码 **0**、`npm test` 退出码 **0**。本轮**没动扩展行为**（`content.js`／`background.js` 一个字节未改），按 AGENTS §3.1 不重跑 `npm run e2e`；itest 项数不变（现读 README 那一行写着 1298），所以文档那四处计数不动 —— 动了的是 `tools/README.md` 两处登记（表行 + 本节）。
+- **门面**：不用补（理由：改动全在 `tools/`，打包按白名单排除整个 `tools/`，装扩展的人拿到的字节没变；`main:README.md` 一个字没动，门面那一页也不写"重印说明书"这类开发动作）
+- 尺面 **13793 行／地板总和 442／20 枚**（现读 `npm run floor:series`；本轮动的是 `tools/check.js` 里那一行常量赋值，行数没变）。
+- **下一个承重问题**：按板上顺序领队尾之后第一条未收口（现读 `grep -c "已收口成批次" .workbuddy/partners/board.md` 比表行总数）。
+
 ### 批次 474 · 2026-12-22 · 队列 #283 推进：体检那句被截断的字 —— 三格在源码上就能证死，只剩"回话多长"这一格真要现场
 
 - **这一枚以前卡在哪**：板上写的是「先决条件（不是可选项）：先让医生在真实场次里冒出来再判，否则是一把自指的尺」—— 于是它连着两轮（批次 467／473）都只被复量成"现场环 0 条证人"。**本轮拆盘发现这个先决条件只对三格里的一格成立**：截不截得下是**几枚常量之间的关系**，常量全住在盘上，⛔ 用现场样本去量一个本来能算的数。

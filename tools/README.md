@@ -30,7 +30,7 @@
 | `audit-dark-theme.js` | `node tools/audit-dark-theme.js`（`--dump` 把两处真源的读数原样打印、`--selftest` 跑十二格对照）；被 `check.js` 第 39 项调用 | 白天／黑夜主题成对审计：真源两份 —— `popup/popup.html` 的 `:root` 与 `@media (prefers-color-scheme:dark)` 里那组 `--token`、`popup/pet.css` 的四季底色（`body.im` 那五条浅色 + 暗色那一族）。七格各自承重：**底色成对**（浅孪生与暗孪生缺任何一边都点名）、**中性色阶成对且值必须变**（暗色只删一句声明会红"值没变"那一格，摘掉整块会红"读不出"）、**逐对 WCAG 实算**（`--fg`/`--fg-2`/`--muted` × 页面底与卡片，卡片按 alpha 合成到页面底；四季底色按**最后一个色标**算，那才是舞台文字真正压着的那一层）、**未声明 token**、**兜底名单双向对账**、**读不出单独占一格**。要拦的是 #191 现场量到那一族：四季底色**只有白天那一版**，暗色下 `--fg` 翻成近白却仍铺在浅天光上 —— 弹窗本体 391 格全绿，舞台那两格 **1.05 / 2.84**（AA 地板 4.5）。**刻意不判强调色**（`--accent` 一族），理由与量出来的矩阵见 `docs/theme-191-dark-audit.md` §3 |
 | `scratch-dirs.js` | 被 `check.js` / `publish-audit.js` / `audit-md-tables.js` 的四处递归走查调用；`node tools/scratch-dirs.js`（无参即自证，`--selftest` 同） | 递归走查的 scratch 目录排除**唯一真源**：`SCRATCH_DIRS` 清单（node_modules / .git / dist / .debug-profile / .workbuddy / .qoder）+ `isScratch()` + 五组格自证（必需条目逐个在列、isScratch 认得每一枚、真源码目录与前缀陷阱一律不命中、无重复、无空串）。`check.js` 第 40 项看住这一格：逐处比对着真源核 `tools/` 里手抄的走查名单、给六份路径用法留阴性对照、并钉 `.gitignore` 的 `.qoder/` 一行。要拦的是队列 #65 量到的那一族：各走查器各自手抄排除名单，新出现的 `.qoder/`（Qoder 应用的内部状态，里面是整仓旧拷贝）漏在名单外 → 静态扫描对着两枚 17/21 MB 的旧构建重复扫描（实测 190 份被扫 JS 里 126 份是副本），`.gitignore` 与并发门腿 2 各有各的原因不受它污染，这把尺只圈「扫描量被旧拷贝撑大」那一格 |
 | `build.js` | `npm run build` | 打包到 `dist/` |
-| `manual-pdf.js` | `npm run manual` | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入） |
+| `manual-pdf.js` | `npm run manual`（`npm run manual -- pagecheck [--root=<目录>]` 只比账不重印） | 从 `docs/manual.html` 生成 **`使用说明.pdf` 到仓库根目录**（版本号自动盖入）。**印完当场比 README 那句页数**（队列 #286 / 批次 475）：`pageGate` 只薄委托真源 `audit-manual-pages.js`，判定五态各占一格 `match`／`stale`／`blind`／`unreadable`／`nopages`，⛔ 读不出塌进通过，只有 `match` 退 0。第 34 项第 6 格排在换产物**之后**，等不到它 —— 批次 464 那一发就是重印把 41 顶到 42 而 README 静默旧了一轮 |
 | `github-release.js` | `npm run release -- …` | 走 REST API 发版：提交 / 打 tag / 建 Release / 传附件 / 核验；离线自测（`check-msg`、`verify-expect`、`retry-selftest`、`preview-selftest`、`swap-selftest`、`push-selftest`、`print-gate-selftest` —— **枚数不在本页抄**，名单本身就是账）见下方专节 |
 | `audit-fields.js` | `node tools/audit-fields.js` | **按需跑**：列出私有字段全量，标出哪些不在 `10-config-state.js` 的声明表里（见下方专节） |
 | `clean-e2e-profiles.js` | `npm run clean:profiles`（真删）/ `npm run clean:profiles:dry`（先看名单与体积）/ `npm run clean-e2e-profiles.js --selftest`（逐闸对照）；`browser-e2e.js` 收尾自动调那一发 | 收掉**临时目录**里我们自起的 Edge profile（`omitone-e2e-` / `omitone-sandbox-` / `omitone-manual-` 三族，只认临时目录直属层）。四道闸各带对照格：在跑的不碰、有登录态的留、判据写歪（候选路径自己带 `Cookies` 字样）整轮不删。**不碰** `.workbuddy/` 那三台命名 profile 与现场那台（CDP 9334）—— 那里有学习通登录态（AGENTS §7.8 / §7.9） |
@@ -1618,6 +1618,13 @@ npm run manual
 - 打印完**校验产物**：页数、位图数（**必须为 0**，说明图都是矢量）、字体数。
   无头模式的 stdout 没有任何有用信息，"看产物"是唯一的成功判据
 - 页数异常少（< 5）直接报错退出 —— 通常是 HTML 没渲染完就打印了
+- **印完当场比页数那一句承诺**（队列 #286 / 批次 475）：刚印出的那份就是新基准，`pageGate` 拿它比
+  `README.md` 里那一处「（N 页」，五态各占一格（`match`／`stale`／`blind`／`unreadable`／`nopages`），
+  **只有 `match` 退 0**。判据不住这里 —— 本件只薄委托 `tools/audit-manual-pages.js` 的 `scan` 与 `auditPages`，
+  ⛔ 出现第三份页数口径（AGENTS §2 #18）。红的时候 PDF **留着不回滚**：要改的是 README 那个数，
+  回滚只会把正确的那一份丢掉。
+- `pagecheck` 那一发不打开浏览器（`npm run manual -- pagecheck [--root=<目录>]`）：给发布链复量、
+  也给逐格对照留一个能指到夹具目录的入口，⛔ 为了测它再印一次 2.3 MB
 - 印完落一份**印刷记录** `docs/manual-print.json`（批次 386）：源文摘要 / 盖完版本那份摘要 / PDF 摘要 /
   PDF 自带的打印时刻 / 页数 / 三枚盖入计数。`npm run check` 第 7 项第 9 格拿同一套摘要口径复算它 ——
   于是「这份 PDF 印自哪一份 HTML」不再靠时间猜（**先改后印**与**先印后改**在时间轴上同形，时间猜不准）。

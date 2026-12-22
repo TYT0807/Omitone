@@ -164,7 +164,77 @@ function dropWork(dir) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 4.5) 换产物即比账（队列 #286 / 批次 475）
+// ---------------------------------------------------------------------------
+//
+// `npm run check` 第 34 项第 6 格**也**比页数，但它排在换产物之后：批次 464 那一发实测就是
+// 重印把 41 顶到 42，README 那句静默旧了一整轮，直到下一轮巡检才撞出来。改产物那一发自己
+// 不比，账就永远靠"下次正好有人跑 check" —— 与 build 收尾当场比体积账本是同一个道理。
+//
+// 判据⛔ 抄第三份：只薄委托真源 `tools/audit-manual-pages.js`（`scan` 认承诺、`auditPages` 下判定）。
+// 五格各占一格（AGENTS §2 #12）：`match`／`stale`／`blind`／`unreadable`／`nopages`，只有 `match`
+// 算过；读不出永远单独出声，⛔ 塌进"通过"。
+var PAGE_LABEL = 'README.md（工作树）';
+
+/** README 文本 + 刚印出的页数 → 五态判定（纯函数，逐格对照直接喂合成数）。 */
+function pageGate(readmeText, printedPages, label) {
+  var P = require('./audit-manual-pages.js');
+  var name = label || PAGE_LABEL;
+  if (typeof readmeText !== 'string' || !readmeText.length) {
+    return {
+      verdict: 'unreadable', readout: name + '（读不出）',
+      problems: [name + ' 读不到 —— 没有可比的承诺就不许当「已核对」，这一格单独站']
+    };
+  }
+  if (!Number.isFinite(Number(printedPages)) || Number(printedPages) <= 0) {
+    return {
+      verdict: 'nopages', readout: name + '（基准读不出）',
+      problems: [name + ' 那边有承诺，可这一份刚印出来的页数数不出（' + printedPages + '）—— ' +
+        '基准拿不到就不许比大小，⛔ 拿上一份印刷记录或 README 自己那个数顶上']
+    };
+  }
+  var s = P.scan(readmeText);
+  var res = P.auditPages([{
+    from: name, role: 'worktree', text: readmeText,
+    baseline: { state: 'ok', pages: Number(printedPages), label: '刚印出的这一份' }
+  }], false);
+  return {
+    verdict: res.ok ? 'match' : (s.claims.length ? 'stale' : 'blind'),
+    readout: res.readouts[0] || (name + '（读数没打印）'),
+    problems: res.problems
+  };
+}
+
+/** 从盘上取那两枚读数再判：`main()` 收尾与 `pagecheck` 子命令走同一发，⛔ 两条路各写一份判据。 */
+function runPageCheck(root, printedPages, label) {
+  var dir = root || ROOT;
+  var txt = null;
+  try { txt = fs.readFileSync(path.join(dir, 'README.md'), 'utf8'); } catch (e) { txt = null; }
+  var pages = printedPages;
+  if (pages == null) {
+    var base = require('./audit-manual-pages.js').realPagesFromFile(dir);
+    pages = base.state === 'ok' ? base.pages : NaN;
+  }
+  return pageGate(txt, pages, label);
+}
+
 async function main() {
+  var argv = process.argv.slice(2);
+  // `npm run manual -- pagecheck [--root=<目录>]`：只比账、不重印 —— 发布链复量与摘刀都要这一发
+  if (argv[0] === 'pagecheck') {
+    var rootArg = null;
+    argv.forEach(function (a) { var m = /^--root=(.*)$/.exec(a); if (m) rootArg = m[1]; });
+    var pc0 = runPageCheck(rootArg || ROOT, null,
+      rootArg ? 'README.md（夹具 ' + path.basename(rootArg) + '）' : PAGE_LABEL);
+    console.log('  页数对账   ' + pc0.readout + ' —— 判定 ' + pc0.verdict);
+    if (pc0.verdict !== 'match') {
+      pc0.problems.forEach(function (p) { console.error('  ✗ ' + p); });
+      console.error('  五格各占一格 match／stale／blind／unreadable／nopages —— 只有 match 退 0');
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (!fs.existsSync(SRC)) {
     console.error('找不到源文件 ' + path.relative(ROOT, SRC));
     process.exitCode = 1;
@@ -250,6 +320,20 @@ async function main() {
     '  src ' + srcSha.slice(0, 12) + ' / pdf ' + String(info.sha256).slice(0, 12) +
     ' / created ' + (info.created || '读不出'));
   console.log('');
+  // 换产物即比账（队列 #286）：这一发的新基准就是刚印出的 `info.pages`，**当场**比 README 那句承诺
+  var pc = runPageCheck(ROOT, info.pages);
+  console.log('  页数对账   ' + pc.readout + ' —— 判定 ' + pc.verdict +
+    (pc.verdict === 'match' ? '（比的就是刚印出的这一份）' : ''));
+  if (pc.verdict !== 'match') {
+    console.error('');
+    pc.problems.forEach(function (p) { console.error('  ✗ ' + p); });
+    console.error('说明书已经印好、留在盘上（回滚它只会丢掉正确的那一份），要改的是 README 那一处数字。' +
+      '⛔ 为了这条红去放宽 `tools/audit-manual-pages.js` 的判据，也⛔ 把 `npm run check` 当兜底 —— ' +
+      '那一格排在换产物之后，等不到它。');
+    process.exitCode = 1;
+    return;
+  }
+
 
   console.log('完成。改内容请改 ' + path.relative(ROOT, SRC).replace(/\\/g, '/') + ' 再跑一次本命令。\n');
 }
@@ -266,7 +350,9 @@ module.exports = {
   textSha: textSha,
   sha256: sha256,
   readPdfCreated: readPdfCreated,
-  verify: verify
+  verify: verify,
+  pageGate: pageGate,
+  runPageCheck: runPageCheck
 };
 
 if (require.main === module) {
