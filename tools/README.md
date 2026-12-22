@@ -1543,6 +1543,15 @@ npm run concat:check   # 只校验（不一致退出码 1）
 ZIP 由脚本自己写（`zlib.deflateRawSync` + 自实现 crc32），
 条目名以 UTF-8 写入（通用位标记 `0x0800`）。
 
+**收尾还有一发「换包即比体积账本」**（队列 #279，批次 468）：写完 zip 之后当场拿 `tools/audit-readme-size.js`
+把 README §12.1 那本账对着**刚写出的这一枚包**逐格比一遍 —— 漂了就逐条点名并把退出码置 1，账本没回填就别想从这里走出去。
+为什么装在 build 而不是 `check.js`：六件套里 `npm test` 那一发排在**换包之前**，它交回的绿对的是上一枚 zip ——
+批次 464 与批次 467 两轮都是这么让账本悄悄旧一版、再被下一发偶然跑到的 `npm test` 撞红的（发预览包那一轮尤其如此）。
+⛔ 把这一发摘掉或降成只警告：**判据退化那一刀实测过**（`.workbuddy/probe279c-1fd1c8df.log`）—— 摘掉「有 problems 就红」
+那一支之后，漂着的账本照样打印「已对着刚写出的 omitone-1.3.4.zip…逐格比过」，绿线说得最满、实际什么都没拦（§2 第 21 条）。
+读不出的几种成因各占一格且**不挡构建**（`no-audit`／`no-zip`／`unreadable-actual`／`no-readme`／`unreadable-verdict`／`audit-threw`），
+⛔ 塌进「这一格过了」；判据住在 `audit-readme-size.js`，`build.js` 只做翻态（薄委托，⛔ 抄第二份比较逻辑）。
+
 ## manual-pdf.js
 
 ```bash

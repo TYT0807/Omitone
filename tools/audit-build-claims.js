@@ -456,6 +456,40 @@ function selftest() {
   record('面单没跑成时总判不许绿', g18.reds.length > 0 && g18.unreadable.length > 0,
     g18.reds.length + ' 条红 / ' + g18.unreadable.length + ' 条读不出');
 
+  // ⑲～㉔ 换包即比体积账本（队列 #279，批次 468）—— 判据住在 audit-readme-size.js，这里撞的是**翻态那一层**：
+  //       三态必须各自独立，尤其「没量到」不许塌进 ok（AGENTS §2 第 12 条）。
+  var bmod = null;
+  try { bmod = require(path.join(ROOT, 'tools', 'build.js')); } catch (eBm) { bmod = null; }
+  var SLC = bmod && bmod.sizeLedgerCheck;
+  record('换包即比：build.js 把翻态那一层导得出来（导不出整族都读不出）', typeof SLC === 'function',
+    typeof SLC);
+  var A_OK = { verdict: 'ok', zipName: 'omitone-1.3.4.zip', entries: 135 };
+  var AUDIT_OK = { auditPages: function () { return { problems: [], readouts: ['README.md（工作树）(10 行 / 13 处承诺)'] }; } };
+  var l20 = typeof SLC === 'function' ? SLC({ audit: AUDIT_OK, actual: A_OK, readmeText: 'x' }) : { state: 'no-fn' };
+  record('换包即比：账本对上时只报 ok，且带回量的是哪一枚包', l20.state === 'ok' &&
+    l20.zipName === 'omitone-1.3.4.zip' && l20.readouts.length === 1, l20.state + ' / ' + l20.zipName);
+  var l21 = typeof SLC === 'function' ? SLC({
+    audit: { auditPages: function () { return { problems: ['第 743 行体积写 252 KB，实际 251 KB', '第 745 行占比写 6.3%，应是 6.2%'], readouts: [] }; } },
+    actual: A_OK, readmeText: 'x'
+  }) : { state: 'no-fn' };
+  record('换包即比：数字漂了要红并逐条点名（不是笼统一句"不一致"）', l21.state === 'drift' && l21.lines.length === 2,
+    l21.state + ' / ' + l21.lines.length + ' 条');
+  var l22 = typeof SLC === 'function' ? SLC({ audit: AUDIT_OK, actual: { verdict: 'missing-zip' }, readmeText: 'x' }) : { state: 'no-fn' };
+  var l22b = typeof SLC === 'function' ? SLC({ audit: AUDIT_OK, actual: null, readmeText: 'x' }) : { state: 'no-fn' };
+  record('换包即比：没有 zip／量回来不是对象 各占一格（不当通过）', l22.state === 'no-zip' &&
+    l22b.state === 'unreadable-actual', l22.state + ' / ' + l22b.state);
+  var l23 = typeof SLC === 'function' ? SLC({ audit: null, actual: A_OK, readmeText: 'x' }) : { state: 'no-fn' };
+  var l23b = typeof SLC === 'function' ? SLC({ audit: { auditPages: function () { return { readouts: [] }; } },
+    actual: A_OK, readmeText: 'x' }) : { state: 'no-fn' };
+  record('换包即比：尺导不出／没交回 problems 数组 各占一格（不当通过）', l23.state === 'no-audit' &&
+    l23b.state === 'unreadable-verdict', l23.state + ' / ' + l23b.state);
+  var l24 = typeof SLC === 'function' ? SLC({ audit: AUDIT_OK, actual: A_OK, readmeText: '' }) : { state: 'no-fn' };
+  var l24b = typeof SLC === 'function' ? SLC({
+    audit: { auditPages: function () { throw new Error('剥注释真源读不到'); } }, actual: A_OK, readmeText: 'x'
+  }) : { state: 'no-fn' };
+  record('换包即比：README 读不回文本／那把尺当场抛异常 各占一格', l24.state === 'no-readme' &&
+    l24b.state === 'audit-threw', l24.state + ' / ' + l24b.state);
+
   var bad = cells.filter(function (c) { return !c.ok; });
   cells.forEach(function (c) {
     console.log((c.ok ? '  [ok]   ' : '  [FAIL] ') + c.label + ' → ' + c.detail);

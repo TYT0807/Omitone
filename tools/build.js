@@ -208,6 +208,47 @@ function copyRecursive(from, to) {
 }
 
 // ---------------------------------------------------------------------------
+/**
+ * 换包那一刻把 README 的体积账本对着**刚写出来的这一枚 zip** 比一遍（队列 #279，批次 468）。
+ *
+ * 判据本身不住在这里 —— 真源是 `tools/audit-readme-size.js`，这里只把它的读数翻成三态：
+ * `ok` / `drift` / 「这一格没量到」（AGENTS §2 第 12 条：读不出单独占一格，不许压成通过）。
+ * 参数全从 `deps` 喂进来、连那把尺都由调用方交，是为了让对账尺能拿**假包假账本**逐格撞它，
+ * 而不是正则抄一份判据（§2 第 18 条同一件事两种写法）。
+ */
+function sizeLedgerCheck(deps) {
+  var d = deps || {};
+  var audit = d.audit;
+  if (!audit || typeof audit.auditPages !== 'function') {
+    return { state: 'no-audit', lines: ['体积账本那把尺导不出 `auditPages` —— 换包这一发压根没比过（读不出，不当通过）'], readouts: [] };
+  }
+  var act = d.actual;
+  if (!act || typeof act !== 'object') {
+    return { state: 'unreadable-actual', lines: ['量回来的不是一份对象 —— 没有基准就没资格说"对上了"（不当通过）'], readouts: [] };
+  }
+  if (act.verdict !== 'ok') {
+    return { state: 'no-zip', lines: ['体积账本这一格**没量到**：' + (act.verdict || '读不出') +
+      ' —— 没有包就没有「用户下载到的字节」这份真源（单独占一格，不当通过）'], readouts: [] };
+  }
+  if (typeof d.readmeText !== 'string' || !d.readmeText) {
+    return { state: 'no-readme', lines: ['README.md 读不回文本 —— 账本不在就等于没比，不许读成"这一格过了"'], readouts: [] };
+  }
+  var res = null;
+  try {
+    res = audit.auditPages([{ text: d.readmeText, from: d.from || 'README.md（工作树）' }], act);
+  } catch (eAudit) {
+    return { state: 'audit-threw', lines: ['体积账本跑挂了：' + String((eAudit && eAudit.message) || eAudit)], readouts: [] };
+  }
+  if (!res || !Array.isArray(res.problems)) {
+    return { state: 'unreadable-verdict', lines: ['体积账本没交回 `problems` 数组（读到 ' +
+      JSON.stringify(res && typeof res === 'object' ? Object.keys(res) : res) + '）—— 读不出不当通过'], readouts: [] };
+  }
+  if (res.problems.length) {
+    return { state: 'drift', lines: res.problems, readouts: res.readouts || [], zipName: act.zipName, entries: act.entries };
+  }
+  return { state: 'ok', lines: [], readouts: res.readouts || [], zipName: act.zipName, entries: act.entries };
+}
+
 // 主流程
 // ---------------------------------------------------------------------------
 function main() {
@@ -366,6 +407,37 @@ function main() {
     (byName.length ? byName.map(function (f) { return f.name; }).join(', ') : '无（EXCLUDE 名单 ' + EXCLUDE.length + ' 枚都没命中）'));
   console.log('        收集面 ' + collected + ' 枚 → 进包 ' + entries.length + ' 枚');
   console.log('');
+  // ---- 换包即比体积账本（队列 #279，批次 468）----
+  // 六件套②那发绿，量的是**当时盘上那枚 zip**；发预览包（⑥）紧跟着 `npm run build` 就把包换了，
+  // 于是 README 的体积账本当场变旧却一句不出 —— 批次 464 与批次 467 两轮都是下一发 `npm test`
+  // 偶然跑到才发现。⛔ 把这一格挪进 `check.js`：那一条不在发布链上，而 build 是唯一产出
+  // 「用户下载到的字节」的动作，**换包的这一刻**才是它该出声的时刻。
+  var ledger;
+  try {
+    var ledgerAudit = require('./audit-readme-size.js');
+    ledger = sizeLedgerCheck({
+      audit: ledgerAudit,
+      actual: ledgerAudit.measure(),
+      readmeText: fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+    });
+  } catch (eLedger) {
+    ledger = { state: 'audit-threw', lines: ['体积账本这一发起不来：' + String((eLedger && eLedger.message) || eLedger)], readouts: [] };
+  }
+  if (ledger.state === 'ok') {
+    console.log('  体积账本   已对着刚写出的 ' + ledger.zipName + '（' + ledger.entries + ' 个条目）逐格比过 ' +
+      (ledger.readouts.length ? ledger.readouts.join(' + ') : '**读出数没交回来**'));
+  } else if (ledger.state === 'drift') {
+    console.log('');
+    ledger.lines.forEach(function (l) { console.log('    × ' + l); });
+    console.log('  ⛔ 包换了而 README 的体积账本没回填 —— 改的是 README 那几处数字（同一判据见 `npm run check` 第 34 项第 8 格），' +
+      '⛔ 改那把尺、也⛔ 把这一发从 build 里摘掉');
+    process.exitCode = 1;
+  } else {
+    console.log('');
+    ledger.lines.forEach(function (l) { console.log('    ! ' + l); });
+    console.log('  ⚠️ 体积账本这一格**没量到**（' + ledger.state + '）—— 单独占一格：不挡这一发，也不许当"已核对"');
+  }
+  console.log('');
 }
 
 // 让对账尺能把这一张嘴**当函数调**（而不是正则抄一份名单，§2 #18/#23）。
@@ -381,5 +453,6 @@ module.exports = {
   INCLUDE: INCLUDE,
   EXCLUDE: EXCLUDE,
   EXCLUDE_EXT: EXCLUDE_EXT,
-  isExcluded: isExcluded
+  isExcluded: isExcluded,
+  sizeLedgerCheck: sizeLedgerCheck
 };

@@ -13310,7 +13310,7 @@ function checkBuildClaims() {
     selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
   }
   if (mc) cells = Number(mc[1]);
-  var BUILD_SELF_MIN_CELLS = 19;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163）
+  var BUILD_SELF_MIN_CELLS = 25;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163；批次 468 随「换包即比」6 格钉到 25）
   var callSites = -1;
   var toolSrc = '';
   try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
@@ -13356,7 +13356,13 @@ function checkBuildClaims() {
     '缺 zip／缺目录／两处为空 各占一格',
     '名单为空数组 → no-spec（不当通过）',
     '扩展名承诺换族：新族违约要红、旧族不再报',
-    '面单没跑成时总判不许绿'
+    '面单没跑成时总判不许绿',
+    '换包即比：build.js 把翻态那一层导得出来（导不出整族都读不出）',
+    '换包即比：账本对上时只报 ok，且带回量的是哪一枚包',
+    '换包即比：数字漂了要红并逐条点名（不是笼统一句"不一致"）',
+    '换包即比：没有 zip／量回来不是对象 各占一格（不当通过）',
+    '换包即比：尺导不出／没交回 problems 数组 各占一格（不当通过）',
+    '换包即比：README 读不回文本／那把尺当场抛异常 各占一格'
   ];
   if (!selfErr) {
     BUILD_CELLS.forEach(function (needle) {
