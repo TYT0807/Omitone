@@ -81,18 +81,35 @@ const CHECK = path.join('tools', 'check.js');
 const TOOLS_DIR = 'tools';
 const SPAWN_TIMEOUT_MS = 120000;
 
-// ---- 中文数字（只收文档里真出现过的那几个写法；认不出来交 null，**绝不猜**，口径同 AGENTS §2 #18）----
-const CN = {
-  零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
-  十一: 11, 十二: 12, 十三: 13, 十四: 14, 十五: 15, 十六: 16, 十七: 17, 十八: 18, 十九: 19, 二十: 20,
-};
+// ---- 中文数字（口径同 AGENTS §2 #18：认不出来交 null，**绝不猜**）----
+// 单位表只此一份，字符类 `NUM` 由它拼出来 —— ⛔ 手抄第二份字符类（§2 #18 那一族）。
+// 历轮那张表把「十一…二十」逐枚列死，于是「二十六」这一形被 `NUM` 贪婪吃进来、再由表判成**读不出**
+// （退码 2）：文档一句自然写法就把「数不清」冒充成了「数错了」，作者只能把中文数改成阿拉伯数字迁就尺
+// —— 现场取证（`.workbuddy/dsc469-1fd1c8df.log` 那一发「不是认得的数字写法」+ EXIT=2）。
+// 边界照旧窄：百以上、「廿」、「几」仍交 null —— 那是要先加对照格才谈得上扩的射程，不是顺手认的写法。
+const CN_UNIT = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 // ⚠️ `两` 也要在字符类里 —— 真文档现在一枚都没写过它（用的都是五／六／九／十／十二／十七／十八／十五），
 //   但少了它，哪天有人写「跑两格」这一族会**静默扫到 0 枚**，而 0 枚正是最坏的那种绿。
-const NUM = '(\\d+|[零一二三四五六七八九十两]+)';
+const NUM = '(\\d+|[' + Object.keys(CN_UNIT).join('') + '十]+)';
+function numCn(s) {
+  if (typeof s !== 'string' || !s) return null;
+  var at = s.indexOf('十');
+  if (at === -1) return s.length === 1 && CN_UNIT[s] !== undefined ? CN_UNIT[s] : null;
+  if (s.indexOf('十', at + 1) !== -1) return null;                 // 两枚「十」数不清，不猜
+  var head = s.slice(0, at);
+  var tail = s.slice(at + 1);
+  var tens;
+  if (head === '') tens = 1;                                       // 十五 = 15
+  else if (head.length === 1 && CN_UNIT[head] !== undefined && head !== '零' && head !== '两') tens = CN_UNIT[head];
+  else return null;
+  if (tail === '') return tens * 10;                               // 二十 = 20
+  if (tail.length !== 1 || CN_UNIT[tail] === undefined || tail === '零') return null;
+  return tens * 10 + CN_UNIT[tail];                                // 二十六 = 26
+}
 function num(s) {
   if (s == null) return null;
   if (/^\d+$/.test(s)) return Number(s);
-  return CN[s] === undefined ? null : CN[s];
+  return numCn(s);
 }
 
 // ---- ① 表里那一族：手抄「某把尺 --selftest 跑 N 格 / 先跑 N 格自证」 ----
@@ -507,6 +524,18 @@ function selftest() {
   t('数字写法：阿拉伯与中文都读得回（含「两」—— 少了它，「跑两格」会静默扫到 0 枚）',
     num('15') === 15 && num('五') === 5 && num('二十') === 20 && num('十七') === 17 && num('两') === 2);
   t('数字写法：认不出来交 null，绝不猜', num('逐') === null && num('') === null && num(undefined) === null);
+  // 队列 288 那一形：历轮只到「二十」，写「跑二十六格」就被判成读不出（数不清冒充数错了）
+  t('数字写法：复合中文数读得回（二十一／二十六／三十五／八十八／九十／九十九）',
+    num('二十一') === 21 && num('二十六') === 26 && num('三十五') === 35 &&
+    num('八十八') === 88 && num('九十') === 90 && num('九十九') === 99);
+  t('数字写法：「十」打头的复合形与单字同一条路（十／十五／十九）',
+    num('十') === 10 && num('十五') === 15 && num('十九') === 19);
+  t('数字写法：认不出仍交 null（百以上／廿／几／两枚十／两十／零十）—— 边界不顺手扩',
+    num('一百') === null && num('廿五') === null && num('十几') === null &&
+    num('十十五') === null && num('两十') === null && num('零十') === null);
+  t('数字写法：字符类与单位表同一本账（`NUM` 由 `CN_UNIT` 拼出，认不了的字压根进不来）',
+    new RegExp('^' + NUM + '$').test('二十六') && !new RegExp('^' + NUM + '$').test('廿六') &&
+    Object.keys(CN_UNIT).every(k => NUM.indexOf(k) >= 0) && NUM.indexOf('廿') < 0);
 
   // ① 表里那一族（夹具照抄真表里真出现过的三种写法）
   const tbl = [
@@ -514,12 +543,14 @@ function selftest() {
     '| `beta.js` | `node tools/beta.js`（`--json` 出机器可读）；被 `check.js` 第 24 项调用 | 先跑 9 格自证再出结论 |',
     '| `gamma.js` | `--selftest` 跑逐格自证，**格数由它自己打印的那一行读回来**、不在文档里手抄 | 丙 |',
     '| `delta.js` | `--selftest` 跑三格逐格对照 | 丁 |',
+    '| `zeta.js` | `node tools/zeta.js`（`--selftest` 跑二十六格逐格对照） | 庚 |',
     '正文里提到 `eps.js` 但不是表格行，而且跑 7 格',
   ];
   const rows = tableClaims(tbl);
-  t('① 表里声称了格数的收进来（三种写法各一枚：跑N格 / N格自证 / 跑N格对照）',
-    rows.length === 3 && rows[0].tool === 'alpha.js' && rows[0].claimed === 15 &&
-    rows[1].tool === 'beta.js' && rows[1].claimed === 9 && rows[2].tool === 'delta.js' && rows[2].claimed === 3);
+  t('① 表里声称了格数的收进来（四枚：跑N格 / N格自证 / 跑N格对照 / 复合中文数二十六）',
+    rows.length === 4 && rows[0].tool === 'alpha.js' && rows[0].claimed === 15 &&
+    rows[1].tool === 'beta.js' && rows[1].claimed === 9 && rows[2].tool === 'delta.js' && rows[2].claimed === 3 &&
+    rows[3].tool === 'zeta.js' && rows[3].claimedRaw === '二十六' && rows[3].claimed === 26);
   t('① 「格数由它自己打印的那一行读回来」那一族**不该**被收进来（它是真源，不是手抄）',
     rows.every(r => r.tool !== 'gamma.js'));
   t('① 非表格行不收（哪怕它写了"跑 7 格"）', rows.every(r => r.tool !== 'eps.js'));
