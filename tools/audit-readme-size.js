@@ -24,6 +24,8 @@
 var fs = require('fs');
 var path = require('path');
 var zlib = require('zlib');
+// 挂载问句要对着**有效行**问，剥注释一律薄委托真源（AGENTS §5：剥注释只有一把尺，⛔ 抄第二份）。
+var stripComments = require('./strip-comments.js');
 
 var ROOT = path.join(__dirname, '..');
 
@@ -438,6 +440,63 @@ function fakeActual() {
   };
 }
 
+/**
+ * 挂载问句（队列 #280）：只认「有效行里的调用」，不认「子串在场」。
+ *
+ * 上一版是四枚裸子串在整份 `check.js` 里找：`--selftest` 有 60 处活行、`audit-readme-size.js`
+ * 有一处只躺在注释里 —— 把调用行整段注释掉，这一格照旧绿（批次 465 现场证人
+ * `.workbuddy/reverse465e-1fd1c8df.log`）。两味药：先剥注释再问，且每枚 needle 都得是**这把尺自己的形状**。
+ * 第三味是**枚数**（`min: [1, 2]`）：工作树与门面两处 `auditPages` 都得在场 —— 只问"有没有"时，把两处
+ * 一起注释掉照旧绿（摘刀 E4 现场，`.workbuddy/probe280-1fd1c8df.log`）。
+ * 返回三态：`ok` / `unwired` / `unreadable-src`（源码读不到单独占一格，⛔ 塌进「没扫到 = 全绿」，§2 #12）。
+ */
+var MOUNT_PROBES = [
+  { name: '跑这把尺的逐格对照', win: 3, res: [/audit-readme-size\.js/, /--selftest/] },
+  { name: 'require 这把尺并调 auditPages', win: 0, res: [/require\(\s*['"][^'"]*audit-readme-size\.js['"]\s*\)/, /sizeAudit\.auditPages\s*\(/], min: [1, 2] },
+  { name: '门面那一发对着稳定包量', win: 0, res: [/\.readTruth\(\)/, /sizeAudit\.measure\(\s*[^)\s]/] }
+];
+
+function probeHit(lines, p) {
+  var sets = p.res.map(function (re) {
+    var idx = [];
+    for (var i = 0; i < lines.length; i++) if (re.test(lines[i])) idx.push(i);
+    return idx;
+  });
+  for (var s = 0; s < sets.length; s++) if (sets[s].length < ((p.min && p.min[s]) || 1)) return 0;
+  if (!p.win) return sets[0][0] + 1;
+  var a = sets[0], rest = sets.slice(1);
+  for (var i = 0; i < a.length; i++) {
+    var near = rest.every(function (idx) {
+      return idx.some(function (n) { return Math.abs(n - a[i]) <= p.win; });
+    });
+    if (near) return a[i] + 1;
+  }
+  return 0;
+}
+
+function mountWiring(src, probes) {
+  var ps = probes || MOUNT_PROBES;
+  var names = ps.map(function (p) { return p.name; });
+  var text = (typeof src === 'string') ? src : '';
+  if (!text) return { state: 'unreadable-src', scanned: 0, hits: [], misses: names.slice() };
+  var lines = stripComments.strip(text).split(/\r?\n/);
+  var hits = [], misses = [];
+  ps.forEach(function (p) {
+    var at = probeHit(lines, p);
+    if (at > 0) hits.push({ name: p.name, line: at }); else misses.push(p.name);
+  });
+  return { state: misses.length ? 'unwired' : 'ok', scanned: lines.length, hits: hits, misses: misses };
+}
+
+/** 把 mountWiring 的读数翻成格子话：只问名单里那几枚探针，读不到源码永远单独出声。 */
+function mountVerdict(res, wantNames, fileLabel) {
+  if (res.state === 'unreadable-src') return '读不到 ' + fileLabel + ' —— 读不出当失败，不许当没挂';
+  var miss = res.misses.filter(function (n) { return wantNames.indexOf(n) >= 0; });
+  if (miss.length) return '有效行里没扫到：' + miss.join(' / ') +
+    ' —— 调用行被注释掉或被删掉都是这一形（⛔ 改回整段子串，那正是队列 #280 的假绿）';
+  return 'ok';
+}
+
 function runSelfTest() {
   var actual = fakeActual();
   var base = compare(CLEAN_TABLE, '干净样例', actual);
@@ -481,16 +540,13 @@ function runSelfTest() {
   // 盘上这几格数字就退回"只能靠人肉心算"（AGENTS §5「留在链外的套件会无声腐烂」同一族）。
   var checkSrc = '';
   try { checkSrc = fs.readFileSync(path.join(ROOT, 'tools', 'check.js'), 'utf8'); } catch (e) { checkSrc = ''; }
-  var needles = ["require('./audit-readme-size.js')", '.auditPages(', 'audit-readme-size.js', '--selftest'];
-  var unwired = needles.filter(function (s) { return checkSrc.indexOf(s) === -1; });
-  cells.push(['check.js 真的挂了这把尺（挂载对照）', checkSrc && unwired.length === 0 ? 'ok' :
-    (checkSrc ? '缺：' + unwired.join(' / ') : '读不到 tools/check.js —— 读不出当失败')]);
+  var sizeMount = mountWiring(checkSrc);
+  cells.push(['check.js 真的挂了这把尺（挂载对照）',
+    mountVerdict(sizeMount, ['跑这把尺的逐格对照', 'require 这把尺并调 auditPages'], 'tools/check.js')]);
   // 门面那一格也得有尺（队列 #275）：以前 check.js 在实验支线上只写一句「main 门面由稳定工作树
   // 自核」就放行，而全仓没有任何一条 check 跑过稳定工作树 —— 用户默认看到的那一页其实没人量。
-  var facadeMount = /readTruth\(\)/.test(checkSrc) && /\.measure\(\s*[^)\s]/.test(checkSrc);
-  cells.push(['门面那一格对着稳定包量（挂载对照）', checkSrc ? (facadeMount ? 'ok' :
-    'check.js 里没扫到 readTruth() + 带包名的 measure(...) 那一发 —— 门面又退回没有尺盯着') :
-    '读不到 tools/check.js —— 读不出当失败']);
+  cells.push(['门面那一格对着稳定包量（挂载对照）',
+    mountVerdict(sizeMount, ['门面那一发对着稳定包量'], 'tools/check.js')]);
   // 传包名时必须量**那一枚**，不许被工作树 manifest 顶掉（顶掉了门面量的还是实验包）
   var ghost = measure('omitone-0.0.0-selftest.zip');
   cells.push(['指定包名时按那一枚取真源（override 对照）',
@@ -503,6 +559,54 @@ function runSelfTest() {
   try { toolsDoc = fs.readFileSync(path.join(ROOT, 'tools', 'README.md'), 'utf8'); } catch (e) { toolsDoc = ''; }
   cells.push(['tools/README.md 登记了这把尺（登记对照）', toolsDoc ? (toolsDoc.indexOf('audit-readme-size.js') >= 0 ? 'ok' :
     '没扫到 `audit-readme-size.js` 这个名字') : '读不到 tools/README.md —— 读不出当失败']);
+
+  // ---- 挂载问句自己的逐格夹具（队列 #280）：真盘那一发之外，还得证明「注释掉」这一形抓得住 ----
+  var MSRC = [
+    "var p = path.join(__dirname, 'audit-readme-size.js');",
+    "spawnSync(process.execPath, [p, '--selftest']);",
+    "var sizeAudit = require('./audit-readme-size.js');",
+    "var sizeTruth = require('./audit-release-line-claims.js').readTruth();",
+    'var sizeStable = sizeAudit.measure(sizeStableZip);',
+    'var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);',
+    'var sizeFacadeRes = sizeAudit.auditPages([{ text: sizeFacade.text }], sizeStable);'
+  ].join('\n');
+  var mClean = mountWiring(MSRC);
+  cells.push(['挂载夹具：干净那形三枚探针全命中且都带回行号',
+    (mClean.state === 'ok' && mClean.hits.length === 3 && mClean.hits.every(function (h) { return h.line > 0; }))
+      ? 'ok' : '读到 ' + JSON.stringify(mClean)]);
+  // 摘刀现场那一形：require 还在、两处 `auditPages` 都被注释掉 —— 链路断了但裸子串照旧在场（队列 #280 E4）
+  var mComment = mountWiring(MSRC
+    .replace('var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);', '// var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);')
+    .replace('var sizeFacadeRes = sizeAudit.auditPages([{ text: sizeFacade.text }], sizeStable);',
+      '// var sizeFacadeRes = sizeAudit.auditPages([{ text: sizeFacade.text }], sizeStable);'));
+  cells.push(['挂载夹具：调用行整段注释掉要红（批次 465 那发假绿）',
+    (mComment.state === 'unwired' && mComment.misses.length === 1 &&
+      mComment.misses[0] === 'require 这把尺并调 auditPages') ? 'ok' : '读到 ' + JSON.stringify(mComment)]);
+  var mAll = mountWiring(MSRC.split('\n').map(function (l) { return '// ' + l; }).join('\n'));
+  cells.push(['挂载夹具：整段只剩注释要三枚全红，且扫描面不为空',
+    (mAll.state === 'unwired' && mAll.misses.length === 3 && mAll.scanned > 0) ? 'ok' : '读到 ' + JSON.stringify(mAll)]);
+  var mNone = mountWiring('');
+  cells.push(['挂载夹具：源码读不到单独占一格（⛔ 塌成 ok 或 0 枚）',
+    (mNone.state === 'unreadable-src' && mNone.scanned === 0 && mNone.misses.length === 3) ? 'ok' : '读到 ' + JSON.stringify(mNone)]);
+  // 邻接窗那一发要把两枚针脚**真的挪开**：只插几行垫纸不够 —— `require('./audit-readme-size.js')`
+  // 那一行自己就带着尺名，`--selftest` 离它一行照样命中，测的是夹具而不是窗（AGENTS §5 判据自指同一族）。
+  var MFAR = [
+    "var p = path.join(__dirname, 'audit-readme-size.js');",
+    "var sizeAudit = require('./audit-readme-size.js');",
+    "var sizeTruth = require('./audit-release-line-claims.js').readTruth();",
+    'var sizeStable = sizeAudit.measure(sizeStableZip);',
+    'var sizeRes = sizeAudit.auditPages(sizePages, sizeAct);',
+    'var sizeFacadeRes = sizeAudit.auditPages([{ text: sizeFacade.text }], sizeStable);',
+    'var f1 = 1; var f2 = 2; var f3 = 3; var f4 = 4;',
+    "spawnSync(process.execPath, [p, '--selftest']);"
+  ].join('\n');
+  var mFar = mountWiring(MFAR);
+  cells.push(['挂载夹具：针脚挪出邻接窗不许猜成命中',
+    (mFar.state === 'unwired' && mFar.misses.length === 1 && mFar.misses[0] === '跑这把尺的逐格对照')
+      ? 'ok' : '读到 ' + JSON.stringify(mFar)]);
+  cells.push(['挂载对照：真盘 tools/check.js 三枚全命中（证人在场）',
+    (sizeMount.state === 'ok' && sizeMount.hits.length === 3 && sizeMount.scanned > 0) ? 'ok' :
+      '真盘读到 ' + JSON.stringify({ state: sizeMount.state, misses: sizeMount.misses, scanned: sizeMount.scanned })]);
 
   var bad = cells.filter(function (c) { return c[1] !== 'ok'; });
   console.log('自检 ' + (cells.length - bad.length) + ' / ' + cells.length + ' 格通过');
@@ -534,6 +638,6 @@ function main() {
   console.log(JSON.stringify(actual, null, 2));
 }
 
-module.exports = { measure: measure, auditPages: auditPages, readZipEntries: readZipEntries, readPackList: readPackList, sectionOf: sectionOf, tableRows: tableRows, expected: expected, CLEAN_TABLE: CLEAN_TABLE, fakeActual: fakeActual };
+module.exports = { measure: measure, auditPages: auditPages, mountWiring: mountWiring, mountVerdict: mountVerdict, MOUNT_PROBES: MOUNT_PROBES, readZipEntries: readZipEntries, readPackList: readPackList, sectionOf: sectionOf, tableRows: tableRows, expected: expected, CLEAN_TABLE: CLEAN_TABLE, fakeActual: fakeActual };
 
 if (require.main === module) main();

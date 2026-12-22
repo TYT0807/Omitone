@@ -1217,6 +1217,15 @@ git 便一直挂着那句 `LF will be replaced by CRLF the next time Git touches
       **结构上永远走不到**（任一格红必然退出码非 0，被前一句抢先接管），而报出来的取证是自检的
       **最后一行**（一句 `[ok]`）—— 看着像"读数没打印"，真相是"17/18"。判据：**分两半各占一格**
       （某一格红 → 点名是哪一格；连格子名单都没交出来 → 才是读不出）。
+      ⚠️ **批次 469 后记（2026-12-22，队列 #280）**：上面「自带二十格对照」是**当时读数**，现行分母
+      现读 `node tools/audit-readme-size.js --selftest` 那一行（本轮量回 26）。同一轮改的是**挂载问句
+      自己的形状**：旧版拿四枚裸子串在整份 `tools/check.js` 里找 `audit-readme-size.js` / `--selftest`
+      / `.auditPages(`，而 `--selftest` 在 check.js 里有 60 处活行 —— 把真正那一发调用整段注释掉，
+      这一格照旧绿（批次 465 现场证人 `.workbuddy/reverse465e-1fd1c8df.log`）。三味药：**先剥注释**
+      （薄委托 `tools/strip-comments.js`，⛔ 抄第二份）、**每枚 needle 得是这把尺自己的形状**（带邻接
+      窗，针脚挪出窗不许猜成命中）、**加一枚数**（`min: [1, 2]` —— 工作树与门面两处 `auditPages` 都得
+      在场；只问"有没有"时把两处一起注释掉照旧绿，摘刀 E4 现场 `.workbuddy/probe280-1fd1c8df.log`）。
+      本轮只硬化了「调用点」这一族，仓里其余静态针脚未动，已排队列 #287。
 
 ### ORIG :1250 - [ ] **跑过 `npm run e2e` / 沙盒 / 探针之后，临时 profile 已经收了** ——
 

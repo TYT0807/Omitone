@@ -814,7 +814,7 @@ function checkUserEntryPoints() {
     var stRes = spawnSync(process.execPath, [sizePath, '--selftest'], { encoding: 'utf8', timeout: 60000 });
     var stTxt = String(stRes.stdout || '') + String(stRes.stderr || '');
     var stM = stTxt.match(/自检\s*(\d+)\s*\/\s*(\d+)\s*格通过/);
-    var SIZE_LEDGER_SELF_MIN_CELLS = 20;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+    var SIZE_LEDGER_SELF_MIN_CELLS = 26;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里；批次 469 随挂载夹具 6 格钉到 26）
     if (stRes.error) {
       problemsHere.push('体积账本的逐格对照没跑成：' + String(stRes.error.code || stRes.error.message));
     } else if (!stM) {
