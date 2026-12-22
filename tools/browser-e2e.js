@@ -3386,6 +3386,12 @@ var DOCTOR_LONG_REPLY = '这一节视频没播完就切走了，进度停在原�
 
 function startMockServer() {
   var requests = [];
+  // 批次 481 / 队列 #292 的反向验证刀口：**默认熄火**（ms=0 时下面那一发短路，行为逐字不变）。
+  // 两刃（照搬批次 471）：`ms>0` = 第 `afterN+1` 发起**整发晚到**（记录与响应一起延后），
+  // `ms<0` = 同一批**永不投递**（既不记账也不回话）。造的都是**取样时刻**，⛔ 生产行为。
+  var lateBatchMs = 0;
+  var lateBatchAfter = 0;
+  var lateSeen = 0;
   /**
    * 批次 78：站点自己那一发交卷请求的**服务端判决**。
    *
@@ -3565,7 +3571,13 @@ function startMockServer() {
         if (body.messages) prompt = body.messages.map(function (m) { return m.content; }).join('\n');
         else if (body.contents) prompt = body.contents[0].parts.map(function (p) { return p.text || ''; }).join('\n');
 
-        requests.push({ prompt: prompt });
+        // 刀口点一次、多处复用：**记录与响应一起延后**，这样"晚到"才是物理的
+        // （只延记录会让页面先填完账、再凭空补一条记录 —— 现实里不存在那一形，批次 481 第二发实测过）。
+        var lateArm = lateBatchMs !== 0 && lateSeen++ >= lateBatchAfter;
+        if (lateArm && lateBatchMs < 0) return;   // 第二刃：永不投递 ⇒ 页面永远等不到那一发
+        var lateThis = lateArm ? lateBatchMs : 0;
+        if (lateThis) setTimeout(function () { requests.push({ prompt: prompt, at: Date.now() }); }, lateThis);
+        else requests.push({ prompt: prompt, at: Date.now() });
 
         if (forcedStatus) {
           // 模拟服务商拒绝：401 = Key 无效（永久错误），402 = 账户欠费（"没钱"的真实报法），
@@ -3650,8 +3662,14 @@ function startMockServer() {
           id: 'mock', object: 'chat.completion',
           choices: [{ index: 0, message: { role: 'assistant', content: content }, finish_reason: finishReason }]
         };
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-        res.end(JSON.stringify(payload));
+        if (lateThis) setTimeout(function () {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+          res.end(JSON.stringify(payload));
+        }, lateThis);
+        else {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+          res.end(JSON.stringify(payload));
+        }
       });
       return;
     }
@@ -3675,7 +3693,12 @@ function startMockServer() {
         quizValidations: quizValidations,
         oldEngineSubmits: oldEngineSubmits,
         setStatus: function (code) { forcedStatus = code || 0; },
-        setResponseMode: function (mode) { responseMode = mode || ''; }
+        setResponseMode: function (mode) { responseMode = mode || ''; },
+        setLateBatch: function (ms, afterN) {
+          lateBatchMs = Number(ms) || 0;
+          lateBatchAfter = Number(afterN) || 0;
+          lateSeen = 0;
+        }
       });
     });
   });
@@ -4225,6 +4248,24 @@ async function waitFor(client, expression, timeoutMs) {
     if (Date.now() > deadline) return false;
     await sleep(300);
   }
+}
+
+/**
+ * 等生产侧这一轮**真发完**再读请求并集（批次 481 / 队列 #292 立的共用判据）。
+ *
+ * 一卷题是**分批发**的（实测 3 发：多选 / 单选+判断+填空 / 简答），而"等到第一发到达就 break"
+ * 的旧取样点读的是**当时已经在路上那些**：机器空闲时三发挤在几十毫秒内一起到、断言照样绿，
+ * 机器忙时并集只剩第 1 批 ⇒ 「整题清单齐全」这一族随机红。
+ * 等的是页面自己的完成信号（本轮题全部落到 DOM），⛔ 用"再睡 1.2 秒"这种自定的钟当齐 —— 晚到 3 秒照样打红。
+ * 两处取样点共用这一枚（§2 #18）；读不出（页面压根没题）交 `false`，不塌进"已发完"。
+ */
+async function waitQuizRoundLanded(client, timeoutMs) {
+  return await waitFor(client,
+    '(function(){var app=window._xxtApp;var qs=app._quizCurrentQuestions||[];' +
+    'if(!qs.length) return false;' +
+    'var d=app._resolveQuizAnswerDocument(null);' +
+    'for(var i=0;i<qs.length;i++){ if(!app._getQuizQuestionFilledValue(d,qs[i])) return false; }' +
+    'return true;})()', timeoutMs || 20000);
 }
 
 /**
@@ -9562,6 +9603,8 @@ SCENARIOS.push({
     await ctx.client.evaluate(
       'window._xxtApp.configs = Object.assign({}, window._xxtApp.configs, ' + JSON.stringify(cfg) + '); true'
     );
+    var lateMs = Number(process.env.OMITONE_E2E_LATE_BATCH || 0) || 0;
+    if (lateMs) ctx.mock.setLateBatch(lateMs, 1);   // 只在刀下点火：第 2 发起晚到（负数=永不投递）
     await ctx.client.evaluate('window._xxtApp._handleQuiz(null); true');
 
     var gotRequest = false;
@@ -9573,15 +9616,20 @@ SCENARIOS.push({
     check('提示词已发到模型接口', gotRequest, '请求数 +' + (ctx.mock.requests.length - before));
     if (!gotRequest) return;
 
+    // 批次 481 / 队列 #292：这一处与「多选交回模型」是同一族 —— 刀下（第 2 发起延后 3 秒）实测红两枚、
+    // 熄火红 0 枚（`.workbuddy/probe481s-run-1fd1c8df.log`），所以取样前先等这一轮真发完。
+    // 断言表达式一字未动，改的是"什么时候读并集"＋红的时候带不带得出话。
+    var landedRound = await waitQuizRoundLanded(ctx.client);
+    var reqLine = '请求 ' + (ctx.mock.requests.length - before) + ' 发 / 本轮题全部落地=' + landedRound;
     // 2026-10-31 批次定版 3 之后一卷发多个请求 —— 断言扫描全部请求的并集，
     // 别只看最后一条（末批可能只有填空/简答，没有单选题干）
     var prompt = ctx.mock.requests.slice(before).map(function (r) { return r.prompt; }).join('\n');
-    check('提示词含紧凑题型代号（形如 1|s|）', /\d+\|s\|/.test(prompt), prompt.slice(0, 140));
-    check('提示词含题干原文', prompt.indexOf('中国特色社会主义最本质的特征') !== -1);
-    check('提示词不含旧版 "Question 1 [" 样板', prompt.indexOf('Question 1 [') === -1);
-    check('提示词不含旧版逐题 JSON 示例', prompt.indexOf('"type": "single"') === -1);
+    check('提示词含紧凑题型代号（形如 1|s|）', /\d+\|s\|/.test(prompt), prompt.slice(0, 140) + ' —— ' + reqLine);
+    check('提示词含题干原文', prompt.indexOf('中国特色社会主义最本质的特征') !== -1, reqLine);
+    check('提示词不含旧版 "Question 1 [" 样板', prompt.indexOf('Question 1 [') === -1, reqLine);
+    check('提示词不含旧版逐题 JSON 示例', prompt.indexOf('"type": "single"') === -1, reqLine);
     check('提示词使用位置式输出示例（不含 "i":/键名样板）',
-      /输出:\["A"/.test(prompt) && prompt.indexOf('"i":0') === -1, prompt.slice(-80));
+      /输出:\["A"/.test(prompt) && prompt.indexOf('"i":0') === -1, prompt.slice(-80) + ' —— ' + reqLine);
 
     var filled = await waitFor(ctx.client,
       'document.getElementById("answer1001").value !== ""', 15000);
@@ -20138,7 +20186,57 @@ SCENARIOS.push({
       '}; return true;})()'
     );
 
+    // ===== 取证行（批次 481 / 队列 #292）=====
+    // 这一格在全量跑里红过两发（现读 `grep -n "填空题与简答题题干" .workbuddy/e2e466-1fd1c8df.log`），
+    // 而那五枚 `check` 一个 payload 都没带 —— 红出来只有标题：缺的是哪一道题、发过几发请求、
+    // 卷子这本缓存账脏没脏，日志里一个字都没有（177-F 那一格就是靠"取证行常印"归因的，同一手法）。
+    // ⛔ 这一发不动判据：五枚断言表达式逐字保留，只补第三枚参数；trace 行绿也印。
+    var STEMS = [['多选', '以下属于操作系统核心功能的有'], ['单选', '中国特色社会主义最本质的特征'],
+      ['填空', '一个完整的 IP 地址由'], ['简答', '简述数据库事务']];
+    await ctx.client.evaluate(
+      '(function(){window.__b481=[];window.addEventListener("message",function(e){' +
+      'var m=e&&e.data;if(m&&m.source==="xxt_app"&&m.type==="runtime_log")' +
+      'window.__b481.push({msg:String(m.msg||""),d:m.data||null});});return true;})()'
+    );
     var before = ctx.mock.requests.length;
+    var t0 = Date.now();
+    async function evidence(tag) {
+      var page = await ctx.client.evaluate(
+        '(function(){var out={ss:null,seen:-1,answered:"(读不出)",err:""};' +
+        'try{var ks=[];for(var i=0;i<sessionStorage.length;i++){var k=sessionStorage.key(i);' +
+        'if(k&&k.indexOf("omitone.quiz.correct.")===0)ks.push(k);}' +
+        'var d=ks.length?JSON.parse(sessionStorage.getItem(ks[0])||"{}"):{};' +
+        'out.ss={papers:ks.length,byId:Object.keys(d.byId||{}).join(","),' +
+        'byTitle:Object.keys(d.byTitle||{}).length,wrong:Object.keys(d.wrongById||{}).length,' +
+        'submitted:Object.keys(d.submittedById||{}).length,' +
+        'ans:["1001","1002","1003","1004","1005"].map(function(q){var c=(d.byId||{})[q];' +
+        'return c?String(c.answer===undefined?"-":c.answer).slice(0,6):"-";}).join("")};}catch(e){out.err+="ss ";}' +
+        'try{var ls=window.__b481||[];out.seen=ls.length;out.logs={};' +
+        '["skip llm for cached-correct questions","resend full batch for prefix cache",' +
+        '"quiz payload empty after cache filter","clear stale quiz answers","quiz submit attempt count"]' +
+        '.forEach(function(n){out.logs[n.split(" ")[0]]=ls.filter(function(l){return l.msg===n;}).length;});' +
+        'out.logTail=ls.slice(-5).map(function(l){return l.msg;});}catch(e){out.err+="logs ";}' +
+        'try{var app=window._xxtApp;var qs=app._extractQuestions(null);' +
+        'out.answered=qs.map(function(q){return q.index+(app._wasQuizQuestionAnsweredThisRun(q)?"A":"-")' +
+        '+(app._getConfirmedCachedQuizAnswer(q,null)?"C":"-");}).join(" ");}catch(e){out.err+="q ";}' +
+        'return out;})()'
+      );
+      var reqs = ctx.mock.requests.slice(before).map(function (r) {
+        return {
+          ms: (Number(r.at) || 0) - t0,
+          q: (String(r.prompt).match(/^\d+\|[a-z]\|/gm) || []).length,
+          hit: STEMS.filter(function (s) { return String(r.prompt).indexOf(s[1]) !== -1; })
+            .map(function (s) { return s[0]; }).join('') || '(无一命中)',
+          len: String(r.prompt).length
+        };
+      });
+      var line = tag + '：随机种子 ' + DOC_RANDOM.seed + '（这一场压根不读 seed）/ 请求 ' + reqs.length +
+        ' 发 ' + JSON.stringify(reqs) + ' / 页内 ' + JSON.stringify(page);
+      console.log('  [trace] 481 取证 ' + line);
+      return line;
+    }
+    var lateMs = Number(process.env.OMITONE_E2E_LATE_BATCH || 0) || 0;
+    if (lateMs) ctx.mock.setLateBatch(lateMs, 1);   // 只在刀下点火：第 2 发起晚到（负数=永不投递）
     await ctx.client.evaluate('(function(){window._xxtApp._handleQuiz(null); return true;})()');
 
     var sent = false;
@@ -20147,21 +20245,24 @@ SCENARIOS.push({
       if (ctx.mock.requests.length > before) { sent = true; break; }
       await sleep(300);
     }
-    check('整卷（含多选）发到模型接口', sent, '请求数 +' + (ctx.mock.requests.length - before));
+    // 断言一个字没动，改的是"什么时候去读并集"（成因与判据见 waitQuizRoundLanded 那段）。
+    var landed = await waitQuizRoundLanded(ctx.client);
+    var evLine = await evidence('at-assert（本轮题全部落地=' + landed + '）');
+    check('整卷（含多选）发到模型接口', sent, '请求数 +' + (ctx.mock.requests.length - before) + ' —— ' + evLine);
     if (!sent) return;
 
     // 2026-10-31 批次定版 3：一卷发多个请求，断言扫描全部请求的并集
     var prompt = ctx.mock.requests.slice(before).map(function (r) { return r.prompt; }).join('\n');
     check('提示词里**有**多选题题干（批次 7 之后它与单选同等对待，不再本地乱答）',
-      prompt.indexOf('以下属于操作系统核心功能的有') !== -1, prompt.slice(0, 160));
+      prompt.indexOf('以下属于操作系统核心功能的有') !== -1, prompt.slice(0, 160) + ' —— ' + evLine);
     check('提示词里带多选题的选项原文（模型要看到选项才可能答对）',
-      prompt.indexOf('进程管理') !== -1 && prompt.indexOf('编译源代码') !== -1);
+      prompt.indexOf('进程管理') !== -1 && prompt.indexOf('编译源代码') !== -1, evLine);
     check('提示词里**有**单选题题干（没有把别的题漏掉）',
-      prompt.indexOf('中国特色社会主义最本质的特征') !== -1);
+      prompt.indexOf('中国特色社会主义最本质的特征') !== -1, evLine);
     check('提示词里**有**填空题与简答题题干（整题清单齐全）',
-      prompt.indexOf('一个完整的 IP 地址由') !== -1 && prompt.indexOf('简述数据库事务') !== -1);
+      prompt.indexOf('一个完整的 IP 地址由') !== -1 && prompt.indexOf('简述数据库事务') !== -1, evLine);
     check('多选题型代号 "|m|" 出现了（没被从清单里剔掉）',
-      /\d+\|m\|/.test(prompt), prompt.slice(0, 160));
+      /\d+\|m\|/.test(prompt), prompt.slice(0, 160) + ' —— ' + evLine);
 
     var filled = await waitFor(ctx.client,
       '(function(){var e=document.getElementById("answer1002");return !!e && e.value !== "";})()', 15000);
@@ -20274,6 +20375,10 @@ SCENARIOS.push({
       rescue && rescue.logLevel === 'warn' && !!rescue.logMeta &&
       rescue.logMeta.count >= 1 && String(rescue.logMeta.paperKey) === 'set',
       JSON.stringify(rescue && { level: rescue.logLevel, meta: rescue.logMeta }));
+
+    // 收尾复量：如果填空/简答在**后面那一发**才出现，上面那一格红的是取样时刻；
+    // 如果到这一发还是 0 命中、而环日志里有 `skip llm`，红的是缓存账跨场次存活 —— 两形修法完全不同。
+    await evidence('at-end');
   }
 });
 
