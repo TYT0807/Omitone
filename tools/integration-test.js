@@ -4287,14 +4287,17 @@ async function testDisplacedStudyPageRescue() {
     var fNote = topFnText(bg, 'noteTabStudyUrl');
     var fVerdict = topFnText(bg, 'studyRescueVerdict');
     var fKey = topFnText(bg, 'urlCourseKey');
-    if (!varsBlock || !fPrune || !fPruneCore || !fNote || !fVerdict || !fKey) return;
+    // 队列 #295：`noteTabStudyUrl` 现在要问「这一趟谁送的」，那把尺漏接进盒子时整条链会红成
+    // ReferenceError（批次 466 同一族的第二发）—— 先在这里说话，别让它变成"测试自己瞎"。
+    var fDeliver = topFnText(bg, 'studyDeliveredBy');
+    if (!varsBlock || !fPrune || !fPruneCore || !fNote || !fVerdict || !fKey || !fDeliver) return;
     try {
       // 批次 134：`noteTabStudyUrl` 现在写完内存还要落一次盘，这里给一个空壳 ——
       // 落盘那条链在下面的 membox 里用**真函数**跑（㉖㉗㉘），别在这里假装有覆盖。
       harness = new Function('Date', 'return (function () {\n' + varsBlock +
         '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
-        '\nfunction persistTabStudyMemory() {}\n' + fPruneCore + '\n' + fPrune + '\n' + fKey + '\n' + fNote + '\n' + fVerdict +
-        '\nreturn { note: noteTabStudyUrl, verdict: studyRescueVerdict, watch: function () { return __wl; },' +
+        '\nfunction persistTabStudyMemory() {}\n' + fPruneCore + '\n' + fPrune + '\n' + fKey + '\n' + fDeliver + '\n' + fNote + '\n' + fVerdict +
+        '\nreturn { note: noteTabStudyUrl, verdict: studyRescueVerdict, deliver: studyDeliveredBy, watch: function () { return __wl; },' +
         ' mem: function () { return tabStudyMemory; },' +
         ' reset: function () { tabStudyMemory = Object.create(null); __wl.length = 0; } };\n})()')(
         { now: function () { return fakeNow; } });
@@ -4315,7 +4318,11 @@ async function testDisplacedStudyPageRescue() {
   // 批次 466（队列 #277）：`noteTabStudyUrl` 现在要问「回来的这一枚还是不是同一门课」，
   // 那把尺（`urlCourseKey`）漏接进盒子时整条链会红成 ReferenceError —— 先在这里说话。
   var keyFnText = topFnText(bg, 'urlCourseKey');
-  var memBroken = !MEM_KEY || !keyFnText || memText.some(function (t) { return !t; });
+  // 队列 #295 同一形：起因那一格（`studyDeliveredBy`）与页面自报那一发（`markTabStudyReturn`）
+  // 都必须从盘上取进盒子 —— 取不出来时下面 295-* 那些断言就全是「没执行」，而「没执行」和「通过」在报告里同形。
+  var deliverFnText = topFnText(bg, 'studyDeliveredBy');
+  var markFnText = topFnText(bg, 'markTabStudyReturn');
+  var memBroken = !MEM_KEY || !keyFnText || !deliverFnText || !markFnText || memText.some(function (t) { return !t; });
   var memLog = { sets: [], areas: [] };
   /** @param over.storageGet 可以换成一条会挂的读，用来量「问不到存储」那一格 */
   var buildMemBox = function (sessions, over) {
@@ -4328,10 +4335,11 @@ async function testDisplacedStudyPageRescue() {
       '\nvar __wl = [];\nfunction submitWatchdogLog(level, message, meta) { __wl.push({ level: level, message: message, meta: meta }); }\n' +
       memText.join('\n') +
       '\nfunction pruneTabStudyMemory() { tabStudyMemory = pruneStudyMemory(tabStudyMemory, STUDY_MEMORY_MAX); }\n' +
-      keyFnText + '\n' +
+      keyFnText + '\n' + deliverFnText + '\n' + markFnText + '\n' +
       topFnText(bg, 'noteTabStudyUrl') + '\n' + topFnText(bg, 'studyRescueVerdict') +
       '\nreturn { note: noteTabStudyUrl, queue: queueTabStudyNote, merge: mergeStudyMemory,' +
       ' read: readTabStudyMemory, verdict: studyRescueVerdict, outcome: studyMemoryOutcome,' +
+      ' deliver: studyDeliveredBy, mark: markTabStudyReturn,' +
       ' mem: function () { return tabStudyMemory; }, loaded: function () { return studyMemoryLoaded; },' +
       ' watch: function () { return __wl; } };';
     return new Function('Date', 'storageGet', 'storageSet', 'return (function () {\n' + prelude + '\n})()')(
@@ -4563,12 +4571,21 @@ async function testDisplacedStudyPageRescue() {
   var mkCtx = function () {
     var st = {
       navs: [],
+      marks: [],
       ctx: {
         _studyTabStateCache: null,
         _displacedSpokeAct: '',
         _displacedSpokeAt: 0,
         _askStudyTabState: function () {},
         _displacedStudyPagePlan: plan,
+        // 批次 484（队列 #295）：走人前一拍那一发自报。⚠️ 这里注的是**替身**，只用来钉「先自报再走」
+        // 这个先后与「回执任何一格都不许挡住导航」；自报自己的五格由下面 295-G 拿**盘上真函数**跑。
+        _markSelfReturn: function (href) {
+          st.marks.push(href);
+          if (st.markNever) return new Promise(function () {});
+          if (st.markReject) return Promise.reject(new Error('自报这一发炸了'));
+          return Promise.resolve(st.markCell || 'marked');
+        },
         _gotoUrl: function (u) { st.navs.push(u); }
       }
     };
@@ -4586,26 +4603,52 @@ async function testDisplacedStudyPageRescue() {
   var stGo = mkCtx();
   var rGo = runSpeak(stGo, goCache, N);
   var goMeta = rGo.logs[0] && rGo.logs[0].meta;
-  var stBad = mkCtx();
-  stBad.ctx._gotoUrl = function () { throw new Error('导航这一下炸了'); };
-  var rBad = runSpeak(stBad, goCache, N);
-  check('⑰ 「能自己回去」那一格真的在**同一枚标签页内**导航（靶地址就是台账里那一条，不是新开一枚），日志带得上读得回来的靶地址与离开时长；导航炸了也不许冒泡到主循环',
-    rGo.ret === true && rGo.navs.length === 1 && rGo.navs[0] === STUDY_URL &&
-    rGo.logs.length === 1 && rGo.logs[0].level === 'warn' && /study displaced, going back/.test(rGo.logs[0].message) &&
+  // 批次 484（队列 #295）：导航被**推迟到自报回执之后**，所以「当场一次都没导航」不再是回归，而是这一格的形状。
+  // 「认领了就必须真的走」（§2 #14）改由 ⑰b 判 —— ⛔ 不许为了保住旧断言把这一发摘掉。
+  check('⑰ 「能自己回去」那一格当场就认领：返回 true、warn 立刻落地、靶地址带得回来，而自报排在导航之前（当场一次都不导航）',
+    rGo.ret === true && rGo.logs.length === 1 && rGo.logs[0].level === 'warn' &&
+    /study displaced, going back/.test(rGo.logs[0].message) &&
+    rGo.navs.length === 0 && stGo.marks.length === 1 && stGo.marks[0] === STUDY_URL &&
     !!goMeta && goMeta.target === STUDY_URL && goMeta.reason === 'go-back' &&
     goMeta.href === PORTAL_URL && goMeta.everyMs === SILENCE &&
     goMeta.studyAgeMs === goCache.studyAgeMs && goMeta.awayMs === goCache.awayMs &&
-    stGo.ctx._displacedSpokeAct === 'go-back' && stGo.ctx._displacedSpokeAt === N &&
+    stGo.ctx._displacedSpokeAct === 'go-back' && stGo.ctx._displacedSpokeAt === N,
+    JSON.stringify({ ret: rGo.ret, navs: rGo.navs, marks: stGo.marks, meta: goMeta }));
+  await flushMicro();
+  check('⑰b 回执落地之后导航真的补上，恰好一次、地址就是台账那一条（**同一枚标签页内**，不是新开一枚）—— 自报只推迟几毫秒，⛔ 变成第二枚导航、也⛔ 因为等回执而永远不走',
+    stGo.navs.length === 1 && stGo.navs[0] === STUDY_URL,
+    JSON.stringify({ navs: stGo.navs, marks: stGo.marks }));
+  // 自报那一发炸了／压根回不来：人照走（回执是证人，不是闸门）
+  var stBoom = mkCtx();
+  stBoom.markReject = true;
+  var rBoom = runSpeak(stBoom, goCache, N + 700000);
+  await flushMicro();
+  var stHang = mkCtx();
+  stHang.markNever = true;
+  var rHang = runSpeak(stHang, goCache, N + 1400000);
+  var stBad = mkCtx();
+  stBad.ctx._gotoUrl = function () { throw new Error('导航这一下炸了'); };
+  var rBad = runSpeak(stBad, goCache, N + 2100000);
+  await flushMicro();
+  check('⑰c 自报**炸了**照样走；自报**永远回不来**时当场也不许挡住走人（真超时那一格由 295-G/295-I 钉在 `_withTimeout` 与两层数值上，替身自己不会到期）；导航本身炸了不许冒泡到主循环',
+    rBoom.ret === true && stBoom.navs.length === 1 && stBoom.navs[0] === STUDY_URL &&
+    rHang.ret === true && rHang.logs.length === 1 && stHang.marks.length === 1 &&
+    stHang.navs.length === 0 &&
     rBad.threw === null && rBad.ret === true && rBad.logs.length === 1,
-    JSON.stringify({ ret: rGo.ret, navs: rGo.navs, meta: goMeta, badThrew: String(rBad.threw), badRet: rBad.ret }));
+    JSON.stringify({ boom: stBoom.navs, hangNavs: stHang.navs, hangMarks: stHang.marks.length,
+      badRet: rBad.ret, badThrew: String(rBad.threw) }));
 
-  var rHold = runSpeak(mkCtx(), cacheOf({ reason: 'another-study-tab', otherStudyTabs: 2, awayMs: 5000 }), N);
+  var stHold = mkCtx();
+  var rHold = runSpeak(stHold, cacheOf({ reason: 'another-study-tab', otherStudyTabs: 2, awayMs: 5000 }), N);
   var rUnread = runSpeak(mkCtx(), cacheOf({ answered: true, ok: false, reason: 'unreadable', why: '后台没给答案' }), N);
   var rAsking = runSpeak(mkCtx(), null, N);
   var rPend = runSpeak(mkCtx(), cacheOf({ answered: false, ok: false, pendingAt: N - 1000 }), N);
   check('⑱ 三种「不许动」的形状：另一枚占着时一次都不导航（送回去就是把那一门顶下线）、问到过但没用时返回 false 把话交回老口径（既不导航也不闭嘴）、' +
-    '还在问时同样返回 false —— 这一族**没有任何一格可以认领了却一个字都不说**（全量 e2e 的 20-I 与 89-C 就是被"还在问不说话"顶红的）',
+    '还在问时同样返回 false —— 这一族**没有任何一格可以认领了却一个字都不说**（全量 e2e 的 20-I 与 89-C 就是被"还在问不说话"顶红的）；' +
+    '而这几格一次自报都不许落（只有真走人才有资格说「是我自己送的」）',
     rHold.ret === true && rHold.navs.length === 0 && rHold.logs.length === 1 &&
+    // 批次 484（队列 #295）：不动的那几格⛔ 顺手落一枚自报 —— 只有真要走人才有资格说「是我送的」
+    stHold.marks.length === 0 &&
     /study displaced, held back/.test(rHold.logs[0].message) &&
     rHold.logs[0].meta.otherStudyTabs === 2 && rHold.logs[0].meta.willRetryInMs === SILENCE &&
     rUnread.ret === false && rUnread.navs.length === 0 && rUnread.logs.length === 0 &&
@@ -4633,9 +4676,10 @@ async function testDisplacedStudyPageRescue() {
   var first = runSpeak(stOnce, notOursCache, N);
   var second = runSpeak(stOnce, notOursCache, N + 5000);
   var third = runSpeak(stOnce, goCache, N + 10000);
+  await flushMicro();                                 // 换格那一发的导航同样排在自报之后
   check('⑳ 抑制真的记账：同一格第二次一句话都不说，但**换了格就立刻再说**（换态时哑掉等于把新真相藏起来 —— 哪怕只过了 5 秒）',
     first.logs.length === 1 && second.logs.length === 0 && second.ret === true &&
-    third.logs.length === 1 && /going back/.test(third.logs[0].message) && third.navs.length === 1,
+    third.logs.length === 1 && /going back/.test(third.logs[0].message) && stOnce.navs.length === 1,
     JSON.stringify({ first: first.logs.length, second: second.logs.length, third: third.logs.length }));
 
   // 问后台那一件：两把地板 + 超时数 + 读不出那一格的字段形状
@@ -4765,10 +4809,13 @@ async function testDisplacedStudyPageRescue() {
     var rd = await cycBox.read(51);
     var vd = cycBox.outcome(cycBox.verdict(rd.memory, 0, tLoop), rd.known);
     seq.push({ reason: vd.reason, rescues: vd.rescues, may: vd.mayRescue });
-    var stLoop = runSpeak(mkCtx(), cacheOf({
+    var stLoop = mkCtx();
+    runSpeak(stLoop, cacheOf({
       reason: vd.reason, mayRescue: vd.mayRescue, studyHref: vd.studyHref,
       studyAgeMs: vd.studyAgeMs, awayMs: vd.awayMs, otherStudyTabs: vd.otherStudyTabs, rescues: vd.rescues
     }), tLoop);
+    // 批次 484（队列 #295）：导航排在自报回执之后，这一发必须等一拍才数得到（⛔ 别把「还没落地」读成「没导航」）
+    await settle();
     navTotal += stLoop.navs.length;
     if (vd.mayRescue === true) {
       tLoop += 20000;                              // 回去路上花的十几秒
@@ -5026,6 +5073,270 @@ async function testDisplacedStudyPageRescue() {
       afterSwitch: afterSwitch, otherClazz: otherClazz, halfKey: halfKey,
       courseMatch: [metaSame[0] && metaSame[0].meta.courseMatch, metaHalf[0] && metaHalf[0].meta.courseMatch]
     }));
+
+  // ── 批次 484（队列 #295）：「这一趟是谁把它送回来的」单独成一格 ──────────────────
+  // 板上三道令都钉在下面：① 拿不到凭据⛔ 塌成「别人送的」，每格各占一名；
+  // ② ⛔ 在证人落地之前给 `rescues` 加「按起因归零」—— 295-E 就是钉这一条的反面；
+  // ③ 标记要**写过又被读回**，而且必须跨一次 SW 休眠才算数（§2 #25 同族，295-B 拿盘上真函数跑）。
+  var SELF_RETURN = numVar(bg, 'STUDY_SELF_RETURN_MS');
+  var S7 = 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=7&clazzid=3';
+  var S7b = 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=99&courseId=7&clazzid=3';
+  var S8 = 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=8&clazzid=3';
+  var SH = 'https://mooc1.chaoxing.com/mycourse/studentstudy?cpi=9';
+  var delCells = [
+    harness.deliver({ selfReturnAt: N, selfReturnHref: S7 }, S7b, N + 4000),
+    harness.deliver({ selfReturnAt: 0 }, S7, N),
+    harness.deliver({}, S7, N),
+    harness.deliver({ selfReturnAt: N, selfReturnHref: S7 }, S7, N + SELF_RETURN + 1),
+    harness.deliver({ selfReturnAt: N, selfReturnHref: S7 }, S8, N + 4000),
+    harness.deliver({ selfReturnAt: N, selfReturnHref: SH }, S7, N + 4000),
+    harness.deliver({ selfReturnAt: 'x', selfReturnHref: S7 }, S7, N),
+    harness.deliver(null, S7, N),
+    harness.deliver({ selfReturnAt: N, selfReturnHref: S7 }, '', N + 1000)
+  ];
+  check('295-A 「这一趟谁送的」是**一把五格尺**，⛔ 压成两态：同一门课换章节仍算自报（比的是成对身份，不是整条地址）；' +
+    '账上没有／时刻为 0／压根没这本账／值读不出数字 —— 这四形都落 `none-on-record`（这一格说的是「账上没有可用凭据」，不是「这个字段不存在」）；' +
+    '超过 ' + SELF_RETURN + 'ms 那格叫 `stale` 而不许冒充 `self-declared`；自报的是别门叫 `other-course`；' +
+    '课号班号配不成对（含回来的地址压根读不出）叫 `unreadable`，⛔ 猜成同一门',
+    SELF_RETURN > 0 && SELF_RETURN < AWAY &&
+    delCells.join('|') === 'self-declared|none-on-record|none-on-record|stale|other-course|unreadable|none-on-record|none-on-record|unreadable',
+    JSON.stringify({ win: SELF_RETURN, away: AWAY, cells: delCells }));
+
+  // 真链：自报 → 换一整个 SW 生命周期 → 回来那一拍读回起因。⛔ 用假对象替掉 persist 只能证「调用了」，证不了「醒来还在」。
+  var sess295 = {};
+  fakeNow = N;
+  var b295 = buildMemBox(sess295);
+  await b295.queue(61, S7);
+  await settle();
+  fakeNow = N + 3000;
+  await b295.queue(61, PORTAL_URL);
+  await settle();
+  fakeNow = N + 5000;
+  var mkCell = await b295.mark(61, S7);
+  await settle();
+  var recMarked = JSON.parse(JSON.stringify(b295.mem()[61] || {}));
+  var b295b = buildMemBox(sess295);                        // SW 睡了又醒：内存账是空的
+  fakeNow = N + 8000;
+  await b295b.queue(61, S7b);
+  await settle();
+  var back295 = b295b.watch().slice();
+  var bMeta = back295[0] && back295[0].meta;
+  var afterB = JSON.parse(JSON.stringify(b295b.mem()[61] || {}));
+  check('295-B 自报真的落进了 `chrome.storage.session` 那本账、**跨 SW 休眠**还读得回来（这半边才是现场要证的）：' +
+    '页面问一次后台答 `marked` 且账上带时刻与地址；醒来后同一枚标签页回到**同一门课的另一个章节**，' +
+    '补记那条的起因格读回 `self-declared`、自报年龄从账上量回来（' + (N + 8000 - (N + 5000)) + 'ms，⛔ 写死在正文里的那个常数）；' +
+    '读完即作废（一次自报只领一次功劳）',
+    mkCell === 'marked' && recMarked.selfReturnAt === N + 5000 && recMarked.selfReturnHref === S7 &&
+    back295.length === 1 && !!bMeta && bMeta.deliveredBy === 'self-declared' &&
+    bMeta.selfReturnAgeMs === 3000 && bMeta.selfReturnAgeMs <= SELF_RETURN && bMeta.courseMatch === 'same' &&
+    bMeta.rescues === 1 && /有自报/.test(String(bMeta.hint)) && String(bMeta.hint).indexOf('going back') < 0 &&
+    afterB.selfReturnAt === 0 && afterB.selfReturnHref === '',
+    JSON.stringify({ cell: mkCell, meta: bMeta, recAfter: { at: afterB.selfReturnAt, href: afterB.selfReturnHref } }));
+
+  // 凭据用完就作废：下一趟**没人自报**的回来不许复用同一枚
+  fakeNow = N + 12000;
+  await b295b.queue(61, PORTAL_URL);
+  await settle();
+  fakeNow = N + 15000;
+  await b295b.queue(61, S7b);
+  await settle();
+  var back2 = b295b.watch().slice();
+  var b2Meta = back2[back2.length - 1] && back2[back2.length - 1].meta;
+  check('295-C 一次自报只领一次功劳：用完当场作废之后，第二趟「没人自报的回来」落 `none-on-record`（⛔ 复用上一枚凭据' +
+    '把别人送的那一次也算到插件头上），时刻读不到时那一格交 `-1` 而不是 0（§2 #2：拿不到写 -1），正文照旧说「不证是谁送的」',
+    back2.length === 2 && !!b2Meta && b2Meta.deliveredBy === 'none-on-record' &&
+    b2Meta.selfReturnAgeMs === -1 && b2Meta.rescues === 2 && b2Meta.courseMatch === 'same' &&
+    /不证「是谁把它送回来的」/.test(String(b2Meta.hint)),
+    JSON.stringify({ count: back2.length, meta: b2Meta }));
+
+  // 被拒的三格 + 形状两格：⛔ 拒了还偷偷记账
+  var sessD = {};
+  var bD = buildMemBox(sessD);
+  var mNoLedger = await bD.mark(71, S7);
+  await settle();
+  var mNoHref = await bD.mark(71, '');
+  await settle();
+  var mBadTab = await bD.mark('71', S7);
+  await settle();
+  fakeNow = N;
+  await bD.queue(72, S7);
+  await settle();                                   // 当过学习页，但**从没被顶走过**
+  fakeNow = N + 2000;
+  var mNotAway = await bD.mark(72, S7);
+  await settle();
+  var recD = JSON.parse(JSON.stringify(bD.mem()[72] || {}));
+  var bDead = buildMemBox({}, { storageGet: deadGet });     // 存储问不到
+  fakeNow = N;
+  var mUnread = await bDead.mark(73, S7);
+  await settle();
+  check('295-D 自报被拒的形状各有名字，且一枚都不许偷偷记账：账上不认得这枚标签页→`no-ledger`、没被顶走过→`not-away`、' +
+    '存储问不到→`unreadable`（⛔ 回 `success` 冒充「记上了」—— 页面会以为证人到位、回来那格却只能落 `none-on-record`，两边说的不是同一件事 §2 #18）；' +
+    '空地址与非整数 tabId 当场 `invalid`；被拒之后那本账上⛔ 留下自报的痕迹',
+    mNoLedger === 'no-ledger' && mNoHref === 'invalid' && mBadTab === 'invalid' &&
+    mNotAway === 'not-away' && mUnread === 'unreadable' &&
+    (recD.selfReturnAt || 0) === 0 && String(recD.selfReturnHref || '') === '' && recD.awayAt === 0,
+    JSON.stringify({ cells: [mNoLedger, mNoHref, mBadTab, mNotAway, mUnread], rec: { at: recD.selfReturnAt, awayAt: recD.awayAt } }));
+
+  // 过窗才回来（那是站点或人送的）：起因格说 stale，⛔ rescues 跟着归零 —— 板令第三条
+  var sessE = {};
+  var bE = buildMemBox(sessE);
+  fakeNow = N;
+  await bE.queue(81, S7);
+  await settle();
+  fakeNow = N + 3000;
+  await bE.queue(81, PORTAL_URL);
+  await settle();
+  fakeNow = N + 4000;
+  await bE.mark(81, S7);
+  await settle();
+  fakeNow = N + 4000 + SELF_RETURN + 5000;
+  await bE.queue(81, S7);
+  await settle();
+  var eLogs = bE.watch().slice();
+  var eMeta = eLogs[0] && eLogs[0].meta;
+  check('295-E 自报之后**过了窗口**才回来：起因格落 `stale`（不是 `self-declared`，⛔ 把站点弹回来的那趟领成插件干的），' +
+    '而 `rescues` 照旧加一 —— 板令「⛔ 在证人落地之前先给 rescues 按起因归零」：这一格只说话，⛔ 参与上限与放弃换课那两笔账',
+    eLogs.length === 1 && !!eMeta && eMeta.deliveredBy === 'stale' && eMeta.rescues === 1 &&
+    eMeta.selfReturnAgeMs === SELF_RETURN + 5000 && /不证「是谁把它送回来的」/.test(String(eMeta.hint)),
+    JSON.stringify({ count: eLogs.length, meta: eMeta, win: SELF_RETURN }));
+
+  // 报的是 A 门、回来的是 B 门：换课那一趟压根不冒这条，但凭据必须跟着作废（⛔ 留给下一趟复用）
+  var sessF = {};
+  var bF = buildMemBox(sessF);
+  fakeNow = N;
+  await bF.queue(91, S7);
+  await settle();
+  fakeNow = N + 2000;
+  await bF.queue(91, PORTAL_URL);
+  await settle();
+  fakeNow = N + 3000;
+  await bF.mark(91, S7);
+  await settle();
+  fakeNow = N + 5000;
+  await bF.queue(91, S8);
+  await settle();
+  var fLogs = bF.watch().slice();
+  var recF = JSON.parse(JSON.stringify(bF.mem()[91] || {}));
+  fakeNow = N + 8000;
+  await bF.queue(91, PORTAL_URL);
+  await settle();
+  fakeNow = N + 11000;
+  await bF.queue(91, S8);
+  await settle();
+  var fLogs2 = bF.watch().slice();
+  var fMeta2 = fLogs2[fLogs2.length - 1] && fLogs2[fLogs2.length - 1].meta;
+  check('295-F 自报 A 门却回到 B 门：这一趟是换课，⛔ 冒「back on study page」（和 ㉜ 同一条口径），' +
+    '但那枚 A 门凭据必须随账换主人一起作废 —— 否则下一趟「没人自报的 B 门回来」会复用别人的条子领功；' +
+    '换课后自愈账从零数起（⛔ 沿用上一门烧掉的那一笔）',
+    fLogs.length === 0 && recF.selfReturnAt === 0 && String(recF.selfReturnHref || '') === '' &&
+    recF.studyHref === S8 && recF.rescues === 0 &&
+    fLogs2.length === 1 && !!fMeta2 && fMeta2.deliveredBy === 'none-on-record' && fMeta2.rescues === 1 &&
+    fMeta2.courseMatch === 'same',
+    JSON.stringify({ first: fLogs.length, rec: { at: recF.selfReturnAt, href: recF.studyHref, rescues: recF.rescues },
+      second: fLogs2.length, meta: fMeta2 }));
+
+  // 页面那一发：拿**盘上真函数**跑五格（`_withTimeout` 与 `bridgeSend` 是它的外部依赖，注进作用域，⛔ 抄一份逻辑）
+  var markSends = [];
+  var markTimeoutMs = null;
+  var markAnswer = null;
+  var markThrowsBridge = false;
+  var markWrap = 'promise';
+  var markFn = buildFrom(loop, '_markSelfReturn', {
+    bridgeSend: function (type, payload) {
+      markSends.push({ type: type, payload: payload });
+      if (markThrowsBridge) throw new Error('桥本身炸了');
+      return Promise.resolve(markAnswer);
+    }
+  });
+  var markCtx = {
+    _withTimeout: function (p, ms) {
+      markTimeoutMs = ms;
+      if (markWrap === 'throw') throw new Error('包装这一发炸了');
+      if (markWrap === 'plain') return { notAThenable: true };
+      if (markWrap === 'void') return Promise.resolve(undefined);
+      return Promise.resolve(p);
+    }
+  };
+  var runMark = function (href) {
+    if (typeof markFn !== 'function') return Promise.resolve('no-fn');
+    try { return Promise.resolve(markFn.call(markCtx, href)); } catch (e) { return Promise.resolve('sync-threw'); }
+  };
+  var markCells = {};
+  markCells.empty = await runMark('');
+  markAnswer = { success: true, marked: true, cell: 'marked' };
+  markCells.marked = await runMark(S7);
+  markAnswer = { success: false, marked: false, cell: 'not-away' };
+  markCells.refusedBack = await runMark(S7);
+  markAnswer = { success: true, marked: false };
+  markCells.refusedHalf = await runMark(S7);
+  markWrap = 'void';
+  markCells.timeout = await runMark(S7);
+  markWrap = 'promise';
+  markThrowsBridge = true;
+  markCells.thrownBridge = await runMark(S7);
+  markThrowsBridge = false;
+  markWrap = 'throw';
+  markCells.thrownWrap = await runMark(S7);
+  markWrap = 'plain';
+  markCells.thrownPlain = await runMark(S7);
+  var markOrder = ['empty', 'marked', 'refusedBack', 'refusedHalf', 'timeout', 'thrownBridge', 'thrownWrap', 'thrownPlain'];
+  var markJoin = markOrder.map(function (k) { return markCells[k]; }).join('|');
+  check('295-G 页面自报那一发的五格都真跑过（取的是片段里的**原函数**，不是测试里的复述）：`empty` 连靶地址都没有（这一格一次桥都不许多问）、' +
+    '`marked` 后台答记上了、`refused` 后台明确拒（两种拒法同格：`success:false` 与「说成功了却没 marked」）、' +
+    '`timeout` 包装交 undefined（§2 #2：那一支必须有 undefined 分支）、' +
+    '`thrown` 桥自己抛／包装自己抛／交回来的不是 thenable —— 三种成因同落一格但各测过一发，⛔ 冒泡出去（导航还在调用方手里）',
+    typeof markFn === 'function' && markJoin ===
+    'empty|marked|refused|refused|timeout|thrown|thrown|thrown',
+    JSON.stringify({ fn: typeof markFn, cells: markCells, sends: markSends.length, ms: markTimeoutMs }));
+
+  var markOk = markJoin === 'empty|marked|refused|refused|timeout|thrown|thrown|thrown';
+  check('295-H 问出去的形状只有一枚 payload 且只带 `href`（后台会数键，多带一个键整发被拒），靶地址**原样**带过去、' +
+    '⛔ 在页面侧先截半（截了就对不上后台那本账的成对身份）：七次真发出去的都是完整靶地址，' +
+    '而 `empty` 那一格一次都不许多问',
+    markOk && markSends.length === 7 && markSends.every(function (s) {
+      return s.type === 'study_return_mark' && s.payload && Object.keys(s.payload).length === 1 &&
+        typeof s.payload.href === 'string' && /^https?:\/\//.test(s.payload.href);
+    }) && markSends.every(function (s) { return s.payload.href === S7; }) && markTimeoutMs > 0,
+    JSON.stringify({ sends: markSends.length, first: markSends[0], ms: markTimeoutMs }));
+
+  // 接线形状：⛔ 让自报变成导航的闸门，也⛔ 让它变成第二枚导航
+  var markBodyTxt = bodyOf(loop, '_markSelfReturn');
+  var routeAt = bg.indexOf("message.type === 'study_return_mark'");
+  var routeTxt = routeAt >= 0 ? bg.slice(routeAt, routeAt + 1600) : '';
+  var ctRelay = cTxt.match(/type: 'study_return_mark', payload: msg\.payload \}, (\d+)/);
+  var ctBound = ctRelay ? Number(ctRelay[1]) : null;
+  // 「先自报再走人」不能只按文本先后比：`goBack` 这个闭包**定义**在自报之前，里面那句 `_gotoUrl`
+  // 于是先出现。真正要钉的是「这一支只剩一条导航，而且它只挂在自报的回执上」—— 由 ⑰/⑰b 的行为断言兜。
+  var navHits = (speakBodyTxt.match(/_gotoUrl\(/g) || []).length;
+  var goBackDecl = speakBodyTxt.indexOf('var goBack = function');
+  var goBackEnd = speakBodyTxt.indexOf('};', goBackDecl);
+  var navIdx = speakBodyTxt.indexOf('_gotoUrl(');
+  var markCall = speakBodyTxt.indexOf('this._markSelfReturn(target)');
+  var thenGo = speakBodyTxt.indexOf('.then(goBack, goBack)');
+  var retTrue = speakBodyTxt.indexOf('return true', thenGo);
+  // ⑤ 中继那一格钉**分支名**而不是只钉 `type:` 字面：把 `msg.type === 'study_return_mark'` 改掉之后
+  //    那一枚字面照旧躺在 `sendRuntimeMessageWithTimeout({...})` 的实参里，`ctRelay` 照样量得到 2000，
+  //    于是「页面自报永远拿不到回执」这一整条链在尺上是绿的（批次 484 反向验证 K7 实测白打）。
+  var ctBranch = cTxt.indexOf("if (msg.type === 'study_return_mark') {");
+  var ctBranchHits = (cTxt.match(/msg\.type === 'study_return_mark'/g) || []).length;
+  var ctRelayAt = cTxt.indexOf("{ type: 'study_return_mark', payload: msg.payload }");
+  check('295-I 接线钉住五件事：① 走人那一支里 `_gotoUrl(` 只剩一枚，且它躺在 `goBack` 闭包体内、这个闭包只交给自报的回执' +
+    '（顺序反了或漏了回执，这一发就随上一页文档一起没了）；' +
+    '② 回执两个分支都走人、这一发**不带 await**、函数也不是 async（返回的布尔值是这一拍的仲裁，§2 #8），`return true` 排在回执之后；' +
+    '③ 页面那一层 ' + markTimeoutMs + 'ms 比 content 那一跳 ' + ctBound + 'ms 长（内层先答才分得开「后台没回话」与「桥整个没回」）；' +
+    '④ 后台路由只收「恰好一枚 payload、href 是 http(s)」的形状，且先问归属再答（⛔ 非学习页发来的自报按 forbidden_sender 拒）；' +
+    '⑤ content 那一跳的**入站分支名**与页面发出去／后台路由认的是同一枚 type，且中继就挂在分支里（⛔ 只钉 `type:` 字面：分支改名后字面还在原地，尺照样绿）',
+    markBodyTxt.indexOf("_withTimeout(bridgeSend('study_return_mark'") >= 0 &&
+    navHits === 1 && goBackDecl >= 0 && navIdx > goBackDecl && navIdx < goBackEnd &&
+    markCall >= 0 && thenGo > markCall && retTrue > thenGo &&
+    !/await this\._markSelfReturn/.test(speakBodyTxt) && !/async _speakDisplacedStudyPage/.test(loop) &&
+    markTimeoutMs > 0 && ctBound !== null && ctBound < markTimeoutMs &&
+    routeTxt.indexOf('Object.keys(mark).length !== 1') >= 0 && routeTxt.indexOf('Array.isArray(mark)') >= 0 &&
+    routeTxt.indexOf("scope.scope !== 'study'") >= 0 && routeTxt.indexOf('forbidden_sender') >= 0 &&
+    ctBranch >= 0 && ctBranchHits === 1 && ctRelayAt > ctBranch && (ctRelayAt - ctBranch) < 600,
+    JSON.stringify({ navHits: navHits, idx: [goBackDecl, navIdx, goBackEnd, markCall, thenGo, retTrue],
+      pageMs: markTimeoutMs, contentMs: ctBound, routeChars: routeTxt.length,
+      ctBranch: ctBranch, ctBranchHits: ctBranchHits, ctRelayGap: ctRelayAt - ctBranch }));
 }
 
 /** ---- [22] 批次 95：可拖区间还服务不了目标时，不许把一次性机会花在它身上 ---- */

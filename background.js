@@ -494,6 +494,9 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   var STUDY_AWAY_WINDOW_MS = 30 * 60 * 1000;   // 被顶走多久之内还算「这一枚本来是学习页」
   var STUDY_RESCUE_CAP = 2;                     // 一枚标签页最多自己回去几次（防「回去→又被顶→再回去」打转）
   var STUDY_MEMORY_MAX = 32;                    // 台账封个底，别让开过很多标签页的会话无限涨
+  // 队列 #295：页面自报「这一趟是我自己要送回去的」到真回到学习页的最长间隔。
+  // 自报就写在导航前一拍，正常是**毫秒级**；这一格只用来挡「自报了却迟迟没走」（那一发不能算这一趟的凭据）。
+  var STUDY_SELF_RETURN_MS = 60 * 1000;
   var tabStudyMemory = Object.create(null);
 
   // ── 批次 134：这本账要扛得住 SW 休眠（会话任务 #176 的根因）───────────────────
@@ -540,12 +543,27 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
         if (!href || !Number.isFinite(at) || at <= 0) continue;
         var away = Number(rec.awayAt);
         var rescues = Number(rec.rescues);
+        var backAt = Number(rec.selfReturnAt);
         var next = {
           studyHref: href, studyAt: at,
           awayAt: Number.isFinite(away) && away > 0 ? away : 0,
-          rescues: Number.isFinite(rescues) && rescues > 0 ? Math.floor(rescues) : 0
+          rescues: Number.isFinite(rescues) && rescues > 0 ? Math.floor(rescues) : 0,
+          // 队列 #295：自报那一格也要过这道闸 —— 形状不对一律归零，脏值不许冒充「插件送的」
+          selfReturnAt: Number.isFinite(backAt) && backAt > 0 ? Math.floor(backAt) : 0,
+          selfReturnHref: typeof rec.selfReturnHref === 'string' ? rec.selfReturnHref.slice(0, 300) : ''
         };
         var had = out[id];
+        // ⚠️ 整本按「谁新听谁」，但**自报那一格单独比**：两本账的 `studyAt` 常常完全相同
+        //    （同一枚标签页睡过去前后没再导航），这时内存那一本会把存储里刚写的自报整格抹掉 ——
+        //    症状正是「明明自报过、回来却读成没自报」，与不持久化同一个形状（AGENTS §2 #25 那一族）。
+        if (had && next.selfReturnAt < had.selfReturnAt) {
+          next.selfReturnAt = had.selfReturnAt;
+          next.selfReturnHref = had.selfReturnHref;
+        }
+        if (had && had.selfReturnAt < next.selfReturnAt && next.studyAt < had.studyAt) {
+          had.selfReturnAt = next.selfReturnAt;
+          had.selfReturnHref = next.selfReturnHref;
+        }
         if (!had || next.studyAt >= had.studyAt) out[id] = next;
       }
     }
@@ -630,6 +648,61 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
   }
 
   /**
+   * 「这一趟是谁把这一枚送回学习页的」那一格（队列 #295，批次 473 裁下的边界）。
+   * 纯函数，`tools/integration-test.js` 与 `tools/background-test.js` 都把它从本文件里取出来真跑。
+   *
+   * 后台原本只从 `tabs.onUpdated` 的 `changeInfo.url` 喂进来 —— 拿得到地址、拿不到起因，
+   * 所以站点自己弹回、用户自己点返回、插件自己送回在这一格里是同一个形状。
+   * 现在页面在导航**前一拍**发一枚自报（`study_return_mark`）、后台拿到回执才走人，
+   * 于是「插件送的」那一形第一次有了读得回来的凭据。
+   *
+   * ⚠️ 五格各占一格，不许压成两态（AGENTS §2 #12）：
+   *   `self-declared`   账上有自报、在窗口内、课号+班号与回来这一枚成对相同 → **证得到**是插件自己送的
+   *   `none-on-record`  账上压根没有自报 → 只说明「没收到过自报」，⛔ 读成「是站点/用户送的」
+   *                     （自报那一发走的是页面→content 那一跳，真导航能把它掐掉，批次 473 现场实测过）
+   *   `stale`           自报过，但距今超过 `STUDY_SELF_RETURN_MS` → 那一发对应的不是这一趟
+   *   `other-course`    自报过、在窗口内，但课号+班号对不上 → 中间还夹了一趟别的导航
+   *   `unreadable`      自报过、在窗口内，可课号/班号读不成对 → 数不出来，保守说话（⛔ 塌进上面任何一格）
+   *
+   * ⛔ 这一格**不参与** `rescues` 与上限：批次 473 已裁「读不回来的凭据一旦接进预算，上限就变成空尺」，
+   *    而这一格最弱的那一态（`none-on-record`）至今仍读不回「不是我们送的」。它只负责把话说明白。
+   */
+  function studyDeliveredBy(memory, url, now) {
+    var m = memory || {};
+    var at = Number(m.selfReturnAt) || 0;
+    if (!at) return 'none-on-record';
+    if (!Number.isFinite(Number(now)) || Number(now) - at > STUDY_SELF_RETURN_MS) return 'stale';
+    var gone = urlCourseKey(m.selfReturnHref);
+    var back = urlCourseKey(url);
+    if (!gone.ok || !back.ok) return 'unreadable';
+    return (gone.courseId === back.courseId && gone.clazzId === back.clazzId) ? 'self-declared' : 'other-course';
+  }
+
+  /**
+   * 队列 #295：把页面那一发「这一枚我要自己送回学习页」的自报落进这本账 —— **只记账，绝不导航**。
+   * 纯函数化的意义：`tools/integration-test.js` 能把这条链连同持久化一起从盘上取出去真跑
+   * （只测路由那一格的回执，证不了「账真的落进了 `chrome.storage.session`」那一半，§2 #25 同族）。
+   *
+   * ⚠️ 顺序照批次 134：**先补账再落笔**。补不到账就明说 `unreadable`，⛔ 回 `success` 冒充「记上了」——
+   *    那样页面会以为证人到位了，回来那一格却只能落 `none-on-record`，两边说的不是同一件事（§2 #18）。
+   * 五格各占一格（§2 #12）：`marked`／`no-ledger`（这本账压根不认得这一枚）／`not-away`（没被顶走过，
+   * 这一枚自报对不上任何一趟）／`unreadable`（存储问不到）／`invalid`（形状不对，直接拒）。
+   */
+  function markTabStudyReturn(tabId, href) {
+    if (!Number.isInteger(tabId) || typeof href !== 'string' || !href) return Promise.resolve('invalid');
+    return hydrateStudyMemory().then(function (known) {
+      if (known !== true) return 'unreadable';
+      var rec = tabStudyMemory[tabId];
+      if (!rec || !rec.studyHref) return 'no-ledger';
+      if (!(Number(rec.awayAt) > 0)) return 'not-away';
+      rec.selfReturnAt = Date.now();
+      rec.selfReturnHref = String(href).slice(0, 300);
+      persistTabStudyMemory();
+      return 'marked';
+    });
+  }
+
+  /**
    * 只从 `tabs.onUpdated` 的 `changeInfo.url` 喂进来。
    * ✅ 批次 134 更正了原注释里那句「SW 睡着时漏掉的导航不会补记」：账现在写在
    *    `chrome.storage.session`，睡着**丢的只是导航事件**，不是整本账 ——
@@ -657,11 +730,16 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
         : null;
       var cameBack = !!(old && old.awayAt && old.studyHref && sameCourse !== false &&
         (now - (Number(old.studyAt) || 0)) <= STUDY_AWAY_WINDOW_MS);
+      // 队列 #295：先把「这一趟谁送的」从**旧账**上读下来，再重写这一枚 —— 顺序反了就读不到自报了。
+      // 读出来之后这一格作废（一次自报只领一次功劳），否则下一次**别人**送回来会复用同一枚凭据。
+      var delivered = old ? studyDeliveredBy(old, url, now) : 'none-on-record';
       tabStudyMemory[tabId] = {
         studyHref: url,
         studyAt: now,
         awayAt: 0,
-        rescues: sameCourse === false ? 0 : before + (cameBack ? 1 : 0)
+        rescues: sameCourse === false ? 0 : before + (cameBack ? 1 : 0),
+        selfReturnAt: 0,
+        selfReturnHref: ''
       };
       if (cameBack) {
         // ⚠️ 这一发只能由后台说：页面在 `study displaced, going back` 那一格里是**先发言再导航**的，
@@ -679,12 +757,20 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
           rescues: before + 1,
           // 加这一笔的依据：成对认出同一门课才算走回来；读不出也要说话，⛔ 静默按「同一门」记账（§2 #12）
           courseMatch: sameCourse === true ? 'same' : 'unreadable',
+          // 队列 #295：这一趟的**起因**那一格（五态各占一格，⛔ 压成两态）。它只说话，不参与上面的数值。
+          deliveredBy: delivered,
+          selfReturnAgeMs: (old && Number(old.selfReturnAt) > 0) ? Math.max(0, now - Number(old.selfReturnAt)) : -1,
           awayMs: now - (Number(old.awayAt) || now),
           href: String(url).slice(0, 90),
           spokeFrom: 'worker',
           hint: '这一枚标签页刚才被推到了没有课程结构的地址，现在又回到了同一门课的学习页（课号+班号成对相同，' +
-            '还是那一枚标签页）。⚠️ 这一格只证「回来了」，不证「是谁把它送回来的」：插件自己送回那一发写在页面侧，' +
-            '而那句常被这次导航掐掉，后台这里读不回来 —— 看到这条也不等于插件动过手。' +
+            '还是那一枚标签页）。' +
+            (delivered === 'self-declared'
+              ? '⚠️ 这一趟**有自报**：页面在导航前一拍把「这一枚我要自己送回去」写进了这本账、后台答「记上了」它才走，' +
+                '所以 `deliveredBy=self-declared` 这一格证得到是插件送回学习页的（不是站点弹回来的）。'
+              : '⚠️ 这一格只证「回来了」，不证「是谁把它送回来的」（`deliveredBy=' + delivered + '`）：' +
+                '插件自己那一发写在页面侧，走的是会被这次导航掐掉的那一跳，所以账上没有／对不上／过期' +
+                '都只说明**这一格没拿到凭据**，⛔ 都不读成「是站点或用户送的」—— 看到这条也不等于插件动过手。') +
             '它定的那一趟「正在回去」真发生过（⛔ 这一格不写页面那句的英文原名：' +
             '正文里的裸子串会被按名字数话的尺一起数进去，AGENTS §2 #22）',
           everyMs: 0
@@ -1310,6 +1396,20 @@ function grantKey(tabId) { return 'omitoneCaptchaGrant:' + tabId; }
             state.success = true;
             return state;
           });
+        });
+      }
+      if (message.type === 'study_return_mark') {
+        // 队列 #295：页面在 `_gotoUrl` **前一拍**自报「这一枚是我自己要送回学习页的」。
+        // 这一发不是导航：后台绝不在这里替页面走那一步 —— 自报丢了只少一个证人，
+        // 导航丢了就是批次 93 那个「被顶下线回不去」的症状（AGENTS §2 #26：装在哪一格由现场读数选）。
+        // ⛔ 也不许拿它归零 `rescues`：最弱那一态至今仍读不回「不是我们送的」（批次 473 已裁）。
+        var mark = message.payload;
+        if (!mark || typeof mark !== 'object' || Array.isArray(mark) ||
+            Object.keys(mark).length !== 1 || typeof mark.href !== 'string' ||
+            !/^https?:\/\/\S{1,300}$/i.test(mark.href)) return failure('invalid_payload');
+        if (scope.scope !== 'study' || !scope.tab || !Number.isInteger(scope.tab.id)) return failure('forbidden_sender');
+        return markTabStudyReturn(scope.tab.id, mark.href).then(function (cell) {
+          return { success: cell === 'marked', marked: cell === 'marked', cell: cell };
         });
       }
       if (message.type === 'same_course_exam') {

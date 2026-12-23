@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '8ecc743b5a';
+var OMITONE_CODE_REV_BRIDGE = '6e6be5266b';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -4072,6 +4072,16 @@ var OMITONE_CODE_REV_BRIDGE = '8ecc743b5a';
       //    页面那一侧把这种情况单独归成「读不出」那一格，绝不因为问不到而原地等。
       const stateResponse = await sendRuntimeMessageWithTimeout({ type: 'study_tab_state' }, 6000, 'study_tab_state timeout');
       window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: stateResponse }, '*');
+      return;
+    }
+    if (msg.type === 'study_return_mark') {
+      // 队列 #295：页面在导航前一拍自报「这一枚是我自己要送回学习页的」，落进后台那本账（跨源也读得回来，
+      //  sessionStorage 在这一族读不回来：被顶走常落在 `i.chaoxing.com`／`i.mooc.chaoxing.com`，回去是 `mooc1`）。
+      // ⚠️ 必须带超时（AGENTS §2 #2）：拿不到回执页面也要照原样导航 —— 这一发只是证人，不是导航的闸门。
+      //    这一发比页面那一层（2500）短：内层先答，页面才读得到「后台没回话」而不是「桥整个没回」。
+      const markResponse = await sendRuntimeMessageWithTimeout(
+        { type: 'study_return_mark', payload: msg.payload }, 2000, 'study_return_mark timeout');
+      window.postMessage({ source: 'xxt_bridge', id: msg.id, type: 'llm_response', data: markResponse }, '*');
       return;
     }
     if (msg.type === 'same_course_exam') {

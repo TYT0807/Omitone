@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV = 'c9f059963a';
+var OMITONE_CODE_REV = '1cd992d053';
 /**
  * Omitone page runtime for Chaoxing.
  * Runs in the page context and talks to the isolated content script bridge.
@@ -12660,6 +12660,39 @@ var OMITONE_CODE_REV = 'c9f059963a';
     },
 
     /**
+     * 队列 #295：把「这一枚是我自己要送回学习页的」写进**后台那本账**，拿到回执再走人。
+     *
+     * 为什么不走同源 sessionStorage（板里原来那条出路）：被顶走那一页与回去那一页**不同源**是常态 ——
+     * 现场读回的两处都在别的主机上（`i.chaoxing.com/base` 与用户中心 `i.mooc.chaoxing.com/space/index`），
+     * 回去才是 `mooc1.chaoxing.com/mycourse/studentstudy`；前者现读 `grep -n "com/base" src/page/62-tasks-run.js`，
+     * 后者现读 `grep -n "space/index" src/page/64-tasks-loop.js`。
+     * 不同源的 sessionStorage 在同一个标签页里是两块地方（批次 82-B 那段），拿它当凭据等于把
+     * 「读不到」写死成恒真，正是 §2 #12 拦的那一格。后台那本账已经活在 `chrome.storage.session` 里，
+     * 跨源、跨 SW 休眠都读得回来（批次 134）。
+     *
+     * ⚠️ 这一发的结果**只决定证人在不在，绝不决定走不走**：任何一格调用方都要照原样导航 ——
+     *    自报丢了只是少一条日志，不回去才是这一族的主症状（批次 93）。
+     * 五格各占一格（§2 #12）：`marked` 后台记上了／`refused` 后台明确拒（旧部署、账上没有、没被顶走过）／
+     * `timeout` 问不到（`_withTimeout` 交 undefined）／`thrown` 桥本身抛了／`empty` 连靶地址都没有。
+     * 这一层 2500ms 比 content 那一跳的 2000ms 长：内层先答，页面才分得开「后台没回话」与「桥整个没回」。
+     */
+    _markSelfReturn: function (href) {
+      var target = String(href || '');
+      if (!target) return Promise.resolve('empty');
+      var ask = null;
+      try {
+        ask = this._withTimeout(bridgeSend('study_return_mark', { href: target }), 2500);
+      } catch (eBridge) {
+        return Promise.resolve('thrown');
+      }
+      if (!ask || typeof ask.then !== 'function') return Promise.resolve('thrown');
+      return Promise.resolve(ask).then(function (data) {
+        if (!data) return 'timeout';
+        return (data.success === true && data.marked === true) ? 'marked' : 'refused';
+      }, function () { return 'thrown'; });
+    },
+
+    /**
      * 批次 93：把上面那一格落成日志与（只在安全时的）导航。
      * @returns {boolean} true = 这一拍已经处理过，调用方不必再走「卡住了」那条 error；
      *                    false = 「还在问」与「读不出」两格，交回调用方按老口径说话
@@ -12699,7 +12732,14 @@ var OMITONE_CODE_REV = 'c9f059963a';
         }, ev));
         this._displacedSpokeAt = now;
         this._displacedSpokeAct = act;
-        try { this._gotoUrl(c.studyHref); } catch (eNav) { return true; }
+        // 队列 #295：**先把自报落上后台那本账，拿到回执（或问不到）再走人**。
+        // 不等回执的自报等于寄了张没盖章的条子：这一跳之后本页文档就没了，那条 postMessage 正是
+        // 批次 473 现场实测被掐掉的同一跳。⛔ 但回执永远不是导航的闸门 —— 任何一格都要照原样回去，
+        // 所以这一发只**推迟**几毫秒，不改变「认领了就必须真的走」那一格（§2 #14）。
+        var self = this;
+        var target = String(c.studyHref || '');
+        var goBack = function () { try { self._gotoUrl(target); } catch (eNav) {} };
+        this._markSelfReturn(target).then(goBack, goBack);
         return true;
       }
       if (act === 'another-page') {

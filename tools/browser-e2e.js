@@ -29504,6 +29504,93 @@ SCENARIOS.push({
 });
 
 // ===========================================================================
+/**
+ * 批次 484 / 队列 #295：板问的第三问「e2e 怎么证『标记写过又被读回』」在这一场答。
+ * 打桩那两套（itest / bgtest）只能证函数自己，证不了三跳（页面 → content 中继 → 后台那本账）
+ * 在装真扩展的浏览器里接得上；而这一族的失败模式恰好是"接得上但产物里没接"。
+ * ⛔ 只证「拿到回执」= 没证这枚标记活得过一次导航 —— 两半必须连在一串里读回来。
+ */
+SCENARIOS.push({
+  name: '被顶下线的自报：真浏览器里写过、跨一次真导航读得回起因、读完即作废',
+  path: '/mycourse/studentstudy?courseid=770001&clazzid=66001',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var FIX = 'courseid=770001';                 // 这一场专属的成对课班号，避免数到别人的那一条
+    var studyUrl = ctx.url;
+    var awayUrl = 'http://mooc1.chaoxing.com:' + PORT + '/space/index?t=' + Date.now();
+    var cw = await initConfigWriter(ctx.extensionId);
+
+    // 后台那本账住在 `chrome.storage.session`（AGENTS §2 #25）：页面上下文压根读不到，
+    // 扩展页面属于可信上下文 —— 所以从写入器那一侧问，⛔ 不许在场景页里假装读得到。
+    async function ledger() {
+      return await cw.evaluate('new Promise(function (res) {' +
+        'chrome.storage.session.get(["omitoneStudyTabs"], function (r) {' +
+        'var m = (r && r.omitoneStudyTabs) || {}, hit = null, id = "";' +
+        'for (var k in m) { if (String((m[k] && m[k].studyHref) || "").indexOf(' + JSON.stringify(FIX) + ') >= 0) { hit = m[k]; id = k; } }' +
+        ' res(hit ? { id: id, studyAt: Number(hit.studyAt) || 0, awayAt: Number(hit.awayAt) || 0,' +
+        ' selfAt: Number(hit.selfReturnAt) || 0, selfHref: String(hit.selfReturnHref || "").slice(0, 140) } : null); }); })');
+    }
+    /** 从日志环里只挑**这一场**那一趟的补记（按成对课班号过滤，⛔ 数全书同名日志） */
+    async function arrivals() {
+      var store = await readPopupStore(cw, ['runtimeLogs']);
+      var ring = (store && store.val && store.val.runtimeLogs) || [];
+      var hits = [];
+      for (var i = 0; i < ring.length; i += 1) {
+        var e = ring[i];
+        if (e && e.message === 'study displaced, back on study page' &&
+            String((e.meta && e.meta.href) || '').indexOf(FIX) >= 0) hits.push(e);
+      }
+      return hits;
+    }
+
+    var first = await ledger();
+    check('前提：后台那本账认得这一枚标签页，此刻正在' + FIX + '的学习页上、没被顶走过（读不到就是零覆盖，不是通过）',
+      !!first && first.awayAt === 0 && first.selfAt === 0, JSON.stringify(first));
+    if (!first) return;
+
+    await ctx.client.evaluate('(function(){ window.location.href = ' + JSON.stringify(awayUrl) + '; return true; })()');
+    var awayLanded = await waitFor(ctx.client, 'location.pathname === "/space/index"', 15000);
+    check('离开：这一枚真被推到了没有课程结构的地址（走不成，后面自报只能落 `not-away`，那一格不算证到）',
+      awayLanded === true, JSON.stringify({ landed: awayLanded }));
+    if (!awayLanded) return;
+    // 掐掉这一页自己的巡检：留着它就是在测两条链打架，而不是测这一枚证人
+    await ctx.client.evaluate('(function(){var app=window._xxtApp;try{app._clearTickLoop();}catch(e){}return !!app;})()');
+    await sleep(1200);
+    var away = await ledger();
+    check('账上认得「被顶下线」那一格：`awayAt` 落下来了，且此刻还没有任何自报',
+      !!away && away.awayAt > 0 && away.selfAt === 0, JSON.stringify(away));
+
+    var said = await ctx.client.evaluate('new Promise(function (res) {' +
+      'var app = window._xxtApp;' +
+      'if (!app || typeof app._markSelfReturn !== "function") return res({ missing: true });' +
+      'app._markSelfReturn(' + JSON.stringify(studyUrl) + ').then(function (c) { res({ cell: String(c) }); },' +
+      ' function (e) { res({ err: String((e && e.message) || e) }); }); })');
+    check('接线自证：`_markSelfReturn` 真挂在产物的 app 上（读不到 = 片段没进 page.js，⛔ 读成通过）',
+      !!said && said.missing !== true && !said.err, JSON.stringify(said));
+    var written = await ledger();
+    check('写过：这一发自报穿过页面 → content 中继 → 后台三跳，真的落进了 `chrome.storage.session` 那本账',
+      !!said && said.cell === 'marked' && !!written && written.selfAt > 0 &&
+      String(written.selfHref).indexOf(FIX) >= 0,
+      JSON.stringify({ cell: said && said.cell, rec: written }));
+
+    await ctx.client.evaluate('(function(){ window.location.href = ' + JSON.stringify(studyUrl) + '; return true; })()');
+    var backLanded = await waitFor(ctx.client,
+      'location.pathname.indexOf("/mycourse/studentstudy") >= 0 && !!window._xxtApp', 15000);
+    await sleep(1500);                 // 导航提交 → onUpdated → 补账 → 写日志环，全在后台那一侧
+    var logs = await arrivals();
+    var last = logs.length ? logs[logs.length - 1] : null;
+    check('读回：跨一次**真导航**之后后台补那条说得出起因（`deliveredBy=self-declared` 且正文带「有自报」，⛔ 塌成「谁送的」两态）',
+      backLanded === true && logs.length >= 1 && !!last && !!last.meta &&
+      last.meta.deliveredBy === 'self-declared' && /有自报/.test(String(last.meta.hint)) &&
+      Number(last.meta.selfReturnAgeMs) >= 0 && Number(last.meta.rescues) >= 1,
+      JSON.stringify({ landed: backLanded, n: logs.length, meta: last && last.meta }));
+    var spent = await ledger();
+    check('用完即作废：真回来这一趟之后账上那枚凭据归零（⛔ 留给下一趟「别人送的」复用同一枚功劳）',
+      !!spent && spent.selfAt === 0 && String(spent.selfHref) === '', JSON.stringify(spent));
+  }
+});
+
+// ===========================================================================
 async function main() {
   // 筛选词支持多个（逗号 / 分号 / 竖线分隔）—— 调试同一批新场景时，
   // 一次定向跑比来回跑整套快得多；写全套计数的规则不变（带筛选就不写）。

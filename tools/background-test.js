@@ -463,6 +463,67 @@ async function main() {
   const secretProbe = badProjection.context.OmitonePolicy.publicConfig(badProjection.local.config, 'study');
   assert.throws(() => assert.equal(secretProbe.apiKey, undefined), assert.AssertionError);
   check('negative control detects credential projection leak', secretProbe.apiKey === 'secret-key');
+  // ── 批次 484（队列 #295）：页面自报「这一趟我要自己送回学习页」那一路由，在真 worker 里跑一整趟 ──
+  // 集成层（`tools/integration-test.js` 295-*）证的是账与判据；这一层证的是**路由本身**：
+  // 消息进得来、形状与归属拦得住、回执说得出口、回来的那条日志真落进了持久化的日志环。
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const STUDY_A = 'https://mooc1.chaoxing.com/mycourse/studentstudy?courseId=7&clazzid=3';
+  const STUDY_A_CH2 = 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=99&courseId=7&clazzid=3';
+  const PORTAL_A = 'https://i.mooc.chaoxing.com/space/index?t=1700000000000';
+  const mkH = harness();
+  mkH.update(1, STUDY_A);
+  await tick();
+  mkH.update(1, PORTAL_A);
+  await tick();
+  // ⚠️ 自报是从**被顶走那一页**发出去的（`sender.url` 必须等于标签页当下地址，路由先证这一点才碰账）：
+  //    现场这一页在 `i.chaoxing.com/base` 或用户中心，回去才是 `mooc1...studentstudy` —— 两页不同源，
+  //    而 `policy.isChaoxingUrl` 认 chaoxing 全域，所以这一格的归属判的是「还在站点里」，不是「还在学习页」。
+  const mkOk = await mkH.send('study_return_mark', sender(1, PORTAL_A), { href: STUDY_A });
+  const ledgerAfterMark = () => copy((mkH.session.omitoneStudyTabs || {})['1'] || {});
+  const markedRec = ledgerAfterMark();   // ⚠️ 回到学习页那一发会把自报作废：必须**先冻结快照**再比（账上存的是活对象）
+  mkH.update(1, STUDY_A_CH2);
+  await tick();
+  const backLog = (mkH.local.runtimeLogs || []).filter(e => e && e.message === 'study displaced, back on study page');
+  check('自报从**被顶走那一页**发过来也收：合法形状回 marked，账上带 selfReturnAt/selfReturnHref —— 这枚标记就是后面那条起因格唯一的凭据',
+    mkOk.success === true && mkOk.marked === true && mkOk.cell === 'marked' &&
+    markedRec.selfReturnAt > 0 && markedRec.selfReturnHref === STUDY_A);
+  check('worker 把起因落到补记那条日志里（跨真 tabs.onUpdated 与持久化日志环，不是打桩调用）：' +
+    'deliveredBy=self-declared、rescues 照旧加一、正文说「有自报」；读完即作废（账上归零）',
+    backLog.length === 1 && !!backLog[0].meta && backLog[0].meta.deliveredBy === 'self-declared' &&
+    backLog[0].meta.rescues === 1 && backLog[0].meta.courseMatch === 'same' &&
+    /有自报/.test(String(backLog[0].meta.hint)) &&
+    ledgerAfterMark().selfReturnAt === 0 && ledgerAfterMark().selfReturnHref === '');
+  const mkNoSecond = await mkH.send('study_return_mark', sender(1, STUDY_A_CH2), { href: STUDY_A_CH2 });
+  check('没有被顶走过就没有资格自报：回到学习页之后同一枚标签页再自报，落 not-away 而不是 success',
+    mkNoSecond.success === false && mkNoSecond.cell === 'not-away' && mkNoSecond.marked === false);
+  const badShapes = await Promise.all([
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), {}),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), { href: STUDY_A, tabId: 99 }),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), { href: '' }),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), { href: 'javascript:alert(1)' }),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), { href: 'https://x.test/' + 'a'.repeat(400) }),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), ['https://mooc1.chaoxing.com/mycourse/studentstudy?a=1']),
+    mkH.send('study_return_mark', sender(1, STUDY_A_CH2), null)
+  ]);
+  const ledgerUntouched = JSON.stringify(mkH.session.omitoneStudyTabs);
+  check('归属对得上、只有形状不对时逐枚拒：多带一枚键、空串、非 http(s)、超长、数组、null 全落 invalid_payload，' +
+    '且⛔ 一枚都不许带 cell 出来（`cell` 是「问到了但没记」，和「压根没答」得区分开；超长那格挡的是把整段地址尾巴塞进日志）',
+    badShapes.every(r => r && r.success === false && r.code === 'invalid_payload' && r.cell === undefined));
+  const wrongHome = await Promise.all([
+    mkH.send('study_return_mark', popup, { href: STUDY_A }),
+    mkH.send('study_return_mark', { id: 'test-extension', url: 'https://evil.test/x', frameId: 0 }, { href: STUDY_A }),
+    mkH.send('study_return_mark', sender(1, STUDY_A, 3), { href: STUDY_A }),
+    mkH.send('study_return_mark', { id: 'other-extension', url: STUDY_A, frameId: 0 }, { href: STUDY_A })
+  ]);
+  check('自报只认「这一枚标签页当下就站在站点页上」那一格身份：弹窗、站外页、子帧、别家扩展发来的都被挡在门外，' +
+    '而且⛔ 连账都不许碰（现场被顶走那一页在 `i.mooc.chaoxing.com`，它仍算站点页 —— 归属判的是「还在站点里」，不是「还在学习页」）',
+    wrongHome.every(r => r && r.success === false && r.code === 'forbidden_sender') &&
+    JSON.stringify(mkH.session.omitoneStudyTabs) === ledgerUntouched);
+  mkH.tabs.set(9, { id: 9, active: true, url: STUDY_A });
+  const mkGhost = await mkH.send('study_return_mark', sender(9, STUDY_A), { href: STUDY_A });
+  check('账上不认得这枚标签页时明说 no-ledger（⛔ 回 success 冒充记上了 —— 页面会以为证人到位、回来那格只能落 none-on-record）',
+    mkGhost.success === false && mkGhost.cell === 'no-ledger' && mkGhost.marked === false &&
+    !((mkH.session.omitoneStudyTabs || {})['9']));
   // 落盘断言总数，供 `npm run check` 第 22 项核对文档里写的「worker 单测 N 项」（批次 354，队列 #153）。
   // 为什么只能由这一趟自己交：check() 的调用点有在循环里的，静态数出来不等于跑出来的。
   // 只有全绿那一趟才落账 —— check() 一抛就走 main().catch，中途的 passed 是半截数，
