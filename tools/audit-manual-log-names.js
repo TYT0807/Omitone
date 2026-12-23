@@ -11,7 +11,10 @@
  *   - 同一条还带着已经改掉的旧行为描述（「已自动跳过」→ 实际是「暂停 90 秒再来」）。
  *
  * 判据（窄，但要各有一格只在它身上红）：
- *   1. 真源 = 代码里作为 `emitRuntimeLog` / `appendRuntimeLog` **第二个实参**出现**的字符串字面量**。
+ *   1. 真源 = 代码里作为 `emitRuntimeLog` / `appendRuntimeLog` **第二个实参**出现**的字符串字面量**，
+ *      加上后台那一族 `submitWatchdogLog` 的**第二个实参**（队列 #296 补的口子 —— 它经
+ *      `runtime_log_append` 落进**面板同一本账**，是用户看得见的一面：此前只扫前两发，
+ *      批次 466 那条 `study displaced, back on study page` 从来不在册，手册漏它时这把尺一个字都不红）。
  *   2. 手册一格过 = 与某条字面量**整句相等**，或是某条字面量 + `:`／`：`／空格 + 后缀
  *      （`course switch declined: 这一科读不出进度` 那族站点原因中文、`llm prefix cache hit:180 …` 那族 meta）。
  *   3. **不认前缀**：`quiz skipped` 单独**不是**一条真日志名，所以 `quiz skipped: text stays garbled` 必须红。
@@ -28,10 +31,15 @@
  *      会误报的守卫和没有守卫一样害人（AGENTS §5）。
  *   8. 这一族**一条都没扫到**单独占一格并红 —— 面板中文真名突然变 0 条，多半是取名那一手坏了，
  *      不是"现在没有中文日志了"（AGENTS §2 #21）。
+ *   9. ⚠️ 口子开在**正向**：后台那 14 条由此进册，手册教它们时这把尺认得；**反向**仍窄（判据 7），
+ *      所以那 14 条里如今只教了 1 条（`study displaced, back on study page`，队列 #296），
+ *      `quiz submit watchdog / guard` 那 13 条**看得见却没教**的存量欠账排进了队列尾，
+ *      另立递增式硬闸时再收 —— 别拿判据 7 那个 **355 / 400** 跟本轮的读数比大小（真源从 501 条变 515 条，
+ *      跨口径不许比，AGENTS §2 #19）。
  *
  * 用法：
  *   node tools/audit-manual-log-names.js            // 正反两向都核；红了退出非 0
- *   node tools/audit-manual-log-names.js --selftest // 二十八格期望表；每格自己说走到没走到
+ *   node tools/audit-manual-log-names.js --selftest // 三十三格期望表；每格自己说走到没走到
  */
 'use strict';
 
@@ -75,8 +83,31 @@ function emittedNames() {
     // （`src/page/30-log.js` 自己只有两句 console.log，AGENTS §2 #22 同一口径）——
     // 但手册 §7 有一行教的正是这种字样，所以它也算真源，只是**认得出它是控制台那一面**。
     consoleNamesFrom(src, path.basename(f)).forEach(function (n) { out.push(n); });
+    // 后台那一族（队列 #296）：`submitWatchdogLog` 经 `runtime_log_append` 落进**面板同一本账**，
+    // 是用户看得见的一面。此前真源只扫 `emit/appendRuntimeLog` 与 `console.*`，所以批次 466 那条
+    // `study displaced, back on study page` 从来不在册 —— 手册漏它时这把尺一个字都不会红。
+    watchdogNamesFrom(src, path.basename(f)).forEach(function (n) { out.push(n); });
   });
   return { names: out, dynamic: dynamic };
+}
+
+/**
+ * 后台那一族真源：`submitWatchdogLog(<等级>, <名字>, <meta>)` 里作为**第二个实参**出现的字面量。
+ * 取名走的是与 `emitRuntimeLog` 同一条梯子（`skipOneArg` + `nameLiterals`）——
+ * 同一件事只许有一种读法，抄第二份扫描器必然分叉（AGENTS §2 第 18 条）。
+ */
+function watchdogNamesFrom(src, base) {
+  var out = [];
+  var wre = /submitWatchdogLog\s*\(\s*/g;
+  var m;
+  while ((m = wre.exec(src))) {
+    var afterLevel = skipOneArg(src, wre.lastIndex);
+    if (afterLevel < 0) continue;
+    nameLiterals(src, afterLevel).forEach(function (v) {
+      out.push({ name: v, where: base + ':' + lineOf(src, m.index), via: 'panel', chan: 'worker' });
+    });
+  }
+  return out;
 }
 
 /** 一个文件里所有 `console.*('[Omitone] …')` 打头的那句字样（冒号与尾巴已经去掉）。 */
@@ -506,6 +537,14 @@ function selftest() {
   var r26 = revCase([pEng], []);
   var r27 = revCase([pCon], []);
   var r28 = revCase([pCJK], [{ row: 1, line: 9, text: 'study stuck: 下一节点了没反应，已停止空转', skip: true }]);
+  // 后台那一族（队列 #296）：名字是**第二个**实参，梯子走的是与 `emitRuntimeLog` 同一条；
+  // 夹具照抄真码形状（真源 `background.js:237`），扁平的会测出一种假绿。
+  function wd(src) { return watchdogNamesFrom(src, 'background.js'); }
+  var w1 = wd("submitWatchdogLog('warn', 'quiz submit watchdog alarm create failed', { error: String(e && e.message || e) });");
+  var w2 = wd("submitWatchdogLog(lv, 'study displaced, back on study page', { rescues: n, hint: '回到同一门课的学习页' });");
+  var w3 = wd("submitWatchdogLog('warn', msg, meta);");
+  var w4 = wd("runtimeLogs.handle({ type: 'runtime_log_append' }); // 这一发压根没有名字");
+  var w5 = wd("submitWatchdogLog('warn', 'study stuck: 这一节真的走不动了', {});");
   var extra = [
     ['⑮控制台那句收进真源', c1.length === 1 && c1[0].name === 'quiz answers count' && c1[0].via === 'console'],
     ['⑯不带 [Omitone] 的不收', c2.length === 0],
@@ -520,7 +559,12 @@ function selftest() {
     ['㉕省略号那一格算教过', r25.scope === 1 && r25.taught === 1 && r25.untaught.length === 0],
     ['㉖纯英文的面板真名不进射程', r26.scope === 0 && r26.none === true],
     ['㉗只在 F12 控制台那一面的中文句不进射程', r27.scope === 0 && r27.none === true],
-    ['㉘散文格不许冒充"教过"', r28.untaught.length === 1 && r28.taught === 0]
+    ['㉘散文格不许冒充"教过"', r28.untaught.length === 1 && r28.taught === 0],
+    ['㉙后台那一族取第二个实参当名字', w1.length === 1 && w1[0].name === 'quiz submit watchdog alarm create failed' && w1[0].chan === 'worker'],
+    ['㉚后台那一族等级是变量也认得到名字', w2.length === 1 && w2[0].name === 'study displaced, back on study page'],
+    ['㉛后台那一族名字是变量时交回空', w3.length === 0],
+    ['㉜没有那一发的文件不许凭空造名', w4.length === 0],
+    ['㉝后台那一族落的是面板同一本账（中文名进反向射程）', w5.length === 1 && w5[0].via === 'panel' && revCase([w5[0]], []).scope === 1]
   ];
   extra.forEach(function (p) {
     console.log((p[1] ? '  [ok] ' : '  [X]  ') + p[0]);
@@ -544,6 +588,7 @@ module.exports = {
   emittedNames: emittedNames,
   manualCells: manualCells,
   consoleNamesFrom: consoleNamesFrom,
+  watchdogNamesFrom: watchdogNamesFrom,
   nameLiterals: nameLiterals,
   skipOneArg: skipOneArg,
   spanLiterals: spanLiterals,

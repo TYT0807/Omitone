@@ -5266,7 +5266,7 @@ function checkManualLogNames() {
   }
   var bad = [];
 
-  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 28 格 selftest（口径同第 24 / 31 项）：
+  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 33 格 selftest（口径同第 24 / 31 项）：
   //    只把审计里的期望改掉不能把这道闸蒙过去。
   var NAMES = [
     { name: 'quiz paused: text stays garbled', where: 'x', via: 'panel' },
@@ -5395,8 +5395,10 @@ function checkManualLogNames() {
     }
   });
 
-  // 审计自带的那 28 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
-  var SELFTEST_LINES = 28;
+  // 审计自带的那 33 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
+  // 批次 485（队列 #296）：28 → 33 —— 真源补上后台 `submitWatchdogLog` 那一族，随迁 ㉙…㉝ 五格；
+  // ⚠️ 这里是**随审计长大回来钉**，不是为凑绿改数（口径同 `CELL_FLOOR` 那一族的注释）。
+  var SELFTEST_LINES = 33;
   var stOut = '';
   var stStatus = null;
   var stErr = null;
