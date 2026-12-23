@@ -120,9 +120,18 @@ var GIT_TIMEOUT_MS = 15000;
 // ② ⛔ 替人 `fetch` / `reset` —— 那两条动盘，而这一件打印的是「一个字节都没写」（AGENTS §7.1）；
 // ③ 匿名读 —— 凭据不进 argv 也不进打印（AGENTS §7.3 那条「输出可能带令牌」在这一腿是同一条规矩）。
 var REMOTE_TIMEOUT_MS = 6000;
+// net 族那几枚处置句的**唯一真源**（批次 492 / 队列 #303）：`REMOTE_WHYS` 里那几枚从这一枚派生，
+// ⛔ 在下面把名字再抄一遍 —— 抄第二份的坏法不是"两份迟早分家"那么温和：往处置句加第五枚（比如 `dns`）
+// 而名单没跟上，批次 479 那枚普查照旧只问老几枚，那句新处置**永远没有夹具**也永远不会红。
+var NET_WHY_PHRASES = {
+  timeout: '超时（这一腿封顶 ' + Math.round(REMOTE_TIMEOUT_MS / 1000) + ' 秒）',
+  spawn: 'git 本身起不来',
+  auth: '要凭据或被拒（匿名读被挡）',
+  net: '网络那一层不通'
+};
 var REMOTE_STATES = ['equal', 'behind', 'ahead', 'diverged', 'unknown-direction',
   'branch-absent', 'detached', 'unreadable', 'skipped'];
-var REMOTE_WHYS = ['no-url', 'no-branch', 'local-head', 'timeout', 'spawn', 'auth', 'net'];
+var REMOTE_WHYS = ['no-url', 'no-branch', 'local-head'].concat(Object.keys(NET_WHY_PHRASES));
 // 冻结那一发的前缀（与 `GIT_STATUS_ARGV` 同一族）：URL 与分支是读数，只能接在后面，不在调用点手敲命令名。
 var LS_REMOTE_PREFIX = Object.freeze(['-c', 'credential.helper=', 'ls-remote', '--heads']);
 
@@ -928,14 +937,13 @@ function shortSha(s) {
   return /^[0-9a-f]{7,40}$/i.test(v) ? v.slice(0, 7) : v.slice(0, 12);
 }
 
+/** 成因 → 处置句。键集就是 `NET_WHY_PHRASES`（批次 492 / 队列 #303：⛔ 在本函数里再写一遍那些句子）；
+ *  认不到的那一枚走兜底句 —— 那一形**不该在实跑里出现**，出现就是产出侧与真源分了家，由自测里
+ *  新加的那一格当场点名（只靠这句兜底话顶住，等于把"名单漏一枚"说成"读数有点怪"）。 */
 function netWhyPhrase(w) {
-  var m = {
-    timeout: '超时（这一腿封顶 ' + Math.round(REMOTE_TIMEOUT_MS / 1000) + ' 秒）',
-    spawn: 'git 本身起不来',
-    auth: '要凭据或被拒（匿名读被挡）',
-    net: '网络那一层不通'
-  };
-  return m[String(w)] || ('读数 ' + JSON.stringify(String(w || '(空)').slice(0, 40)));
+  var k = String(w == null ? '' : w);
+  if (Object.prototype.hasOwnProperty.call(NET_WHY_PHRASES, k)) return NET_WHY_PHRASES[k];
+  return '读数 ' + JSON.stringify((k || '(空)').slice(0, 40));
 }
 
 /** `ls-remote` 那一段文本里取 refs/heads/ 的 sha（认不到就交空串，由判定那一格说"远端没这一支"） */
@@ -2748,6 +2756,26 @@ function cliAnchorAt(text) {
   return m ? m.index : -1;
 }
 
+/** 顶格函数名的行首锚（批次 492 / 队列 #303）：与 `cliAnchorAt` 同一条规矩 —— **只认顶格那一行**，
+ *  所以判据自己那段（写在 `selftest()` 里、带缩进）不会命中，⛔ 退回 `indexOf` 那种"整文件第一处"。
+ *  口径同 AGENTS §2 #18：形状只住这一处，⛔ 在调用点手抄第二份正则。 */
+function topFnAt(text, head) {
+  var esc = String(head == null ? '' : head).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  var m = new RegExp('^' + esc, 'm').exec(String(text == null ? '' : text));
+  return m ? m.index : -1;
+}
+
+/** 从 `gitRaw()` 那一形里取**产出侧**的成因字面量：只认 `err:` 之后、到那个 `}` 之前那一段里的短字面量。
+ *  ⛔ 整函数泛扫 —— 那正是队列 #302 的 K5 抓到的形状（`encoding: 'utf8'`、`spawnSync('git'` 都会混进来，
+ *  把"名单漏一枚"洗成"多扫到两枚"）；也⛔ 按行距取窗口（同一族的另一头）。 */
+function producedWhys(body) {
+  var out = {};
+  (String(body || '').match(/\berr:\s*[^}]{0,240}/g) || []).forEach(function (sp) {
+    (sp.match(/'([A-Za-z][A-Za-z-]{1,12})'/g) || []).forEach(function (q) { out[q.slice(1, -1)] = 1; });
+  });
+  return Object.keys(out).sort();
+}
+
 function selftest() {
   var bad = [];
   CELLS.forEach(function (c, i) {
@@ -2911,6 +2939,52 @@ function selftest() {
   if (selfAnchored.length) {
     bad.push('切片锚命中在判据自身那一行（' + selfAnchored.join(' / ') + ' 里含它自己那行定义）—— 起点早于判据，' +
       'needle 现读数会被判据源码喂饱、摘掉真接线也不会红；锚点只认行首那一句（号现读 `grep -n "function cliAnchorAt" tools/check-concurrency.js`）');
+  }
+  // ---- 产出侧 ↔ 处置句真源 那一格（批次 492 / 队列 #303）----
+  // 批次 479 那枚普查只问「名单里每一枚有没有夹具」，读的是内存里那张 `CELLS` 表（⛔ 把它改成源码切片 ——
+  // 它证的正是"表与名单同侧"这一维）。它**看不见产出**：真正的成因住在 `gitRaw()` 两处正则的分派里。
+  // 两侧不闭合各有一个方向：处置句加一枚而 `gitRaw` 产不出 ⇒ 那句没人走到；`gitRaw` 改个名而真源没跟上 ⇒
+  // 现场只剩兜底那句「读数 "x"」，名单、普查、夹具全绿。"产出集合 == 名单集合"这句话以前没人说（AGENTS §2 #18）。
+  var grAt = topFnAt(wireCode, 'function gitRa' + 'w(');   // 运行时拼名：⛔ 让判据自己的字面量当证人
+  var grNext = grAt < 0 ? -1 : wireCode.indexOf('\nfunction ', grAt);
+  var grBody = (grAt < 0 || grNext < 0) ? '' : wireCode.slice(grAt, grNext);
+  var phraseKeys = Object.keys(NET_WHY_PHRASES);
+  var producedNow = producedWhys(grBody);
+  if (!grBody) {
+    bad.push('剥完注释的源码里读不回 `gitRaw()` 的函数体 —— 产出侧对账压根没比东西，单独占一格，不许读成"都闭合"（AGENTS §2 #12）');
+  } else if (!producedNow.length) {
+    bad.push('`gitRaw()` 的**有效行**里一枚 `err:` 产出都扫不到 —— 那不是"没有成因"，是切片或取字面量那一发坏了（AGENTS §5 判据自指＝永远绿的空尺）');
+  } else {
+    var wildW = producedNow.filter(function (k) { return phraseKeys.indexOf(k) === -1; });
+    var deadW = phraseKeys.filter(function (k) { return producedNow.indexOf(k) === -1; });
+    if (wildW.length) bad.push('`gitRaw()` 产出了处置句真源之外的成因：' + wildW.join(' / ') +
+      ' —— 现场只看得见兜底那句「读数 "x"」，名单与普查照旧全绿（假绿那一头；补真源，⛔ 改正则迁就）');
+    if (deadW.length) bad.push('处置句真源里这些枚 `gitRaw()` 压根产不出：' + deadW.join(' / ') +
+      ' —— 那句处置没人走到，删了也不会红（反方向；要么让它真产出，要么删句子）');
+  }
+  // 名单必须是**派生**的那一枚：手写第二份名单时，加处置句而忘加名单，上面两发都量不到（`deadW`／`wildW` 全空）。
+  var unlisted = phraseKeys.filter(function (k) { return REMOTE_WHYS.indexOf(k) === -1; });
+  if (unlisted.length) bad.push('处置句真源里这些枚不在 `REMOTE_WHYS` 上：' + unlisted.join(' / ') +
+    ' —— 名单被改回手抄那一形了，本枚要收的就是这本第二账');
+  // 夹具（合成，⛔ 换成读真文件那一份）：证明上面那把"取产出"的针自己承重 —— 三个方向各钉一句：
+  // 好形认得出三枚；野名必须落进"真源之外"；没有 `err:` 的函数必须交空表（那一形在上面单独占一格）。
+  var fx303 = "function gitRaw(a) {\n  if (a) return { err: 'timeout' };\n  return { err: /x/i.test(a) ? 'auth' : 'net' };\n}\n";
+  var fx303Wild = fx303.replace("'net'", "'dn'");
+  var fx303Empty = "function gitRaw(a) {\n  return { out: String(a) };\n}\n";
+  var fx303Read = producedWhys(fx303).join(',');
+  var fx303WildRead = producedWhys(fx303Wild).filter(function (k) { return phraseKeys.indexOf(k) === -1; });
+  var fx303EmptyRead = producedWhys(fx303Empty);
+  if (fx303Read !== 'auth,net,timeout') {
+    bad.push('产出侧那一把针读不出合成夹具的三枚（实得 ' + JSON.stringify(fx303Read) + '）—— 上面那句对账是空尺，' +
+      '真盘上分家也不会红（AGENTS §5）');
+  }
+  if (fx303WildRead.length !== 1 || fx303WildRead[0] !== 'dn') {
+    bad.push('把夹具里的 `net` 换成野名之后，"真源之外"那一维没抓到（实得 ' + JSON.stringify(fx303WildRead) +
+      '）—— 野生成因会一路绿到线上');
+  }
+  if (fx303EmptyRead.length) {
+    bad.push('没有 `err:` 的夹具被读出了产出：' + fx303EmptyRead.join(' / ') +
+      ' —— 取字面量那一发在函数体外乱抓，上面那一格会拿假产出闭合真源');
   }
   // 夹具（合成，⛔ 换成读真文件那一份）：把真 bug 那一发重演一遍 —— 朴素 indexOf 的起点落在**判据行内**，
   // 于是它后面那行「拿 needle 问切片」的判据自己被算进切片：摘掉真接线后，早切片照样命中（＝静默通过），
