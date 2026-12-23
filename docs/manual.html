@@ -2075,14 +2075,20 @@
           后一句若同时还说了「这一门刷完了 / 已换下一门」，那前面的空转已经由换课接手，不用管。</td>
     </tr>
     <tr>
-      <td><code>study displaced, going back</code><br><code>study displaced, held back</code><br><code>study displaced, gave up</code><br><code>study idle: not our page</code></td>
+      <td><code>study displaced, going back</code><br><code>study displaced, held back</code><br><code>study displaced, back on study page</code><br><code>study displaced, gave up</code><br><code>study idle: not our page</code></td>
       <td>这一枚标签页<b>本来在刷课，被站点顶下线了</b>（学习通同一账号只认一枚学习页，
-          开第二枚就会把前一枚推走）。四句话各说各的：<code>going back</code>
+          开第二枚就会把前一枚推走）。五句话各说各的：<code>going back</code>
           —— 账号下没有别的学习页，<b>插件正把它自己送回去</b>（同一个标签页内跳转，不新开）；
           <code>held back</code> —— 别的那一门还占着账号，<b>先不抢</b>，插件会自己再问一次；
+          <code>back on study page</code> —— <b>这一枚已经回到同一门课的学习页了</b>。这一句是插件<b>在后台补记</b>的：
+          前一句「正在回去」刚说完就要跳转，那条记录会被这次跳转本身丢掉，所以回到学习页这件事只在后台留下这一笔。
+          它还带一格<b>起因</b>：<b>只有那格写着「对上了自报」的那一次</b>才证得到是插件自己把它送回去的，
+          其余写法只说明<b>这一格当时没拿到凭据</b>，既不能读成「站点弹回来的」，也不能读成「你自己点回来的」；
           <code>gave up</code> —— <b>回去两次都被顶下来</b>，这一门请你手动打开一次章节页；
           <code>not our page</code> —— 这一页不是插件带来的，插件在这里<b>没有活要干</b>，
-          一句说完就不再重播。前三句都是<b>等待中</b>，只有 <code>gave up</code> 亮<b>注意</b>。</td>
+          一句说完就不再重播。<code>going back</code>／<code>held back</code>／<code>not our page</code> 都是<b>等待中</b>，
+          <code>back on study page</code> 和 <code>gave up</code> 亮<b>注意</b> ——
+          前一句是<b>回来报个到</b>，不是出了事，看到它不用管。</td>
     </tr>
     <tr>
       <td><code>main frame unreadable</code><br><code>study search skipped: main frame document unreadable</code></td>
