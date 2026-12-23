@@ -16,6 +16,8 @@
     "agents:bloat:selftest": "node tools/check-agents-bloat.js --selftest",
     "doc:counts": "node tools/audit-doc-selftest-counts.js",
     "doc:counts:selftest": "node tools/audit-doc-selftest-counts.js --selftest",
+    "e2e:payload": "node tools/audit-e2e-payload.js",
+    "e2e:payload:selftest": "node tools/audit-e2e-payload.js --selftest",
     "floor:series": "node tools/audit-floor-series.js",
     "floor:series:selftest": "node tools/audit-floor-series.js --selftest",    "regression": "node omitone-regression.cjs",
     "regression:self-test": "node omitone-regression.cjs --self-test",

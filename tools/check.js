@@ -13868,6 +13868,199 @@ function checkBuildClaims() {
     'tools/README 登记在场）');
 }
 // ---------------------------------------------------------------------------
+// 55. e2e 打红时必须带得出 payload（真源 tools/audit-e2e-payload.js，队列 #305 / 批次 494）
+//     现场来历：批次 481 只收了 `/quiz` 那两处，重算靠一次性件 `.workbuddy/census481-payload-1fd1c8df.js`，
+//     跑完就丢 —— 于是下一次自然红仍然只有标题可读、还得重新上取证。登记那句「35 枚」本身也是错的：
+//     那枚一次性件按花括号深度切顶层参数却**不认正则字面量**，`!/\{/.test(x)` 里那枚反斜杠花括号把深度
+//     永久顶高一格，于是行 5731 那枚明明带 `JSON.stringify` 参数的 check 被数成了空 payload（§2 #12 现量复现）。
+//     为什么新开一项而不是再写一枚一次性件：普查件没有常驻尺就必然「数过一次就算收口」（§5 判据自指＝永远绿的空尺）。
+//     五根柱子（接线形状抄第 54 项）：a 逐格对照真跑 + 打印格数 == 真源 `record('` 调用点 + 格名逐枚点名；
+//     b 真跑 `--json`，且**扫描面枚数由本项自己从盘上再数一遍**（证人在尺外，口径同第 54 项 b 柱）；
+//     c 判据真接：内存里注入「摘掉第三参」那一形必须红、干净那一形必须不红、空面必须落 exit 2；
+//     d 登记面（tools/README 把文件名与「第 55 项」写在同一页）；e 本项不许退回「自测红 ⇒ 早退」那一形。
+function checkE2ePayload() {
+  var TOOL = 'audit-e2e-payload.js';
+  var bad = [];
+  var mod = null;
+  try {
+    mod = require(path.join(__dirname, TOOL));
+  } catch (e) {
+    bad.push(TOOL + ' 读不出来或 require 失败：' + String((e && e.message) || e) +
+      '\n      尺的真源都读不到时不许打印通过（§2 #12）；这一格不早退，b～d 照跑');
+  }
+
+  // ---- a. 逐格对照真跑：格数从它自己打印那一行读回来，再与真源里的 `record('` 调用点比等式 ----
+  var cells = null;
+  var selfErr = null;
+  var selfOut = '';
+  var rr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--selftest'], { encoding: 'utf8', timeout: 60000 });
+  selfErr = rr.error || null;
+  selfOut = String(rr.stdout || '');
+  if (!selfErr && rr.status !== 0) {
+    selfErr = new Error('退出码 ' + rr.status + '，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  var mc = selfOut.match(/自测通过（共 (\d+) 格）/);
+  if (!selfErr && !mc) {
+    selfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' + JSON.stringify(selfOut.trim().split(/\r?\n/).pop()));
+  }
+  if (mc) cells = Number(mc[1]);
+  var E2E_PAYLOAD_SELF_MIN_CELLS = 13;   // 只在等式右值读不出时兜底（地板不许散在字符串里，队列 #163；批次 494 随 13 格钉上）
+  var callSites = -1;
+  var toolSrc = '';
+  try { toolSrc = fs.readFileSync(path.join(__dirname, TOOL), 'utf8'); } catch (e) { toolSrc = ''; }
+  var fnAt = toolSrc.indexOf('function selftest()');
+  if (fnAt < 0) bad.push('读不出真源里 `function selftest()` 那一段 —— 「打印格数 == `record(` 调用点」没有右值');
+  else {
+    var tail = toolSrc.slice(fnAt);
+    var tailEnd = tail.indexOf('var bad = cells.filter');
+    if (tailEnd < 0) bad.push('`selftest()` 的收尾读不出 —— 数不到调用点，这一格是读不出不是通过');
+    else callSites = tail.slice(0, tailEnd).split("record('").length - 1;
+  }
+  if (selfErr) {
+    bad.push('e2e payload 普查尺的逐格对照没跑成或本身是红的：' + String(selfErr) +
+      ' —— 读不出当失败；这一格不早退，b～d 照跑');
+  } else if (cells !== null && callSites >= 0) {
+    if (cells !== callSites) {
+      bad.push('逐格对照打印 ' + cells + ' 格，真源里却有 ' + callSites + " 个 `record('` 调用点 —— " +
+        '有格被跳过或整段没登记时「全绿」就没有内容');
+    } else if (cells === 0) {
+      bad.push('逐格对照 0 格、调用点也 0 个 —— 两边一起空掉不是通过，是把那把尺剥秃了（§5 批次 315）');
+    } else if (E2E_PAYLOAD_SELF_MIN_CELLS !== callSites) {
+      bad.push('e2e payload 尺的兜底地板与等式右值对不上：地板 ' + E2E_PAYLOAD_SELF_MIN_CELLS +
+        '，真源 selftest 体里数回来的调用点 ' + callSites + ' 个 —— 加格时必须同步钉地板，否则兜底那一发永远不咬');
+    }
+  } else if (cells !== null && cells < E2E_PAYLOAD_SELF_MIN_CELLS) {
+    bad.push('等式右值读不出，按地板兜：只报了 ' + cells + ' 格（下限 ' + E2E_PAYLOAD_SELF_MIN_CELLS + '）');
+  }
+  var E2E_PAYLOAD_CELLS = [
+    '干净面：每枚都带第三参 → 无 payload 0 枚',
+    '只传两参 → 报 1 枚、带行号、计入 twoArgs',
+    '第三参空串三种写法都算「带了个空的」，且单独计入 emptyStr',
+    '标题一行、判定换行的跨行调用 → 仍算一枚且不算欠账',
+    '不再骗过 A 口径；B 口径必须复现 481 的盲区（差集非空且逐枚点名）',
+    '花括号一路配不上对 → 落 unbalanced 那一格并判红（⛔ 读成「0 枚欠账所以通过」）',
+    '非行首的调用也进面（481 那一族漏扫的形状），且 offLineStart 单独印出',
+    '行注释与块注释里的 `check(` 不进面',
+    '字符串字面量里的 `check(` 不进面',
+    '定义自身不算调用',
+    '地板只降不升：同一份源码，max 从 5 收到 1 必须红并点名「超出地板」',
+    '空面／读不出 → 单独一格 exit 2，⛔ 塌进「0 枚通过」（早期出口形状：不跑后面的清单打印）',
+    '标题是表达式 → 单独报数、不算 payload 欠账之外的格，且仍计入无 payload'
+  ];
+  if (!selfErr) {
+    E2E_PAYLOAD_CELLS.forEach(function (needle) {
+      if (selfOut.indexOf(needle) < 0) {
+        bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，「行号算错／空串第三参／正则盲区」这三形里就有一形没人证');
+      }
+    });
+    if (E2E_PAYLOAD_CELLS.length !== cells) {
+      bad.push('点名名单 ' + E2E_PAYLOAD_CELLS.length + ' 枚，真源只报了 ' + cells +
+        ' 格 —— 名单与尺子长岔了，逐枚点名退化成"数得到一个数"（§5 空尺）');
+    }
+  }
+
+  // ---- b. 真跑 --json，且「扫描面枚数」由本项自己从盘上再数一遍（证人住在尺外） ----
+  var jr = spawnSync(process.execPath, [path.join(__dirname, TOOL), '--json'], { encoding: 'utf8', timeout: 120000 });
+  var res = null;
+  if (jr.error || jr.status === null) {
+    bad.push('真跑那一发起不来（' + String((jr.error && jr.error.message) || ('退出码 ' + jr.status)) +
+      '）—— 没跑不等于没问题');
+  } else {
+    try { res = JSON.parse(String(jr.stdout || '')); } catch (e) { res = null; }
+    if (!res) {
+      bad.push('真跑的 --json 读不回对象（stdout 头 60 字=' + JSON.stringify(String(jr.stdout || '').slice(0, 60)) +
+        '）—— 读不出不当通过');
+    }
+  }
+  var ownCalls = -1;
+  var ownLineStart = -1;
+  var e2eSrc = '';
+  try { e2eSrc = fs.readFileSync(path.join(__dirname, 'browser-e2e.js'), 'utf8'); } catch (e) { e2eSrc = ''; }
+  if (!e2eSrc) {
+    bad.push('本项自己读不回 tools/browser-e2e.js —— 少了这枚外部证人，「扫描面 N 枚」只是尺自己说的（§2 #12）');
+  } else {
+    ownCalls = (e2eSrc.match(/\bcheck\s*\(/g) || []).length;   // 含 `function check(` 那一枚定义
+    ownLineStart = e2eSrc.split(/\r?\n/).filter(function (l) { return /^\s*check\(/.test(l); }).length;
+  }
+  if (res) {
+    if (res.exit === 2) {
+      bad.push('真跑落进「读不出」那一格（目标 ' + res.target + '）—— 读不出单独说话，不许当「0 枚欠账」通过');
+    } else if (res.unbalanced) {
+      bad.push('真跑有 ' + res.unbalanced + ' 枚一路配不上对 —— 解析器被新形状打败，' + res.bare +
+        ' 这枚数不可信，先修尺再谈欠账');
+    }
+    if (ownCalls >= 0 && res.calls !== ownCalls - 1) {
+      bad.push('尺报扫描面 ' + res.calls + ' 枚，本项自己数回 ' + ownCalls + ' 枚 `check(`（减掉定义那一枚 = ' +
+        (ownCalls - 1) + '）—— 两枚数对不上说明有一边偷偷换了射程（证人住在尺外就是为了这一刻）');
+    }
+    if (ownLineStart >= 0 && res.calls <= ownLineStart) {
+      bad.push('尺报面 ' + res.calls + ' 枚不比「行首那 ' + ownLineStart + ' 枚」多 —— 非行首的调用点又掉出射程了，' +
+        '这一族会退回 481 那一族的漏扫形状');
+    }
+    if (typeof res.bare !== 'number' || typeof res.floor !== 'number') {
+      bad.push('真跑读不出 bare／floor 两枚数（bare=' + res.bare + ' floor=' + res.floor + '）—— 判据的右值缺席不许绿');
+    } else if (res.bare > res.floor) {
+      bad.push('e2e 打红带不出 payload 的 check 有 ' + res.bare + ' 枚，地板 ' + res.floor +
+        ' 枚 —— 地板只降不升；补法见 tools/README 那一节，⛔ 为凑数批量撒与判定无关的参数，也⛔ 把地板调高绕开这一格');
+    }
+    if (res.emptyStr) {
+      bad.push('还有 ' + res.emptyStr + ' 枚把第三参写成空串（`check` 里 detail 为空即不印）—— 这一形单列，' +
+        '⛔ 混进「两参那一族」一起欠着');
+    }
+  }
+
+  // ---- c. 判据真接：当场注入「摘掉 payload」那一形，⛔ 让这一项退化成 presence 尺 ----
+  if (mod && typeof mod.audit === 'function' && typeof mod.judge === 'function') {
+    var fr = mod.audit("check('一枚带得出来的', a === b, String(a));\ncheck('一枚摘掉了的', a === b);", {});
+    var fj = mod.judge(fr, 0);
+    var clean = mod.judge(mod.audit("check('一枚带得出来的', a === b, String(a));", {}), 0);
+    var emptyFace = mod.judge(mod.audit('', {}), 0);
+    if (fr.bare !== 1) {
+      bad.push('注入那一形（把一枚的第三参摘掉）尺数回 ' + fr.bare + ' 枚，应当 1 —— 判据已经不吃这份实物（§5 空尺）');
+    }
+    if (fj.code !== 1 || !/超出地板/.test(fj.lines.join(''))) {
+      bad.push('地板收到 0 时，超地板那一形必须红并点名「超出地板」，实得 exit=' + fj.code + ' —— 红形没人证');
+    }
+    if (clean.code !== 0) {
+      bad.push('干净那一形必须不红，实得 exit=' + clean.code + '：' + clean.lines.join(' / '));
+    }
+    if (emptyFace.code !== 2) {
+      bad.push('空面必须落 exit 2（读不出单独占一格），实得 exit=' + emptyFace.code + ' —— 空面读成通过就是空心绿灯');
+    }
+  } else if (mod) {
+    bad.push('尺 require 成功却导不出 audit／judge —— 注入反证没有对象，这一格是读不出不是通过');
+  }
+
+  // ---- d. 登记面：tools/README 把文件名与「第 55 项」写在同一页 ----
+  var toolsReadme = '';
+  try { toolsReadme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { toolsReadme = ''; }
+  if (!toolsReadme) bad.push('tools/README.md 读不出来 —— 登记面读不出单独红');
+  else if (toolsReadme.indexOf(TOOL) < 0) bad.push('tools/README.md 没登记 `' + TOOL + '` 这把尺');
+  else if (toolsReadme.indexOf('第 55 项') < 0) {
+    bad.push('tools/README.md 没把「第 55 项」与 e2e payload 普查尺写在一起 —— 只在表里露过脸不算登记');
+  }
+
+  // ---- e. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形 ----
+  var selfSrc55 = '';
+  try { selfSrc55 = fs.readFileSync(path.join(__dirname, 'check.js'), 'utf8'); } catch (e) { selfSrc55 = ''; }
+  assertEarlyExitShape(bad, selfSrc55, 'checkE2ePayload', /^  if \(selfErr\) \{([\s\S]*?)^  \}/m, 'e2e payload 尺自测红那一块', true);
+
+  if (bad.length) {
+    fail('e2e 打红带不出 payload 的账不成立（症状：`[FAIL] 场景 · 标题` 后面没有那一枚 `→ 现场读数`，' +
+      '下一次自然红仍然只能重新上取证）：\n      ' + bad.join('\n      ') +
+      '\n      补法：把要印的值搬到 `check` 够得着的地方（先 `var x = await client.evaluate(…)` 再传 `String(x)`），' +
+      '⛔ 只把标题写长；每一片自带一发「摘掉 payload 是不是仍红」的反证');
+    return;
+  }
+
+  pass('e2e 打红必带 payload（' + cells + ' 格逐格对照当场真跑过，格数由真源里 `record(` 调用点数出来对上的；' +
+    '真跑面 ' + (res ? res.calls : '读不出') + ' 枚、本项自己数回 ' + (ownCalls >= 0 ? ownCalls - 1 : '读不出') +
+    ' 枚、其中非行首 ' + (res ? res.offLineStart : '?') + ' 枚；无 payload ' + (res ? res.bare : '?') +
+    ' 枚 ≤ 地板 ' + (res ? res.floor : '?') + '（第三参空串 ' + (res ? res.emptyStr : '?') + ' 枚）；' +
+    '注入「摘掉第三参」那一形当场红、干净那一形一声不出、空面落 exit 2；tools/README 登记在场）');
+}
+
+// ---------------------------------------------------------------------------
 // 49. 执行段里每一项都必须出声（真源就在本文件身上，队列 #164）
 //     现场来历（批次 361 复现过那一形）：拆掉一处 `api()` 接线、再把 `return;` 塞回判定块，
 //     那一项整段没走到底 —— 输出里既没有 `[ok]` 也没有 `[FAIL]`，末尾照样印「自检通过」、退码 0。
@@ -14032,6 +14225,7 @@ checkRuleShape();
 checkLedgerPointers();
 checkCtrlChars();
 checkBuildClaims();
+checkE2ePayload();
 checkSilenceGuard();
 
 passed.forEach(function (m) { console.log('  [ok]   ' + m); });

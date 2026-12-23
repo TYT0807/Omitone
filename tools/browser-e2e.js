@@ -4628,14 +4628,14 @@ SCENARIOS.push({
     var idle = await client.evaluate('document.getElementById("mascot").getAttribute("data-pose")');
     check('前置：可控随机与时钟确实触发正常 idle 动作', idle === 'happy', String(idle));
     await advancePet(client, 6500);
-    check('前置：不开册时 25 秒打哈欠回调确实会运行',
-      await client.evaluate('document.getElementById("mascot").classList.contains("yawn")') === true);
+    var yawnPlain = await client.evaluate('document.getElementById("mascot").classList.contains("yawn")');
+    check('前置：不开册时 25 秒打哈欠回调确实会运行', yawnPlain === true, String(yawnPlain));
     await reloadPet(ctx);
     await openPetBook(client);
     await petEval(client, function () { window.__omE2EClock.random(0.99); });
     await advancePet(client, 23401);
-    check('图册打开时 25 秒打哈欠也让位',
-      await client.evaluate('!document.getElementById("mascot").classList.contains("yawn")') === true);
+    var yawnBlocked = await client.evaluate('!document.getElementById("mascot").classList.contains("yawn")');
+    check('图册打开时 25 秒打哈欠也让位', yawnBlocked === true, String(yawnBlocked));
     await advancePet(client, 40000);
     var idleBlocked = await petEval(client, function () {
       return { pose: document.getElementById('mascot').getAttribute('data-pose'),
@@ -4656,8 +4656,8 @@ SCENARIOS.push({
     check('夏季按钮点击不会被 petReact 立即抹掉吃冰激凌动作',
       eating.eat === '1' && eating.animation === 'pet-lick' && eating.active, JSON.stringify(eating));
     await advancePet(client, 1301);
-    check('夏季吃动作期限结束后清掉 data-eat',
-      await client.evaluate('!document.getElementById("mascot").hasAttribute("data-eat")') === true);
+    var eatCleared = await client.evaluate('!document.getElementById("mascot").hasAttribute("data-eat")');
+    check('夏季吃动作期限结束后清掉 data-eat', eatCleared === true, String(eatCleared));
 
     await reloadPet(ctx, { mood: 79 });
     // 批次 150 落了四季成就：11 月摸头必解锁「秋日落叶」，它的庆祝演出（setPose 1400ms）
@@ -4687,8 +4687,8 @@ SCENARIOS.push({
       moodTouched.band === 'high' && moodTouched.pose === 'happy' && moodTouched.busy > 800,
       JSON.stringify(moodTouched));
     await advancePet(client, 799);
-    check('摸头 happy 在 800ms 前仍保留',
-      await client.evaluate('document.getElementById("mascot").getAttribute("data-pose")') === 'happy');
+    var happyPose = await client.evaluate('document.getElementById("mascot").getAttribute("data-pose")');
+    check('摸头 happy 在 800ms 前仍保留', happyPose === 'happy', String(happyPose));
     await advancePet(client, 253);
     var moodPlayed = await petEval(client, function () {
       var pet = document.getElementById('mascot'), bubble = document.getElementById('mascotBubble');
@@ -4701,8 +4701,8 @@ SCENARIOS.push({
       moodPlayed.from === 'moodHigh' && moodPlayed.line.length > 0 &&
       moodPlayed.line === moodPlayed.said, JSON.stringify(moodPlayed));
     await advancePet(client, 1201);
-    check('补播 cheer 到期正常回坐',
-      await client.evaluate('document.getElementById("mascot").getAttribute("data-pose")') === 'sit');
+    var cheerPose = await client.evaluate('document.getElementById("mascot").getAttribute("data-pose")');
+    check('补播 cheer 到期正常回坐', cheerPose === 'sit', String(cheerPose));
   }
 });
 
@@ -5019,7 +5019,7 @@ SCENARIOS.push({
     // 那两场里（同分支、同层、同夹具的重复这里不再背一份）。
     // 上面那两次点击仍然保留：「全程无未捕获异常」要各自真走一遍那条路径。
     check('拖动位移 > 30px', !!r && Math.abs(r.dragDx) > 30, r ? String(r.dragDx) : '');
-    check('拖完仍在视口内', !!r && r.inView === true, '');
+    check('拖完仍在视口内', !!r && r.inView === true, r ? 'inView=' + r.inView + ' dragDx=' + r.dragDx + ' petRect=' + r.petRect + ' vp=' + JSON.stringify(r.vp) : '');
     check('全程无未捕获异常', !!r && r.errCount === 0, r ? r.errText : '');
   }
 });
@@ -5541,8 +5541,8 @@ SCENARIOS.push({
     check('册子里点一个动作真的换了 CSS 姿态（动作键就是姿态名）',
       !!r && typeof r.animKey === 'string' && r.animKey !== '' && r.animKey !== 'random' && r.poseAttr === r.animKey,
       r ? r.poseAttr0 + ' → ' + r.poseAttr + '（点了 ' + r.animKey + '）' : '');
-    check('点「藏」会收起来', !!r && r.hidden === true, '');
-    check('「让她回来」能叫回来', !!r && r.shown === true, '');
+    check('点「藏」会收起来', !!r && r.hidden === true, r ? 'hasPet=' + r.hasPet + ' hidden=' + r.hidden : '');
+    check('「让她回来」能叫回来', !!r && r.shown === true, r ? 'hasPet=' + r.hasPet + ' hidden=' + r.hidden + ' shown=' + r.shown : '');
     check('点完全部开关（来回各一次）没有未捕获异常', !!r && r.errCount === 0, r ? r.errText : '');
   }
 });
