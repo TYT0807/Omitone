@@ -766,21 +766,13 @@ function checkUserEntryPoints() {
     var pageAudit = require('./audit-manual-pages.js');
     // 门面那一份按通道取：支线上门面 = `git show main:README.md`，稳定线上门面就是工作树那一份，
     // ⛔ 在稳定线上凭空指认 `main:`（那会把读到的工作树写成别人的页）—— 口径同第 8 格体积与第 41 项。
-    var pageIsExp = (function () {
-      try { var pg = require('./channel-gate.js'); return pg.isExperimental(pg.readChannelNames().version_name); }
-      catch (e) { return true; }
-    })();
+    var pageFp = pageAudit.facadePage(ROOT);
+    var pageIsExp = pageFp.withFacade === true;
     var pagePages = [{
       from: 'README.md（工作树）', role: 'worktree', text: readme,
       baseline: pageAudit.realPagesFromFile(ROOT)
     }];
-    if (pageIsExp) {
-      var pageFacade = pageAudit.facadeText();
-      var pageFacadeBase = null;
-      // 门面压根没写承诺就不必读那 2.3 MB；写了就必须读**门面那一通道**的 PDF，⛔ 拿工作树那枚顶上。
-      if (pageFacade.text && pageAudit.scan(pageFacade.text).claims.length) pageFacadeBase = pageAudit.realPagesFromRef();
-      pagePages.push({ from: pageFacade.from, role: 'facade', text: pageFacade.text, why: pageFacade.why, baseline: pageFacadeBase });
-    }
+    if (pageFp.page) pagePages.push(pageFp.page);
     var pageRes = pageAudit.auditPages(pagePages, pageIsExp);
     pageRes.problems.forEach(function (p) { problemsHere.push(p); });
     if (pageRes.ok && pageRes.readouts.length) {
@@ -791,7 +783,7 @@ function checkUserEntryPoints() {
     }
 
     // 6b) 这把尺自己得跑过逐格对照，且格数钉到实跑（批次 458 那一族的口径：加格不回来钉也要响）
-    var MANUAL_PAGE_CELLS_MIN = 22;   // 实测 22 格（批次 475 补了重印收尾那 7 格）—— 数是从 `--selftest` 打印那行读回来的，⛔ 手抄
+    var MANUAL_PAGE_CELLS_MIN = 28;   // 实测 28 格（批次 475 补重印收尾 7 格、批次 488 补门面进收尾 6 格）—— 数是从 `--selftest` 打印那行读回来的，⛔ 手抄
     var pageSelf = spawnSync(process.execPath, [path.join(__dirname, 'audit-manual-pages.js'), '--selftest'],
       { encoding: 'utf8', timeout: 60000 });
     var pageSelfTxt = String(pageSelf.stdout || '') + String(pageSelf.stderr || '');

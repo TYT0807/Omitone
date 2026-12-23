@@ -122,8 +122,8 @@ function scan(text) {
  * @param withFacade 这一轮站在线上该不该扫门面（稳定线上门面＝工作树那一份，不许凭空指认 `main:`）
  */
 function auditPages(pages, withFacade) {
-  var problems = [], readouts = [];
-  (pages || []).forEach(function (pg) {
+  var problems = [], readouts = [], verdicts = [];
+  (pages || []).forEach(function (pg, i) {
     var role = pg.role === 'facade' ? 'facade' : 'worktree';
     var label = pg.from || (role === 'facade' ? '门面' : '工作树');
     if (pg.text === null || pg.text === undefined) {
@@ -131,6 +131,15 @@ function auditPages(pages, withFacade) {
         problems.push(label + ' 读不到（' + (pg.why || '没交回文本') + '）—— 门面是用户默认看到的' +
           '那一页，读不到就单独占一格，⛔ 只量工作树那一份就打印页数通过（口径同第 34 项第 8 格体积）');
         readouts.push(label + '(读不出)');
+        verdicts[i] = 'unreadable';
+      } else if (role === 'facade') {
+        // 门面在这一轮压根不该扫：交回一枚有名有姓的 `not-scanned`，⛔ 让调用方把「没扫」读成「门面也过了」
+        verdicts[i] = 'not-scanned';
+      } else {
+        // 工作树自己读不到：以前这里静默跳过，整发还打印「✓ 逐枚等于各自通道的基准」—— 同一族第 8 格体积的坑
+        problems.push(label + ' 读不到（' + (pg.why || '没交回文本') + '）—— 承诺不在盘上就不许当「已核对」，这一格单独站');
+        readouts.push(label + '(读不出)');
+        verdicts[i] = 'unreadable';
       }
       return;
     }
@@ -142,6 +151,7 @@ function auditPages(pages, withFacade) {
         // 现在明说量过、量到 0 枚，下一轮不必再猜这一格到底跑没跑。
         readouts.push(label + '（锚点 ' + s.anchors + ' 行 / 0 处页数承诺' +
           (s.masked ? ' / 历史句摘掉 ' + s.masked + ' 处' : '') + '：门面不写页数，无需对账）');
+        verdicts[i] = 'nopromise';
         return;
       }
       if (!s.hasManualFile) {
@@ -152,6 +162,7 @@ function auditPages(pages, withFacade) {
           '页数承诺被改写或删掉了，页数那一格**当场失明**（锚点 ' + s.anchors + ' 行）');
       }
       readouts.push(label + '（锚点 ' + s.anchors + ' 行 / 0 处承诺）');
+      verdicts[i] = 'blind';
       return;
     }
     if (base.state !== 'ok') {
@@ -160,6 +171,7 @@ function auditPages(pages, withFacade) {
         ' 却量不到（' + base.state + '：' + (base.why || '没交回原因') + '）—— 没有同一通道的基准就不许比大小，' +
         '⛔ 拿别的通道那枚数顶上，也⛔ 不许因为比不了就当通过');
       readouts.push(label + '（' + s.claims.length + ' 处承诺 / 基准读不出）');
+      verdicts[i] = 'nopages';
       return;
     }
     var bad = s.claims.filter(function (c) { return Number(c.claim) !== base.pages; });
@@ -167,44 +179,62 @@ function auditPages(pages, withFacade) {
       problems.push(label + ' 第 ' + bad[0].line + ' 行说说明书 ' + bad[0].claim + ' 页，而 ' +
         (base.label || MANUAL_PDF) + ' 实际是 ' + base.pages + ' 页（承诺 ' + s.claims.length +
         ' 处、不符 ' + bad.length + ' 处）—— 改完说明书要跑 `npm run manual` 并同步这一处');
+      verdicts[i] = 'stale';
+    } else {
+      verdicts[i] = 'match';
     }
     readouts.push(label + '（' + s.claims.length + ' 处承诺' + (bad.length ? ' / 不符 ' + bad.length : ' 逐枚对上') +
       ' @ 基准 ' + base.pages + ' 页）');
   });
-  return { problems: problems, readouts: readouts, ok: problems.length === 0 };
+  return { problems: problems, readouts: readouts, verdicts: verdicts, ok: problems.length === 0 };
+}
+
+/**
+ * 门面那一格怎么站：稳定线上不指认 `main:`（门面＝工作树）；支线上门面 = `git show main:README.md`，
+ * 只有它真写了页数承诺才去量**门面那一通道**的 PDF，⛔ 拿工作树那枚顶上。
+ * `auditLive`（第 34 项）与说明书重印收尾（`manual-pdf.js`）共用这一枚接线 —— ⛔ 两条路各抄一份。
+ */
+function facadePage(root, isExp) {
+  var base = root || path.join(__dirname, '..');
+  var exp = (typeof isExp === 'boolean') ? isExp : (function () {
+    try {
+      var gate = require('./channel-gate.js');
+      return gate.isExperimental(gate.readChannelNames().version_name);
+    } catch (e) { return true; }
+  })();
+  if (!exp) {
+    return { withFacade: false, page: null, baseline: null, why: '稳定线上门面＝工作树那一份，不扫第二份' };
+  }
+  var f = facadeText(MAIN_REF, base);
+  var fbase = null;
+  if (f.text && scan(f.text).claims.length) fbase = realPagesFromRef(MAIN_REF, base);
+  return { withFacade: true, page: { from: f.from, role: 'facade', text: f.text, why: f.why, baseline: fbase }, baseline: fbase };
 }
 
 /** 现场那一发：工作树 + 门面双份量，基准各按各的通道取。 */
 function auditLive(root) {
   var base = root || path.join(__dirname, '..');
-  var isExp = true;
-  try {
-    var gate = require('./channel-gate.js');
-    isExp = gate.isExperimental(gate.readChannelNames().version_name);
-  } catch (e) { isExp = true; }
   var wt = { from: 'README.md（工作树）', role: 'worktree', baseline: realPagesFromFile(base) };
   try { wt.text = fs.readFileSync(path.join(base, 'README.md'), 'utf8'); }
   catch (e) { wt.text = null; wt.why = String((e && e.message) || e); }
+  var fp = facadePage(base);
   var pages = [wt];
-  var fbase = null;
-  var facadeStanding = null;
-  if (isExp) {
-    var f = facadeText(MAIN_REF, base);
-    if (f.text && scan(f.text).claims.length) fbase = realPagesFromRef(MAIN_REF, base);
-    pages.push({ from: f.from, role: 'facade', text: f.text, why: f.why, baseline: fbase });
+  if (fp.page) pages.push(fp.page);
+  var res = auditPages(pages, fp.withFacade);
+  res.withFacade = fp.withFacade;
+  res.facadeBaseline = fp.baseline;
+  if (fp.withFacade) {
     // 门面这一发读的是**本机** `main` ref（不是远端）—— 身份与 fetch 年龄随读数一起带回（批次 482 / 队列 #293）。
     // 判定住 `tools/audit-facade-ref.js`，本件只调不抄；⛔ 在这上面 fetch、⛔ 替用户同步 `main`。
-    try { facadeStanding = require('./audit-facade-ref.js').standing(base); }
-    catch (e) { facadeStanding = null; }
-  }
-  var res = auditPages(pages, isExp);
-  res.withFacade = isExp;
-  res.facadeBaseline = fbase;
-  if (facadeStanding) {
-    facadeStanding.problems.forEach(function (p) { res.problems.push(p); });
-    if (facadeStanding.readout) res.readouts.push(facadeStanding.readout);
-    res.ok = res.problems.length === 0;
-    res.facadeStanding = facadeStanding;
+    // 局部名沿用 `facadeStanding`：邻居尺 `audit-facade-ref.js` 第 20 格的针脚钉的就是这个名字（批次 488 撞过）
+    var facadeStanding = null;
+    try { facadeStanding = require('./audit-facade-ref.js').standing(base); } catch (e) { facadeStanding = null; }
+    if (facadeStanding) {
+      facadeStanding.problems.forEach(function (p) { res.problems.push(p); });
+      if (facadeStanding.readout) res.readouts.push(facadeStanding.readout);
+      res.ok = res.problems.length === 0;
+      res.facadeStanding = facadeStanding;
+    }
   }
   return res;
 }
@@ -215,9 +245,19 @@ function auditLive(root) {
 
 var MOUNT_PROBES = [
   { name: 'require 这把尺并调 auditPages', res: [/require\(\s*['"][^'"]*audit-manual-pages\.js['"]\s*\)/, /pageAudit\.auditPages\s*\(/] },
-  { name: '门面那一发按通道取基准', res: [/pageAudit\.facadeText\s*\(/, /pageAudit\.realPagesFromRef\s*\(/] },
-  { name: '两页都在场', res: [/role:\s*'worktree'/, /role:\s*'facade'/] },
+  // 批次 488 / 队列 #299：门面那一通道怎么取，整块搬进了本件的 `facadePage`（⛔ 三条路各抄一份）。
+  // 于是挂载问句改问「check.js 有没有向真源要这一格」，`FACADE_PROBES` 盯住真源内部那三枚针脚。
+  { name: '门面那一发按通道取基准', res: [/pageAudit\.facadePage\s*\(/] },
+  { name: '两页都在场', res: [/role:\s*'worktree'/, /pagePages\.push\(\s*pageFp\.page\s*\)/] },
   { name: '逐格对照真跑过且格数钉了地板', res: [/audit-manual-pages\.js/, /--selftest/, /MANUAL_PAGE_CELLS_MIN\s*=\s*\d+/] }
+];
+
+/** 真源内部：`facadePage` 自己那三枚针脚（挂载问句搬层之后，这一族必须有尺盯着）。 */
+var FACADE_PROBES = [
+  { name: '门面文本取本机 main 那一份', res: [/facadeText\(\s*MAIN_REF\s*,\s*base\s*\)/] },
+  { name: '写了承诺才按门面通道量 PDF', res: [/scan\(f\.text\)\.claims\.length/, /realPagesFromRef\(\s*MAIN_REF\s*,\s*base\s*\)/] },
+  { name: '交回的那一格带 role:facade', res: [/role:\s*'facade'/] },
+  { name: '稳定线上不指认 main 而是明说不扫', res: [/withFacade:\s*false/] }
 ];
 
 // ---------------------------------------------------------------------------
@@ -319,6 +359,37 @@ function runSelfTest() {
     })(PG(WT_CLEAN, NaN))]);
   cells.push(['挂载对照：manual-pdf.js 收尾真调那一发', mountVerdictManual()]);
 
+  // 批次 488 / 队列 #299：重印那一发的收尾以前**只比工作树那一份 README** —— 门面写了页数也不会提醒同步。
+  // 下面六格钉的是「门面那一格进了重印收尾，而且每一格各占一格」；判据仍住本件，manual-pdf 只委托。
+  var facOK = function (text, fbase) {
+    return { withFacade: true, page: { from: 'main:README.md', role: 'facade', text: text, baseline: fbase } };
+  };
+  cells.push(['工作树交进判定却读不到文本也要红（搬层前那发静默打 ✓）', (function (r) {
+    return (!r.ok && (r.verdicts[0] || '') === 'unreadable' && /读不到/.test(r.problems.join('|')))
+      ? 'ok' : '不成立：' + JSON.stringify([r.ok, r.verdicts, r.problems[0] || '']);
+  })(auditPages([{ from: 'WT', role: 'worktree', text: null, why: '盘上读不到' }], false))]);
+  cells.push(['重印收尾带上门面：门面没写页数 → 仍 match 且门面格点名（⛔ 静音）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'match' && r.facadeVerdict === 'nopromise' && /门面不写页数/.test(r.facadeReadout))
+        ? 'ok' : '不成立：' + JSON.stringify([r.verdict, r.facadeVerdict, r.facadeReadout]);
+    })(PG(WT_CLEAN, 42, null, facOK(FACADE_CLEAN, null)))]);
+  cells.push(['门面写了页数与门面基准不符 → 合起来顶成 stale 且点名门面那一页', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'stale' && r.facadeVerdict === 'stale' && /main:README\.md 第/.test(r.problems.join('|')))
+        ? 'ok' : '不成立：' + JSON.stringify([r.verdict, r.facadeVerdict, r.problems[0] || '']);
+    })(PG(WT_CLEAN, 42, null, facOK(FACADE_CLEAN + '\n| **`使用说明.pdf`** | 说明书（44 页） |', B41)))]);
+  cells.push(['门面那一格读不到 → unreadable（工作树逐枚对上也不许合起来算过）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'unreadable' && r.facadeVerdict === 'unreadable' && r.problems.length)
+        ? 'ok' : '不成立：' + JSON.stringify([r.verdict, r.facadeVerdict, r.problems[0] || '']);
+    })(PG(WT_CLEAN, 42, null, facOK(null, null)))]);
+  cells.push(['稳定线上门面不扫 → not-scanned 且合起来只看工作树（⛔ 读成门面也过了）', !PG ? noGate
+    : (function (r) {
+      return (r.verdict === 'match' && r.facadeVerdict === 'not-scanned' && /不扫第二份/.test(r.facadeReadout))
+        ? 'ok' : '不成立：' + JSON.stringify([r.verdict, r.facadeVerdict, r.facadeReadout]);
+    })(PG(WT_CLEAN, 42, null, { withFacade: false, page: null, why: '稳定线上门面＝工作树那一份，不扫第二份' }))]);
+  cells.push(['挂载对照：真源内部 facadePage 那几枚针脚还在', mountVerdictFacade()]);
+
   var mres = mountVerdictReal();
   cells.push(['挂载对照：check.js 有效行里真调本尺两页', mres]);
 
@@ -337,6 +408,18 @@ function mountVerdictReal() {
   return sizeMod.mountVerdict(res, MOUNT_PROBES.map(function (p) { return p.name; }), 'tools/check.js');
 }
 
+/** 第三页挂载：门面那一格的接线搬进本件 `facadePage` 之后，针脚本身要有尺盯着（⛔ 搬层=搬进盲区）。 */
+function mountVerdictFacade() {
+  var sizeMod = null;
+  try { sizeMod = require('./audit-readme-size.js'); }
+  catch (e) { return '读不到 audit-readme-size.js —— 挂载 machinery 没有副本，读不出当失败'; }
+  var src = '';
+  try { src = fs.readFileSync(path.join(__dirname, 'audit-manual-pages.js'), 'utf8'); }
+  catch (e) { return '读不到 tools/audit-manual-pages.js —— 读不出当失败，不许当没挂'; }
+  return sizeMod.mountVerdict(sizeMod.mountWiring(src, FACADE_PROBES),
+    FACADE_PROBES.map(function (p) { return p.name; }), 'tools/audit-manual-pages.js');
+}
+
 /** 第二页挂载：`manual-pdf.js` 的收尾有没有真调那一发（机械同样薄委托 `audit-readme-size.js`）。 */
 function mountVerdictManual() {
   var sizeMod = null;
@@ -348,7 +431,10 @@ function mountVerdictManual() {
   var probes = [
     { name: '收尾调 runPageCheck', res: [/runPageCheck\s*\(ROOT,\s*info\.pages\s*\)/] },
     { name: '非 match 就置退出码', res: [/pc\.verdict\s*!==\s*'match'/, /process\.exitCode\s*=\s*1/], win: 8 },
-    { name: '判定委托真源而非自写', res: [/P\.auditPages\s*\(/, /P\.scan\s*\(/], win: 12 }
+    { name: '判定委托真源而非自写', res: [/P\.auditPages\s*\(/] },
+    { name: '门面那一格也薄委托真源', res: [/P\.facadePage\s*\(/] },
+    { name: '重印收尾把门面那一行印出来', res: [/门面页数/, /pc\.facadeVerdict/], win: 3 },
+    { name: 'pagecheck 子命令也印门面那一行', res: [/门面页数/, /pc0\.facadeVerdict/], win: 3 }
   ];
   return sizeMod.mountVerdict(sizeMod.mountWiring(src, probes),
     probes.map(function (p) { return p.name; }), 'tools/manual-pdf.js');
@@ -381,7 +467,7 @@ function main() {
 module.exports = {
   MANUAL_PDF: MANUAL_PDF, MAIN_REF: MAIN_REF, countPages: countPages, scan: scan,
   realPagesFromFile: realPagesFromFile, realPagesFromRef: realPagesFromRef, facadeText: facadeText,
-  auditPages: auditPages, auditLive: auditLive, MOUNT_PROBES: MOUNT_PROBES,
+  auditPages: auditPages, auditLive: auditLive, facadePage: facadePage, MOUNT_PROBES: MOUNT_PROBES,
   ANCHOR_RE: ANCHOR_RE, CLAIM_RE: CLAIM_RE
 };
 

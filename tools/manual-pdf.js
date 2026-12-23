@@ -172,36 +172,43 @@ function dropWork(dir) {
 // 重印把 41 顶到 42，README 那句静默旧了一整轮，直到下一轮巡检才撞出来。改产物那一发自己
 // 不比，账就永远靠"下次正好有人跑 check" —— 与 build 收尾当场比体积账本是同一个道理。
 //
-// 判据⛔ 抄第三份：只薄委托真源 `tools/audit-manual-pages.js`（`scan` 认承诺、`auditPages` 下判定）。
-// 五格各占一格（AGENTS §2 #12）：`match`／`stale`／`blind`／`unreadable`／`nopages`，只有 `match`
-// 算过；读不出永远单独出声，⛔ 塌进"通过"。
+// 判据⛔ 抄第三份：只薄委托真源 `tools/audit-manual-pages.js`（`facadePage` 按通道取门面那一格、
+// `auditPages` 下判定并把每格自己的 `verdicts` 交回来）。工作树五格各占一格（AGENTS §2 #12）：
+// `match`／`stale`／`blind`／`unreadable`／`nopages`，只有 `match` 算过；读不出永远单独出声，⛔ 塌进"通过"。
+// 门面那一格另有一枚 `facadeVerdict`：红同样顶掉合起来的判定，`nopromise`／`not-scanned` 只点名不红（批次 488）。
 var PAGE_LABEL = 'README.md（工作树）';
 
-/** README 文本 + 刚印出的页数 → 五态判定（纯函数，逐格对照直接喂合成数）。 */
-function pageGate(readmeText, printedPages, label) {
+/**
+ * README 文本 + 刚印出的页数（+ 门面那一格，批次 488 / 队列 #299）→ 判定。
+ * 纯函数：门面那一格由调用方交进来（`runPageCheck` 从盘上取），逐格对照直接喂合成数。
+ * 五格语义只描述**工作树**通道；`facadeVerdict` 是门面通道自己那一格，
+ * `match`／`nopromise`／`not-scanned` 三形不算红，其余红并顶掉合起来的判定。
+ */
+function pageGate(readmeText, printedPages, label, facade) {
   var P = require('./audit-manual-pages.js');
   var name = label || PAGE_LABEL;
-  if (typeof readmeText !== 'string' || !readmeText.length) {
-    return {
-      verdict: 'unreadable', readout: name + '（读不出）',
-      problems: [name + ' 读不到 —— 没有可比的承诺就不许当「已核对」，这一格单独站']
-    };
-  }
-  if (!Number.isFinite(Number(printedPages)) || Number(printedPages) <= 0) {
-    return {
-      verdict: 'nopages', readout: name + '（基准读不出）',
-      problems: [name + ' 那边有承诺，可这一份刚印出来的页数数不出（' + printedPages + '）—— ' +
-        '基准拿不到就不许比大小，⛔ 拿上一份印刷记录或 README 自己那个数顶上']
-    };
-  }
-  var s = P.scan(readmeText);
-  var res = P.auditPages([{
-    from: name, role: 'worktree', text: readmeText,
-    baseline: { state: 'ok', pages: Number(printedPages), label: '刚印出的这一份' }
-  }], false);
+  var wt = { from: name, role: 'worktree', text: readmeText };
+  if (typeof readmeText !== 'string' || !readmeText.length) wt.why = '盘上读不到 / 空文件';
+  var okPages = Number.isFinite(Number(printedPages)) && Number(printedPages) > 0;
+  wt.baseline = okPages
+    ? { state: 'ok', pages: Number(printedPages), label: '刚印出的这一份' }
+    : { state: 'unreadable-pdf', pages: 0, label: '刚印出的这一份', why: '这一发数不出（' + printedPages + '）—— ' +
+      '基准拿不到就不许比大小，⛔ 拿上一份印刷记录或 README 自己那个数顶上' };
+  var scanned = !!(facade && facade.withFacade);
+  var pages = [wt];
+  if (facade && facade.page) pages.push(facade.page);
+  else if (scanned) pages.push({ from: '门面', role: 'facade', text: null, why: '调用方没交回门面那一格' });
+  var res = P.auditPages(pages, scanned);
+  var RED = ['match', 'nopromise', 'not-scanned'];
+  var wv = res.verdicts[0] || 'unreadable';
+  var fv = scanned ? (res.verdicts[1] || 'unreadable') : 'not-scanned';
   return {
-    verdict: res.ok ? 'match' : (s.claims.length ? 'stale' : 'blind'),
+    verdict: RED.indexOf(wv) < 0 ? wv : (RED.indexOf(fv) < 0 ? fv : 'match'),
     readout: res.readouts[0] || (name + '（读数没打印）'),
+    facadeVerdict: fv,
+    facadeReadout: scanned
+      ? (res.readouts[1] || '门面（读数没打印）')
+      : ((facade && facade.why) || '这一发没交门面那一格（⛔ 不等于门面也过了）'),
     problems: res.problems
   };
 }
@@ -209,14 +216,16 @@ function pageGate(readmeText, printedPages, label) {
 /** 从盘上取那两枚读数再判：`main()` 收尾与 `pagecheck` 子命令走同一发，⛔ 两条路各写一份判据。 */
 function runPageCheck(root, printedPages, label) {
   var dir = root || ROOT;
+  var P = require('./audit-manual-pages.js');
   var txt = null;
   try { txt = fs.readFileSync(path.join(dir, 'README.md'), 'utf8'); } catch (e) { txt = null; }
   var pages = printedPages;
   if (pages == null) {
-    var base = require('./audit-manual-pages.js').realPagesFromFile(dir);
+    var base = P.realPagesFromFile(dir);
     pages = base.state === 'ok' ? base.pages : NaN;
   }
-  return pageGate(txt, pages, label);
+  // 门面那一格由真源按通道取（批次 488：以前重印收尾只比工作树那一份，门面写了页数也不会提醒同步）
+  return pageGate(txt, pages, label, P.facadePage(dir));
 }
 
 async function main() {
@@ -228,6 +237,7 @@ async function main() {
     var pc0 = runPageCheck(rootArg || ROOT, null,
       rootArg ? 'README.md（夹具 ' + path.basename(rootArg) + '）' : PAGE_LABEL);
     console.log('  页数对账   ' + pc0.readout + ' —— 判定 ' + pc0.verdict);
+    console.log('  门面页数   ' + pc0.facadeReadout + ' —— 判定 ' + pc0.facadeVerdict);
     if (pc0.verdict !== 'match') {
       pc0.problems.forEach(function (p) { console.error('  ✗ ' + p); });
       console.error('  五格各占一格 match／stale／blind／unreadable／nopages —— 只有 match 退 0');
@@ -324,6 +334,7 @@ async function main() {
   var pc = runPageCheck(ROOT, info.pages);
   console.log('  页数对账   ' + pc.readout + ' —— 判定 ' + pc.verdict +
     (pc.verdict === 'match' ? '（比的就是刚印出的这一份）' : ''));
+  console.log('  门面页数   ' + pc.facadeReadout + ' —— 判定 ' + pc.facadeVerdict);
   if (pc.verdict !== 'match') {
     console.error('');
     pc.problems.forEach(function (p) { console.error('  ✗ ' + p); });
