@@ -27,7 +27,8 @@
  *   ① 只量「文档手抄的数」与「工具／源码自报的数」对不对得上，不量"内容好不好"；
  *   ② 第 ① 类**真跑**那把尺的 `--selftest`、从它自己打印的那一行把总格数读回来
  *      （口径同 `audit-rate-ask-claims.js` 那一族：**不在文档里手抄第二份**）；
- *      五种写法都试；**读出一个以上的不同数 ⇒ `读不出`**（不知道哪一句是总格数，不当成对上了）；
+ *      五种写法都试，且**中文复合数与阿拉伯数字走同一条路**（队列 #301 / 批次 490：只认 `\d+` 那一版把"认不出"
+ *      说成了"没扫到"）；**读出一个以上的不同数 ⇒ `读不出`**（不知道哪一句是总格数，不当成对上了）；
  *   ③ 第 ② 类的项号→函数**不靠手抄的映射表**：从 `check.js` 里 `// N. ` 那枚标记现读，
  *      再往下找第一枚顶层 `function `。映射表一抄就会烂，现读烂不了；
  *   ④ 「一处都没扫到就单独说话」（批次 315 的空尺禁令）：表里 0 行、正文 0 处都各占一格报出来，
@@ -130,17 +131,31 @@ function tableClaims(lines) {
 }
 
 // 那把尺自己打印的总格数：五种写法都见过；读出**一个以上不同数**⇒ 不知道哪句是总格数，交 `ambiguous`
+// ⚠️ 这一族原先五枚全是 `\d+`，比**文档侧**窄一档（队列 #301 / 批次 490）：哪把尺把总格数打印成
+//   「共二十六格」，这里就一枚都匹配不上 ⇒ `none`，而 `none` 那句话说的是"打印里没扫到"——
+//   真相却是"扫到了但认不出"：数不清冒充数错了搬到了**读数侧**（形状同批次 477 修掉的文档侧那一族）。
+//   现在两边共用同一枚 `NUM`（由 `CN_UNIT` 拼出来），⛔ 手抄第二份字符类（AGENTS §2 #18）—— 两份迟早分家。
+//   边界照旧窄：`NUM` 认不进的（廿／百以上）仍压根匹配不上 ⇒ 还是 `none`；
+//   进得了字符类而 `numCn` 交回 null 的那一形（「两十」）单独占一格 `cn-unparseable`，不许塌进 `none`。
 const TOTAL_PATTERNS = [
-  /共\s*(\d+)\s*格/, /(\d+)\s*格全部通过/, /(\d+)\s*格全过/, /(\d+)\s*格通过/, /通过\s*(\d+)\s*格/,
+  new RegExp('共' + '\\s*' + NUM + '\\s*格'),
+  new RegExp(NUM + '\\s*格全部通过'),
+  new RegExp(NUM + '\\s*格全过'),
+  new RegExp(NUM + '\\s*格通过'),
+  new RegExp('通过' + '\\s*' + NUM + '\\s*格'),
 ];
 function parseSelftestTotal(stdout) {
   const found = new Set();
+  let unparsed = null;
   for (const re of TOTAL_PATTERNS) {
     const m = String(stdout).match(re);
-    if (m) found.add(Number(m[1]));
+    if (!m) continue;
+    const v = num(m[1]);
+    if (v == null) { if (!unparsed) unparsed = m[1]; continue; }
+    found.add(v);
   }
   const arr = Array.from(found);
-  if (arr.length === 0) return { state: 'none' };
+  if (arr.length === 0) return unparsed ? { state: 'cn-unparseable', raw: unparsed } : { state: 'none' };
   if (arr.length > 1) return { state: 'ambiguous', values: arr };
   return { state: 'ok', n: arr[0] };
 }
@@ -350,7 +365,8 @@ function measure(opts) {
       if (total.state !== 'ok') {
         aUnread++;
         detail.push('  [?]    表里第 ' + r.ln + ' 行 ' + r.tool + '：手抄 ' + r.claimed + ' 格，真跑了但**读不出它自己打印的总格数**' +
-          (total.state === 'ambiguous' ? '（打印里读出 ' + total.values.join(' / ') + ' 三个以上不同的数，不知道哪一句是总格数）' : '') +
+          (total.state === 'ambiguous' ? '（打印里读出 ' + total.values.join(' / ') + ' 三个以上不同的数，不知道哪一句是总格数）'
+            : total.state === 'cn-unparseable' ? '（认得了「' + total.raw + '格」那一形，可它不是认得的数字写法 —— **数不清，不是数错了**）' : '') +
           (run.state === 'run-failed' ? '（而且跑不起来：' + run.note + '）' : '') +
           ' —— 单独占一格，不当成"对上了"');
         return;
@@ -565,6 +581,18 @@ function selftest() {
   t('① 打印里有两个不同的数 ⇒ `ambiguous`（不知道哪句是总格数，单独占一格）',
     parseSelftestTotal('共 2 格\n15 格全部通过').state === 'ambiguous' &&
     parseSelftestTotal('共 2 格\n15 格全部通过').values.join(',') === '2,15');
+  // 队列 #301 那一形（批次 490）：文档侧认中文复合数而读数侧只认 `\d+` 时，「共二十六格」被读成"没扫到"
+  t('① 总格数五种写法换成中文复合数都读得回（共二十六格／二十六格全部通过／全过／通过／倒装）',
+    parseSelftestTotal('自测通过（共二十六格）').n === 26 && parseSelftestTotal('二十六格全部通过').n === 26 &&
+    parseSelftestTotal('二十六格全过').n === 26 && parseSelftestTotal('二十六格通过').n === 26 &&
+    parseSelftestTotal('通过二十六格').n === 26);
+  t('① 中文与阿拉伯写成同一枚数 ⇒ 仍是 `ok`（两把读到同一个数要去重，不许凭空 `ambiguous`）',
+    parseSelftestTotal('共 26 格\n二十六格全部通过').state === 'ok' &&
+    parseSelftestTotal('共 26 格\n二十六格全部通过').n === 26);
+  t('① 进得了字符类却数不清（「共两十格」）⇒ 单独占一格 `cn-unparseable`，不许塌进 `none`（AGENTS #12）',
+    parseSelftestTotal('共两十格').state === 'cn-unparseable' && parseSelftestTotal('共两十格').raw === '两十');
+  t('① `NUM` 认不进的（廿／百以上）仍交 `none` —— 边界不顺手扩，口径与数词那一族同一枚表',
+    parseSelftestTotal('共廿六格').state === 'none' && parseSelftestTotal('共一百格').state === 'none');
 
   // ② 项号 → 函数 → CASES（夹具行号：1 起）
   const chk = [

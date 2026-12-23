@@ -2932,7 +2932,8 @@ function checkPublicHygiene() {
 }
 
 // ---------------------------------------------------------------------------
-// 22. 根目录那些独立套件必须挂在 `npm test` 链上
+// 22. 根目录那些独立套件、与 `tools/` 里已收口的 `*:selftest` 逐格对照，都必须落在 `npm test` 覆盖里
+//      （c 段是批次 490 / 队列 #301 补的：有 `npm run x:selftest` 这条脚本 ≠ 有人跑过它）
 //
 // 为什么要有这一条（批次 46 的直接教训）：`omitone-*.cjs` 这批套件各自只要 0~1 秒，
 // 却**一个都不在 `npm test` 里**，于是它们连着烂了三个批次没人发现 ——
@@ -3014,12 +3015,88 @@ function checkTestSuiteWiring() {
   if (missingModes.length) msg.push('这些套件只挂了一种模式：' + missingModes.join('、'));
   if (dangling.length) msg.push('`npm test` 链里有不存在的套件：' + dangling.join('、'));
   if (heavyBad.length) msg.push('重件排除表对不上：' + heavyBad.join('；'));
+  // ---- c. 工具侧 `*:selftest` 那一族（队列 #301 / 批次 490）----
+  // 有 `npm run x:selftest` 这条脚本 ≠ `npm test` 真跑过它：本批次动手前现读 12 枚口里有 5 枚压根没人跑（删格子不会红），
+  //   接上计数尺这一枚之后还剩 4 枚 —— 那 4 枚就是下面 `selfUntouched` 那句印出来的、看板 #315 排着的账。
+  // 名单**从 `package.json` 现读**，⛔ 手抄一份"该挂哪几把"—— 写死名单，下次新增一把照样漏（口径同上面 `onDisk`）。
+  // "本文件真 spawn 过"这一维必须问**剥完注释的那一面**：裸面上一条注释就能把没人跑的尺说成已挂
+  //   （现场：`tools/check-concurrency.js` 的 `'--selftest'` 调用点在本文件里一枚都没有，裸面按行距回看却读成"已挂"；
+  //   形状同批次 489 / 队列 #300，口径见 `tools/README.md` 第 45 项那一段），所以走 `wiringFace` 薄委托真源。
+  // ⚠️ 存量欠账**只报不判**（递增式硬闸）：只有 `SELFTEST_CLEARED` 里的参与红绿，其余印在收尾那句并排进队尾
+  //   （看板 #315）。一上来把修前那 5 枚全判红等于把这一项永久按住 —— 那与没有一样。
+  var DOC_SELFCOUNT_SELF_MIN_CELLS = 62;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 490 钉到实跑（现读 62，`node tools/audit-doc-selftest-counts.js --selftest`）
+  var SELFTEST_CLEARED = ['audit-doc-selftest-counts.js'];
+  var selfWiring = wiringFace(read('tools/check.js'));
+  var selfScripts = [];
+  Object.keys(scripts).forEach(function (k) {
+    if (!/:selftest$/.test(k)) return;
+    var m = String(scripts[k] || '').match(/node tools\/([A-Za-z0-9._-]+\.js)[^&|]*--selftest/);
+    if (m) selfScripts.push({ name: k, tool: m[1] });
+  });
+  var selfBad = [];
+  var selfUntouched = [];
+  var stCells = null;
+  if (!selfScripts.length) {
+    selfBad.push('`package.json` 里一枚 `*:selftest` 口都数不到 —— 这一维失效比没有它更糟（正则写坏也长这样）：核对上面那条 match');
+  } else if (!selfWiring) {
+    selfBad.push('本文件读不回来或剥不干净，"由 `check.js` 真 spawn 过"那一维**没量** —— 读不出既不许当已挂，也不许反过来把所有尺判未挂（AGENTS #12）');
+  } else {
+    var selfLines = String(selfWiring).split(/\r?\n/);
+    var spawned = {};
+    selfLines.forEach(function (ln, i) {
+      if (ln.indexOf("'--selftest'") < 0 && ln.indexOf('"--selftest"') < 0) return;
+      var near = selfLines.slice(Math.max(0, i - 12), i + 1).join('\n');
+      (near.match(/[A-Za-z0-9._-]+\.js/g) || []).forEach(function (f) { spawned[f] = 1; });
+    });
+    function selfMounted(tool) {
+      var re = new RegExp('node tools/' + tool.replace(/\./g, '\\.') + '\\b[^&|]*--selftest');
+      return re.test(testChain) || !!spawned[tool];
+    }
+    SELFTEST_CLEARED.forEach(function (tool) {
+      if (!selfScripts.some(function (s) { return s.tool === tool; })) {
+        selfBad.push('已收口名单里的 `' + tool + '` 在 `package.json` 里已经没有 `*:selftest` 口 —— 名单该删这一条，否则这一维在盯一把不存在的尺');
+        return;
+      }
+      if (!selfMounted(tool)) {
+        selfBad.push('已收口的 `' + tool + '` 的逐格对照不在 `npm test` 覆盖里（链上没带 `--selftest`、本文件也没 spawn 它）—— 那一族的格子被删掉时不会有人听见');
+      }
+    });
+    selfScripts.forEach(function (s) {
+      if (SELFTEST_CLEARED.indexOf(s.tool) < 0 && !selfMounted(s.tool)) selfUntouched.push(s.tool + '（`npm run ' + s.name + '`）');
+    });
+    // 已收口那把的格数地板：真跑一发，格数从它自己打印那一句读回来（⛔ 文档里再抄第二份，队列 #158）。
+    // ⚠️ 只认「自测通过（共 N 格）」那一句：改了措辞就读不回来，读不回来单独占一格，不许顺势当通过。
+    var stRes = spawnSync(process.execPath, [path.join(__dirname, 'audit-doc-selftest-counts.js'), '--selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    var stOut = String(stRes.stdout || '') + String(stRes.stderr || '');
+    var stm = stOut.match(/自测通过（共 (\d+) 格）/);
+    if (stRes.error) {
+      selfBad.push('计数尺自身的逐格对照 spawn 不起来：' + stRes.error.message + ' —— 读不出当失败');
+    } else if (stRes.status !== 0) {
+      selfBad.push('计数尺自身的逐格对照是红的（退码 ' + stRes.status + '）—— 它自己都没绿，谈不上盯着别人的枚数');
+    } else if (!stm) {
+      selfBad.push('计数尺跑绿了，但打印里读不回「自测通过（共 N 格）」那一句 —— 地板没有真源，单独占一格');
+    } else {
+      stCells = Number(stm[1]);
+      if (stCells > DOC_SELFCOUNT_SELF_MIN_CELLS) {
+        selfBad.push('计数尺的地板比实跑松了 ' + (stCells - DOC_SELFCOUNT_SELF_MIN_CELLS) + ' 格（下限 ' +
+          DOC_SELFCOUNT_SELF_MIN_CELLS + '，实跑 ' + stCells + '）—— 加了格子没回来钉地板，那几格余量正是"删掉的那格不会自己喊"的藏身处（批次 459 那一形）');
+      } else if (stCells < DOC_SELFCOUNT_SELF_MIN_CELLS) {
+        selfBad.push('计数尺的逐格对照只报了 ' + stCells + ' 格（下限 ' + DOC_SELFCOUNT_SELF_MIN_CELLS +
+          '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+      }
+    }
+  }
+  selfBad.forEach(function (s) { msg.push(s); });
   if (msg.length) {
     fail('独立套件挂载未过：' + msg.join('\n      ') +
       '\n      （留在链外的只有 ' + Object.keys(HEAVY).join(' / ') + '，其余秒级套件必须跟着 `npm test` 跑）');
     return;
   }
-  pass('独立套件挂载（链内 ' + expected.length + ' 个 + 链外重件 ' + Object.keys(HEAVY).length + ' 个，排除项均有脚本可跑）');
+  pass('独立套件挂载（链内 ' + expected.length + ' 个 + 链外重件 ' + Object.keys(HEAVY).length +
+    ' 个，排除项均有脚本可跑；工具侧 `*:selftest` 口 ' + selfScripts.length + ' 枚，判据盯已收口那 ' +
+    SELFTEST_CLEARED.length + ' 枚（地板 ' + DOC_SELFCOUNT_SELF_MIN_CELLS + '，实跑 ' + stCells + ' 格），另有 ' +
+    selfUntouched.length + ' 枚未收口只报不判：' + (selfUntouched.join(' / ') || '无') + '）');
 }
 
 // ---------------------------------------------------------------------------
@@ -11980,7 +12057,8 @@ function checkCommentStripper() {
     ['checkConcurrencyGate', 'srcWiring'], ['checkLivePointers', 'selfWiring'],
     ['checkTokenPolicy', 'selfWiring'], ['checkCommentStripper', 'selfWiring'],
     ['checkRingRestated', 'selfWiring'], ['checkRuleShape', 'selfWiring'],
-    ['checkLedgerPointers', 'selfWiring'], ['checkReleaseRetryBackoff', 'srcWiring']];
+    ['checkLedgerPointers', 'selfWiring'], ['checkReleaseRetryBackoff', 'srcWiring'],
+    ['checkTestSuiteWiring', 'selfWiring']];
   var faceWired = 0, faceNaked = [];
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 接线族那几枚扫的什么面量不到，单独占一格，不许塌进"面都对"（§2 #12）');
