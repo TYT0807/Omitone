@@ -46,6 +46,9 @@ var STATES = ['same', 'behind', 'ahead', 'diverged', 'unknown-direction', 'no-re
 function judge(r) {
   var o = r || {};
   var source = o.source === 'live-remote' ? 'live-remote' : 'local-ref';
+  // **「比的是哪一枚」必须写进句子里**：`live-remote` 那一形比的是现问回来的线上 `main`，不是本机那枚可能早已发旧的
+  // remote-tracking ref。沿用 `origin/main` 那个名字，等于让新读数的句子继续背旧账（批次 495 / 队列 #306）。
+  var rlabel = (source === 'live-remote') ? '现问回来的线上 main' : '本机记的 origin/main';
   var localSha = o.localMain == null ? '' : String(o.localMain).trim();
   var remoteSha = o.remoteMain == null ? '' : String(o.remoteMain).trim();
   // 打印只取短形，⛔ 拿短形当身份比 —— 两枚 sha 前 7 位相同的夹具会一路被读成"同一发"
@@ -87,9 +90,9 @@ function judge(r) {
   var behind = (o.behind === null || o.behind === undefined || !isFinite(Number(o.behind))) ? null : Number(o.behind);
   if (ahead === null || behind === null) {
     out.state = 'unknown-direction';
-    out.warns.push('本机 ' + LOCAL_REF + '（' + local + '）与本机记的 origin/main（' + remote + '）两枚不同，' +
+    out.warns.push('本机 ' + LOCAL_REF + '（' + local + '）与 ' + rlabel + '（' + remote + '）两枚不同，' +
       '但方向量不出（`rev-list --left-right --count` 读不出）—— 只出声，⛔ 猜成"落后"或"一致"');
-    out.readout = '门面基准身份：两枚 sha 不同（' + local + ' / ' + remote + '），**方向读不出**';
+    out.readout = '门面基准身份：本机 ' + LOCAL_REF + ' 与 ' + rlabel + ' 两枚 sha 不同（' + local + ' / ' + remote + '），**方向读不出**';
     return out;
   }
   var tail = (source === 'local-ref')
@@ -97,26 +100,26 @@ function judge(r) {
     : '';
   if (behind > 0 && ahead > 0) {
     out.state = 'diverged';
-    out.problems.push('本机 `' + LOCAL_REF + '` 与 origin/main 已分叉（本机多 ' + ahead + ' 发、少 ' + behind +
+    out.problems.push('本机 `' + LOCAL_REF + '` 与 ' + rlabel + ' 已分叉（本机多 ' + ahead + ' 发、少 ' + behind +
       ' 发）—— 门面这几格取的基准**不是任何一发完整账**，绿的读的可能是拼起来的旧数字' + tail +
       '（⛔ 本件不代劳并线：`git fetch` 之后由人来决定 rebase 还是 merge，AGENTS §3.8「转正归他」）');
-    out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）与 origin/main（' + remote + '）**分叉** 多 ' +
+    out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）与 ' + rlabel + '（' + remote + '）**分叉** 多 ' +
       ahead + ' 发／少 ' + behind + ' 发' + tail;
     return out;
   }
   if (behind > 0) {
     out.state = 'behind';
-    out.problems.push('本机 `' + LOCAL_REF + '`（' + local + '）落后 origin/main（' + remote + '）' + behind +
+    out.problems.push('本机 `' + LOCAL_REF + '`（' + local + '）落后 ' + rlabel + '（' + remote + '）' + behind +
       ' 发 —— 门面读的正是上一发的账，而体积／页数两族都在拿它比新工作树' + tail +
       '（⛔ 本件不代劳同步：`git fetch` 之后由人来决定要不要 ff，AGENTS §3.8「转正归他」）');
-    out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）落后 origin/main（' + remote + '）' +
+    out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）落后 ' + rlabel + '（' + remote + '）' +
       behind + ' 发' + tail;
     return out;
   }
   out.state = 'ahead';
-  out.warns.push('本机 `' + LOCAL_REF + '`（' + local + '）比本机记的 origin/main（' + remote + '）多 ' + ahead +
+  out.warns.push('本机 `' + LOCAL_REF + '`（' + local + '）比 ' + rlabel + '（' + remote + '）多 ' + ahead +
     ' 发 —— 本机有还没推的门面；只出声，⛔ 自动 push 替用户转正');
-  out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）比 origin/main（' + remote + '）多 ' +
+  out.readout = '门面基准取自本机 ' + LOCAL_REF + '（' + local + '）比 ' + rlabel + '（' + remote + '）多 ' +
     ahead + ' 发' + tail;
   return out;
 }
@@ -256,6 +259,45 @@ function runSelfTest() {
   var live = judge({ localMain: 'iiiiiii1111111111111111111111111111111111', remoteMain: 'iiiiiii1111111111111111111111111111111111', refAgeMin: 5, source: 'live-remote' });
   cells.push(['联网那一发复用同一枚判定但不印 fetch 年龄', (live.state === 'same' && live.readout.indexOf('分钟前') < 0 &&
     live.readout.indexOf('现问回来') >= 0) ? 'ok' : '不成立：' + live.readout]);
+
+  // ---- 批次 495 / 队列 #306：换了读数来源必须换句子里的 ref 名 ----
+  //      `live-remote` 那一形若继续背 `origin/main`，「本机记的那枚早已发旧」这一维就被句子自己抹掉了：
+  //      数字对、口径错，比压根没尺更难查（离线那一形同理，⛔ 只改 live 半边把老口径一起带走）。
+  var liveBeh = judge({ localMain: 'jjjjjjj11111111111111111111111111111', remoteMain: 'kkkkkkk11111111111111111111111111111',
+    ahead: 0, behind: 2, source: 'live-remote' });
+  cells.push(['联网那一发落后要点名「现问回来的线上 main」（⛔ 继续背 origin/main 那个名字）',
+    (liveBeh.state === 'behind' && /落后 现问回来的线上 main（kkkkkkk）2 发/.test(liveBeh.readout) &&
+      liveBeh.readout.indexOf('本机记的 origin/main') < 0)
+      ? 'ok' : '不成立：' + JSON.stringify([liveBeh.state, liveBeh.readout])]);
+  cells.push(['联网那一发的处置出口仍只许人跑（换了 ref 名也不许顺手变成自动同步）',
+    (/git fetch/.test(liveBeh.problems.join('')) && /不代劳同步/.test(liveBeh.problems.join('')))
+      ? 'ok' : '不成立：' + liveBeh.problems.join('')]);
+  var liveDiv = judge({ localMain: 'lllllll11111111111111111111111111111', remoteMain: 'mmmmmmm11111111111111111111111111111',
+    ahead: 1, behind: 3, source: 'live-remote' });
+  cells.push(['联网那一发分叉同样点名线上那一枚，且两个方向都还在',
+    (liveDiv.state === 'diverged' && liveDiv.readout.indexOf('现问回来的线上 main') >= 0 &&
+      /多 1 发／少 3 发/.test(liveDiv.readout)) ? 'ok' : '不成立：' + JSON.stringify([liveDiv.state, liveDiv.readout])]);
+  var liveAhd = judge({ localMain: 'nnnnnnn11111111111111111111111111111', remoteMain: 'ooooooo11111111111111111111111111111',
+    ahead: 4, behind: 0, source: 'live-remote' });
+  cells.push(['联网那一发超前仍只出声（换口径不许顺手把"没推的门面"判死）',
+    (liveAhd.state === 'ahead' && !liveAhd.problems.length &&
+      liveAhd.warns.join('').indexOf('现问回来的线上 main') >= 0)
+      ? 'ok' : '不成立：' + JSON.stringify([liveAhd.state, liveAhd.problems, liveAhd.warns])]);
+  var offBeh = judge({ localMain: 'ppppppp11111111111111111111111111111', remoteMain: 'qqqqqqq11111111111111111111111111111',
+    ahead: 0, behind: 2 });
+  cells.push(['离线那一发仍说「本机记的 origin/main」（标签是双向的，⛔ 只改 live 半边）',
+    (offBeh.state === 'behind' && offBeh.readout.indexOf('本机记的 origin/main') >= 0 &&
+      offBeh.readout.indexOf('现问回来') < 0) ? 'ok' : '不成立：' + offBeh.readout]);
+
+  // `unknown-direction` 那一格只有 `readout` 与 `warns`（没有 problems）—— 换来源时最容易只改「会红的那半边」，
+  // 这一格专盯这个形状：本件上一轮就差点把 rlabel 只落进 behind/diverged/ahead 三处。
+  var liveNoDir = judge({ localMain: 'rrrrrrr11111111111111111111111111111', remoteMain: 'sssssss11111111111111111111111111111',
+    ahead: null, behind: null, source: 'live-remote' });
+  cells.push(['联网那一发方向量不出也要点名线上那一枚（⛔ 只换会红那三形的句子）',
+    (liveNoDir.state === 'unknown-direction' && !liveNoDir.problems.length &&
+      liveNoDir.readout.indexOf('现问回来的线上 main') >= 0 && /方向读不出/.test(liveNoDir.readout) &&
+      liveNoDir.warns.join('').indexOf('本机记的 origin/main') < 0)
+      ? 'ok' : '不成立：' + JSON.stringify([liveNoDir.state, liveNoDir.readout, liveNoDir.warns])]);
 
   cells.push(['名单闭合：STATES 每枚都被 judge 造得出（⛔ 手抄第二本账）', (function () {
     var made = [R_SAME, R_BEHIND, R_AHEAD, R_DIV, R_NODIR].map(function (x) { return judge(x).state; })

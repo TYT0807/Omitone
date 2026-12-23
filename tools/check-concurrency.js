@@ -133,7 +133,24 @@ var REMOTE_STATES = ['equal', 'behind', 'ahead', 'diverged', 'unknown-direction'
   'branch-absent', 'detached', 'unreadable', 'skipped'];
 var REMOTE_WHYS = ['no-url', 'no-branch', 'local-head'].concat(Object.keys(NET_WHY_PHRASES));
 // 冻结那一发的前缀（与 `GIT_STATUS_ARGV` 同一族）：URL 与分支是读数，只能接在后面，不在调用点手敲命令名。
+// ⚠️ **不再把分支名当模式传过去**（批次 495 / 队列 #306）：带模式时回包只有那一支，门面对账就得再花一发网络钱；
+//    不带模式一发拿全部分支，多认一枚 `refs/heads/main` 不加钱 —— 代价是取 sha 必须按**完整 ref 名**精确认（见 `remoteHeadSha`）。
 var LS_REMOTE_PREFIX = Object.freeze(['-c', 'credential.helper=', 'ls-remote', '--heads']);
+
+// ---- 起手第三腿的第二问：门面对账（批次 495 / 队列 #306）----
+// 离线那把尺（`tools/audit-facade-ref.js`）比的永远是**本机记的那枚 ref**，所以它看不见「真远端前进了而本机没
+// fetch」—— 那一形的 `same` 只证到上次 fetch 那一刻。这一格不新立判定：五态直接交回那把尺的 `judge(…,
+// source:'live-remote')`（⛔ 抄第二本口径），这里只补它离线时根本不知道形状的三格成因（没问／远端没这一支／尺不在）。
+// 三条边界与第三腿同规：只读、只打印、⛔ 参与退出码，且⛔ 让工程自检默认走网络（离线可得是那把尺的前提）。
+var LIVE_MAIN_REF = 'refs/heads/main';
+var FACADE_STATES = ['same', 'behind', 'ahead', 'diverged', 'unknown-direction',
+  'no-live-main', 'unreadable', 'skipped'];
+// 那五态的句子住隔壁那把尺；只有这三格是本件自己写的（离线时那把尺根本不知道远端长成什么样）——
+// 名单**由这条减法决定**，⛔ 手抄第二本（抄了就有两份会各自腐烂的"哪些态交回判定"）。
+var FACADE_LOCAL_STATES = ['no-live-main', 'unreadable', 'skipped'];
+// 判定真源住隔壁那把尺；require 不回来时**单独占一格**（§2 #14「不知道」不许实现成「这一拍什么都不说」）
+var facadeRuler = null;
+try { facadeRuler = require('./audit-facade-ref.js'); } catch (eRuler) { facadeRuler = null; }
 
 // ---- 条子的**盘证**那一维（批次 406 / 队列 #209）----
 // 立这一维之前，全文一次都没有问过 `main-active.stamp` 的 mtime（`grep -n "STAMP" | grep statSync` 命中 0 发）：
@@ -946,12 +963,19 @@ function netWhyPhrase(w) {
   return '读数 ' + JSON.stringify((k || '(空)').slice(0, 40));
 }
 
-/** `ls-remote` 那一段文本里取 refs/heads/ 的 sha（认不到就交空串，由判定那一格说"远端没这一支"） */
-function firstRemoteSha(text) {
+/**
+ * `ls-remote --heads` 那一段文本里按**完整 ref 名**取 sha（认不到就交空串，由判定那一格说"远端没这一支"）。
+ * ⚠️ 不能再拿「第一枚 `refs/heads/`」当分支头（批次 495 / 队列 #306 现场量到）：不带模式那一发回包是**全部分支**
+ * 且按字典序排（本机这一发第一行是 `refs/heads/exp/1.3.1`，而当前分支是 `exp/1.3.4`），
+ * 精确认不到就是"没这一支"，⛔ 猜一枚最像的顶上。
+ */
+function remoteHeadSha(text, ref) {
+  var want = String(ref || '').trim();
+  if (!want) return '';
   var lines = String(text || '').split(/\r?\n/);
   for (var i = 0; i < lines.length; i++) {
-    var m = /^\s*([0-9a-f]{7,40})\s+refs\/heads\//i.exec(lines[i]);
-    if (m) return m[1];
+    var m = /^\s*([0-9a-f]{7,40})\s+(\S+)\s*$/.exec(lines[i]);
+    if (m && m[2] === want) return m[1];
   }
   return '';
 }
@@ -1032,6 +1056,66 @@ function remoteVerdict(r) {
     '先只读对账：`git log --oneline --left-right <远端头>...HEAD`；⛔ 不许在工具里替人挪指针，也不许据此说远端那几发"不影响包"。');
 }
 
+/**
+ * 门面对账的**纯**判定（批次 495 / 队列 #306）：只吃读数，⛔ 碰网也⛔ 参与出口码。
+ * 五态（`same`／`behind`／`ahead`／`diverged`／`unknown-direction`）**不自己写句子** —— 句子交回
+ * `tools/audit-facade-ref.js` 的 `judge(…, source:'live-remote')`，那是门面基准身份的唯一真源；
+ * 这里只管那把尺离线时根本不知道形状的三格成因（没问远端／远端没 main 这一支／那把尺取不到）。
+ * r = { skipped, urlWhy, branchWhy, netWhy, urlLabel, ms, liveMainSha, localMainSha, mainAhead, mainBehind }
+ */
+function facadeVerdict(r) {
+  r = r || {};
+  var tag = (r.urlLabel || '(URL 读不出)') + (typeof r.ms === 'number' ? '／' + r.ms + 'ms' : '');
+  var o = {
+    state: '', note: '', fix: '', why: '', gates: false, exit: 0, source: 'live-remote',
+    urlLabel: String(r.urlLabel || ''), liveMainSha: String(r.liveMainSha || ''),
+    localMainSha: String(r.localMainSha || ''),
+    mainAhead: typeof r.mainAhead === 'number' ? r.mainAhead : null,
+    mainBehind: typeof r.mainBehind === 'number' ? r.mainBehind : null,
+    ms: typeof r.ms === 'number' ? r.ms : null
+  };
+  function done(state, note, fix, why) {
+    o.state = state; o.note = note; o.fix = fix || ''; o.why = why || '';
+    return o;
+  }
+  if (r.skipped) {
+    return done('skipped', '这一发没问远端（带 --no-remote）—— 「门面落后线上几发」这一格是**没读**，不是"没落后"。',
+      '只在通道已知不通时用它；每轮起手都带等于这一格从来没有证人。');
+  }
+  // ⚠️ `branchWhy`／`noBranch`／`localWhy` **不参与这一格**：门面那一维比的是"本机 main vs 线上 main"，
+  // 与当前站在哪一支无关。把它们算成"问不到"就等于分支一读不出，这一维又被吞回沉默（§2 #26；批次 495）。
+  if (r.urlWhy || r.netWhy) {
+    var cause = r.urlWhy ? 'no-url' : String(r.netWhy);
+    return done('unreadable', '线上那一发问不到（' +
+      (r.netWhy ? netWhyPhrase(r.netWhy) : String(r.urlWhy)) + '，' + tag +
+      '）—— 这一格是"没读到"，不是"门面与线上一致"（AGENTS §2 #12）。',
+      '手跑一发只读的 `git -c credential.helper= ls-remote --heads <URL> ' + LIVE_MAIN_REF + '` 确认；⛔ 据此说"线上没动过"。', cause);
+  }
+  if (!o.liveMainSha) {
+    return done('no-live-main', '远端回包里没有 `' + LIVE_MAIN_REF + '` 这一支（' + tag +
+      '）—— 「门面落后线上」读不出来，这与"落后 0 发"或"逐字同一发"是三件事。',
+      '现读一发 `git -c credential.helper= ls-remote --heads <URL>` 看远端到底有哪几支；⛔ 把这一格当"门面没动过"。', 'no-live-main');
+  }
+  if (!facadeRuler || typeof facadeRuler.judge !== 'function') {
+    return done('unreadable', '门面那把尺取不到（`tools/audit-facade-ref.js` require 不回来）—— 判定口径不住本件，' +
+      '线上那一枚是 ' + shortSha(o.liveMainSha) + '，但⛔ 在这里自己比两枚 sha 当结论（那是抄第二本账）。',
+      '看那把尺还在不在盘上；它不在是这条腿断了，与远端无关。', 'ruler-missing');
+  }
+  if (!o.localMainSha) {
+    return done('unreadable', '本机没有 `main` 这一支（本机那一枚量不到就没得比）—— 线上是 ' + shortSha(o.liveMainSha) +
+      '，这一格只说"比不了"，不说"落后"。',
+      '手跑 `git rev-parse --verify main` 看这一支仓里门面基准在不在（AGENTS §3.8「转正归他」）。', 'no-local-main');
+  }
+  var j = facadeRuler.judge({
+    localMain: o.localMainSha, remoteMain: o.liveMainSha,
+    ahead: o.mainAhead, behind: o.mainBehind, source: 'live-remote'
+  });
+  o.state = j.state;
+  o.note = String(j.readout || '');
+  o.fix = (j.problems && j.problems.length) ? String(j.problems[0]) : '';
+  return o;
+}
+
 /** 真起一发 git：与 `gitJsonish` 同族但**区分超时／起不来／被拒**，且出口一律过 redactCreds */
 function gitRaw(args, ms) {
   var r = spawnSync('git', args, {
@@ -1061,16 +1145,35 @@ function gatherRemote() {
   var u = gitJsonish(['config', '--get', 'remote.origin.url']);
   if (u.err || !String(u.out || '').trim()) return el({ urlWhy: u.err || 'config 里没有 remote.origin.url' });
   var clean = stripUrlCreds(String(u.out).trim());
+  // 门面对账那一维**与"当前站在哪一支"无关**：所以先把那一发 ls-remote 问完再读分支。
+  // 排在分支后面时，分离检出／本机头读不出会让这一维一起消失，而句子是"远端回包里没有 main 这一支"——
+  // 那是把"没问"说成"没有"（§2 #12／#26；批次 495 现场量到的形状）。
+  var net = gitRaw(LS_REMOTE_PREFIX.concat([clean.url]), REMOTE_TIMEOUT_MS);
+  if (net.err) return el({ urlLabel: clean.label, netWhy: net.err });
+  var heads = String(net.out || '');
+  var out = { urlLabel: clean.label, liveMainSha: remoteHeadSha(heads, LIVE_MAIN_REF) };
+  var lm = gitJsonish(['rev-parse', '--verify', 'main']);
+  out.localMainSha = (!lm.err && String(lm.out || '').trim()) ? String(lm.out).trim() : '';
+  if (out.liveMainSha && out.localMainSha && out.liveMainSha === out.localMainSha) {
+    out.mainBehind = 0; out.mainAhead = 0;
+  } else if (out.liveMainSha && out.localMainSha &&
+      !gitJsonish(['cat-file', '-e', out.liveMainSha + '^{commit}']).err) {
+    var rl2 = gitJsonish(['rev-list', '--left-right', '--count', out.liveMainSha + '...main']);
+    var mm2 = !rl2.err && String(rl2.out || '').trim().match(/^(\d+)\s+(\d+)$/);
+    if (mm2) { out.mainBehind = Number(mm2[1]); out.mainAhead = Number(mm2[0]); }
+  }
+  // 门面对账那一发在上面已经量完：分支读不出与"线上门面落后几发"是两件事，
+  // 把后者挂在前者后面等于分支一坏就把这一维一起吞掉（§2 #12）。
   var b = gitJsonish(['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (b.err) return el({ urlLabel: clean.label, branchWhy: b.err });
+  if (b.err) return el(Object.assign(out, { branchWhy: b.err }));
   var branch = String(b.out || '').trim();
-  if (!branch || branch === 'HEAD') return el({ urlLabel: clean.label, branch: branch, noBranch: true });
+  out.branch = branch;
+  if (!branch || branch === 'HEAD') return el(Object.assign(out, { noBranch: true }));
   var h = gitJsonish(['rev-parse', 'HEAD']);
-  if (h.err) return el({ urlLabel: clean.label, branch: branch, localWhy: h.err });
+  if (h.err) return el(Object.assign(out, { localWhy: h.err }));
   var localSha = String(h.out || '').trim();
-  var net = gitRaw(LS_REMOTE_PREFIX.concat([clean.url, branch]), REMOTE_TIMEOUT_MS);
-  if (net.err) return el({ urlLabel: clean.label, branch: branch, localSha: localSha, netWhy: net.err });
-  var out = { urlLabel: clean.label, branch: branch, localSha: localSha, remoteSha: firstRemoteSha(net.out) };
+  out.localSha = localSha;
+  out.remoteSha = remoteHeadSha(heads, 'refs/heads/' + branch);
   if (!out.remoteSha) return el(out);                                  // 远端没这一支
   if (gitJsonish(['cat-file', '-e', out.remoteSha + '^{commit}']).err) return el(out);  // 对象不在本地 ⇒ 方向量不出
   var rl = gitJsonish(['rev-list', '--left-right', '--count', out.remoteSha + '...HEAD']);
@@ -1148,9 +1251,17 @@ function probe(opts) {
   // 别家工具）不该因为谁 require 了一次就去碰网。CLI 起手那一发显式带 true。
   // 显式带 false 时仍要打一行 `skipped`：§2 #14「这一拍什么都不说」不许当实现 —— 沉默会被下一轮
   // 读成"问过且一样"。而 `opts.remote` 缺席（程序化调用）时一个字节都不多，老那几行逐字节不变。
-  // 结论一律挂在 v.remote 上，不参与 v.exit / v.blocked（拦线那一维只有腿 1 / 腿 2）。
-  if (opts.remote === true) v.remote = remoteVerdict(gatherRemote());
-  else if (opts.remote === false) v.remote = remoteVerdict({ skipped: true });
+  // 结论一律挂在 v.remote 与 v.facade 上，不参与 v.exit / v.blocked（拦线那一维只有腿 1 / 腿 2）。
+  // 门面对账复用**同一发** gatherRemote 的读数（批次 495 / 队列 #306）：那一发不带模式，回包本来就含
+  // refs/heads/main —— 再问一发网络等于把同一件事付两次钱，而两本读数之间还会夹进时间差。
+  if (opts.remote === true) {
+    var gr = gatherRemote();
+    v.remote = remoteVerdict(gr);
+    v.facade = facadeVerdict(gr);
+  } else if (opts.remote === false) {
+    v.remote = remoteVerdict({ skipped: true });
+    v.facade = facadeVerdict({ skipped: true });
+  }
   // 条目归属：只在真问了那一发才读板（没人问时一个字节都不多读，与 --task 之前逐字节相同）。
   if (opts.task !== undefined && String(opts.task) !== '') {
     var bd = readBoard();
@@ -1366,6 +1477,19 @@ var REMOTE_FIXTURES = {
   'branch-absent': { branch: 'exp/9.9.9', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: '' },
   'detached': { branch: 'HEAD', urlLabel: 'github.com/x/y.git', noBranch: true, localSha: SHA_LOCAL },
   'unreadable': { urlWhy: 'config 里没有 remote.origin.url' },
+  'skipped': { skipped: true }
+};
+
+// 门面对账的夹具（批次 495 / 队列 #306）：同样全是合成读数，⛔ 拿真仓或网络当自测的证人。
+// 五态那句句子来自 `tools/audit-facade-ref.js` 的 judge —— 夹具只负责把读数喂进去，不复制它的措辞。
+var FACADE_FIXTURES = {
+  'same': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_LOCAL, mainAhead: 0, mainBehind: 0, ms: 900 },
+  'behind': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 0, mainBehind: 2, ms: 900 },
+  'ahead': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 3, mainBehind: 0, ms: 900 },
+  'diverged': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 1, mainBehind: 4, ms: 900 },
+  'unknown-direction': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, ms: 900 },
+  'no-live-main': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: '', ms: 700 },
+  'unreadable': { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, netWhy: 'timeout', ms: 6000 },
   'skipped': { skipped: true }
 };
 
@@ -2363,6 +2487,107 @@ var CELLS = [
     tag: '128带凭据的 origin URL：剥净进 argv／label，令牌值进不了打印（AGENTS §7.3「输出可能带令牌」在这一腿同规）',
     r: { branch: 'exp/1.3.4', urlLabel: '', localSha: SHA_LOCAL, remoteSha: SHA_REMOTE, ahead: 0, behind: 2, ms: 900 },
     state: 'behind', creds: true
+  },
+  // ---- 批次 495 / 队列 #306：第三腿的第二问（门面对账）----
+  //      离线那把尺永远看不见「真远端前进了而本机没 fetch」，而这一腿本来就已经花过一次 `ls-remote`，
+  //      回包里 `refs/heads/main` 是白拿的。最贵的不是 `behind`，是**句子抄第二本**：交回那把尺的五态必须逐字
+  //      从 `tools/audit-facade-ref.js` 的 readout 读回来（第 137 格那枚复用证人就是干这个的）。
+  {
+    kind: 'facade',
+    tag: '129本机 main 与线上 main 逐字同一发 → same，且不派处置；句子必须点名「现问回来的线上 main」（沿用它背 origin/main＝把新读数的口径抹掉）',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_LOCAL, mainAhead: 0, mainBehind: 0, ms: 900 },
+    state: 'same', noteHas: '= 现问回来的线上 main', noteBan: ['本机记的 origin/main', '分钟前'],
+    fixBan: ['fetch', 'push', 'reset']
+  },
+  {
+    kind: 'facade',
+    tag: '130线上多两发、本机不多 → behind：说的是"门面基准早已发旧"，处置只给只读那一发',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 0, mainBehind: 2, ms: 1200 },
+    state: 'behind', noteHas: '落后 现问回来的线上 main', noteHas2: '2 发',
+    noteBan: ['本机记的 origin/main', '多 2 发'], fixHas: '不代劳同步', fixBan: ['git push', '--force']
+  },
+  {
+    kind: 'facade',
+    tag: '131本机有没推的门面 → ahead：与 behind 反方向，只出声（⛔ 换了口径顺手把"没推的 main"判死或自动 push）',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 3, mainBehind: 0, ms: 800 },
+    state: 'ahead', noteHas: '多 3 发', noteBan: ['落后 现问回来的线上 main', '分叉'],
+    fixBan: ['git push', 'push ', 'rev-parse']
+  },
+  {
+    kind: 'facade',
+    tag: '132两边各有（1 对 4）→ diverged：两个方向都得在句子里，压成"落后"就丢了对面那一半',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 1, mainBehind: 4, ms: 700 },
+    state: 'diverged', noteHas: '分叉', noteHas2: '多 1 发／少 4 发',
+    noteBan: ['本机记的 origin/main'], fixHas: '不代劳并线'
+  },
+  {
+    kind: 'facade',
+    tag: '133两枚不同但方向量不出 → unknown-direction：这一格只有句子没有红，换来源时最容易只改会红那三形（§2 #12）',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, ms: 950 },
+    state: 'unknown-direction', noteHas: '方向读不出', noteHas2: '现问回来的线上 main',
+    noteBan: ['落后 2 发', '多 3 发', '本机记的 origin/main'], fixBan: ['reset --hard']
+  },
+  {
+    kind: 'facade',
+    tag: '134远端回包没有 refs/heads/main → no-live-main 单独一格：这与"落后 0 发""逐字同一发"是三件事，⛔ 借隔壁那把尺的句子',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: '', ms: 700 },
+    state: 'no-live-main', why: 'no-live-main', noteHas: 'refs/heads/main', noteHas2: '读不出来',
+    // ⚠️ 这一格的句子**本来就带**「落后 0 发」「逐字同一发」两枚引号里的反例（那句在说"这是三件事"）——
+    //    禁它们会把正确的句子判红。真正要禁的是"借了隔壁那把尺的读数形状"：那一族的句子一律以「门面基准取自本机」开头。
+    noteBan: ['门面基准取自本机', '方向读不出'], fixHas: 'ls-remote --heads <URL>', fixBan: ['git fetch origin main']
+  },
+  {
+    kind: 'facade',
+    tag: '135线上那一发问不到 → unreadable 且带成因：这一格是"没读到"，不是"门面与线上一致"（AGENTS §2 #12）',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, netWhy: 'timeout', ms: 6000 },
+    state: 'unreadable', why: 'timeout', noteHas: '问不到', noteHas2: '超时',
+    noteBan: ['门面基准取自本机', '逐字同一发'], fixHas: 'credential.helper=', fixBan: ['git push']
+  },
+  {
+    kind: 'facade',
+    tag: '135b当前分支读不出 → 门面对账照旧出声：这一维比的是两枚 main，与"站在哪一支"无关（§2 #26 装错格子＝分支一坏这维就沉默）',
+    r: { urlLabel: 'github.com/x/y.git', branchWhy: 'rev-parse --abbrev-ref HEAD 退出码 128',
+      liveMainSha: SHA_LOCAL, localMainSha: SHA_LOCAL, mainAhead: 0, mainBehind: 0, ms: 500 },
+    state: 'same', noteHas: '= 现问回来的线上 main', noteBan: ['问不到', '远端回包里没有'],
+    fixBan: ['rev-parse --abbrev-ref HEAD']
+  },
+  {
+    kind: 'facade',
+    tag: '136带 --no-remote → skipped：「门面落后线上几发」这一格是**没读**，永远不许被读成"没落后"（离线轮的唯一形状）',
+    r: { skipped: true },
+    state: 'skipped', noteHas: '没问远端', noteHas2: '不是"没落后"',
+    noteBan: ['门面基准取自本机', '问不到'], fixBan: ['git fetch'], print: true
+  },
+  {
+    kind: 'facade',
+    tag: '137八态全遍历 + 复用证人：任何一态都不改出口码、gates 恒假、句子非空，且交回那把尺的五态**逐字等于它的 readout**（抄第二本句子当场红）',
+    every: true
+  },
+  {
+    kind: 'facade',
+    tag: '138状态普查：FACADE_STATES 每一枚都有格子盯着、名单外没有野判出的态（名单加一枚不落格当场红 —— 与第三腿的成因普查同形）',
+    stateEvery: true
+  },
+  {
+    kind: 'facade',
+    tag: '139打印形状：门面对账只在老那几行**之后**追加（两问同场时紧跟远端那一发之后），facade 缺席时一个字节都不多',
+    r: { urlLabel: 'github.com/x/y.git', localMainSha: SHA_LOCAL, liveMainSha: SHA_REMOTE, mainAhead: 0, mainBehind: 2, ms: 900 },
+    state: 'behind', print: true
+  },
+  {
+    kind: 'facade',
+    wire: 'all-heads',
+    tag: '140接线（读盘）：`ls-remote` 只带 URL 不带分支模式，回包按**完整 ref 名**精确取两枚 —— 队列 #306 的盘证就是这一条，板上那句前提当场被证伪'
+  },
+  {
+    kind: 'facade',
+    wire: 'mounted',
+    tag: '141接线（挂载）：probe() 的有效行里既有 `facadeVerdict(gr)` 也有 `--no-remote` 那一途的 skipped —— 函数写完没接上，读数就永远停在 undefined'
+  },
+  {
+    kind: 'facade',
+    wire: 'ruler',
+    tag: '142接线（判定归属）：本件必须 require 得回 `tools/audit-facade-ref.js` 并只调它的 judge —— 判定口径分家＝两页纸各说一套门面'
   }
 ];
 
@@ -2557,6 +2782,176 @@ function checkRemote(c, tag, bad) {
     }
   }
   if (why.length) bad.push(tag + ' 第三腿那一格走岔：' + why.join('；'));
+}
+
+/**
+ * 接线那一族只扫**顶格函数体**（口径同批次 492 的 `topFnAt`）：整文件扫会让判据自己那句 why 消息当证人 ——
+ * 摘掉真接线照样绿，那是最坏的一种绿（AGENTS §5「判据自指＝永远绿的空尺」）。切片交空**单独报错**，⛔ 塌进"没找到就是没坏"。
+ */
+var gateCodeCache = null;
+function gateCodeAll() {
+  if (gateCodeCache === null) {
+    var txt = '';
+    try { txt = String(fs.readFileSync(__filename, 'utf8')); } catch (eRead) { txt = ''; }
+    gateCodeCache = txt ? stripComments.strip(txt) : '';
+  }
+  return gateCodeCache;
+}
+function gateFnBody(name) {
+  var code = gateCodeAll();
+  var at = topFnAt(code, 'function ' + name + '(');
+  if (at < 0) return '';
+  var next = code.indexOf('\nfunction ', at + 1);
+  var close = code.indexOf('\n}', at + 1);
+  var end = (next >= 0 && close >= 0) ? Math.min(next, close) : (next >= 0 ? next : close);
+  return end > at ? code.slice(at, end) : '';
+}
+
+/**
+ * 门面对账那一型（批次 495 / 队列 #306）→ 只问 `facadeVerdict`、复用证人、打印形状与两处接线，**不进 classify**。
+ * 单独占一型的理由与 `kind:'remote'` 同一句：这一族的失败形状是"接线改回带模式那一发"或"把五态的句子抄成第二本"，
+ * 拿 classify 量它一律量不到（AGENTS §5「根本没走到那一层」）。
+ */
+function checkFacade(c, tag, bad) {
+  var why = [];
+  var has = function (hay, needle, label) {
+    if (needle && String(hay).indexOf(needle) === -1) why.push(label + '里找不到「' + needle + '」（实际 ' + JSON.stringify(String(hay).slice(0, 90)) + '）');
+  };
+  var ban = function (hay, list, label) {
+    var hit = (list || []).filter(function (s) { return String(hay).indexOf(s) >= 0; });
+    if (hit.length) why.push(label + '里说了不属于这一格的话：' + hit.join(' / ') + '（那是别的态的形状，压格从这里开始）');
+  };
+  if (c.every) {
+    FACADE_STATES.forEach(function (s) {
+      var f = FACADE_FIXTURES[s];
+      if (!f) { why.push('名单上有 ' + s + ' 却没有合成夹具 —— 这一态的"永不拦线"根本没有证人'); return; }
+      var r = facadeVerdict(f);
+      if (r.state !== s) why.push(s + ' 的夹具被判成 ' + r.state + ' —— 夹具与判据对不上，这一格测的是别的东西');
+      if (r.exit !== 0) why.push(s + ' 那一态把出口码改成了 ' + r.exit + ' —— 门面对账只打印，网络抖一发不许把全场锁死');
+      if (r.gates !== false) why.push(s + ' 那一态的 gates 不是假 —— "只打印"这句话从此没有机器在说');
+      if (!r.note) why.push(s + ' 那一态没交出句子 —— 空读数会被下一轮读成"这一格不存在"');
+      if (FACADE_LOCAL_STATES.indexOf(s) < 0 && facadeRuler) {
+        // **复用证人**：那五态的句子必须逐字等于隔壁那把尺的 readout —— 抄第二本句子在这一格当场红
+        var j = facadeRuler.judge({ localMain: f.localMainSha, remoteMain: f.liveMainSha,
+          ahead: typeof f.mainAhead === 'number' ? f.mainAhead : null,
+          behind: typeof f.mainBehind === 'number' ? f.mainBehind : null, source: 'live-remote' });
+        if (j.state !== s) why.push(s + ' 那一格交回 judge 却量到 ' + j.state + ' —— 本件的期望与那把尺的判定分家了');
+        if (r.note !== String(j.readout || '')) why.push(s + ' 的句子不是从 `audit-facade-ref.js` 读回来的（本件 ' +
+          JSON.stringify(String(r.note).slice(0, 46)) + ' / 尺 ' + JSON.stringify(String(j.readout).slice(0, 46)) +
+          '）—— 复用判定不等于抄判据，抄了就有了第二本会分家的账');
+      }
+    });
+    var extraF = Object.keys(FACADE_FIXTURES).filter(function (k) { return FACADE_STATES.indexOf(k) === -1; });
+    if (extraF.length) why.push('夹具表里有名单外的态：' + extraF.join(' / ') + ' —— 名单与夹具必须一起改，少一边就是假绿');
+  }
+  if (c.stateEvery) {
+    // 与第三腿的成因普查同形：名单加一枚却不落格，遍历那一格照样全绿（它有夹具），**只有"每枚都得有自己的期望"这一格会红**
+    if (!FACADE_STATES.length) bad.push('`FACADE_STATES` 自己读不出（名单空了）—— 普查没有可比的东西，不许塌进"通过"（AGENTS §5 自指空尺）');
+    var seenF = {};
+    CELLS.forEach(function (o) {
+      if (o.kind !== 'facade' || !o.state) return;
+      seenF[o.state] = 1;
+      if (FACADE_STATES.indexOf(o.state) === -1) {
+        bad.push('门面对账格 ' + o.tag + ' 期望态 ' + JSON.stringify(o.state) + ' 不在 FACADE_STATES 名单上 —— 名单与格子必须一起改，少一边就是假绿');
+      }
+      if (!o.r) bad.push('门面对账格 ' + o.tag + ' 只写了期望态却没有 `r` 那份输入 —— 普查会把"没人产出过的一态"记成已覆盖');
+    });
+    var missF = FACADE_STATES.filter(function (k) { return !seenF[k]; });
+    if (missF.length) {
+      bad.push('名单上这些态在对照表里一格都没有：' + missF.join(' / ') + '（共 ' + missF.length + '／' + FACADE_STATES.length +
+        ' 枚）—— 那一态的处置句坏了都不会有人知道；补夹具（⛔ 删名单里的项让普查变绿）');
+    }
+  }
+  if (c.r !== undefined) {
+    var v = facadeVerdict(c.r);
+    if (c.state && v.state !== c.state) why.push('期望 state=' + c.state + '，实际 ' + v.state + '（note=' + JSON.stringify(String(v.note).slice(0, 70)) + '）');
+    if (FACADE_STATES.indexOf(v.state) === -1) why.push('判出的 ' + JSON.stringify(v.state) + ' 不在 FACADE_STATES 名单上 —— 加一态不落名单，文档与普查都会静默失明');
+    if (v.exit !== 0 || v.gates !== false) why.push('state=' + v.state + ' 那一格想拦线（exit=' + v.exit + ' gates=' + v.gates + '）—— 门面对账只许打印');
+    if (typeof c.why === 'string' && v.why !== c.why) why.push('期望 why=' + JSON.stringify(c.why) + '，实际 ' + JSON.stringify(v.why) + '（同一态不同成因压成一格）');
+    has(v.note, c.noteHas, 'note');
+    has(v.note, c.noteHas2, 'note');
+    ban(v.note, c.noteBan, 'note');
+    has(v.fix, c.fixHas, '处置');
+    ban(v.fix, c.fixBan, '处置');
+    if (c.print) {
+      var gg = { windowMs: 720000, stampState: 'absent', stampCorr: 'absent', dirty: [], freshCleanBuild: 0 };
+      var plainBase = reportLines(Object.assign(classify(gg), { raw: gg }), {});
+      var withF = reportLines(Object.assign(classify(gg), { raw: gg, facade: v }), {});
+      if (withF.slice(0, plainBase.length).join('\n') !== plainBase.join('\n')) {
+        why.push('门面对账挤动了老那几行的字 —— 起手那几行是每一轮都看到的（第 40／50／89 格逐字节钉着）');
+      }
+      var wantF = plainBase.length + (v.fix ? 2 : 1);
+      if (withF.length !== wantF) why.push('门面对账在场时应当打印 ' + wantF + ' 行（老 ' + plainBase.length + ' 行 + 那一发' + (v.fix ? '＋处置' : '') + '），实际 ' + withF.length);
+      if (withF[plainBase.length].indexOf('  门面对账：' + v.state + ' ') !== 0) {
+        why.push('门面对账那一行开头不是「  门面对账：<state> 」（实际 ' + JSON.stringify(String(withF[plainBase.length]).slice(0, 40)) + '）—— 没有状态名就没有可对的口径');
+      }
+      var noneF = reportLines(Object.assign(classify(gg), { raw: gg, facade: null }), {});
+      if (noneF.join('\n') !== plainBase.join('\n')) why.push('facade 缺席时却多打了字 —— require 不问远端的人也会看到新行');
+      // 两问同场时的**顺序**：门面对账排在所有「远端…」之后、条目那一维之前（排错了等于把新那一格挤进老口径里）
+      var rv = remoteVerdict({ branch: 'exp/1.3.4', urlLabel: 'github.com/x/y.git', localSha: SHA_LOCAL, remoteSha: SHA_LOCAL, ahead: 0, behind: 0, ms: 10 });
+      var both = reportLines(Object.assign(classify(gg), { raw: gg, remote: rv, facade: v }), {});
+      var lastR = -1;
+      both.forEach(function (l, ix) { if (l.indexOf('  远端') === 0) lastR = ix; });
+      var iF = both.findIndex(function (l) { return l.indexOf('  门面对账：') === 0; });
+      if (lastR < 0) why.push('两问同场却印不出「远端…」那一行 —— 顺序这一格没有对照物，等于没量（§5 自指空尺）');
+      else if (iF !== lastR + 1) why.push('门面对账没有紧跟在远端那一发之后（远端最后一行=' + lastR + '，门面=' + iF + '）');
+      if (both.length !== plainBase.length + 1 + (rv.fix ? 1 : 0) + 1 + (v.fix ? 1 : 0)) {
+        why.push('两问同场时的行数不对：应当 老 ' + plainBase.length + ' 行 + 远端那一发' + (rv.fix ? '＋处置' : '') +
+          ' + 门面对账' + (v.fix ? '＋处置' : '') + '＝' + (plainBase.length + 1 + (rv.fix ? 1 : 0) + 1 + (v.fix ? 1 : 0)) +
+          ' 行，实际 ' + both.length + ' —— 有一问被吞了或重复打了');
+      }
+    }
+  }
+  if (c.wire) {
+    if (c.wire === 'all-heads') {
+      var grBody = gateFnBody('gatherRemote');
+      if (!grBody) {
+        why.push('剥完注释的源码里读不回 `gatherRemote()` 的函数体（切片交空）—— 接线这一格没比东西，不许塌进"通过"（AGENTS §2 #12）');
+      } else {
+        if (grBody.indexOf('LS_REMOTE_PREFIX.concat([clean.url])') === -1) {
+          why.push('那一发 ls-remote 又带回模式了 —— 只回一支时 `refs/heads/main` 结构上就不在回包里，门面对账永远不会有新读数');
+        }
+        if (grBody.indexOf('clean.url, ' + 'branch') !== -1) {
+          why.push('`gatherRemote()` 里又出现把当前分支名当模式传给 ls-remote 的那一形 —— 第二问得再花一发网络钱（队列 #306 立这一格的起因）');
+        }
+        if (grBody.indexOf("remoteHeadSha(heads, 'refs/heads/' + branch)") === -1) {
+          why.push('分支头不再按**完整 ref 名**精确认 —— 全分支那一发按字典序排，取第一枚会把别支当成当前分支（批次 495 现场量到的正是这个）');
+        }
+        if (grBody.indexOf('remoteHeadSha(heads, LIVE_MAIN_REF)') === -1) {
+          why.push('线上 main 不再按完整 ref 名精确认 —— 回包里 `refs/heads/exp/*` 排在 `refs/heads/main` 前面，取第一枚等于拿实验支当门面');
+        }
+        // 顺序也是判据的一部分：ls-remote 排在读分支之后，分离检出那一途就压根没问过远端（"没问"会被印成"远端没这一支"）
+        var askAt = grBody.indexOf('LS_REMOTE_PREFIX.concat');
+        var brAt = grBody.indexOf("--abbrev-ref");
+        if (!(askAt >= 0 && brAt >= 0 && askAt < brAt)) {
+          why.push('那一发 ls-remote 不再先于读分支（问远端=' + askAt + '，读分支=' + brAt + '）—— 分支一读不出，门面对账就被早退吞掉，而句子会写"远端回包里没有 main"');
+        }
+      }
+      var rhBody = gateFnBody('remoteHeadSha');
+      if (!rhBody) {
+        why.push('读不回 `remoteHeadSha()` 的函数体 —— 精确取枚那一格没有证人（切片交空，不许读成"没坏"）');
+      } else if (rhBody.indexOf('=== want') === -1) {
+        why.push('取枚不再是**整枚 ref 名相等**（`=== want` 扫不到）—— 退回子串匹配时 `refs/heads/mainx` 之类会被认成门面');
+      }
+    }
+    if (c.wire === 'mounted') {
+      var pbBody = gateFnBody('probe');
+      if (!pbBody) {
+        why.push('读不回 `probe()` 的函数体 —— 挂载那一格没比东西，函数写完没接上照样绿（AGENTS §5 自指空尺）');
+      } else {
+        if (pbBody.indexOf('v.facade = facadeVerdict(gr)') === -1) why.push('probe() 的有效行里没把门面对账接到读数上 —— 这一腿根本没挂');
+        if (pbBody.indexOf('v.facade = facadeVerdict({ skipped: true })') === -1) why.push('`--no-remote` 那一途不再打 skipped —— 沉默会被下一轮读成"问过且一样"（§2 #14）');
+        if (pbBody.indexOf('opts.remote === true') === -1) why.push('门面对账不再由 remote 那一枚把关 —— require 这件的人（第 38 项、别家工具）会跟着碰网');
+      }
+    }
+    if (c.wire === 'ruler') {
+      // 判据自己那句不能当证人：needle 运行时拼（口径同批次 492 的 `'function gitRa' + 'w('`）
+      var rulerNeedle = "require('./audit-facade-" + "ref.js')";
+      if (gateCodeAll().indexOf(rulerNeedle) === -1) why.push('判定不再交回隔壁那把尺 —— 句子在本件里重写一遍，就有了第二本会分家的账');
+      if (!facadeRuler) why.push('本件此刻 require 不回来那把尺（现场就红，别等下一轮）—— 交回它那五态会一律塌进 `unreadable`');
+    }
+  }
+  if (why.length) bad.push(tag + ' 门面对账那一格走岔：' + why.join('；'));
 }
 
 /**
@@ -2792,6 +3187,7 @@ function selftest() {
     // 第三腿那一型不碰条子也不碰脏文件（它问的是远端那一发），且**结构上不碰网**：
     // 只喂合成读数给 remoteVerdict —— 让 selftest 去跑 gatherRemote 就等于把逐格对照挂在网络上。
     if (c.kind === 'remote') { checkRemote(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
+    if (c.kind === 'facade') { checkFacade(c, '第 ' + (i + 1) + ' 格[' + c.tag + ']', bad); return; }
     var g = cellG(c, i, bad);
     var tag = '第 ' + (i + 1) + ' 格[' + c.tag + ']';
     if (c.kind === 'plan') { checkPlan(c, g, tag, bad); return; }
@@ -2820,7 +3216,7 @@ function selftest() {
   // 通用卫生
   var seen = {};
   CELLS.forEach(function (c) {
-    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv' || c.kind === 'corr' || c.kind === 'rc' || c.kind === 'remote') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
+    if (c.kind === 'plan' || c.kind === 'out' || c.kind === 'win' || c.kind === 'task' || c.kind === 'argv' || c.kind === 'corr' || c.kind === 'rc' || c.kind === 'remote' || c.kind === 'facade') return;   // 交回格与出口钉格各自有自己的卫生（checkPlan / checkOut），classify 的尺量不到它们的判据
     var v = classify(cellG(c, -1, []));
     seen[v.verdict] = 1;
     if (typeof v.exit !== 'number') bad.push('verdict=' + v.verdict + ' 没有出口码');
@@ -3112,10 +3508,12 @@ function selftest() {
     CELLS.filter(function (c) { return c.kind === 'argv'; }).length + ' 格（那一发 argv 的形状） + ' +
     CELLS.filter(function (c) { return c.kind === 'corr'; }).length + ' 格（条子文本 × 盘上 mtime 的盘证对撞） + ' +
     CELLS.filter(function (c) { return c.kind === 'rc'; }).length + ' 格（同一套参数复跑两发的对账） + ' +
-    CELLS.filter(function (c) { return c.kind === 'remote'; }).length + ' 格（第三腿：远端那一发）' +
+    CELLS.filter(function (c) { return c.kind === 'remote'; }).length + ' 格（第三腿：远端那一发） + ' +
+    CELLS.filter(function (c) { return c.kind === 'facade'; }).length + ' 格（第三腿第二问：门面对账）' +
     '，覆盖 verdict ' + VERDICTS.length + ' 种（' + VERDICTS.join(' / ') + '）与 state ' + TASK_STATES.length + ' 种、盘证 ' +
     STAMP_CORRS.length + ' 态（' + STAMP_CORRS.join(' / ') + '）、远端 ' + REMOTE_STATES.length + ' 态（' +
-    REMOTE_STATES.join(' / ') + '），出口码 0/1/2 分家；第三腿不参与出口码');
+    REMOTE_STATES.join(' / ') + '）、门面 ' + FACADE_STATES.length + ' 态（' + FACADE_STATES.join(' / ') + '），' +
+    '出口码 0/1/2 分家；第三腿不参与出口码');
   console.log('对照格数: ' + CELLS.length);
   console.log('自检：' + CELLS.length + ' / ' + CELLS.length + ' 格通过');
   return 0;
@@ -3152,6 +3550,13 @@ function reportLines(v, opts) {
         exit: v.remote.exit, branch: v.remote.branch, urlLabel: v.remote.urlLabel,
         localSha: v.remote.localSha, remoteSha: v.remote.remoteSha,
         ahead: v.remote.ahead, behind: v.remote.behind, ms: v.remote.ms
+      } : null,
+      // 门面对账同样要机器读得回：require 的人只看 verdict 分不出「线上没动」与「这一发压根没问线上」。
+      facade: (v.facade && v.facade.state) ? {
+        state: v.facade.state, why: v.facade.why || '', gates: v.facade.gates === true,
+        exit: v.facade.exit, source: v.facade.source, urlLabel: v.facade.urlLabel,
+        localMainSha: v.facade.localMainSha, liveMainSha: v.facade.liveMainSha,
+        mainAhead: v.facade.mainAhead, mainBehind: v.facade.mainBehind, ms: v.facade.ms
       } : null,
       windowMs: raw.windowMs, windowMin: winMin(raw.windowMs), windowFrom: raw.windowFrom || 'default',
       windowSrc: raw.windowSrc || 'absent', windowNote: raw.windowNote || '', windowCapMin: winMin(WINDOW_CAP_MS),
@@ -3192,6 +3597,13 @@ function reportLines(v, opts) {
   if (rm && rm.state) {
     out.push('  远端那一发：' + rm.state + ' ' + rm.note);
     if (rm.fix) out.push('  远端处置：' + rm.fix);
+  }
+  // 门面对账排在远端那一发**之后**、条目那一维之前：前四行是每一轮起手的老字（第 40／50／89／127 格逐字节钉着），
+  // 而条目那一维必须留在末尾（第 38 项的 out 格钉的是位置，不只是内容）。
+  var fad = v.facade || null;
+  if (fad && fad.state) {
+    out.push('  门面对账：' + fad.state + ' ' + fad.note);
+    if (fad.fix) out.push('  门面处置：' + fad.fix);
   }
   // 条目那一维的话追加在**末尾**，不插进文件那一维的四行里 —— 插进去，老那四行就不再是
   // 「起手那一发对每一轮都是这几行字」（第 38 项 out 格钉的是逐字节，位置变了同样红）。
@@ -3282,6 +3694,10 @@ module.exports = {
   // 起手第三腿（批次 470 / 队列 #281）：判定与读盘分开导出 —— 第 38 项问的是**纯函数**的性质，
   // 不靠跑一次网络当证人（跑一次网络当证人 = 每轮 CI 都挂在 github.com 上）。
   remoteVerdict: remoteVerdict, REMOTE_FIXTURES: REMOTE_FIXTURES, REMOTE_STATES: REMOTE_STATES, REMOTE_WHYS: REMOTE_WHYS,
-  stripUrlCreds: stripUrlCreds, redactCreds: redactCreds, shortSha: shortSha, firstRemoteSha: firstRemoteSha,
-  gatherRemote: gatherRemote, REMOTE_TIMEOUT_MS: REMOTE_TIMEOUT_MS, LS_REMOTE_PREFIX: LS_REMOTE_PREFIX
+  stripUrlCreds: stripUrlCreds, redactCreds: redactCreds, shortSha: shortSha, remoteHeadSha: remoteHeadSha,
+  gatherRemote: gatherRemote, REMOTE_TIMEOUT_MS: REMOTE_TIMEOUT_MS, LS_REMOTE_PREFIX: LS_REMOTE_PREFIX,
+  // 第三腿的第二问（批次 495 / 队列 #306）：判定同样只导**纯函数**与名单 —— 门面对账只打印，
+  // 谁要接这一维就接 `facadeVerdict`，⛔ 在自己的文件里再比一次两枚 sha（那是第二本会分家的账）。
+  facadeVerdict: facadeVerdict, FACADE_FIXTURES: FACADE_FIXTURES,
+  FACADE_STATES: FACADE_STATES, FACADE_LOCAL_STATES: FACADE_LOCAL_STATES, LIVE_MAIN_REF: LIVE_MAIN_REF
 };

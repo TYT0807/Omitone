@@ -802,7 +802,7 @@ function checkUserEntryPoints() {
     }
   }
   // 6c) 门面基准身份这把尺自己得跑过逐格对照，格数同样钉到实跑（批次 482 / 队列 #293，口径同上第 6b）
-  var FACADE_REF_CELLS_MIN = 20;   // 实测 20 格（反向验证 v5 补了「分叉也交得出处置出口」那一格；数是从 `--selftest` 打印那行读回来的，⛔ 手抄）
+  var FACADE_REF_CELLS_MIN = 26;   // 实测 26 格（批次 495 / 队列 #306 补了六格「live-remote 那一形必须换 ref 名」，最后一格专盯只有 readout+warns 的 `unknown-direction`；数是从 `--selftest` 打印那行读回来的，⛔ 手抄）
   var refSelf = spawnSync(process.execPath, [path.join(__dirname, 'audit-facade-ref.js'), '--selftest'],
     { encoding: 'utf8', timeout: 60000 });
   var refSelfTxt = String(refSelf.stdout || '') + String(refSelf.stderr || '');
@@ -9471,7 +9471,7 @@ function checkBridgeVerdictGrids() {
 function checkConcurrencyGate() {
   var bad = [];
   var SRC = 'tools/check-concurrency.js';
-  var CELL_FLOOR = 128;   // 实测 128 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减；批次 470 随第三腿 14 格钉到 123；批次 479 随 `unreadable` 成因那一维 5 格钉到 128）
+  var CELL_FLOOR = 143;   // 实测 143 格，**钉到实跑**：删格要响，加格不回来钉也要响（faaf7a9 当天 `git show` 那一版跑回来正好 20 格＝钉得准；此后 10 发提交把它放到 109，一次没人回来钉 ⇒ 留余量不是保守，是衰减；批次 470 随第三腿 14 格钉到 123；批次 479 随 `unreadable` 成因那一维 5 格钉到 128；批次 495 随「第三腿第二问：门面对账」15 格钉到 143）
   var mod = null;
 
   // HANDOVER 那一节的**节标题前缀**（不是「起手工序」那四个字）—— d 格与 g 格两扇取证窗都从它起算。
@@ -10309,7 +10309,7 @@ function checkConcurrencyGate() {
     }
     // 复跑对账里掺进第三腿＝把"只打印"偷偷接成"拦线"：网络抖一发，一次放行就被对账成漂移（exit 1）。
     var rkBlob = (mod.RECHECK_KEYS || []).map(function (r) { return String(r[0]) + '=' + String(r[1]); }).join(' | ');
-    if (/remote/i.test(rkBlob)) {
+    if (/remote/i.test(rkBlob) || /facade/i.test(rkBlob)) {
       bad.push(SRC + ' 的复跑对账字段表里掺进了第三腿（' + rkBlob.slice(0, 80) + '）—— 只打印那一维一旦进对账就跟着改出口码');
     }
     // 真跑 CLI 那一发（`--no-remote` 全程不碰网）：证明第三腿接在**进程**上，不是模块里两个没人执行的函数。
@@ -10334,6 +10334,19 @@ function checkConcurrencyGate() {
     } else if ([0, 1, 2].indexOf(kj.exit) === -1 || !kj.verdict) {
       bad.push('第三腿在场时把起手那两样改坏了：verdict=' + JSON.stringify(kj.verdict) + ' exit=' + kj.exit +
         ' —— 少问一次远端不许动判定层的形状');
+    }
+    // **同一份 json 的第二问**（批次 495 / 队列 #306）：门面对账得接在**进程**出口上，不是模块里没人执行的函数。
+    // 单独一个 if，⛔ 塞进上面那条 else 链 —— 混链时"门面那块没了"会把"起手形状被改坏"那一问一起挡掉（两问压成一格）。
+    if (kj) {
+      if (!kj.facade || !kj.facade.state) {
+        bad.push('--json 里读不出 `facade` 那一块 —— 门面对账写在模块里却没接到 `--no-remote` 那一途的出口（函数挂在那儿不算接）');
+      } else if (kj.facade.state !== 'skipped') {
+        bad.push('带 `--no-remote` 时门面那一格报 ' + kj.facade.state + '（要 skipped）—— "没问"被实现成"比过了"，这一维就再也说不出自己没跑');
+      } else if (kj.facade.gates !== false || kj.facade.exit !== 0) {
+        bad.push('门面对账自己就想拦线（gates=' + kj.facade.gates + ' exit=' + kj.facade.exit + '）—— 第三腿第二问与第三腿同规：只打印');
+      } else if (kj.facade.source !== 'live-remote') {
+        bad.push('门面那一块的 source 不是 live-remote（实读 ' + JSON.stringify(kj.facade.source) + '）—— 句子说的是线上那一枚，读数却来自别处，两账就会分家');
+      }
     }
     // 默认得是**开**的：写成默认关，起手那一发谁都不问远端，这一枚等于没立（字面量从外部问，无需拼装）。
     var kSrc = exists(SRC) ? read(SRC) : '';
@@ -10380,6 +10393,83 @@ function checkConcurrencyGate() {
     }
   }
 
+  // ---- kF. 第三腿的第二问：门面对账（批次 495 / 队列 #306）----
+  //      与 k 格同一族理由：这一维的判据也住在真源文件里，自测那一格得躲自己的字面量；本项从**外部**问四件事——
+  //      名单闭合、有没有夹具、"哪些态交回隔壁那把尺"是派生的还是手抄的、结论里有没有打印态数。
+  //      ⛔ 本项去碰网：离线可得是这一族的前提（板上那句 ⛔「让工程自检默认走网络」）。
+  var kFStates = mod && Object.prototype.toString.call(mod.FACADE_STATES) === '[object Array]' ? mod.FACADE_STATES : null;
+  if (!kFStates || !kFStates.length) {
+    bad.push(SRC + ' 读不回 FACADE_STATES 那份名单 —— 文档里那句「门面 N 态」没有基准可比，单独红（§2 #12）');
+  } else {
+    var kFDup = kFStates.filter(function (s, i) { return kFStates.indexOf(s) !== i; });
+    if (kFDup.length) bad.push('FACADE_STATES 里有重名：' + kFDup.join(' / ') + ' —— 普查按名字配对，重名那一态永远有人替它过');
+    var kFFix = mod.FACADE_FIXTURES;
+    if (!kFFix) {
+      bad.push(SRC + ' 读不回 FACADE_FIXTURES —— 「门面落后线上」那几态有没有离线证人，量不到（不许因名单在就当作有夹具）');
+    } else {
+      var kFNoFix = kFStates.filter(function (s) { return !kFFix[s]; });
+      if (kFNoFix.length) bad.push('FACADE_STATES 里这几态没有合成夹具：' + kFNoFix.join(' / ') + ' —— 它们只在通网的机器上出现过，离线轮一格都证不了');
+      var kFWild = Object.keys(kFFix).filter(function (k) { return kFStates.indexOf(k) === -1; });
+      if (kFWild.length) bad.push('FACADE_FIXTURES 里有名单外的态：' + kFWild.join(' / ') + ' —— 名单与夹具必须一起改，少一边就是假绿');
+    }
+    // 「哪些态交回那把尺」必须是**减法派生**的那一枚：手抄第二份名单时，加一态而忘了它该交回判定，上面几问全绿。
+    var kFLocal = mod.FACADE_LOCAL_STATES;
+    if (!Array.prototype.slice.call(kFLocal || []).length) {
+      bad.push(SRC + ' 读不回 FACADE_LOCAL_STATES —— 本件自写的三格与交回那把尺的五格没有分界，抄第二本句子这件事量不到（§2 #18）');
+    } else {
+      var kFLeak = kFLocal.filter(function (s) { return kFStates.indexOf(s) === -1; });
+      if (kFLeak.length) bad.push('FACADE_LOCAL_STATES 里有名单外的态：' + kFLeak.join(' / ') + ' —— 那份减法表自己先分家了');
+      var kFOwned = kFStates.filter(function (s) { return kFLocal.indexOf(s) === -1; });
+      if (kFOwned.length !== kFStates.length - kFLocal.length) {
+        bad.push('减法两边不平：名单 ' + kFStates.length + ' 枚、自写 ' + kFLocal.length + ' 枚、交回判定 ' +
+          kFOwned.length + ' 枚 —— 有一枚同时属于两边或谁都不属于');
+      }
+      var kFRuler = exists('tools/audit-facade-ref.js');
+      if (!kFRuler) {
+        bad.push('盘上读不回 tools/audit-facade-ref.js —— 门面对账说"判定交回那把尺"，可那把尺不在（这一维现在没有真源）');
+      } else if (typeof mod.facadeVerdict !== 'function') {
+        bad.push(SRC + ' 不再导出 facadeVerdict —— 判定层与读盘层分家这件事从外部就量不到了（与 remoteVerdict 同规）');
+      }
+    }
+    var kFPrint = String(typeof out === 'string' ? out : '').match(/门面\s+(\d+)\s+态/);
+    if (!kFPrint) {
+      bad.push(SRC + ' --selftest 那句结论里没打印「门面 N 态」—— 这一维的覆盖态数没有出口，只在代码里数（§2 #21 那种最坏的绿）');
+    } else if (Number(kFPrint[1]) !== kFStates.length) {
+      bad.push(SRC + ' 打印门面 ' + kFPrint[1] + ' 态，而 FACADE_STATES 有 ' + kFStates.length + ' 态（' +
+        kFStates.join(' / ') + '）—— 新加那一态没进对照表就是"那一态坏了没人知道"');
+    }
+    // 三页登记（与第三腿同一份名单，⛔ AGENTS.md）：那句数量词必须与名单同源，且得有一页写明"⛔ 自动 fetch"。
+    var kFReg = 0;
+    (hVerdictPages || []).slice(1).forEach(function (p) {
+      if (!p.body) {
+        bad.push(p.name + ' 取不到那一段 —— 门面对账在那一页登记了没有，量不到，不许塌进"文档没提就当一致"');
+        return;
+      }
+      var kFM = p.body.match(/门面\s*([一二两三四五六七八九十\d]+)\s*态/);
+      if (p.body.indexOf('门面对账') < 0) {
+        bad.push(p.name + ' 没提「门面对账」这一问 —— 起手多印的那一行只活在代码里，下一轮读日志的人不知道它是哪一维');
+      } else if (!kFM) {
+        bad.push(p.name + ' 那句里找不到「门面 N 态」这个数量词 —— 只写态名不写数，加一态时这一页不会自己变红（批次 142 那一族）');
+      } else {
+        var kFN = /^\d+$/.test(kFM[1]) ? Number(kFM[1]) : CN_NUM[kFM[1]];
+        if (!kFN) bad.push(p.name + ' 那句里的数量词「' + kFM[1] + '」读不出数 —— 不许猜，单独占一格');
+        else if (kFN !== kFStates.length) {
+          bad.push(p.name + ' 写「门面 ' + kFM[1] + ' 态」，而 FACADE_STATES 有 ' + kFStates.length +
+            ' 态（' + kFStates.join(' / ') + '）—— 要改文档，不许改判据');
+        } else kFReg++;
+      }
+    });
+    if (!kFReg) {
+      bad.push('三页登记里没有一处把门面对账讲全（`门面对账` + 「门面 N 态」那句数量词）—— 只要求"每页都要有"的尺，在整页措辞被改写后静默变成 0 命中（§2 #21 同一族）');
+    }
+    var kFBound = (hVerdictPages || []).slice(1).some(function (p) {
+      return p.body && (p.body.indexOf('⛔ 自动 fetch') >= 0 || p.body.indexOf('不许自动 fetch') >= 0 || p.body.indexOf('永不改判定') >= 0);
+    });
+    if (!kFBound) {
+      bad.push('三页里没有一处写下"这一维⛔ 自动 fetch／永不改判定"那条边界 —— 边界只活在代码注释里，下一轮就有人把它接成拦线那一格');
+    }
+  }
+
   if (bad.length) {
     fail('起手闸门还是只问那一张条子（这族 bug 的表现是"窗口明明被人占着却判安静，一次 concat 把别人的半成品烘进构建产物"）：\n      ' +
       bad.join('\n      '));
@@ -10396,7 +10486,9 @@ function checkConcurrencyGate() {
     ' 型 / blockedFiles 单独一格）四页都教了；' +
     '那一发 git status 的 argv 收成**冻住的一份常数**、由 probe() 消费（门自己 kind:argv 那一格 + 本项问形状、反面证人与调用点普查）' +
     '；起手第三腿（远端那一发）默认开、' + (kStates ? kStates.length : 0) +
-    ' 态各占一格且**只打印不拦线**（本项真跑 `--json --no-remote` 问出口形状，三页登记与名单同源）');
+    ' 态各占一格且**只打印不拦线**（本项真跑 `--json --no-remote` 问出口形状，三页登记与名单同源）' +
+    '；第三腿的第二问（门面对账）复用同一发回包、' + (kFStates ? kFStates.length : 0) +
+    ' 态各占一格，交回那把尺的句子由减法派生、本项同一份 json 问出口形状（⛔ 本项碰网，⛔ 自动 fetch）');
 }
 
 // ---------------------------------------------------------------------------
