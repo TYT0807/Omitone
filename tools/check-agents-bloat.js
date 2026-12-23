@@ -30,6 +30,11 @@
  *   ⑥ **下沉指针 ↔ 档案切片成对**（批次 480）：`AGENTS.md` 里每一枚「存档/why §N」都要在档案里
  *      指到一条**底下有正文（≥40 字）**的切片。第 ③ 格只数块数与片数 —— 那是 presence 尺，
  *      指针改指不存在的节时①②③④⑤ 全绿（修前实测），于是"判据搬走了却没落档"这件事没人知道。
+ *      批次 493（队列 #304）补**方向相反那一半**：尺绿不等于读者到得了。档案是 append-only，
+ *      同一节号会有数枚同名切片，其中「0 字」或「末尾把话头留在冒号上」的那些是**引子**；
+ *      以前只报不红，于是 `§7.10` 那一枚 31 字引子（正文住在另外两枚里）一路绿到线上 ——
+ *      按 §N 搜过来的人先撞上哪一枚由编辑器决定。现在每一枚引子必须自带 `grep -n "<串>" <文件>`
+ *      出口句，且那枚串在本档案的**标题行**里真对得到；短而不空（句号收尾的合法短条目）仍只报不红。
  *
  * ⚠️ **一处都没扫到就单独说话**（口径同批次 315「判据自指 = 永远绿的空尺」）：
  *   链接 0 枚会让 ⑤ 空转成绿、定位行 0 处会让 ④ 空转成绿、下沉指针 0 枚会让 ⑥ 空转成绿、
@@ -148,6 +153,9 @@ function analyze(raw, whyRaw) {
   });
   const sinkBad = [];
   const shells = [];
+  const leadBad = [];
+  const thin = [];
+  const seen = {};
   if (whyErr !== '') {
     sinkBad.push(WHY + ' 读不到 —— 指针无从对账，不许塌进通过（§2 #12）');
   } else {
@@ -160,6 +168,31 @@ function analyze(raw, whyRaw) {
       for (let i = h.at; i < h.end; i++) s += wn[i].replace(/\s+/g, '');
       return s.length;
     };
+    // 引子只有两种形状，都从盘上量：**正文 0 字**，或**末尾把话头留在冒号上**（现场 §7.10@2249：
+    // 「批次 170 反向验证 K2 实测（…）：」后面直接就是下一枚标题）。
+    // ⛔ 拿「剩 <40 字」当引子 —— `## §2 #7` 那枚 38 字是句号收尾的**合法短条目**，判它没正文就是假红。
+    // ⚠️ 补完指向句之后那一节的字数会涨过 40，所以再加一枚**声明标记**：写了「本节是引子」的切片
+    //   永远留在这一维射程内 —— 否则修完就空转，「没有缺失」与「尺没在扫」再也分不开（§5 自指空尺）。
+    const bodyRaw = (h) => wn.slice(h.at, Math.max(h.at, h.end)).join('\n');
+    const LEAD_MARK = /本节是引子|本节为引子/;
+    // 引子必须**指得到路**：那一节里要有 `grep -n "<串>" <文件>` 形状的出口句，且 `<串>` 在本档案的
+    // 标题行里真对得到（⛔ 裸行号，§7.11；对不到任何标题的串，指过去还是这枚空标题）。
+    const NEEDLE = /`grep\s+-[a-z]{1,3}(?:\s+-[a-z]{1,3})*\s+"([^"]+)"\s+([^\s`]+)`/g;
+    const pointOf = (h) => {
+      const raw = bodyRaw(h);
+      let m, found = 0, miss = 0, unreadable = 0;
+      NEEDLE.lastIndex = 0;
+      while ((m = NEEDLE.exec(raw)) !== null) {
+        found++;
+        let re2 = null;
+        try { re2 = new RegExp(m[1]); } catch (e) { re2 = null; }
+        if (!re2) { unreadable++; continue; }
+        let ok = false;
+        for (let k = 0; k < hs.length; k++) { if (re2.test(hs[k].t)) { ok = true; break; } }
+        if (!ok) miss++;
+      }
+      return { found: found, miss: miss, unreadable: unreadable };
+    };
     ptrs.forEach((p) => {
       const esc = p.n.replace(/\./g, '\\.');
       const tail = p.n.indexOf('.') >= 0 ? '(?![0-9])' : '(?![0-9]|\\.)';
@@ -168,10 +201,26 @@ function analyze(raw, whyRaw) {
       if (!hits.length) { sinkBad.push('§' + p.n + '（AGENTS 第 ' + p.at + ' 行指过去没有对应切片）'); return; }
       // ⚠️ 同名切片可以不止一枚（档案里 `### 7.10` 有三枚，第一枚是 31 字的空壳引子）：
       //   **任一接得住原文就放行** —— 只认第一枚会把尺指到错的那一节；一律判红又逼人回改
-      //   历史档案（§0「只追加不回改」）。接不住的那几枚进 `shells`，由详情照印。
+      //   历史档案（§0「只追加不回改」）。批次 493（队列 #304）补的是**另一半**：尺绿不等于
+      //   读者到得了 —— 按 §N 搜过来落在哪一枚由编辑器决定，所以接不住原文的那些**必须自带出口句**。
       hits.forEach((h) => {
         const n = bodyOf(h);
-        if (n < 40) shells.push('§' + p.n + '@' + h.at + '（剩 ' + n + ' 字）');
+        const raw = bodyRaw(h);
+        const tailRaw = raw.replace(/\s+$/, '');
+        const lead = LEAD_MARK.test(raw) || n === 0 || /[：:]$/.test(tailRaw);
+        if (!lead && n >= 40) return;
+        const key = '§' + p.n + '@' + h.at;
+        if (seen[key]) return;
+        seen[key] = 1;
+        if (!lead) { thin.push(key + '（剩 ' + n + ' 字，短而不空）'); return; }
+        const declared = LEAD_MARK.test(raw);
+        const shape = (n === 0 ? '正文 0 字' : '剩 ' + n + ' 字') + (/[：:]$/.test(tailRaw) ? '、末尾留冒号' : '');
+        shells.push(key + '（' + (declared ? '已声明，' : '未声明，') + shape + '）');
+        const pc = pointOf(h);
+        if (!declared) leadBad.push(key + ' 接不住原文（' + shape + '）却没声明「本节是引子」 —— 读者按 §N 搜过来只撞见一枚空标题，而此刻尺是绿的（尺绿不等于读者到得了）');
+        else if (!pc.found) leadBad.push(key + ' 声明了是引子，却没带 `grep -n` 出口句 —— 光说「正文在另一枚」而不指路');
+        else if (pc.unreadable) leadBad.push(key + ' 的指向句里有 ' + pc.unreadable + ' 枚串本尺认不出（正则不成立）—— 数不清单独说话，⛔ 读成「指得到」');
+        else if (pc.miss) leadBad.push(key + ' 带了 ' + pc.found + ' 枚出口句，其中 ' + pc.miss + ' 枚在本档案的标题行里对不到 —— 指过去还是这枚空标题');
       });
       if (Math.max.apply(null, hits.map(bodyOf)) < 40) {
         sinkBad.push('§' + p.n + '（AGENTS 第 ' + p.at + ' 行指过来，' +
@@ -180,12 +229,16 @@ function analyze(raw, whyRaw) {
       }
     });
   }
-  cell('sink', '⑥ 每一枚「存档/why §N」指针都对着有正文的档案切片', sinkBad.length === 0,
-    sinkBad.length ? '对不上：' + sinkBad.join('、')
+  const sinkAll = sinkBad.concat(leadBad);
+  cell('sink', '⑥ 每一枚「存档/why §N」指针都对着有正文的切片；同名引子还须自带**指得到路**的出口句', sinkAll.length === 0,
+    sinkAll.length ? '对不上：' + sinkAll.join('、')
       : (ptrs.length ? '指针 ' + ptrs.length + ' 枚全对得到（切片正文 ≥40 字）' +
-        (shells.length ? '；⚠️ 同名空壳 ' + shells.length + ' 枚只报不红：' + shells.join('、') +
-          ' —— 指针认的是有正文那一枚，空壳那几枚只登记不判红（现读 `grep -n "同名切片" tools/README.md`）' : '')
-        : '一枚都没有（见第 ⑦ 格）'));
+        (shells.length ? '；同名引子 ' + shells.length + ' 枚：' + shells.join('、') +
+          (leadBad.length ? '' : '（全部已声明且指向句在本档案标题行里对得到）')
+          : '；今天一枚引子都没有（这一维**空转**，证人只有 --selftest 那几发；⛔ 把它读成「档案没有空壳」）') +
+        (thin.length ? '；短而不空 ' + thin.length + ' 枚只报不红：' + thin.slice(0, 6).join('、') +
+          (thin.length > 6 ? '…（余 ' + (thin.length - 6) + ' 枚同形）' : '') : '') +
+        '（口径现读 `grep -n "同名切片" tools/README.md`）' : '一枚都没有（见第 ⑦ 格）'));
 
   // ⑦ 「一处都没扫到就单独说话」—— 防 ③④⑤⑥ 空转成绿
   const zero = [];
@@ -270,16 +323,30 @@ function selftest() {
   t('红 §7.6 不许认错档案里更长的 §7.61', 'sink', false, good,
     goodWhy.replace('（§7.6）：附件命名', '（§7.61）：附件命名'));
   t('红 档案读不到时第 ⑥ 格单独说话（不塌进通过）', 'sink', false, good, null);
-  // 现场形状（本轮第 ⑥ 格上线第一发红就是它）：档案里 `### 7.10` 有三枚同名切片，第一枚是空壳。
+  // 现场形状（批次 480 第 ⑥ 格上线第一发红就是它）：档案里 `### 7.10` 有三枚同名切片，第一枚是空壳。
   // ⛔ 只认第一枚 —— 那样会把有正文的那枚挡在尺外，尺反倒指错地方。
+  // 批次 493（队列 #304）把另一半钉上：**任一有正文即绿**仍成立，但接不住原文那一枚必须**自带指得到路的出口句**，
+  //   否则尺绿而读者撞空标题。四发分别钉：缺句红／带句且对得到绿／句子里那枚串对不到任何标题红／短而不空不许误判。
   {
-    const shell = '\n### 7.6 附件命名另有一枚\n\n批次 170 实测（不是推的）：\n';
-    const a = analyze(good, goodWhy + shell);
-    const twoThin = goodWhy.replace(SLICE, '### 原第 155 行（§7.6）：附件命名\n\n引子：\n') + shell;
+    const leadBare = '\n### 7.6 附件命名另有一枚\n\n批次 170 实测（不是推的）：\n';
+    const leadSaid = '\n### 7.6 附件命名另有一枚\n\n本节是引子，正文在同名另一枚。\n';
+    const leadPointed = '\n### 7.6 附件命名另有一枚\n\n本节是引子，正文在同名另一枚：现读 `grep -n "原第 155 行" docs/AGENTS-why.md`。\n';
+    const leadDangling = '\n### 7.6 附件命名另有一枚\n\n本节是引子，现读 `grep -n "档案里根本没有的那一枚" docs/AGENTS-why.md`。\n';
+    const shortButReal = '\n### 7.6 附件命名少了一枚\n\n7. **跳过用户的任务点必须留日志** —— 静默永久跳过不可接受。\n';
+    const cellOf = (r) => r.cells.filter(c => c.id === 'sink')[0].pass;
+    const a = analyze(good, goodWhy + leadBare);
+    const g = analyze(good, goodWhy + leadSaid);
+    const c1 = analyze(good, goodWhy + leadPointed);
+    const d = analyze(good, goodWhy + leadDangling);
+    const e = analyze(good, goodWhy + shortButReal);
+    const twoThin = goodWhy.replace(SLICE, '### 原第 155 行（§7.6）：附件命名\n\n引子：\n') + leadPointed;
     const b = analyze(good, twoThin);
-    cases.push({ label: '同名两枚切片：任一有正文即绿、两枚都空则红',
-      pass: a.cells.filter(c => c.id === 'sink')[0].pass === true &&
-        b.cells.filter(c => c.id === 'sink')[0].pass === false });
+    cases.push({ label: '未声明的引子（末尾把话头留在冒号上）→ 红（批次 493 新那一半）', pass: cellOf(a) === false });
+    cases.push({ label: '声明了「本节是引子」却没带出口句 → 红（光说不指路）', pass: cellOf(g) === false });
+    cases.push({ label: '声明了且出口句在本档案标题行对得到 → 绿（尺绿且读者到得了）', pass: cellOf(c1) === true });
+    cases.push({ label: '出口句那枚串指不到任何标题 → 红（「指得到路」承重，不是有 `grep -n` 就放行）', pass: cellOf(d) === false });
+    cases.push({ label: '短而不空（句号收尾的合法短条目）不许误判成引子 → 绿（反向对照，防假红）', pass: cellOf(e) === true });
+    cases.push({ label: '两枚都接不住原文时仍红（指向句救不了"压根没落档"）', pass: cellOf(b) === false });
   }
   // 空转自证：把指针全删之后 ⑥ 是**空转的绿**（0 枚对不上），只有 ⑦ 还说话
   {
