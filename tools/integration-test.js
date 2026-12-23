@@ -15476,6 +15476,99 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ sets: qSets.length, open: qOpen, gated: qGated, zero: qZero,
       quizGate: qGate, wideZero: wideZero, lines: qSets.map(function (l) { return l.trim(); }) }));
 
+  /* ---- 批次 496（队列 #307）：那三枚字到底是谁说的 —— 本轮只立尺，⛔ 不动措辞 ----
+   * 用户原话（2026-12-23 现场报，进队列 #307）：「遇到题目那一页……右下角显示依旧还是
+   * 『等待中／等待任务识别／正在等待可执行任务』，而不是正在扫描题目」。板上明令
+   * ⛔ 取证之前先改措辞（换个说法继续抢面板＝批次 291 已裁过的那一格），所以本轮交的是**两把尺**：
+   *   496-A 分类器这一侧 —— 同样五句里谁能把**灯与那两行字**一起凑齐（真跑，291／344 同一把手）；
+   *   496-B 生产侧清单 —— 全仓有没有人新加一句**同级的**万金油（枚举从 content.js 读回那条正则，不抄字面量）。
+   * ⚠️ 两格分工要写死，否则将来红的是没有信息量的那一格：**新增一句 info 万金油只有 496-B 会红**
+   *    （它不看新那句的出处），**给现有某句换等级只有 496-A 会红**（它跑的是手上这四条固定消息）。
+   * ⚠️ 这一格**不是**现场观察：实战浏览器这一发起起来落在 passport2 登录页（`学习页枚数: 0`），
+   *    题目页压根进不去 —— 那是 `needs-login` 一格（§2 #12：量不到≠没在刷），已单独登记进 #307。
+   * 排他判据（本轮真正拿到的东西）：那三枚字里 `等待中` 只有 `state:'wait'` 能点亮
+   * （`content.js` 的 labels 那一格，现读 `grep -n "wait: '" content.js`），而万金油分支
+   * 自己写的是 `state = state === 'warn' ? 'warn' : 'wait'` ⇒ **warn 级那两句点亮的是「注意」**。
+   * 于是用户看到的那一句只可能来自 info 级那一句（或它被上一拍留着继续刷，见 3510 那格续写）。 */
+  var waitLabel496 = (content.match(/\n\s*wait:\s*'([^']+)'/) || [])[1] || '';
+  var p496 = mkPanel();
+  var raw496 = NOJOB_LINES.map(function (l) { return sayTo(p496, l[0], l[1], l[2]); });
+  var generic496 = raw496.filter(function (r) {
+    return !!r && r.named === true && r.state === 'wait' &&
+      r.task === '等待任务识别' && r.detail === '正在等待可执行任务';
+  });
+  check('496-A 无窗真跑：那三枚字（等待中／等待任务识别／正在等待可执行任务）只有 info 那一句能凑齐，warn 两枚点亮「注意」、专句那枚不属这一族',
+    typeof p496 === 'function' && waitLabel496 === '等待中' &&
+    raw496.length === NOJOB_LINES.length &&
+    raw496.every(function (r) { return !!r && r.named === true; }) &&
+    generic496.length === 1 && generic496[0] === raw496[3] &&
+    raw496[3].state === 'wait' && raw496[0].state === 'warn' && raw496[2].state === 'warn' &&
+    raw496[1].task === '任务点挑不出做哪个',
+    JSON.stringify({ waitLabel: waitLabel496, lines: raw496, generic: generic496.length }));
+
+  // ── 496-B 生产侧枚举：先剥注释（委托唯一真源 tools/strip-comments.js，§5 不许写第二份副本），
+  //    再把每一发日志调用的**消息实参原文**切出来，逐条字符串字面量过那条从源码读回的正则。
+  //    实参必须能闭合、等级必须是字面量 —— 这两样读不出都单独计数并进红，不许塌进「0 条命中」。
+  var strip496 = (function () { try { return require('./strip-comments.js'); } catch (e) { return null; } })();
+  var re496 = null;
+  var reLit496 = (content.match(/const NO_RUNNABLE_JOB_RE = (\/[^;\n]*\/[a-z]*);/) || [])[1] || '';
+  try { re496 = reLit496 ? new Function('return ' + reLit496)() : null; } catch (eRe) { re496 = null; }
+  var hit496 = [];
+  var miss496 = [];
+  var scanned496 = 0;
+  var dynArgs496 = 0;
+  if (re496 instanceof RegExp && strip496 && typeof strip496.strip === 'function') {
+    var list496 = ['content.js', 'background.js', 'popup/popup.js', 'popup-log-view.js']
+      .concat(fs.readdirSync(path.join(ROOT, 'src', 'page')).map(function (f) { return 'src/page/' + f; }))
+      .concat(fs.readdirSync(path.join(ROOT, 'libs')).filter(function (f) { return /\.js$/.test(f); })
+        .map(function (f) { return 'libs/' + f; }));
+    list496.forEach(function (rel) {
+      var abs = path.join(ROOT, rel);
+      if (!fs.existsSync(abs)) return;
+      var src = strip496.strip(fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'));
+      var callRe = /(emitRuntimeLog|appendRuntimeLog)\(\s*'(info|warn|error)'\s*,\s*/g;
+      var m;
+      while ((m = callRe.exec(src))) {
+        scanned496++;
+        var from = m.index + m[0].length;
+        var depth = 0, end = -1, q = '';
+        for (var i = from; i < src.length; i++) {
+          var ch = src.charAt(i);
+          if (q) {
+            if (ch === '\\') { i++; continue; }
+            if (ch === q) q = '';
+            continue;
+          }
+          if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+          if (ch === '(' || ch === '[' || ch === '{') { depth++; continue; }
+          // ⚠️ 消息是**最后一个实参**时（`emitRuntimeLog('warn', 'search job: no main document');`）
+          //    收尾那枚 `)` 就是实参的终点，不是"读不出"—— 第一版把这一支算成未闭合，
+          //    生产侧那句 warn 直接从清单里消失（现读：`hits` 少一条、`unreadable` 多一串）。
+          if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) { end = i; break; } depth--; continue; }
+          if (ch === ',' && depth === 0) { end = i; break; }
+          if (ch === ';' && depth === 0) { end = i; break; }
+        }
+        var line496 = src.slice(0, m.index).split('\n').length;
+        if (end < 0) { miss496.push(rel + ':' + line496 + ' 实参读不出（未闭合）'); continue; }
+        var arg = src.slice(from, end);
+        var lits = arg.match(/'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`/g) || [];
+        if (lits.length > 1) dynArgs496++;
+        lits.forEach(function (lit) {
+          var body = lit.slice(1, -1);
+          if (re496.test(body)) hit496.push({ rel: rel, line: line496, level: m[2], msg: body });
+        });
+      }
+    });
+  }
+  var infoHits496 = hit496.filter(function (h) { return h.level === 'info'; });
+  check('496-B 生产侧清单（剥注释后逐字面量枚）：万金油那一族里 info 级恰好一句，且就是「清单还没挂上来」那一句；等级／实参读不出各占一格不许当 0',
+    re496 instanceof RegExp && !!strip496 && scanned496 > 0 && miss496.length === 0 &&
+    hit496.length > 0 && infoHits496.length === 1 &&
+    infoHits496[0].msg === 'search job: no attachments and no synthetic job',
+    JSON.stringify({ regex: reLit496, scanned: scanned496, hits: hit496,
+      info: infoHits496.map(function (h) { return h.msg; }),
+      unreadable: miss496, dynamicArgs: dynArgs496, stripper: !!strip496 }));
+
   /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
    * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，
    * 最好加一些安慰类型的话语，不能是完全安慰 …… 纯情绪安慰=垃圾」。
