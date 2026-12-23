@@ -68,6 +68,21 @@
  *   只有「不在盘」那一格会红。`.workbuddy/` 整面读不出时枚数全落 unverifiable 并出声：那是换台机器的常态，不判红，
  *   但「没有证人」也不许读成「都在场」（§2 #12）。
  *
+ * 证件**身份**那一轴（批次 483，队列 #294 —— 同一张段锚上的第四族判据）：
+ *   上面那一维只问「还在不在」，问不出「还是不是那一发」。批次 471 的三把 e2e 刀登记成
+ *   `trap472A/B/C-1fd1c8df.log`（**占了下一个批次号**），批次 472 按自己的号写同名 → 那三发读数整份被盖；
+ *   `CHANGELOG` 里 471 那一行字面没变，指的却已经不是它自己的东西。两个漏洞本轴各自补一格：
+ *   ① **裸名那一形**（反引号里整串 `xxx-<会话号>.<后缀>`，省掉 `.workbuddy/`）此前一枚都不进账 ——
+ *      那三发正是以裸名写在 471 段里；② **名字对不上本段批次号** 与 **mtime 落在本段日期当天却被别批段点过名**
+ *      各占一格，前者红（占了后面的号 = 给下一轮埋覆盖），后者红（本轮在别批证件上落盘），其余各格只出声。
+ *   ⚠️ 口径校准（⛔ 拿整档判红）：本轴比的是**段自己的号**。批次 436 那次探针比的是「页内最大批次号」，
+ *      所以量到 0 枚错名形；换成本轴口径整档跑一遍（`.workbuddy/probe483-identity-1fd1c8df.log`）：
+ *      `CHANGELOG.md` 375 段／1365 枚件名 —— 超前号 **77** 枚（6 枚已是历史句）、跨段占用另有 **10** 枚、段号读不出 100 段；
+ *      `HANDOVER.md` 112 段／74 枚 —— 超前号 0、跨段占用 0、段号读不出 102 段。
+ *      ⇒ 整档口径一立就红 81 格，而那 81 枚全是历轮当时的混写（`bridge313.log`、`field299-*`、把日期当号…），
+ *      抓红它等于逼人改史（§5）—— 判红面只落**最新那一段**，与批次 436 那「81 枚悬空」同一裁。
+ *   ⚠️ mtime 只当**出声**用：`after-day` 有两类合规成因（跨零点重跑、收尾回填晚于段落日期），拿它判红就是逼人改史。
+ *
  * 用法：
  *   node tools/audit-live-pointers.js            # 核盘上那三页，有问题退出 1
  *   node tools/audit-live-pointers.js --ledger   # 核台账那两页「最新那一批的段」（历史段一枚都不判）
@@ -988,11 +1003,101 @@ var EV_TAIL = /[.,;:!?_\-]$/;
 // 并发条子那一枚：交卷后本就该不在场，点名它是纪律而不是承诺（批次 435 的清理档口同口径豁免）
 var EV_CONVENTION = { 'main-active.stamp': 1 };
 
+/** `.workbuddy/` 那一形：把手后面一直吃到切断字符。取数只许有这一份（§2 #18）—— 判定与「别段也点过名」那一遍共用它。 */
+function evFlatNames(ln) {
+  var out = [], at = 0;
+  while (true) {
+    var k = String(ln).indexOf(EV_PREFIX, at);
+    if (k < 0) return out;
+    at = k + 1;                        // 步进一格：重叠的 `.workbuddy/` 也要数到
+    var j = k + EV_PREFIX.length, name = '';
+    while (j < ln.length) {
+      var ch = ln.charAt(j);
+      if (EV_CUT.test(ch) || ch.codePointAt(0) >= 0x2e80) break;
+      name += ch; j++;
+    }
+    out.push({ name: name, form: 'prefixed' });
+  }
+}
+
+/** 裸名那一形：**反引号里整串**就是一枚带会话号的平文件名（`.workbuddy/` 省略不写）。
+ *  只认整串，是为了不吃到 `tools/foo-1a2b3c4d.js` 这类仓内路径（那带斜杠，走别的一族）；
+ *  会话号按 `[0-9a-f]{8}` 收，⛔ `\w{8}` —— 批次 483 探针实测拿 `\w{8}` 会把工具名读成证件名
+ *  （`strip-comments.js` 那枚 `-comments` 正好 8 位）：最新 14 段窗口凭空多 1 枚「不在盘」，30 段窗口多 3 枚。 */
+var EV_BARE_SPAN = /`([^`\n]+)`/g;
+var EV_BARE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.\-]*-[0-9a-f]{8}\.(?:log|json|py|js|txt|md)$/;
+
+function evBareNames(ln) {
+  var out = [], m;
+  EV_BARE_SPAN.lastIndex = 0;
+  while ((m = EV_BARE_SPAN.exec(String(ln)))) {
+    var s = m[1].trim();
+    if (s.indexOf('/') >= 0 || s.indexOf('\\') >= 0) continue;
+    if (EV_BARE_NAME.test(s) && out.indexOf(s) < 0) out.push(s);
+  }
+  return out;
+}
+
+/** 件名里那枚批次号 = 剥掉会话号与 8 位日期之后，**最左边**那枚 3～4 位数字段。
+ *  实测形状：`e2e466c` 取 466（首枚孤零的 `2` 不足 3 位）、`t415-fix5687` 取 415、
+ *  `status-9b9cc386.md` 与 `readme-facade-draft-20261204.md` 都取不到（会话号／日期不是批次号）。 */
+function evBatchToken(name) {
+  var stem = String(name).replace(/-[0-9a-f]{8}\./g, '.').replace(/\d{8}/g, ' ');
+  var runs = stem.match(/\d{3,4}/g) || [];
+  return runs.length ? parseInt(runs[0], 10) : null;
+}
+
+/** 段标题 → 身份那一轴的基准：本段批次号、本段日期那一天的区间（本地时区）。读不出的都交 `null`，⛔ 猜。
+ *  ⚠️ 吃的是**整行标题**，不是 `latestBatchSection` 那枚截到 60 字的 `title` —— `HANDOVER.md` 的
+ *     「（批次 483，队列 #294）」正好落在 60 字之后，拿截断串会整段读不出号（批次 483 现场量到）。
+ *  ⚠️ `HANDOVER.md` 的段标题不带日期 ⇒ 退回复用 `CHANGELOG.md` 同号那一批的日期（`dateIndex`），
+ *     取不到就落 `undated` 只出声，⛔ 拿今天顶上去。 */
+function evCtx(heading, dateIndex) {
+  var out = { batch: null, dayStart: null, dayEnd: null, why: [] };
+  var m = String(heading).match(/批次\s*(\d{2,4})/);
+  if (m) out.batch = parseInt(m[1], 10);
+  else out.why.push('没有「批次 N」那一枚');
+  var d = String(heading).match(/(\d{4})-(\d{2})-(\d{2})/)
+    || (out.batch != null && dateIndex && dateIndex[out.batch] ? String(dateIndex[out.batch]).match(/(\d{4})-(\d{2})-(\d{2})/) : null);
+  if (d) {
+    var t = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3]), 0, 0, 0, 0);
+    out.dayStart = t.getTime();
+    out.dayEnd = out.dayStart + 86400000 - 1;
+  } else out.why.push('没有日期（同号那批在 `CHANGELOG.md` 也查不到）');
+  return out;
+}
+
+/** `CHANGELOG.md` → `{批次号: 'YYYY-MM-DD'}`：给不带日期的台账页（`HANDOVER.md`）借基准用。 */
+function evDateIndex(text) {
+  var out = {};
+  String(text == null ? '' : text).split(/\r?\n/).forEach(function (l) {
+    var m = l.match(/^### 批次 (\d{2,4}) · (\d{4}-\d{2}-\d{2})/);
+    if (m && out[m[1]] == null) out[m[1]] = m[2];
+  });
+  return out;
+}
+
+/** 最新段**之外**那些段点过的件名（只用于「本轮在别批证件上落了盘」那一格，不参与任何别的判定）。 */
+function evOtherNames(lines, start, end) {
+  var out = {};
+  for (var i = 0; i < lines.length; i++) {
+    if (i >= start && i < end) continue;
+    var j, flat = evFlatNames(lines[i]);
+    for (j = 0; j < flat.length; j++) {
+      var n = flat[j].name;
+      if (n && n.indexOf('/') < 0) out[n] = (out[n] || 0) + 1;
+    }
+    var bare = evBareNames(lines[i]);
+    for (j = 0; j < bare.length; j++) out[bare[j]] = (out[bare[j]] || 0) + 1;
+  }
+  return out;
+}
+
 /** 扫盘上 `.workbuddy/` 那一面 —— 文件与目录分开记账，读不到单独一态。
  *  ⚠️ 这一面**不是 git 跟踪面**（gitignore 的本地取证区），换台机器没有它是常态，
  *     所以读不出时只出声、不判红；但点名的枚数照样得数出来，不许塌进「都在场」（§2 #12）。 */
 function evidenceFace() {
-  var out = { state: 'ok', files: {}, dirs: {}, why: '' };
+  var out = { state: 'ok', files: {}, dirs: {}, mtimes: {}, why: '' };
   var ents;
   try {
     ents = fs.readdirSync(path.join(ROOT, '.workbuddy'), { withFileTypes: true });
@@ -1005,45 +1110,95 @@ function evidenceFace() {
     if (ents[i].isFile()) out.files[ents[i].name] = 1;
     else if (ents[i].isDirectory()) out.dirs[ents[i].name] = 1;
   }
+  // 身份那一轴（批次 483／队列 #294）要的是 mtime，不是名字：件被后来那一发改过，mtime 会说话，名字不会。
+  // ⛔ 量不到时不许默认成「没改过」—— 落 `mtime-unreadable` 单独一格（§2 #12），它只出声、永不参与红。
+  Object.keys(out.files).forEach(function (n) {
+    try { out.mtimes[n] = fs.statSync(path.join(ROOT, '.workbuddy', n)).mtimeMs; } catch (e) { out.mtimes[n] = null; }
+  });
   if (!Object.keys(out.files).length && !Object.keys(out.dirs).length) out.state = 'face-empty';
   return out;
 }
 
 /** 一批行 → 六格各占一格：在场／目录／泛指／约定／读不出／不在盘。
- *  ⛔ 六格不许压成两态：假红面实测「读不出」127 枚、「目录」120 枚、「泛指」28 枚，压成一格就全数当场变红。 */
-function scanEvidence(lines, face) {
-  var r = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0, gone: [] };
-  for (var i = 0; i < lines.length; i++) {
-    var ln = lines[i], at = 0;
-    while (true) {
-      var k = ln.indexOf(EV_PREFIX, at);
-      if (k < 0) break;
-      at = k + 1;                        // 步进一格：重叠的 `.workbuddy/` 也要数到
-      var j = k + EV_PREFIX.length, name = '';
-      while (j < ln.length) {
-        var ch = ln.charAt(j);
-        if (EV_CUT.test(ch) || ch.codePointAt(0) >= 0x2e80) break;
-        name += ch; j++;
+ *  ⛔ 六格不许压成两态：假红面实测「读不出」127 枚、「目录」120 枚、「泛指」28 枚，压成一格就全数当场变红。
+ *  批次 483（队列 #294）在此之上加**身份两轴**（名字里的批次号 / 盘上 mtime 对该段日期），
+ *  并把件名承诺扩到**裸名那一形**（反引号里整串就是 `xxx-<8位十六进制会话号>.<后缀>`）——
+ *  批次 471 那三把刀登记成 `trap472A/B/C` 时，台账里**一个 `.workbuddy/` 前缀都没写**，旧那格压根没看见它。 */
+function scanEvidence(lines, face, ctx) {
+  ctx = ctx || {};
+  var r = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0, bare: 0,
+    nameSelf: 0, nameOlder: 0, nameFuture: 0, nameNoTok: 0, nameNoBatch: 0,
+    timeSame: 0, timeBefore: 0, timeAfter: 0, timeUndated: 0, timeUnreadable: 0, masked: 0,
+    misnamed: [], occupied: [], gone: [] };
+
+  /** 身份那一轴：只在「这确实是一枚件名承诺」之后才谈，且只在**盘上有这一枚**时谈时刻。
+   *  不在盘那一格由 `gone` 负责（它自带改法），这里再红一次 = 同一故障两处各报。 */
+  function identity(name, at, ln, present) {
+    if (ctx.batch == null) { r.nameNoBatch++; return; }   // 段标题里那枚批次号读不出 ⇒ 单列，⛔ 不许当「本批的」
+    var tok = evBatchToken(name), masked = EXIT_HISTORY.test(ln);
+    if (masked) r.masked++;
+    if (tok == null) r.nameNoTok++;
+    else if (tok === ctx.batch) r.nameSelf++;
+    else if (tok > ctx.batch) {
+      r.nameFuture++;
+      if (!masked) r.misnamed.push({ line: at, name: name, tok: tok });
+    } else r.nameOlder++;
+    if (!present) return;
+    var mt = face && face.mtimes ? face.mtimes[name] : undefined;
+    if (mt == null) { r.timeUnreadable++; return; }       // 量不到 mtime ⇒ 只出声，不许默认成「没动过」
+    if (ctx.dayStart == null) { r.timeUndated++; return; }
+    if (mt < ctx.dayStart) r.timeBefore++;
+    else if (mt > ctx.dayEnd) r.timeAfter++;
+    else {
+      r.timeSame++;
+      if (tok != null && tok < ctx.batch && ctx.citedElsewhere && ctx.citedElsewhere[name] && !masked) {
+        r.occupied.push({ line: at, name: name, tok: tok });
       }
+    }
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var ln = lines[i], seen = {};
+    var names = evFlatNames(ln), k;
+    for (k = 0; k < names.length; k++) {
+      var name = names[k].name, form = names[k].form;
+      if (form === 'bare') r.bare++;
       r.tokens++;
+      seen[name] = 1;
       if (!name || EV_TAIL.test(name)) { r.unreadable++; continue; }   // 被中文标点／句号／连字符切断 ⇒ 名读不出
       if (/[*?]/.test(name)) { r.glob++; continue; }                    // `t381-*` 这类泛指不是件名承诺
-      var slash = name.indexOf('/');
       if (!face) { r.unverifiable++; continue; }                        // 面读不出 ⇒ 单独一格，不许算在场也不算悬空
+      var slash = name.indexOf('/');
       if (slash >= 0) {
         if (face.dirs[name.slice(0, slash)]) r.dir++; else r.unreadable++;   // 下一层路径要跟着这一层一起还原 ⇒ 读不出
         continue;
       }
-      if (face.files[name]) { r.present++; continue; }
-      if (face.dirs[name] || EV_CONVENTION[name]) { if (face.dirs[name]) r.dir++; else r.convention++; continue; }
-      r.gone.push({ line: i + 1, name: name });
+      if (face.files[name]) { r.present++; identity(name, i + 1, ln, true); continue; }
+      if (face.dirs[name] || EV_CONVENTION[name]) {
+        if (face.dirs[name]) r.dir++; else r.convention++;
+        continue;
+      }
+      r.gone.push({ line: i + 1, name: name, form: form });
+      identity(name, i + 1, ln, false);
+    }
+    // 裸名形里**已被前缀形数过**的那些不重复记账（同一行两形并写是常见的「先给路径再简称」）
+    var extra = evBareNames(ln);
+    for (k = 0; k < extra.length; k++) {
+      if (seen[extra[k]]) continue;
+      r.tokens++; r.bare++; seen[extra[k]] = 1;
+      if (!face) { r.unverifiable++; continue; }
+      if (face.files[extra[k]]) { r.present++; identity(extra[k], i + 1, ln, true); continue; }
+      if (EV_CONVENTION[extra[k]]) { r.convention++; continue; }
+      r.gone.push({ line: i + 1, name: extra[k], form: 'bare' });
+      identity(extra[k], i + 1, ln, false);
     }
   }
   return r;
 }
 
 /** 台账档那一维：只判「最新那一批的段」点名的取证件（段锚与 `auditLedger` 同一份，不另起第二把尺）。
- *  @param {{readOf?:Function, face?:{state:string,files:Object,dirs:Object}|null}} opts 全部可注入，自测不落盘。 */
+ *  @param {{readOf?:Function, face?:{state:string,files:Object,dirs:Object,mtimes:Object}|null,
+ *           statOf?:Function}} opts 全部可注入，自测不落盘。 */
 function auditEvidence(opts) {
   opts = opts || {};
   var readOf = opts.readOf || function (rel) {
@@ -1051,8 +1206,12 @@ function auditEvidence(opts) {
   };
   var face = opts.face === undefined ? evidenceFace() : opts.face;
   var faceOk = !!face && face.state === 'ok';
-  var sections = [], problems = [], warnings = [], gone = [], pages = 0;
-  var sum = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0 };
+  // `HANDOVER.md` 的段标题不带日期，借 `CHANGELOG.md` 同号那批的日期当基准（取不到 ⇒ `undated` 只出声）
+  var dateIndex = evDateIndex(readOf('CHANGELOG.md'));
+  var sections = [], problems = [], warnings = [], gone = [], pages = 0, misnamed = [], occupied = [];
+  var sum = { tokens: 0, present: 0, dir: 0, glob: 0, convention: 0, unreadable: 0, unverifiable: 0, bare: 0,
+    nameSelf: 0, nameOlder: 0, nameFuture: 0, nameNoTok: 0, nameNoBatch: 0,
+    timeSame: 0, timeBefore: 0, timeAfter: 0, timeUndated: 0, timeUnreadable: 0, masked: 0 };
   LEDGER_SECTIONS.forEach(function (spec) {
     var text = readOf(spec.page);
     if (text == null) {
@@ -1065,14 +1224,36 @@ function auditEvidence(opts) {
       return;
     }
     pages++;
-    var r = scanEvidence(String(text).split(/\r?\n/).slice(sec.start, sec.end), faceOk ? face : null);
-    sections.push({ page: spec.page, title: sec.title, from: sec.start + 1, to: sec.end, tokens: r.tokens });
+    var all = String(text).split(/\r?\n/);
+    var ctx = evCtx(all[sec.start], dateIndex);
+    ctx.citedElsewhere = evOtherNames(all, sec.start, sec.end);
+    var r = scanEvidence(all.slice(sec.start, sec.end), faceOk ? face : null, ctx);
+    sections.push({ page: spec.page, title: sec.title, from: sec.start + 1, to: sec.end, tokens: r.tokens,
+      batch: ctx.batch });
     Object.keys(sum).forEach(function (kk) { sum[kk] += r[kk]; });
-    r.gone.forEach(function (g) { gone.push({ page: spec.page, line: sec.start + g.line, name: g.name }); });
+    r.gone.forEach(function (g) { gone.push({ page: spec.page, line: sec.start + g.line, name: g.name, form: g.form }); });
+    r.misnamed.forEach(function (g) { misnamed.push({ page: spec.page, line: sec.start + g.line, name: g.name, tok: g.tok, batch: ctx.batch }); });
+    r.occupied.forEach(function (g) { occupied.push({ page: spec.page, line: sec.start + g.line, name: g.name, tok: g.tok, batch: ctx.batch }); });
+    if (ctx.batch == null && r.tokens) {
+      warnings.push(spec.page + ' 最新那一段的标题' + ctx.why.join('／')
+        + ' —— 身份那一轴（名字对号 / mtime 对日）整段落 `no-section-batch`／`undated`，只出声不判红，⛔ 读成「名字都对得上」');
+    }
   });
   gone.forEach(function (g) {
-    problems.push('取证件 ' + g.page + ':' + g.line + ' 点名 `.workbuddy/' + g.name + '` —— 盘上没有这一枚。'
+    problems.push('取证件 ' + g.page + ':' + g.line + ' 点名 `' + (g.form === 'bare' ? '' : '.workbuddy/') + g.name + '` —— 盘上没有这一枚。'
       + '改法只有两种：把这枚留在盘上（`npm run clean:workbuddy:dry` 的引用面认得它），或把那句话改成不点名（「当时那份 log」）');
+  });
+  misnamed.forEach(function (g) {
+    problems.push('取证件 ' + g.page + ':' + g.line + ' 点名 `' + g.name + '` —— 名里那枚批次号 **' + g.tok + '** 排在**本段自己那一批（'
+      + g.batch + '）之后**。本轮的刀占了后面批次的号，后面那一批按它自己的号写同名就会把这发读数**整份盖掉**'
+      + '（批次 471 就这么撞过，472 那一段自己记了账：现读 `grep -n "证件事故" CHANGELOG.md`）。改法二选一：'
+      + '拿本批次号重跑那一发（件名改成带 ' + g.batch + ' 的那一枚），或把那句写成历史句（带「当时／按史实」——同一份 `EXIT_HISTORY`，⛔ 另起第二份掩码）');
+  });
+  occupied.forEach(function (g) {
+    problems.push('取证件 ' + g.page + ':' + g.line + ' 点名 `' + g.name + '` —— 名里是**别批**（' + g.tok + '）的号、'
+      + '别批那一段也点过同名，而盘上 mtime 就在本段日期当天 ⇒ **本轮在同一枚别批证件上落了盘**，'
+      + g.tok + ' 那一段那句「读数在这儿」读回来的已经不是它自己的东西。改法：本轮另起一枚带本批次号的件名（`…-'
+      + g.batch + '-…`）重跑那一发，或把本段那句改成不点名');
   });
   if (!pages) {
     problems.push('取证件档这一轮**没跑**：' + LEDGER_SECTIONS.length + ' 页段锚一枚都没认出来 —— 两页都读不出时不许打印通过');
@@ -1082,15 +1263,25 @@ function auditEvidence(opts) {
       + (face && face.why ? '：' + face.why : '') + '），最新段点名的 ' + sum.tokens
       + ' 枚全落 unverifiable —— 只出声不判红（这一面是 gitignore 的本地取证区，换台机器没有它是常态），但「没有证人」不许读成「都在场」');
   }
+  if (sum.timeAfter) {
+    warnings.push('有 ' + sum.timeAfter + ' 枚件名的 mtime **晚于**本段日期 —— 可能是跨零点重跑，也可能确实被后一轮改过；'
+      + '这一格只出声（拿它判红要逼人改史），要坐实就现读 `ls -l --time-style=+%F\\ %H:%M .workbuddy/<件名>`');
+  }
   var stats = ['取证件档 ' + pages + '/' + LEDGER_SECTIONS.length + ' 页判了最新段',
     '枚数 ' + sum.tokens + '：在场 ' + sum.present + '／目录 ' + sum.dir + '／泛指 ' + sum.glob
-      + '／约定 ' + sum.convention + '／读不出 ' + sum.unreadable + '／无证人 ' + sum.unverifiable + '／不在盘 ' + gone.length];
+      + '／约定 ' + sum.convention + '／读不出 ' + sum.unreadable + '／无证人 ' + sum.unverifiable + '／不在盘 ' + gone.length,
+    '身份·名字：本批 ' + sum.nameSelf + '／别批 ' + sum.nameOlder + '／超前 ' + sum.nameFuture + '／无名 ' + sum.nameNoTok
+      + '／段号读不出 ' + sum.nameNoBatch + '／历史句掩码 ' + sum.masked + '／裸名形 ' + sum.bare,
+    '身份·时刻：当天 ' + sum.timeSame + '／早于本段日 ' + sum.timeBefore + '／晚于本段日 ' + sum.timeAfter
+      + '／段日期读不出 ' + sum.timeUndated + '／mtime 量不到 ' + sum.timeUnreadable
+      + '／跨批占用 ' + occupied.length + '／占了后面的号 ' + misnamed.length];
   if (faceOk && sum.present + gone.length === 0) {
     stats.push('这一段一枚可判件名都没扫到 —— **没扫到不等于都在场**（§5 空心绿那一格）');
   }
   return {
     ok: problems.length === 0, problems: problems, warnings: warnings, stats: stats,
-    sections: sections, sum: sum, gone: gone, faceState: face ? face.state : 'null', faceOk: faceOk
+    sections: sections, sum: sum, gone: gone, misnamed: misnamed, occupied: occupied,
+    faceState: face ? face.state : 'null', faceOk: faceOk
   };
 }
 
@@ -2029,11 +2220,105 @@ function runSelfTest() {
     '挪进历史段 gone=' + evC.gone.length + '（会红 ' + evC.problems.length + '）／无段锚 会红=' + evD.problems.length
       + ' 判了页=' + evD.sections.length + ' 不在盘=' + evD.gone.length);
   record('59face 读不出只出声不判红：`.workbuddy/` 是 gitignore 的本地取证区，换台机器没有它是常态 —— 这一态把枚数全落 unverifiable 并点名，⛔ 不许塌进「在场」也不许塌进「没有悬空」；正控是同一份页换回可读的面立刻出 1 枚悬空',
-    evE.ok && !evE.faceOk && evE.warnings.length === 1 && /unverifiable/.test(evE.warnings[0])
+    evE.ok && !evE.faceOk && evE.warnings.filter(function (w) { return /unverifiable/.test(w); }).length === 1
       && evE.sum.unverifiable + evE.sum.glob + evE.sum.unreadable === evE.sum.tokens
       && evE.sum.present === 0 && evE.gone.length === 0 && evA.gone.length === 1,
     'state=' + evE.faceState + ' 枚数=' + evE.sum.tokens + ' 无证人=' + evE.sum.unverifiable
       + ' 在场=' + evE.sum.present + ' 告警=' + evE.warnings.length + '／可读面正控不在盘=' + evA.gone.length);
+
+  // ---- 60～67（批次 483／队列 #294）：证件**身份**那一轴 —— 裸名形进账、名字对号、mtime 对日、掩码复用 ----
+  function evFaceT(files, dirs, mt) { var f = evFace(files, dirs); f.mtimes = mt || {}; return f; }
+  var ID_DAY = new Date(2026, 11, 23, 12, 0, 0).getTime();          // 本段日期（2026-12-23）当天中午
+  var ID_BEFORE = new Date(2026, 11, 20, 9, 0, 0).getTime();        // 早于本段日
+  var ID_AFTER = new Date(2026, 11, 25, 9, 0, 0).getTime();         // 晚于本段日
+  var ID_FILES = ['hand-1fd1c8df.txt', 'knife483-1fd1c8df.log', 'trap484A-1fd1c8df.log', 'knife475-1fd1c8df.log',
+    'old475-1fd1c8df.log', 'plain-1fd1c8df.log', 'trap485-1fd1c8df.log', 'nomt-1fd1c8df.log',
+    'late483-1fd1c8df.log'];
+  var ID_MT = {};
+  ID_MT['knife483-1fd1c8df.log'] = ID_DAY; ID_MT['trap484A-1fd1c8df.log'] = ID_DAY;
+  ID_MT['knife475-1fd1c8df.log'] = ID_BEFORE; ID_MT['old475-1fd1c8df.log'] = ID_DAY;
+  ID_MT['plain-1fd1c8df.log'] = ID_DAY; ID_MT['trap485-1fd1c8df.log'] = ID_DAY;
+  ID_MT['late483-1fd1c8df.log'] = ID_AFTER;                          // nomt 故意不给 ⇒ 量不到那一格
+  var ID_PAGE = [
+    '### 批次 483 · 2026-12-23 · 身份段',
+    '',
+    '- 本批裸名 `knife483-1fd1c8df.log`',
+    '- 同一枚再写全 `.workbuddy/knife483-1fd1c8df.log`',
+    '- 占了后面的号 `trap484A-1fd1c8df.log`',
+    '- 只是引用旧件 `knife475-1fd1c8df.log`',
+    '- 当天动过别批件 `old475-1fd1c8df.log`',
+    '- 名里没有号 `plain-1fd1c8df.log`',
+    '- 掩码那一枚 `trap485-1fd1c8df.log`（当时按下一批号写的）',
+    '- mtime 量不到 `nomt-1fd1c8df.log`',
+    '- 晚于本段日 `late483-1fd1c8df.log`',
+    '- 裸名却不在盘 `vanished-1fd1c8df.log`',
+    '',
+    '### 批次 475 · 2026-12-20 · 旧段',
+    '',
+    '- 旧段也点过 `old475-1fd1c8df.log` 与 `knife475-1fd1c8df.log`',
+    ''
+  ].join('\n');
+  var ID_DOCS = { 'CHANGELOG.md': ID_PAGE, 'HANDOVER.md': EV_PAGE_H2 };
+  var idR = auditEvidence({ readOf: evRead(ID_DOCS), face: evFaceT(ID_FILES, EV_FACE_DIRS, ID_MT) });
+  // 反控 A：把「当时」两字摘掉，同一枚立刻参与红（掩码不是挡箭牌）
+  var idUnmasked = auditEvidence({ readOf: evRead({
+    'CHANGELOG.md': ID_PAGE.replace('（当时按下一批号写的）', '（按下一批号写的）'), 'HANDOVER.md': EV_PAGE_H2
+  }), face: evFaceT(ID_FILES, EV_FACE_DIRS, ID_MT) });
+  // 反控 B：删掉旧段那一行 —— 「别段也点过同名」这枚输入没了一条就归零（证它在承重）
+  var idNoCross = auditEvidence({ readOf: evRead({
+    'CHANGELOG.md': ID_PAGE.replace('- 旧段也点过 `old475-1fd1c8df.log` 与 `knife475-1fd1c8df.log`', '- 旧段换了个名 `other475-1fd1c8df.log`'),
+    'HANDOVER.md': EV_PAGE_H2
+  }), face: evFaceT(ID_FILES, EV_FACE_DIRS, ID_MT) });
+  // 反控 C：段标题不带批次号也不带日期（`HANDOVER.md` 那一路）⇒ 身份轴整段读不出，只出声
+  var idNoAnchorBatch = auditEvidence({ readOf: evRead({
+    'CHANGELOG.md': '### 批次 （号丢了） · 今天\n\n- 点名 `trap484A-1fd1c8df.log`\n', 'HANDOVER.md': '### 1.99 无批次段\n\n- 点名 `old475-1fd1c8df.log`\n'
+  }), face: evFaceT(ID_FILES, EV_FACE_DIRS, ID_MT) });
+  record('60裸名那一形进账（反引号里整串就是件名）且不与前缀形重复计：' + ' 一枚名两形并写只算一次、'
+      + '不在盘的裸名也落 gone 并带上 form=bare —— 批次 471 那三发正是以裸名写在段里、旧那一格一枚都没看见',
+    idR.sum.tokens === 11 && idR.sum.bare === 9 && idR.sum.present === 10 && idR.gone.length === 1
+      && idR.gone[0].name === 'vanished-1fd1c8df.log' && idR.gone[0].form === 'bare' && idR.gone[0].line === 12,
+    '枚数=' + idR.sum.tokens + ' 裸名=' + idR.sum.bare + ' 在场=' + idR.sum.present
+      + ' 不在盘=' + idR.gone.map(function (g) { return g.name + '/' + g.form + '@' + g.line; }).join(','));
+  record('61名字四格各自落位（本批／别批／超前／无名），只有「超前」里**未被历史句掩码**的那枚参与红；段号读不出单列一格 —— ⛔ 压成「对得上／对不上」两态',
+    idR.sum.nameSelf === 3 && idR.sum.nameOlder === 2 && idR.sum.nameFuture === 2 && idR.sum.nameNoTok === 3
+      && idR.sum.nameNoBatch === 1 && idR.misnamed.length === 1 && idR.misnamed[0].name === 'trap484A-1fd1c8df.log',
+    '本批=' + idR.sum.nameSelf + '／别批=' + idR.sum.nameOlder + '／超前=' + idR.sum.nameFuture
+      + '／无名=' + idR.sum.nameNoTok + '／段号读不出=' + idR.sum.nameNoBatch + '／会红=' + idR.misnamed.length);
+  record('62时刻轴五格分开（当天／早于／晚于／段日期读不出／mtime 量不到），且「晚于本段日」只出声不判红 —— 跨零点重跑与收尾回填都是合规成因，拿它判红就是逼人改史',
+    idR.sum.timeSame === 6 && idR.sum.timeBefore === 1 && idR.sum.timeAfter === 1 && idR.sum.timeUnreadable === 1
+      && idR.sum.timeUndated === 0 && idR.warnings.filter(function (w) { return /晚于/.test(w); }).length === 1,
+    '当天=' + idR.sum.timeSame + '／早于=' + idR.sum.timeBefore + '／晚于=' + idR.sum.timeAfter
+      + '／无日期=' + idR.sum.timeUndated + '／量不到=' + idR.sum.timeUnreadable + '／告警=' + idR.warnings.length);
+  record('63「本轮在别批证件上落了盘」那一格由 mtime 承重，不是由名字承重：同一枚别批号，mtime 早于本段日 = 只是引用（不红），mtime 在本段当天且别段也点过名 = 红；反控 —— 把旧段那行换掉，跨段集合断了立刻归零',
+    idR.occupied.length === 1 && idR.occupied[0].name === 'old475-1fd1c8df.log' && idR.sum.timeBefore === 1
+      && idR.problems.join(' ').indexOf('old475') >= 0 && idR.problems.join(' ').indexOf('knife475') < 0
+      && idNoCross.occupied.length === 0,
+    '跨批占用=' + idR.occupied.map(function (o) { return o.name; }).join(',') + '（会红共 ' + idR.problems.length
+      + ' 条）／拆掉跨段引用后=' + idNoCross.occupied.length);
+  record('64历史句掩码复用**同一份** `EXIT_HISTORY`（⛔ 本件不起第二份）：带「当时」那枚不落红但仍计入 masked 与名字轴；反控 —— 只摘掉「当时」两字，同一枚立刻红',
+    idR.sum.masked === 1 && idR.misnamed.length === 1 && idUnmasked.sum.masked === 0 && idUnmasked.misnamed.length === 2
+      && idUnmasked.problems.length === idR.problems.length + 1,
+    '掩码=' + idR.sum.masked + ' 红=' + idR.misnamed.length + '／摘掩码后 掩码=' + idUnmasked.sum.masked
+      + ' 红=' + idUnmasked.misnamed.length);
+  record('65段批次号／日期读不出时整段落 `no-section-batch` 与 `undated`：只出声并点名为什么读不出，⛔ 不许读成「名字都对得上」、也不许拿今天顶成本段日期',
+    idNoAnchorBatch.sum.nameNoBatch === 2 && idNoAnchorBatch.sum.nameFuture === 0 && idNoAnchorBatch.misnamed.length === 0
+      && idNoAnchorBatch.warnings.length >= 1 && /批次/.test(idNoAnchorBatch.warnings.join(' ')),
+    '段号读不出=' + idNoAnchorBatch.sum.nameNoBatch + ' 超前=' + idNoAnchorBatch.sum.nameFuture
+      + ' 告警=' + idNoAnchorBatch.warnings.length + '（' + idNoAnchorBatch.warnings.join(' | ').slice(0, 70) + '）');
+  record('66取数层那一格（判定层吃的就是它）：`e2e466c` 取 466 而不是那枚孤零的 2、`t415-fix5687` 取最左的 415、'
+      + '会话号 `status-9b9cc386.md` 与 8 位日期 `readme-facade-draft-20261204.md` 都取不到号、无号件名交 null',
+    evBatchToken('e2e466c-1fd1c8df.log') === 466 && evBatchToken('t415-fix5687-1fd1c8df.py') === 415
+      && evBatchToken('status-9b9cc386.md') === null && evBatchToken('readme-facade-draft-20261204.md') === null
+      && evBatchToken('plain-1fd1c8df.log') === null && evBatchToken('bridge313.log') === 313,
+    ['e2e466c', 't415-fix5687', 'status-9b9cc386.md', 'readme-facade-draft-20261204.md', 'plain-1fd1c8df.log', 'bridge313.log']
+      .map(function (n) { return n + '→' + evBatchToken(n); }).join(' / '));
+  record('67每一枚红都自带处置出口（⛔ 只报警不指路）：占了后面的号要点名「重跑并改本批号／写成历史句」两条路，'
+      + '跨批占用要点名「另起一枚带本批次号的件名」，且都带段内绝对号；正控 —— 三条红各出现一次、互不重复',
+    idR.problems.length === 3 && idR.problems.every(function (p) { return /改法|另起|留在盘上/.test(p); })
+      && idR.problems.filter(function (p) { return /占了后面|排在\*\*本段/.test(p); }).length === 1
+      && idR.problems.filter(function (p) { return /落了盘/.test(p); }).length === 1
+      && idR.problems.filter(function (p) { return /盘上没有/.test(p); }).length === 1,
+    '红=' + idR.problems.length + ' 条：' + idR.problems.map(function (p) { return p.slice(0, 22); }).join(' ｜ '));
 
   var n = cases.length;
   cases.forEach(function (c) {
@@ -2367,6 +2652,8 @@ module.exports = {
   trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   evidenceFace: evidenceFace, scanEvidence: scanEvidence, auditEvidence: auditEvidence,
+  evFlatNames: evFlatNames, evBareNames: evBareNames, evBatchToken: evBatchToken,
+  evCtx: evCtx, evOtherNames: evOtherNames, evDateIndex: evDateIndex,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
   cleanFixture: cleanFixture, runSelfTest: runSelfTest
 };
