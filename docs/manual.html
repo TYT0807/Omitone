@@ -2147,6 +2147,27 @@
           是补回来那一刻的位置和总长。<b>偶尔一条是正常现象</b>；要是<b>同一节课里一条接一条地出</b>，
           说明有什么在反复掐掉它，把这一句连同「哪门课 · 哪一节」一起反馈。</td>
     </tr>
+    <tr>
+      <td><code>doctor said</code><br><code>doctor quiet</code></td>
+      <td>这两句都出自<b>她自己体检的那位「医生」</b>（弹窗「吉祥物」栏里那枚<b>医生主动提醒</b>，默认是关的）。<br>
+          <code>doctor said</code> —— 她<b>真的开口了</b>。<code>answerChars</code> 是她想说的整句有多长、
+          <code>bubbleChars</code> 是气泡里实际放下的字数：气泡只装得下一档，<b>被截短的那一部分在这两句里都翻得回来</b>。<br>
+          <code>doctor quiet</code> —— 她这一拍<b>查过了，但没说话</b>，<code>reason</code> 说的是为什么没说：
+          <code>switch-off</code>（<b>那个提醒开关关着</b> —— 最常见，<b>不是故障</b>）、
+          <code>switch-unknown</code>（刚进页面，<b>开关的真值还没读到</b> —— 既不是"关着"也不是"坏了"）、
+          <code>throttle</code>（20 秒内刚判断过一次，<b>不重复跑</b>）、
+          <code>no-diagnose</code>（判断层没起来，她手里<b>没尺可对</b>）、
+          <code>no-finding</code>（这次<b>没查出问题</b>）、
+          <code>quiet</code>（查出来的是<b>轻的那一档</b>，不值得打断你）、
+          <code>cooldown</code>（同一件事<b>5 分钟内说过一次</b>了）、
+          <code>no-pet</code> / <code>hidden</code> / <code>bg</code>（这一页她<b>没挂出来</b>、被<b>收起来了</b>、
+          或这枚标签页<b>正在后台</b> —— 说了也没人看见）、
+          <code>bubble-blocked</code>（话都想好了，<b>气泡那一站没让放</b>）；
+          带 <code>-late</code> 尾巴的是同一件事，只是<b>发生在她把话想好之后</b>。<br>
+          看到 <code>doctor quiet</code> <b>不用管</b>：这是她给自己记的"为什么没说"，
+          <b>同一页最多记十来句</b>、原因没换就不重复，不会把最近记录占满。
+          想让她开口，去弹窗「吉祥物」栏把<b>医生主动提醒</b>打开（她开口前会先用你自己的 Key 想一遍怎么说）。</td>
+    </tr>
   </tbody>
 </table>
 

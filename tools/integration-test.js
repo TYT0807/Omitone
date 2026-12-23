@@ -9181,7 +9181,72 @@ async function testLocalDoctor() {
       limits: { titleMax: L.TITLE_MAX, docCap: DOC_CAP_PAGE, askCap: constOf(contentSrc, 'DOCTOR_ASK_MAX_CHARS'),
         maxWidth: constOf(RED_SRC, 'MAX_STRING') } }));
 
-  // ==================== 联网搜索接进「她自己体检」（任务 #183）====================
+  // ---- ㉚-e…㉚-h 「她为什么没说」也要在环里留账（批次 486 / 队列 #297）----
+  // 现场取证那一夜量到的形状是：DOM 那一格（`dataset.doctorSkip`）分得清八种成因，但它**活不过这页** ——
+  // 要从盘上答「这台到底让医生开过口没有」，环里只有 `doctor said` 那一族，「没说」一整族 0 处，
+  // 于是「用户关了开关」与「从没触发过硬伤」在盘上长得一模一样（AGENTS §2 #12／#16(b) 同一族）。
+  // 这四格钉的是：① 落得下来（且是 info）；② 换原因当场换、同一原因不刷屏；③ 每页有上限；
+  // ④ **不靠她把气泡弹出来** —— 她没挂出来时账照落，否则这条证人只在最不需要它的时候在场。
+  var QMAX = constOf(contentSrc, 'DOCTOR_QUIET_MAX');
+  var quietOf = function (h) { return h.logs.filter(function (l) { return l.msg === 'doctor quiet'; }); };
+  var hQOff = mkDoctor({ storeVal: 0 });
+  hQOff.api.note('error', hardNeedle);
+  hQOff.api.note('warn', hardNeedle);
+  hQOff.api.note('error', altNeedle);
+  var qOff = quietOf(hQOff);
+  check('㉚-e 开关关着时第一发 warn 就在环里落下 `doctor quiet / switch-off`（等级 **info** —— `doctorNote` 只回头' +
+    '重跑 warn/error，医生的自用账不许当体检输入），同一个原因连喂 ' + hQOff.api.ring().length + ' 发也只落 1 条 —— ' +
+    '环是稀缺资源，"没说"的原因不是拿来刷屏的（每页上限读回来 = ' + QMAX + '）',
+    Number.isInteger(QMAX) && qOff.length === 1 && qOff[0].level === 'info' &&
+      qOff[0].meta && qOff[0].meta.reason === 'switch-off' && Number(qOff[0].meta.quietNo) === 1 &&
+      hQOff.api.skip() === 'switch-off' && hQOff.says.length === 0,
+    JSON.stringify({ qmax: QMAX, quiet: qOff.map(function (l) { return l.level + ':' + l.meta.reason; }),
+      skip: hQOff.api.skip(), says: hQOff.says.length }));
+
+  var hQSwap = mkDoctor({ storeVal: 1, noDx: true });
+  hQSwap.api.note('error', hardNeedle);          // 判断层没尺 → no-diagnose（第一格）
+  hQSwap.api.note('error', hardNeedle);          // 没过地板 → throttle（**换了原因**，当场落）
+  hQSwap.api.note('warn', hardNeedle);           // 还是 throttle → 同一句不许占第二格
+  var qSwap = quietOf(hQSwap);
+  check('㉚-f 原因一换，环里那一格当场跟着换（⛔ 拿时间当闸 —— 留着上一个原因冒充现在的，' +
+    '就是把「还不知道」压成别的，AGENTS §2 #12 那一族）；原因没换就不占第二格',
+    qSwap.length === 2 && qSwap[0].meta.reason === 'no-diagnose' && qSwap[1].meta.reason === 'throttle' &&
+      Number(qSwap[1].meta.quietNo) === 2,
+    JSON.stringify({ quiet: qSwap.map(function (l) { return l.meta.reason + '#' + l.meta.quietNo; }),
+      skip: hQSwap.api.skip() }));
+
+  // 交替驱动「她不说」与「她说了」：说成功那一发走的是 `doctorMark('')`，会把 DOM 那格与
+  // `doctorQuietLogged` 一起擦干净 —— 下一拍的同一个原因因此算「新」。只有这样才能**真**把每页上限
+  // 那一格撞出来，而不是由测试自己宣称"到 12 就停"。
+  var hQApiSay = function (h, i) {
+    h.api.speak({ findings: [{ severity: 1, code: 'q' + i, title: '提醒级结论' }] });
+    h.api.speak({ findings: [{ severity: 3, code: 'h' + i, title: '这一节走不通' }] });
+  };
+  var hQCap = mkDoctor({ storeVal: 1 });
+  for (var qi = 0; qi < QMAX + 3; qi++) {
+    hQApiSay(hQCap, qi);
+    await flush();
+  }
+  var qCap = quietOf(hQCap);
+  check('㉚-g 「为什么没说」一页最多落 ' + QMAX + ' 句（每枚都带 `quietNo`，读到上限那一句就停）—— ' +
+    '交替驱动「她不说 / 她说了」' + (QMAX + 3) + ' 轮也不能把环吃空：这一族是给取证的，不是给刷屏的',
+    Number.isInteger(QMAX) && qCap.length === QMAX &&
+      Number(qCap[0].meta.quietNo) === 1 && Number(qCap[qCap.length - 1].meta.quietNo) === QMAX &&
+      qCap.every(function (l, i) { return Number(l.meta.quietNo) === i + 1; }),
+    JSON.stringify({ qmax: QMAX, landed: qCap.length, nos: qCap.map(function (l) { return l.meta.quietNo; }) }));
+
+  var hQNoPet = mkDoctor({ storeVal: 1, disconnected: true });
+  hQNoPet.api.note('error', hardNeedle);
+  await flush();
+  var qNoPet = quietOf(hQNoPet);
+  check('㉚-h 她**没挂出来**（`pagePet.host` 断线）时账照落：气泡一次都没弹、`says` 恒 0，' +
+    '而环里留下一条 `no-pet` —— 这条证人的价值恰恰在"页面上什么都没发生"的那一场，' +
+    '⛔ 做成只有气泡弹得出来才记账（那它在最需要的时候必然不在场）',
+    qNoPet.length === 1 && qNoPet[0].level === 'info' && qNoPet[0].meta.reason === 'no-pet' &&
+      hQNoPet.says.length === 0,
+    JSON.stringify({ quiet: qNoPet.map(function (l) { return l.level + ':' + l.meta.reason; }),
+      says: hQNoPet.says.length, skip: hQNoPet.api.skip() }));
+
   // 三处花钱的出口（弹窗聊天 / 让她解释 / 医生）里，**只有弹窗在 [26] 测到**的话，
   // manifest 漏登记 `libs/web-search.js` 这一族就永远没人报警：症状是"她从来不搜"，
   // 一条异常都不打（AGENTS §2 #18）。下面 ㉛-㉟ 把页面那一处也钉上同一把尺。

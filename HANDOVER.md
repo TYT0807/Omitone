@@ -1491,7 +1491,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 54 项 + 提示词基准 + 集成 1309 项 + worker 155 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 54 项 + 提示词基准 + 集成 1313 项 + worker 155 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
@@ -2180,6 +2180,11 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+
+### 1.115 「读不到样本」有三形，第三形是**取证方法自己读不到** —— 解完块才发现真正拦路的是「那一族压根没落过盘上账」（批次 486，队列 #297）
+
+- **可复用教训**：① 「0 条」在证明方法能取到阳性之前不算读数 —— 这一枚从批次 467 起连量两轮都只会用 grep 扫明文，而 `.ldb` 块是 snappy 压过的；解出块之后当场从现场台取回 **124** 份环快照／去重 **1323** 条（最长一份正好满 `RING_MAX` 那 **1200** 条），那个 doctor 恒 0 才第一次变成"没发生"而不是"读不出"（AGENTS §2 #20 的第三形：**方法本身读不到**）。② 只有 DOM 载体的状态永远答不了「这台机器上发生过没有」—— `dataset.doctorSkip` 现场分得清八种成因，却活不过一次换页；凡「现场分得出、盘上分不出」的判定都要问一句**载体的寿命**（§2 #25 同族）。③ 拿时间当闸会把**上一个原因**留在账上冒充现在的（`switch-unknown` 还挂着、真值其实已经回来变成 `switch-off`）—— 「换状态当场落 ＋ 每页封顶」比「N 分钟一句」贵一点，但那一格是取证格，不是刷屏格。
+- **接手的人请注意**：① 「为什么没说」落住在 `content.js` 的 `doctorMark()`（出口句现读 `grep -n "function doctorMark" content.js`），每页上限常量现读 `grep -n "DOCTOR_QUIET_MAX = " content.js`；等级恒 **info**，⛔ 改成 warn/error —— `doctorNote` 只回头重跑那两级，医生自己的账会变成体检的输入（§2 #16(b)）。② 集成那四枚叫 **㉚-e／f／g／h**，接在既有 ㉚-a…d 后面（`tools/integration-test.js` 的 `testLocalDoctor`），封顶那一枚拿 `constOf(contentSrc, 'DOCTOR_QUIET_MAX')` 从源码读回来，⛔ 手抄第二个数。③ 离线取证件是 `.workbuddy/sstdata-1fd1c8df.py`（依赖同目录 `sstsnappy-1fd1c8df.py`）：只读、只挑 `runtimeLogs` 与 `omitonePet*` 白名单、只印数字；⚠️ `--rawkey` 那一族对**被前缀压缩过**的键会恒 0 命中，⛔ 拿它当「这个键不存在」—— 要走 `--peek`／块枚举。④ 分布那一半仍欠：两台实测 `omitonePetDoctorOn` 都是 `0`（现场台 seq 30307／日常台 seq 119949），要样本得先开那枚开关，而那一发花的是用户自己的 Key —— 已按队尾排进 **#311**。
 
 ### 1.114 「手册漏一行」的根因常常是那把尺的真源漏了一整个通道 —— 补通道要先证「旧尺扫不到」，⛔ 只补那一行就收口（批次 485，队列 #296）
 

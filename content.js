@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '6e6be5266b';
+var OMITONE_CODE_REV_BRIDGE = 'd3e90e239a';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2376,6 +2376,11 @@ var OMITONE_CODE_REV_BRIDGE = '6e6be5266b';
   const PET_BUBBLE_MAX = 60;            // 通用档：没传档位时 `petBubbleCap` 退回来就是它
   const PET_BUBBLE_DOCTOR_MAX = 78;     // 医生档
   const DOCTOR_SAY_MS = 10000;          // 医生档的停留：整档字量按每分钟约 450 字默读要 10 秒，与医生袍那 12 秒同一档
+  // 「她为什么没说」落进运行日志环那一族的**每页上限**。环是稀缺资源（SW 侧 `RING_MAX` 满就丢最旧，
+  // 面板「最近记录」只有那么长）：结论交替（quiet ↔ throttle）时按「换原因就落」可以一句一句刷下去。
+  // ⚠️ 这里**不拿时间当闸** —— 换原因必须当场落，否则环里留着的是**上一个**原因（`switch-unknown` 还挂着、
+  //   真值其实已经回来变成 `switch-off` 了），那正是「把读不出压成别的」那一族（AGENTS §2 #12）。
+  const DOCTOR_QUIET_MAX = 12;
 
   let doctorRing = [];
   // null = 开关真值还没读到（**不许抢在真值前面说话**，同精简模式那条竞态）；
@@ -2389,6 +2394,8 @@ var OMITONE_CODE_REV_BRIDGE = '6e6be5266b';
   let doctorRoleTimer = 0;
   let doctorAsking = false;   // 同一时刻最多一发在问：并发的那一拍不跟着花钱
   let doctorAskCount = 0;     // 这一页真发出去几发问（测试与现场对账用）
+  let doctorQuietLogged = ''; // 上一次**落环**的「为什么没说」那一格（与 DOM 那一格分开记，别互相冒充）
+  let doctorQuietCount = 0;   // 这一页一共落了几句「为什么没说」（撞到每页上限就停，环不是垃圾桶）
 
   function diagnoseModule() {
     return (typeof self !== 'undefined' && self.OmitoneDiagnose) || null;
@@ -2426,12 +2433,24 @@ var OMITONE_CODE_REV_BRIDGE = '6e6be5266b';
     try { if (pagePet && pagePet.host) pagePet.host.dataset.webSearch = String(cell || 'unreadable'); } catch (e) {}
   }
 
-  /** 把「医生这一拍到底为什么没说话」写成页面读得回来的一格。
+  /** 把「医生这一拍到底为什么没说话」写成**两处**读得回来的账。
    *  ⚠️ 只回空串的话，"被收起来了"与"20 秒内刚判过"在 e2e 与现场里长得一模一样 ——
    *    摘掉任何一道闸，测试照样全绿（批次 61 给自动小动作立过的规矩，`motionSkip` 同族）。
+   *  ⚠️ DOM 那一格（`dataset.doctorSkip`）**活不过这页**：换页、刷新、她根本没挂出来，就什么都读不到。
+   *    批次 486 现场就是靠这个认识到的 —— 要答「这台到底有没有让医生开过口」，只能拿磁盘上那本环账对，
+   *    而环里只有「说了」那一族（`doctor said`），「没说」一整族从来没落过账（队列 #297）。
+   *    所以这里补一条 `doctor quiet`：**换原因**就当场落，一页最多 `DOCTOR_QUIET_MAX` 句。
+   *  ⚠️ 等级一律 **info**（同 `doctor said`）：`doctorNote` 只回头重跑 warn/error，
+   *    医生自己的话不许当体检的输入（AGENTS §2 #16(b)）。
    *  @returns {string} 恒为空串，调用方直接 `return doctorMark('…')` 当出口用 */
   function doctorMark(reason) {
-    try { if (pagePet && pagePet.host) pagePet.host.dataset.doctorSkip = String(reason || ''); } catch (e) {}
+    const why = String(reason || '');
+    try { if (pagePet && pagePet.host) pagePet.host.dataset.doctorSkip = why; } catch (e) {}
+    if (!why) { doctorQuietLogged = ''; return ''; }   // 说了 → 那一格擦干净，下一拍的原因才算「新」
+    if (why === doctorQuietLogged || doctorQuietCount >= DOCTOR_QUIET_MAX) return '';
+    doctorQuietLogged = why;
+    doctorQuietCount += 1;
+    appendRuntimeLog('info', 'doctor quiet', { reason: why, quietNo: doctorQuietCount });
     return '';
   }
 
