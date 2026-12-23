@@ -15444,6 +15444,205 @@ SCENARIOS.push({
     check('「复制日志」按钮真的在界面上（不是只有函数）',
       (await ctx.client.evaluate('!!document.getElementById("copyLogs")')) === true);
 
+    // ---- 批次 487 / 队列 #298：面板那一侧的可见性，此前只有源码关系尺、没有真实浏览器证人 ----
+    // 上面那一发（批次 31 立）测的是 `buildLogsText` 这个**纯函数**，㉚-d（批次 474）钉的是
+    // `回话封顶 ≤ 脱敏行宽` 这一**数据关系** —— 两把尺都量不到「用户真点下去看得见什么」：
+    // 面板那一行是 `message + metaText(meta)` 再过一层 DOM，而 `.log-panel` 带着
+    // `max-height:220px;overflow:auto`（真源 `popup/popup.html`，出口句现读 `grep -n "log-panel{" popup/popup.html`）。
+    // 哪天有人给 `.log-item` 加上 `text-overflow:ellipsis`、或把行塞进 `overflow:hidden`，
+    // 数据面全绿而用户只看得到半截 —— 这一族的失败形状恰好是「修好了账、看不见」。
+    // ⚠️ 判据＝真实 DOM 读数 + 三枚合成对照（AGENTS §5 批次 315「不许做成 presence 尺」）：
+    //    元素／夹具／掩码库任一枚读不到，四枚布尔一律留 false（false ≠ 通过，细节里带着成因）。
+    var setup487 = await ctx.client.evaluate(
+      '(function(){' +
+      'var s="证人487短";for(var i=0;i<60;i++)s+="甲";' +
+      'var l="证人487长";for(var j=0;j<400;j++)l+="乙";' +
+      'window.__b487short=s;window.__b487long=l;return {s:s.length,l:l.length};})()');
+    // 见证函数：一次算完四枚读数，`mode` 非 "real" 时先在**同一份 DOM** 上打一枚合成对照、量完立刻还原。
+    await ctx.client.evaluate(
+      '(window.__w487=function (mode) {' +
+      'var panel=document.getElementById("logPanel");' +
+      'var btn=document.getElementById("toggleLogs");' +
+      'var out={mode:mode,err:"",found:-1,shown:false,verbatim:false,copyWhole:false,notStyleClipped:false,scrollReachable:false};' +
+      'if(!panel||!btn){out.err="面板或按钮读不到";return out;}' +
+      'var lib=self.OmitoneLogRedact;' +
+      'if(!lib){out.err="掩码真源没挂上";return out;}' +
+      'var s=window.__b487short;var l=window.__b487long;' +
+      'if(!s||!l){out.err="夹具不在了";return out;}' +
+      'out.max=Number(lib.MAX_STRING);out.ell=String(lib.ELLIPSIS);' +
+      'if(!isFinite(out.max)||out.max<1){out.err="行宽读不出";return out;}' +
+      'function rowOf(needle){' +
+      'var rows=Array.prototype.slice.call(panel.querySelectorAll(".log-item"));' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf(needle)>=0)return rows[i];}' +
+      'return null;}' +
+      // ⚠️ 期望串**不许按写进去的键序拼**：`chrome.storage` 回读的是**按键名重排过**的那份（实测
+      //    `{probe,answerChars,bubbleCap,full}` 回读成 `{answerChars,bubbleCap,full,probe}`），
+      //    而 `metaText` 用的是回读那一份的键序 —— 按原序拼必假红（AGENTS §2 第 18 条：同一件事先收敛成一种写法）。
+      //    所以键序从**盘上回读的那份**取，只有「超过行宽就省略」这一步由本件自己建模（⛔ 复用 `metaText`）。
+      'var ms=window.__b487metaS;var ml=window.__b487metaL;' +
+      'if(!ms||!ml){out.err="回读的 meta 不在页上了";return out;}' +
+      'out.fixtureOk=(ms.full===s&&ml.full===l&&ms.answerChars===s.length);' +
+      'function wantOf(meta){var o={};Object.keys(meta).forEach(function(k){var v=meta[k];' +
+      'o[k]=(typeof v==="string"&&v.length>out.max)?v.slice(0,out.max)+out.ell:v;});' +
+      'return "doctor said "+JSON.stringify(o);}' +
+      'var expS=wantOf(ms);var expL=wantOf(ml);' +
+      'out.expSL=expS.length;out.expLL=expL.length;' +
+      // ⚠️ 面板那一行不是光秃秃的一句：`render()` 往行里先塞 `.log-time` 再塞 `.log-level`，
+      //    最后才是 `' ' + message + metaText(meta)` 那一枚文本节点 —— 所以"逐字相等"只能比**尾巴**，
+      //    同时另量一枚行首形状（时间 + 等级在前），否则这枚判据会把"整行没渲染"也读成通过。
+      'function endsWithTail(str,tail){return !!str&&str.length>=tail.length&&str.slice(str.length-tail.length)===tail;}' +
+      'var undo=[];' +
+      'if(mode==="styleClip"){' +
+      'var st=document.createElement("style");st.setAttribute("data-b487","1");' +
+      'st.textContent=".log-item{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";' +
+      'document.head.appendChild(st);undo.push(function(){st.remove();});}' +
+      'if(mode==="dataCut"){' +
+      'var r0=rowOf("487short");' +
+      // 只改**尾巴那一个字符**（`}` → `…`）：证人字样留在原位，行照样找得到，
+      // 唯一该红的就是「逐字相等」那一枚 —— 另两枚必须仍然绿，否则这枚判据是白刀。
+      'if(r0&&r0.lastChild&&r0.lastChild.nodeType===3){var old=r0.lastChild.nodeValue;' +
+      'r0.lastChild.nodeValue=String(old).slice(0,-1)+"…";' +
+      'undo.push(function(){r0.lastChild.nodeValue=old;});}}' +
+      'if(mode==="rowHidden"){' +
+      // 面板塌成 0 高这一形**不成立**：`.log-panel` 自带 padding，max-height:0 之后还剩一条缝，
+      // 量不到"看不见"。真会让用户看不见的是整行被样式收掉（`display:none`／零高），就用那一形。
+      'var st2=document.createElement("style");st2.setAttribute("data-b487","1");' +
+      'st2.textContent=".log-item{display:none}";' +
+      'document.head.appendChild(st2);undo.push(function(){st2.remove();});}' +
+      'var rs=rowOf("487short");var rl=rowOf("487long");' +
+      'out.found=(rs?1:0)+(rl?1:0);' +
+      'out.rows=panel.querySelectorAll(".log-item").length;' +
+      'out.shown=(panel.classList.contains("show")&&panel.offsetHeight>0&&' +
+      'btn.getAttribute("aria-expanded")==="true"&&btn.textContent==="隐藏日志");' +
+      'out.headShape=!!(rs&&/^\\d{2}:\\d{2}:\\d{2}\\[info\\] /.test(rs.textContent));' +
+      'out.vShort=!!(rs&&endsWithTail(rs.textContent,expS));' +
+      'out.vLong=!!(rl&&endsWithTail(rl.textContent,expL));' +
+      'out.tailS=rs?String(rs.textContent).slice(-26):"";out.tailL=rl?String(rl.textContent).slice(-26):"";' +
+      'out.wantS=expS.slice(-26);out.wantL=expL.slice(-26);' +
+      'out.verbatim=!!(rs&&rl&&out.vShort&&out.vLong&&out.headShape);' +
+      'if(rs&&rl&&self.OmitonePopupLogView&&typeof self.OmitonePopupLogView.buildLogsText==="function"){' +
+      'var txt=self.OmitonePopupLogView.buildLogsText(window.__b487rowsR||window.__b487rows,"9.9.9");' +
+      // 两条出口的**行首**本来就不是同一形（面板 `时间 [等级]`、导出 `[等级] 时间`），⛔ 拿整行比会永远假红；
+      // 这一枚比的是同一份 `message + meta` 载荷在两边逐字一致 —— 载荷才是"用户看得见的那半句"。
+      'out.copyWhole=(txt.indexOf(expS)>=0&&txt.indexOf(expL)>=0);' +
+      'out.copyHasRaw=(txt.indexOf(s)>=0);out.copyHead=/^\\[info\\] \\d{2}:\\d{2}:\\d{2} doctor said /.test(txt.split("\\n").slice(4).join("\\n"));}' +
+      'function clipped(r){' +
+      'if(!r)return true;var cs=getComputedStyle(r);' +
+      'if(cs.whiteSpace==="nowrap"||cs.textOverflow==="ellipsis")return true;' +
+      'return !(r.scrollHeight<=r.clientHeight+1&&r.scrollWidth<=r.clientWidth+1);}' +
+      'out.ws=rs?getComputedStyle(rs).whiteSpace:"";out.to=rs?getComputedStyle(rs).textOverflow:"";' +
+      'out.geo=rs?[rs.scrollHeight,rs.clientHeight,rs.scrollWidth,rs.clientWidth]:null;' +
+      'out.notStyleClipped=!!(rs&&rl)&&!clipped(rs)&&!clipped(rl);' +
+      'function reachable(r){' +
+      'if(!r)return false;' +
+      'if(r.scrollIntoView)r.scrollIntoView({block:"nearest"});' +
+      'var pr=panel.getBoundingClientRect();var rr=r.getBoundingClientRect();' +
+      'return (Math.min(rr.bottom,pr.bottom)-Math.max(rr.top,pr.top))>1;}' +
+      'out.panelMax=getComputedStyle(panel).maxHeight;' +
+      'out.panelScrolls=(panel.scrollHeight>panel.clientHeight);' +
+      'out.scrollReachable=!!(rs&&rl)&&reachable(rs)&&reachable(rl);' +
+      'for(var u=0;u<undo.length;u++){try{undo[u]();}catch(e){}}' +
+      'return out;},true)');
+    var seeded487 = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){' +
+      'var lib=self.OmitoneLogRedact;' +
+      'chrome.storage.local.get("runtimeLogs",function(r){' +
+      'var prev=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];' +
+      'window.__b487prev=prev;' +
+      'var rows=[' +
+      '{level:"info",time:Date.now(),message:"doctor said",meta:{probe:"487short",answerChars:window.__b487short.length,bubbleCap:78,full:window.__b487short}},' +
+      '{level:"info",time:Date.now()+1,message:"doctor said",meta:{probe:"487long",full:window.__b487long}}];' +
+      'window.__b487rows=rows;' +
+      'chrome.storage.local.set({runtimeLogs:prev.concat(rows)},function(){' +
+      // 回读一次：期望串的键序必须取**盘上那份**（上面注释说的那一形），⛔ 拿刚写进去的内存对象充当
+      'chrome.storage.local.get("runtimeLogs",function(r2){' +
+      'var a=(r2&&Array.isArray(r2.runtimeLogs))?r2.runtimeLogs:[];' +
+      'for(var k=a.length-1;k>=0;k--){var m=a[k]&&a[k].meta;' +
+      'if(m&&String(m.probe)==="487short")window.__b487metaS=m;' +
+      'if(m&&String(m.probe)==="487long")window.__b487metaL=m;}' +
+      'window.__b487rowsR=a.slice(a.length-2);' +
+      'res({max:lib?Number(lib.MAX_STRING):-1,prevLen:prev.length,added:rows.length,' +
+      'backS:!!window.__b487metaS,backL:!!window.__b487metaL});});});});});})()');
+    var open487 = await ctx.client.evaluate(
+      '(function(){var b=document.getElementById("toggleLogs");if(!b)return "no-button";' +
+      'if(b.getAttribute("aria-expanded")==="true"){b.click();}' +
+      'b.click();return "clicked";})()');
+    var shown487 = await waitFor(ctx.client,
+      '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("487short")>=0)return true;}' +
+      'return false;})()', 12000);
+    var real487 = await ctx.client.evaluate('(window.__w487("real"))');
+    check('批次 487 前提：真浏览器里点了「查看日志」才出现面板，两条证人都在**渲染出来的行**里找得到（不是只有纯函数）' +
+      '—— 夹具/行宽/面板任一读不到都记 false 并带着成因，不许塌成通过',
+      setup487 && setup487.s > 0 && seeded487 && seeded487.max > 0 && setup487.l > seeded487.max &&
+      seeded487.backS === true && seeded487.backL === true &&
+      shown487 === true && !!real487 && real487.err === '' && real487.fixtureOk === true &&
+      real487.shown === true && real487.found === 2,
+      JSON.stringify({ setup: setup487, open: open487, landed: shown487, seed: seeded487,
+        err: real487 && real487.err, fixtureOk: real487 && real487.fixtureOk,
+        found: real487 && real487.found, rows: real487 && real487.rows,
+        shown: real487 && real487.shown, max: real487 && real487.max }));
+    check('短句逐字落地：面板那一行的尾巴与「本该显示的那一串」逐字相等、行首是「时间 + 等级」那一形；' +
+      '长句那一行以行宽省略号收尾 —— 剪它的是数据面（`MAX_STRING` 那一档），不是用户的眼睛',
+      !!real487 && real487.verbatim === true,
+      JSON.stringify({ verbatim: real487 && real487.verbatim, headShape: real487 && real487.headShape,
+        vShort: real487 && real487.vShort, vLong: real487 && real487.vLong,
+        tailS: real487 && real487.tailS, wantS: real487 && real487.wantS,
+        tailL: real487 && real487.tailL, wantL: real487 && real487.wantL,
+        expSL: real487 && real487.expSL, expLL: real487 && real487.expLL,
+        max: real487 && real487.max, ell: real487 && real487.ell }));
+    check('两条出口同一形（载荷那一半）：面板显示的整段 `message + meta` 原样出现在「复制日志」的纯文本里 —— ' +
+      '行首两条形是既有的（面板 时间[等级]、导出 [等级]时间），⛔ 拿整行比会永远假红',
+      !!real487 && real487.copyWhole === true && real487.copyHead === true,
+      JSON.stringify({ copyWhole: real487 && real487.copyWhole, copyHasRaw: real487 && real487.copyHasRaw,
+        copyHead: real487 && real487.copyHead, found: real487 && real487.found }));
+    check('样式没再剪一刀：两行都不是 nowrap／ellipsis，且行自己的容积装得下它自己（scrollHeight/scrollWidth 不溢出）',
+      !!real487 && real487.notStyleClipped === true,
+      JSON.stringify({ notStyleClipped: real487 && real487.notStyleClipped, ws: real487 && real487.ws,
+        to: real487 && real487.to, geo: real487 && real487.geo }));
+    check('滚得到：面板带 max-height 的那一格之下，把那一行送进可视区后与面板矩形的重叠高度大于 1px',
+      !!real487 && real487.scrollReachable === true,
+      JSON.stringify({ scrollReachable: real487 && real487.scrollReachable,
+        panelMax: real487 && real487.panelMax, panelScrolls: real487 && real487.panelScrolls }));
+    var kClip = await ctx.client.evaluate('(window.__w487("styleClip"))');
+    var kCut = await ctx.client.evaluate('(window.__w487("dataCut"))');
+    var kHidden = await ctx.client.evaluate('(window.__w487("rowHidden"))');
+    var kBack = await ctx.client.evaluate('(window.__w487("real"))');
+    check('三把合成对照逐枚判反（AGENTS §5：永远绿的空尺比没尺更害）—— 加 ellipsis 只红「样式没剪」、' +
+      '砍数据面只红「逐字相等」、整行被样式收掉只红「滚得到」，还原之后重跑四枚全回绿',
+      !!kClip && kClip.notStyleClipped === false && kClip.verbatim === true && kClip.scrollReachable === true &&
+      !!kCut && kCut.verbatim === false && kCut.notStyleClipped === true && kCut.scrollReachable === true &&
+      !!kHidden && kHidden.scrollReachable === false && kHidden.verbatim === true && kHidden.notStyleClipped === true &&
+      !!kBack && kBack.verbatim === true && kBack.notStyleClipped === true && kBack.scrollReachable === true,
+      JSON.stringify({ styleClip: kClip && [kClip.verbatim, kClip.notStyleClipped, kClip.scrollReachable],
+        dataCut: kCut && [kCut.verbatim, kCut.notStyleClipped, kCut.scrollReachable],
+        rowHidden: kHidden && [kHidden.verbatim, kHidden.notStyleClipped, kHidden.scrollReachable],
+        back: kBack && [kBack.verbatim, kBack.notStyleClipped, kBack.scrollReachable] }));
+    await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){' +
+      'chrome.storage.local.set({runtimeLogs:window.__b487prev||[]},function(){res(true);});});})()');
+    var cleared487 = await waitFor(ctx.client,
+      '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("487")>=0)return false;}' +
+      'return true;})()', 12000);
+    var clean487 = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){' +
+      'chrome.storage.local.get("runtimeLogs",function(r){' +
+      'var a=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];var left=0;' +
+      'for(var i=0;i<a.length;i++){if(a[i]&&a[i].meta&&String(a[i].meta.probe||"").indexOf("487")===0)left++;}' +
+      'var rows=Array.prototype.slice.call(document.querySelectorAll(".log-item"));var dom=0;' +
+      'for(var j=0;j<rows.length;j++){if(rows[j].textContent.indexOf("487")>=0)dom++;}' +
+      'var b=document.getElementById("toggleLogs");if(b&&b.getAttribute("aria-expanded")==="true"){b.click();}' +
+      'delete window.__b487prev;delete window.__b487rows;delete window.__b487rowsR;' +
+      'delete window.__b487short;delete window.__b487long;' +
+      'delete window.__b487metaS;delete window.__b487metaL;' +
+      'res({ringLeft:left,domLeft:dom});});});})()');
+    check('跑完清台（AGENTS §2 第 24 条：「可手动删除」不算交付）：这一场塞进环里的两条已从盘上与面板 DOM 里一起摘掉，' +
+      '临时夹具与全局读数一并删干净',
+      cleared487 === true && !!clean487 && clean487.ringLeft === 0 && clean487.domLeft === 0,
+      JSON.stringify({ clearedWait: cleared487, ringLeft: clean487 && clean487.ringLeft,
+        domLeft: clean487 && clean487.domLeft }));
+
     // ---- 批次 31：保存失败要说清为什么（线上 issue #1）----
     // 症状：macOS 上后台脚本起不来时，弹窗一直只弹一句「无法保存配置」，日志面板同时是空的。
     // 原因是后台已经把 "Could not establish connection…" 带回来了，但界面把它丢掉，
