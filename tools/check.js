@@ -463,6 +463,26 @@ function facadeReadme(isExp) {
   } catch (e) { return { text: null, from: 'main:README.md', why: String((e && e.message) || e) }; }
 }
 
+/**
+ * 门面那一发的**身份**（批次 482 / 队列 #293）：`facadeReadme` 走的是 `git show main:` —— 读的是**本机那枚 ref**，
+ * 不是远端。本机 `main` 落后线上时，体积与页数两族都在拿旧门面比新工作树，而此前没有一格出声。
+ * 判定住 `tools/audit-facade-ref.js`（七格），本处只管接线：⛔ 在这里 `fetch`、⛔ 替用户同步 `main`。
+ * 红**只在本链报一声**（调用点唯一）—— 同一故障两处各报一次，下一轮只会被人删掉其中一条，口径同上面第 6 条。
+ */
+function facadeStanding(pushProblem, pushWarn) {
+  var refMod = null;
+  try { refMod = require('./audit-facade-ref.js'); }
+  catch (e) {
+    pushWarn('门面基准身份那一格没跑成（读不到 tools/audit-facade-ref.js：' + String((e && e.message) || e) +
+      '）—— 读不出单独占一格，不许当成"已比过"');
+    return null;
+  }
+  var st = refMod.standing(ROOT);
+  (st.problems || []).forEach(function (p) { pushProblem(p); });
+  (st.warns || []).forEach(function (w) { pushWarn(w); });
+  return st;
+}
+
 function checkUserEntryPoints() {
   var problemsHere = [];
 
@@ -532,6 +552,9 @@ function checkUserEntryPoints() {
   var pvGate = require('./channel-gate.js');
   var pvIsExp = pvGate.isExperimental(pvGate.readChannelNames().version_name);
   var pvFacade = facadeReadme(pvIsExp);
+  // 门面基准的身份只在支线上比（稳定线上门面就是工作树，没有"旧 ref"那一维）—— 批次 482 / 队列 #293
+  var facadeStandingRes = pvIsExp ? facadeStanding(function (p) { problemsHere.push(p); }, warn) : null;
+  var standingReadout = facadeStandingRes ? '；门面基准 ' + facadeStandingRes.state + '：' + facadeStandingRes.readout : '';
   if (pvFacade.text && pvFacade.text !== readme) pvScanTexts.push({ from: pvFacade.from, text: pvFacade.text });
   pvScanTexts.forEach(function (t) {
     pvShapes.forEach(function (p) {
@@ -786,6 +809,24 @@ function checkUserEntryPoints() {
         '）—— 少了就是有人删格（删掉的那格不会自己喊），多了就是没人回来钉地板，两向都堵');
     }
   }
+  // 6c) 门面基准身份这把尺自己得跑过逐格对照，格数同样钉到实跑（批次 482 / 队列 #293，口径同上第 6b）
+  var FACADE_REF_CELLS_MIN = 20;   // 实测 20 格（反向验证 v5 补了「分叉也交得出处置出口」那一格；数是从 `--selftest` 打印那行读回来的，⛔ 手抄）
+  var refSelf = spawnSync(process.execPath, [path.join(__dirname, 'audit-facade-ref.js'), '--selftest'],
+    { encoding: 'utf8', timeout: 60000 });
+  var refSelfTxt = String(refSelf.stdout || '') + String(refSelf.stderr || '');
+  var refSelfM = refSelfTxt.match(/自检：(\d+)\s*\/\s*(\d+)\s*格通过/);
+  if (refSelf.error) {
+    problemsHere.push('门面基准身份的逐格对照没跑成：' + String(refSelf.error.code || refSelf.error.message));
+  } else if (refSelf.status !== 0 || !refSelfM) {
+    problemsHere.push('门面基准身份自测退出码 ' + refSelf.status + '，或那句「自检：N / M 格通过」根本没打印（末行=' +
+      JSON.stringify(refSelfTxt.trim().split(/\r?\n/).pop()) + '）—— 读不出当失败，不当通过');
+  } else if (Number(refSelfM[1]) !== Number(refSelfM[2])) {
+    problemsHere.push('门面基准身份自测自己报了 ' + refSelfM[1] + ' / ' + refSelfM[2] + ' 两数不等，却退出 ' +
+      refSelf.status + ' —— 有格没过还被当成通过');
+  } else if (Number(refSelfM[2]) !== FACADE_REF_CELLS_MIN) {
+    problemsHere.push('门面基准身份的对照格数与地板 ' + FACADE_REF_CELLS_MIN + ' 不符（实跑 ' + refSelfM[2] +
+      '）—— 少了就是有人删格，多了就是没人回来钉地板，两向都堵');
+  }
   // 7) 说明书**自己**也要能点着下载
   //
   // 这条是补漏：README 有双入口（上面第 4 条盯着），但说明书**正文里一个可点的
@@ -993,7 +1034,7 @@ function checkUserEntryPoints() {
   }
 
   if (problemsHere.length) fail('用户入口检查未通过:\n      ' + problemsHere.join('\n      '));
-  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + pageReadout + '）');
+  else pass('用户入口完好（根目录 ' + MANUAL_FILE + ' + README 直链 ' + ZIP_ASSET + sizeReadout + printReadout + pageReadout + standingReadout + '）');
 }
 
 // ---------------------------------------------------------------------------

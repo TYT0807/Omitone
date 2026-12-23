@@ -4,6 +4,22 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 482 · 2026-12-23 · 队列 #293 收口：门面那一发读的是本机 `main` ref —— 落后线上时体积与页数两族都在拿旧账比新页，而此前没有一格出声
+
+- **这一枚以前卡在哪**：批次 472 现场量到、当时只登记没修 —— `facadeReadme()`（现读 `grep -n "function facadeReadme" tools/check.js`）与 `facadeText()`（现读 `grep -n "function facadeText" tools/audit-manual-pages.js`）都走 `git show main:<文件>`，读的是**本机那枚 ref**、不是远端，而两族的判据里没有「这枚 ref 还作不作数」那一格。
+- **起手取证**：本机 `main` = 本机记的 `refs/remotes/origin/main` = `00d91e6`，而那枚 remote ref 的 reflog 最后一次挪动是 2026-12-20 19:52（现读 `git -c credential.helper= reflog show --date=iso -n 1 refs/remotes/origin/main`）⇒「两枚相等」只等于「上次 fetch 那一刻相等」，⛔ 拿它当「和线上门面一致」。
+- **裁定（在哪一层出声）**：离线层落一把新尺 `tools/audit-facade-ref.js`，判定七格 `same`／`behind`／`ahead`／`diverged`／`unknown-direction`／`no-remote-ref`／`unreadable` 各占一格，**只有 `behind` 与 `diverged` 参与红绿**（那是离线可证的「拿旧账比新页」）；其余四形只出声 —— 判死会让断网、新克隆、或本机留着没推的 `main` 把工程自检整体打死，那种尺下一轮一定被人先关掉。联网那一发另排队尾（见板上「联网那一发该复用谁的回包」那一行）。
+- **接线两处在盘上量回来**：`check.js` 侧 `facadeStanding()` 只挂支线（稳定线上门面就是工作树，没有「旧 ref」那一维；现读 `grep -n "facadeStanding(function (p)" tools/check.js`），`audit-manual-pages.js` 的 `auditLive()` 调同一枚判定（现读 `grep -n "audit-facade-ref" tools/audit-manual-pages.js` 那一发的 require 在）。⛔ 两处各报一声：红只在体积族那一格报，判定住真源、本处只接线。
+- **断言（六件套①）**：`node tools/audit-facade-ref.js --selftest` **20／20 格通过**（七格逐格对照 + 每枚 state 都必须出声 + 取数层与判定层各有一格证明接得上 + 三格挂载对照；格数以它自己打印那一行为准，地板住在 `check.js`）。
+- **反向验证（六件套③）**：夹具 = 只读本仓的 `git clone`，**只挪 ref、不动工作树**（`branch -f` / `update-ref` / `commit-tree`）。修前反证：同一份落后现场，HEAD 那一发 auditor **跑完且一声不出**（EXIT=0、无「门面基准」字样）；注入刀：换成本轮那一份 ⇒ 打红并点名「落后…2 发」；翻面：`ahead`／`no-remote-ref`／`unreadable` 三形 EXIT=0 只出声、`diverged` 打红（`.workbuddy/knife482c-run-1fd1c8df.log` 17／18 ＋ `.workbuddy/knife482e2-run-1fd1c8df.log` 9／9）；摘刀：把调用点摘掉 ⇒ 挂载格「门面取回那一发真折进判定」当场红 18／19，还原后逐字节等值、EOL 复量 CRLF 13904／裸 LF 0。
+- **这一轮逮到的真缺口（不是刀伤）**：`diverged` 原先有 state、有两个方向的计数，却没有处置出口 —— 打红却不说明谁来并，就退化成一句报警。补第 20 格并把地板从 19 抬到 20（现读 `grep -n "FACADE_REF_CELLS_MIN = " tools/check.js`）。
+- **刀伤也记四笔**：① 造落后现场用 `checkout main` + `reset --hard` 会把 `tools/` 一起退回旧发，「修前跑不起来」当场冒充了「修前静音」；② `git commit-tree` 要的是 **tree** 不是 commit，且本机**没有全局 git 身份**，不带 `-c user.email/-c user.name` 就出不来 sha；③ 取数函数把 stderr 并进 stdout 之后，报错文本被当成 sha 喂给 `update-ref`，现场停在旧形状上而尺的答案看着仍然自洽；④ `merge-base --is-ancestor` 那一格断言的是 stdout 而不是退出码，空串永远「≠0」⇒ 一格假绿。另：克隆出来的 `.git/objects` 是只读的，`rmtree` 第一发必然 WinError 5，清场要先摘只读位。
+- **套件**：`npm test` 退出码 **0**（集成 **1298／1298** 项、worker **149** 项，两数都不动 —— 新增的 20 格住在 `--selftest` 里，没往集成添断言）；本轮**没动扩展行为**（`content.js`／`background.js`／`src/page/` 一个字节未改），按 AGENTS §3.1 不重跑 `npm run e2e`。
+- **边界（没做的）**：① 离线这一层永远看不见「真远端前进了而本机没 fetch」，读数里那句「上次动过是 N 分钟前」**只印不判**，是给人看的边界而不是尺；② 判定只覆盖门面**从 git 取**那两族，工作树那一维没有「旧」可言；③ `FACADE_REF_CELLS_MIN` 沿 `MANUAL_PAGE_CELLS_MIN` 那一族的命名，没进 `*_SELF_MIN_CELLS`（所以下一行枚数不动），要并族先裁「地板命名两族」那一条。
+- 尺面 **13905 行／地板总和 442／20 枚**（现读 `npm run floor:series`；本轮给 `tools/check.js` 加了 `facadeStanding()` 与第 6c 格那一块 ⇒ 行数动，地板总和与枚数都不动）。
+- **门面**：不用补（理由：改动全在 `tools/`，打包按白名单排除整个 `tools/`，装扩展的人拿到的字节没变；`main:README.md` 未碰，本轮改的正是「门面那枚基准可不可信」而不是门面本身）
+- **下一个承重问题**：按板上顺序领队尾之后第一条未收口（现读 `grep -c "已收口成批次" .workbuddy/partners/board.md` 比表行总数）。
+
 ### 批次 481 · 2026-12-22 · 队列 #292 收口：全量跑随机红的 `/quiz` 那一格，红的是"什么时候去读并集"—— 一卷题本来就分三批发出去
 
 - **这一枚以前卡在哪**：批次 471 收口时留下那句「`/quiz` 那一格红在 `OMITONE_DOC_SEED` 随机化的场次上」是**登记时的前提**，不是读数。那一格在全量跑里红过一发（现读 `grep -n "填空题与简答题题干" .workbuddy/e2e466-1fd1c8df.log`，1899 项里红 1 项），而它底下那五枚 `check` **一个 payload 都没带** —— 红出来只有标题：缺哪道题、发过几发请求、卷子那本缓存账脏没脏，日志一个字都没有（177-F 那一格就是靠"取证行常印"归因的，同一手法）。

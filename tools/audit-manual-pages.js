@@ -187,14 +187,25 @@ function auditLive(root) {
   catch (e) { wt.text = null; wt.why = String((e && e.message) || e); }
   var pages = [wt];
   var fbase = null;
+  var facadeStanding = null;
   if (isExp) {
     var f = facadeText(MAIN_REF, base);
     if (f.text && scan(f.text).claims.length) fbase = realPagesFromRef(MAIN_REF, base);
     pages.push({ from: f.from, role: 'facade', text: f.text, why: f.why, baseline: fbase });
+    // 门面这一发读的是**本机** `main` ref（不是远端）—— 身份与 fetch 年龄随读数一起带回（批次 482 / 队列 #293）。
+    // 判定住 `tools/audit-facade-ref.js`，本件只调不抄；⛔ 在这上面 fetch、⛔ 替用户同步 `main`。
+    try { facadeStanding = require('./audit-facade-ref.js').standing(base); }
+    catch (e) { facadeStanding = null; }
   }
   var res = auditPages(pages, isExp);
   res.withFacade = isExp;
   res.facadeBaseline = fbase;
+  if (facadeStanding) {
+    facadeStanding.problems.forEach(function (p) { res.problems.push(p); });
+    if (facadeStanding.readout) res.readouts.push(facadeStanding.readout);
+    res.ok = res.problems.length === 0;
+    res.facadeStanding = facadeStanding;
+  }
   return res;
 }
 
