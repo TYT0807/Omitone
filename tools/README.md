@@ -279,6 +279,14 @@
     **剥完注释**的那一面（裸面上，一条注释就能把没人跑的尺说成已挂；现场是 `check-concurrency.js`），
     已收口那一枚另钉**格数地板**（真跑一发，从它自己打印那句读回来比，两边都不许只留一个数）。
     ⚠️ 存量欠账**只报不判**：未收口那几枚印在收尾那句里排进队尾 —— 一上来全判红等于把这一项永久按住。
+    **认「本文件真 spawn 过」要认参数位**（批次 491 / 队列 #302）：把 `--selftest` 那一行与往上 3 行拼成一串，
+    只在 `spawnSync(process.execPath, [EXPR, '--selftest']` 的 **EXPR** 里找工具名（`runTool([…])`／`execFileSync` 同形）；
+    EXPR 里没有字面量就顺着**同一顶格函数**回溯常量声明（`var SRC = 'tools/x.js'` 那一形，别名再解一层为止）。
+    ⛔ 按行距泛取：±12 行的窗口会把 argv 表、`indexOf('--selftest')` 检查、别的尺名都算成证人，
+    现场后果是把**已经在跑**的 `check-concurrency.js` 说成「没人跑的 selftest 口」—— 下一轮照着它去重挂一遍，
+    挂出来的正是第二本账。假绿（注释喂饱裸面）之外还有一形叫假红：**把别人的活计说成没干**。
+    认不出归属的 spawn 点**单独占第三格**（循环 spawn 遍历一张表那一形，候选只从行首是 `[` 的表行圈）：
+    ⛔ 并进「已挂」、也⛔ 并进「没人跑」；三格各占各的，枚数与名字一律由那句 `pass` 现印，⛔ 文档抄第二份。
 23. **夹具 HTML 可解析** —— `fixture-parse-guard.js` 把夹具里每一段程序（内联 `<script>` 体、
     `javascript:` 协议的 `src` / `href`）用 `vm.Script` 试解析，解析不了就点名到"第几段 + 错误首行 + 程序开头"。
     两条路径：`browser-e2e.js --validate-fixtures` 全表扫（112 页夹具，本项 spawn 一次做证据）+
@@ -1300,7 +1308,7 @@ npm run field-bridge                                                            
 不许塌进"一致"。年龄按分钟取整比、±1 分钟走软带（跨分钟边界的墙钟抖动不是漂移，否则这把尺自己就是假红）。
 两发反证都在格：**同一发与它自己对撞必须"一致"**（恒红证人）、**改一个字段必须报漂移**（恒绿证人）。
 
-⚠️ **切片锚只认行首那一句（批次 478 / 队列 #289 立）**：`tools/check-concurrency.js` 的自检拿**本文件源码**当扫描面，于是 `text.indexOf('if (require.main === module)')` 这种写法的第一处命中往往是**判据自己那一行**（真 CLI 在它后面两百来行）—— 起点早了不算少，算**多**：切片把后面的 needle 判据行一起吞进来，摘掉真接线也照样全绿（修前反证：现读 `.workbuddy/trap289-before-1fd1c8df.log` 里 K1 那一发 123／123 通过）。锚点收进 `cliAnchorAt()`（号现读 `grep -n "function cliAnchorAt" tools/check-concurrency.js`），只认**行首**那一句，读不出回 `-1`；另有一格专问「切片里是否含它自己那行定义」—— 三枚切片锚一起问（probe 那两枚今天没坏，坏法同形）。⛔ 顺手把 `tools/` 全仓的 `indexOf('` 都当成同类去改：只有**切片锚**危险，普通存在性判断命中哪一行都一样。
+⚠️ **切片锚只认行首那一句（批次 478 / 队列 #289 立）**：`tools/check-concurrency.js` 的自检拿**本文件源码**当扫描面，于是 `text.indexOf('if (require.main === module)')` 这种写法的第一处命中往往是**判据自己那一行**（真 CLI 在它后面两百来行）—— 起点早了不算少，算**多**：切片把后面的 needle 判据行一起吞进来，摘掉真接线也照样全绿（修前反证：现读 `.workbuddy/trap289-before-1fd1c8df.log` 里 K1 那一发 123／123 通过）。锚点收进 `cliAnchorAt()`（号现读 `grep -n "function cliAnchorAt" tools/check-concurrency.js`），只认**行首**那一句，读不出回 `-1`；另有一格专问「切片里是否含它自己那行定义」—— 批次 478 立这一格时是三枚切片锚一起问；**批次 491 之后只剩两枚承重**（probe 那枚跟着 CLI 一起搬上剥面，裸面那对声明删掉，⛔ 在同一函数里算第二遍）。⛔ 顺手把 `tools/` 全仓的 `indexOf('` 都当成同类去改：只有**切片锚**危险，普通存在性判断命中哪一行都一样。
 
 ✅ **第三道问的是「这一枚条目归谁」**（批次 319 / 队列 #121）：`node tools/check-concurrency.js --session=<本会话号> --task=#NN`。
 判据读 `.workbuddy/partners/board.md`「条目归属」那张表里的 `owner=`，**十一型 state 各占一格**：

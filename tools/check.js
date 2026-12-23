@@ -3035,6 +3035,7 @@ function checkTestSuiteWiring() {
   });
   var selfBad = [];
   var selfUntouched = [];
+  var selfUnnameable = [];   // 被「循环 spawn」的候选圈到、但点不出名字的枚 —— 第三格（队列 #302 实测）
   var stCells = null;
   if (!selfScripts.length) {
     selfBad.push('`package.json` 里一枚 `*:selftest` 口都数不到 —— 这一维失效比没有它更糟（正则写坏也长这样）：核对上面那条 match');
@@ -3043,10 +3044,76 @@ function checkTestSuiteWiring() {
   } else {
     var selfLines = String(selfWiring).split(/\r?\n/);
     var spawned = {};
+    var spawnBlind = [];   // 认不出跑的是哪把尺的 spawn 点 —— 单独一格，⛔ 压进「没挂」或「已挂」都行不通（AGENTS #12）
+    var dynCands = {};     // 那一处点不出名字时，从**表行**（行首是 `[`）上圈候选（只用来分格，⛔ 当已挂）
+    // 什么算「一处 spawn」：把 `--selftest` 那一行与往上 3 行拼成一串，在里面找 spawn 数组的参数位
+    //    `spawnSync(process.execPath, [EXPR, '--selftest']`（`runTool([EXPR, '--selftest'])`／`execFileSync` 同形）。
+    //    为什么不是 ±12 行泛取，也不是只问单行：±12 行会把 argv 表、`indexOf('--selftest')` 检查、别的尺名都算成
+    //    证人（over-claim＝假绿）；只问单行又漏掉工具里那几处 `['…js',\n      '--selftest',` 换行形。窗口封顶 4 行。
+    var SPAWN_ARG = /(?:spawnSync|execFileSync)\s*\(\s*process\.execPath\s*,\s*\[(.*?),\s*['"]--selftest['"]/;
+    var SPAWN_ARG2 = /runTool\s*\(\s*\[(.*?),\s*['"]--selftest['"]/;
+    // 顶格 `function ` 之前的边界：回溯常量声明不许跨到上一个函数去（同名 `var SRC` 在几项里都有）。
+    function fnTop(lines, i) {
+      for (var k = i; k >= 0; k--) if (/^function /.test(lines[k])) return k;
+      return -1;
+    }
+    function fnEnd(lines, i) {
+      for (var k = i + 1; k < lines.length; k++) if (/^function /.test(lines[k])) return k - 1;
+      return lines.length - 1;
+    }
+    var NOT_A_TOOL = /^(?:path|process|__dirname|execPath|execSync|spawnSync|execFileSync|runTool|dirname|join|basename|ROOT|String|Number|Boolean|Object|Array|slice|test|match|indexOf|encoding|timeout)$/;
+    var JS_LIT = /['\"]([A-Za-z0-9._\/-]+\.js)['\"]/g;
+    // 别名解一层（现场 `var SRC_PATH = path.join(__dirname, SRC)` ＋ `var SRC = 'strip-comments.js'`）：
+    //    只问一层，⛔ 递归到底 —— 链再长就当读不出，落 spawnBlind 那一格（AGENTS #12）。
+    function findToolName(id, fromIdx, topIdx, depth) {
+      for (var j = fromIdx; j > topIdx; j--) {
+        var dm = selfLines[j].match(new RegExp('\\b(?:var|let|const)\\s+' + id + '\\s*=(.*)$'));
+        if (!dm) continue;
+        var lit = (dm[1].match(JS_LIT) || []).map(function (s) { return s.slice(1, -1); })[0];
+        if (lit) return lit;
+        if (depth <= 0) continue;
+        var ids = (dm[1].match(/[A-Za-z_$][A-Za-z0-9_$]*/g) || []);
+        for (var q = 0; q < ids.length; q++) {
+          if (NOT_A_TOOL.test(ids[q])) continue;
+          var inner = findToolName(ids[q], j - 1, topIdx, depth - 1);
+          if (inner) return inner;
+        }
+      }
+      return '';
+    }
     selfLines.forEach(function (ln, i) {
       if (ln.indexOf("'--selftest'") < 0 && ln.indexOf('"--selftest"') < 0) return;
-      var near = selfLines.slice(Math.max(0, i - 12), i + 1).join('\n');
-      (near.match(/[A-Za-z0-9._-]+\.js/g) || []).forEach(function (f) { spawned[f] = 1; });
+      var ctx = selfLines.slice(Math.max(0, i - 3), i + 1).join(' ');
+      var site = ctx.match(SPAWN_ARG) || ctx.match(SPAWN_ARG2);
+      if (!site) return;   // 不是 spawn 调用点（npm scripts 表、indexOf 检查都落在这格）
+      var expr = site[1];
+      // 字面量允许带目录（现场 `var SRC = 'tools/check-concurrency.js'`；上一发把类写成 [A-Za-z0-9._-] 认不出 `/`）
+      var got = (expr.match(JS_LIT) || []).map(function (s) { return s.slice(1, -1); });
+      if (!got.length) {
+        var top = fnTop(selfLines, i);
+        (expr.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) || []).forEach(function (id) {
+          if (NOT_A_TOOL.test(id)) return;
+          var hit = findToolName(id, i - 1, top, 1);
+          if (hit) got.push(hit);
+        });
+      }
+      if (!got.length) {
+        // 循环 spawn 那一形（`X.forEach(function (pair) { … path.basename(file) … })`）名字确实点不出，
+        //    但它遍历的那张表就在附近：现场判定层那一发每轮真跑 field-bridge／field-logs 两支，
+        //    把它们并进「没人跑」与并进「已挂」同样是假话 —— 圈成候选、单独占第三格（AGENTS #12）。
+        // ⚠️ 候选只从**表行**圈（剥完注释后行首是 `[` 的那些行），⛔ 拿整个函数里出现过的 `.js` 字面量当候选：
+        //    批次 491 的 K5 摘刀实测到那样会把一句毫不相干的引用也圈进来（「未收口」3 枚被说成 2 枚），
+        //    与 ±12 行泛取同族。圈不到就照旧算「认不出归属」，仍只报不判。
+        var cands = [];
+        for (var q = (top < 0 ? 0 : top); q <= fnEnd(selfLines, i); q++) {
+          if (!/^\s*\[/.test(selfLines[q])) continue;
+          (selfLines[q].match(JS_LIT) || []).forEach(function (s2) { cands.push(s2.slice(1, -1)); });
+        }
+        cands.forEach(function (n2) { dynCands[n2.split('/').pop()] = '第 ' + (i + 1) + ' 行那处循环 spawn'; });
+        spawnBlind.push('第 ' + (i + 1) + ' 行 `' + expr.slice(0, 40) + '`（表行候选 ' + cands.length + ' 枚）');
+        return;
+      }
+      got.forEach(function (f) { spawned[f.split('/').pop()] = 1; });
     });
     function selfMounted(tool) {
       var re = new RegExp('node tools/' + tool.replace(/\./g, '\\.') + '\\b[^&|]*--selftest');
@@ -3062,7 +3129,9 @@ function checkTestSuiteWiring() {
       }
     });
     selfScripts.forEach(function (s) {
-      if (SELFTEST_CLEARED.indexOf(s.tool) < 0 && !selfMounted(s.tool)) selfUntouched.push(s.tool + '（`npm run ' + s.name + '`）');
+      if (SELFTEST_CLEARED.indexOf(s.tool) >= 0 || selfMounted(s.tool)) return;
+      if (dynCands[s.tool]) { selfUnnameable.push(s.tool + '（' + dynCands[s.tool] + '）'); return; }
+      selfUntouched.push(s.tool + '（`npm run ' + s.name + '`）');
     });
     // 已收口那把的格数地板：真跑一发，格数从它自己打印那一句读回来（⛔ 文档里再抄第二份，队列 #158）。
     // ⚠️ 只认「自测通过（共 N 格）」那一句：改了措辞就读不回来，读不回来单独占一格，不许顺势当通过。
@@ -3096,7 +3165,10 @@ function checkTestSuiteWiring() {
   pass('独立套件挂载（链内 ' + expected.length + ' 个 + 链外重件 ' + Object.keys(HEAVY).length +
     ' 个，排除项均有脚本可跑；工具侧 `*:selftest` 口 ' + selfScripts.length + ' 枚，判据盯已收口那 ' +
     SELFTEST_CLEARED.length + ' 枚（地板 ' + DOC_SELFCOUNT_SELF_MIN_CELLS + '，实跑 ' + stCells + ' 格），另有 ' +
-    selfUntouched.length + ' 枚未收口只报不判：' + (selfUntouched.join(' / ') || '无') + '）');
+    selfUntouched.length + ' 枚未收口只报不判：' + (selfUntouched.join(' / ') || '无') +
+    '；点不出名字的 spawn 点 ' + (spawnBlind || []).length + ' 处（' + ((spawnBlind || []).join(' / ') || '无') +
+    '），其中候选圈到 ' + (selfUnnameable || []).length + ' 枚只报不判：' + ((selfUnnameable || []).join(' / ') || '无') +
+    ' —— 三格各占各的，⛔ 既不算已挂、也不算没挂（AGENTS #12）');
 }
 
 // ---------------------------------------------------------------------------

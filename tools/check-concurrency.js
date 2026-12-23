@@ -2843,28 +2843,36 @@ function selftest() {
   // ---- 接线（批次 406 / 队列 #209）：两维都得证明"真的在扫盘"，不是函数写完挂在模块里 ----
   // 现场那一条命令之所以能印「条子距今 14 分钟」，正是因为 probe() 从来没问过 mtime —— 加函数不等于接线。
   var wire = fs.readFileSync(__filename, 'utf8');
-  var pStart = wire.indexOf('function probe(');
-  var pBody = pStart < 0 ? '' : wire.slice(pStart, wire.indexOf('\nfunction ', pStart));
-  if (pStart < 0) bad.push('读不回 probe() 的函数体 —— 接线那一格没量到任何东西（AGENTS §2 #12）');
-  if (pBody.indexOf('fs.statSync(STAMP)') < 0) {
-    bad.push('probe() 里没有 `fs.statSync(STAMP)` —— 盘证那一维压根没接上盘，七格对撞全在合成读数上空转（AGENTS §5 自指空尺）');
+  var wireCode = stripComments.strip(wire);   // 提前剥一发：接线族与第三腿共用同一枚剥面（队列 #302）
+  // ⛔ 接线族一律问**有效行**（队列 #302）：裸面起切片时，注释里提一句 `fs.statSync(STAMP)` 就能把
+  //    没接盘的说成接了盘 —— 第三腿那一族（批次 469 摘刀）已为同一件事裁过口径，⛔ 一族两制。
+  //    `strip()` 带等长不变式（`tools/strip-comments.js`，第 45 项钉着），两面的下标可互换。
+  var pCodeAt = wireCode.indexOf('function probe(');
+  var pNextFn = pCodeAt < 0 ? -1 : wireCode.indexOf('\nfunction ', pCodeAt);
+  var pBodyCode = (pCodeAt < 0 || pNextFn < 0) ? '' : wireCode.slice(pCodeAt, pNextFn);
+  if (pCodeAt < 0) bad.push('剥完注释的源码里读不回 probe() 的函数体 —— 接线那一格没量到任何东西（AGENTS §2 #12）');
+  if (pBodyCode.indexOf('fs.stat' + 'Sync(STAMP)') < 0) {
+    bad.push('probe() 的**有效行**里没有 `fs.statSync(STAMP)` —— 盘证那一维压根没接上盘，七格对撞全在合成读数上空转（AGENTS §5 自指空尺；剥注释后比：注释里本来就写着这句话）');
   }
   // ⚠️ needle 里那对引号**运行时拼**：判据自己那一行也写着 `hasFlag('recheck')`，
   //    直接写死的 needle 会被检查器自身的源码命中 ⇒ 掰断 CLI 也照样绿（反向验证实测出来的）。
   var rcNeedle = 'hasFlag(' + "'recheck'" + ')';
-  var cliAt = cliAnchorAt(wire);
-  var cliBody = cliAt < 0 ? '' : wire.slice(cliAt);
-  if (cliAt < 0) bad.push('读不回 CLI 那一段（行首的 require.main 锚点没了）—— 接线那一格没量到任何东西，单独占一格');
+  // ⛔ 锚点与切片都不许问裸面（队列 #302，口径同批次 469 的第三腿那一族）：裸面那一枚 `wire.indexOf(` +
+  //    "'if (require.main")` 还有一层自指 —— 本文件里搜锚点的那行字符串本身就会被命中，切片会把判据自己的源码
+  //    算进"CLI 那一路"（批次 478 摘刀 K1 实测：修前摘掉 CLI 那一发仍 123／123 全绿）。
+  var cliCodeAt = cliAnchorAt(wireCode);
+  var cliCode = cliCodeAt < 0 ? '' : stripComments.strip(wire.slice(cliCodeAt));
+  if (cliCodeAt < 0) bad.push('剥完注释的源码里读不出行首那一句 `if (require.main === module)` —— CLI 接线那一格没有可比的东西，单独占一格');
   // 两枚 needle 逐枚点名（⛔ 合成一句）：合并成"缺一"时，**哪一半不承重**量不到 —— 队列 #289 的 K1 就这么躲过去的。
   // needle 一律运行时拼：判据自己那一行不许成为自己的证人（同下面 rcNeedle 那对引号的口径）。
-  var missSwitch = cliAt >= 0 && cliBody.indexOf(rcNeedle) < 0;
-  var missCensus = cliAt >= 0 && cliBody.indexOf('recheckCensus' + '(') < 0;
+  var missSwitch = cliCodeAt >= 0 && cliCode.indexOf(rcNeedle) < 0;
+  var missCensus = cliCodeAt >= 0 && cliCode.indexOf('recheckCensus' + '(') < 0;
   if (missSwitch || missCensus) {
     bad.push('CLI 里没有 `--recheck` 那一发接线（缺' + (missSwitch ? '开关' : 'recheckCensus 调用') +
       '）—— 复跑对账只是模块里的函数，命令行上没人执行得到（同 §1.05 --quiet 那一族）');
   }
   // 两发才是"复跑"：只 probe 一发再和自己对撞 = 恒绿（§5「判据自指 = 永远绿的空尺」在这一维的形状）
-  var probeCalls = (cliBody.match(/probe\(probeOpts\)/g) || []).length;
+  var probeCalls = (cliCode.match(/probe\(probeOpts\)/g) || []).length;
   if (probeCalls < 2) {
     bad.push('CLI 起手那一路只 probe 了 ' + probeCalls + ' 发 —— `--recheck` 要的是**再问一发**，' +
       '拿同一发读数和自己对撞，漂移结构上量不到');
@@ -2872,9 +2880,8 @@ function selftest() {
   // ---- 第三腿的接线（批次 470 / 队列 #281）：函数写完挂在模块里 ≠ 起手那一发真读了远端 ----
   // 与上面 corr／recheck 那一族同一手法，且**一律先剥注释**：批次 469 摘刀实测，不剥注释时
   // 把承重那一行整段注释掉，针脚照旧被注释里的字喂饱（AGENTS §5「判据自指 = 永远绿的空尺」）。
-  var wireCode = stripComments.strip(wire);
-  var pCodeAt = wireCode.indexOf('function probe(');
-  var pBodyCode = pCodeAt < 0 ? '' : wireCode.slice(pCodeAt, wireCode.indexOf('\nfunction ', pCodeAt));
+  // `wireCode` 已在读回源码那一行之后剥好（队列 #302 把接线族也接到同一枚剥面上，⛔ 剥第二遍）。
+  // probe() 那枚切片（`pCodeAt`／`pBodyCode`）已在上面接进剥面那一发时算好（队列 #302），⛔ 在同一函数里算第二遍。
   var rvNeedle = 'remoteVerdict' + '(';                    // 运行时拼：判据自己那行不许成为自己的证人
   var ggNeedle = 'gatherRemote' + '(';
   if (pBodyCode.indexOf(rvNeedle) < 0 || pBodyCode.indexOf(ggNeedle) < 0) {
@@ -2892,11 +2899,10 @@ function selftest() {
   }
   // ---- 切片锚自指那一格（批次 478 / 队列 #289）----
   // 判据只认形状，不认「这串字在不在」：**切片里若含它自己那一行定义**，起点就一定落在判据那一段里 ⇒ 早了。
-  // 三枚切片锚一起问（probe 那两枚今天没坏，但坏法与 CLI 这一枚同形：判据写在目标之前）。
+  // 两枚一起问（批次 491 之后只剩这两枚承重切片；坏法同形：判据写在目标之前）。
   var SLICE_MARKS = [
-    ['probe() 的切片', pBody, 'var pSt' + 'art = '],
-    ['probe() 剥注释后的切片', pBodyCode, 'var pCo' + 'deAt = '],
-    ['CLI 那一路的切片', cliBody, 'var cl' + 'iBody = ']
+    ['probe() 的切片（剥注释面）', pBodyCode, 'var pCo' + 'deAt = '],
+    ['CLI 那一路的切片（剥注释面）', cliCode, 'var cl' + 'iCode = ']
   ];
   var selfAnchored = [];
   SLICE_MARKS.forEach(function (m) {
@@ -2936,14 +2942,24 @@ function selftest() {
     bad.push('`cliAnchorAt` 认了非行首的命中 —— 它已退化成 indexOf，上面那一格随之失效（队列 #289 的根因回潮）');
   }
 
-  var cliCode = '';
-  var cliCodeAt = cliAnchorAt(wireCode);
-  if (cliCodeAt < 0) {
-    bad.push('剥注释后的源码里读不出行首那一句 `if (require.main === module)` —— CLI 接线那一格没有可比的东西（' +
-      '⛔ 不能拿 `wire.indexOf(' + "'if (require.main" + ")` 当锚点：那一发自指的是本文件里搜锚点的那行字符串本身，" +
-      '切片会把判据自己的源码也算进"CLI 那一路"（批次 478 摘刀 K1 实测：修前摘掉 CLI 那一发仍 123／123 全绿）');
+  // 两脸必须分家才有证人（队列 #302）：同一枚合成源，把真接线摘掉、只在**注释**里留一句 `recheckCensus()` ——
+  // 裸面命中（＝读裸面的判据会静默通过）、剥面命中不到（＝现在这一格会红）。两形同侧＝这一格只是在自证（§5 空心绿）。
+  var fx302 = 'if (require.main === module) {' + '\n' + '  hasFlag(' + "'recheck'" + ');' + '\n' +
+              '  // recheckCensus' + '();' + '\n' + '}';
+  var fx302Code = stripComments.strip(fx302);
+  var fx302At = cliAnchorAt(fx302);
+  var fx302CodeAt = cliAnchorAt(fx302Code);
+  var censNdl302 = 'recheckCensus' + '(';
+  if (fx302At < 0 || fx302CodeAt < 0) {
+    bad.push('302 那枚两脸夹具自己读不出锚点（裸面 ' + fx302At + '／剥面 ' + fx302CodeAt +
+      '）—— 这一格没有可比的东西，不许塌进"通过"');
   } else {
-    cliCode = stripComments.strip(wire.slice(cliCodeAt));
+    var rawFeeds = fx302.slice(fx302At).indexOf(censNdl302) >= 0;
+    var codeFeeds = fx302Code.slice(fx302CodeAt).indexOf(censNdl302) >= 0;
+    if (!rawFeeds || codeFeeds) {
+      bad.push('两脸没分开（裸面命中 ' + rawFeeds + '／剥面命中 ' + codeFeeds +
+        '）—— 要的是"注释喂饱裸面、剥面读不到"；同侧说明接线那一格量的是别的东西，剥注释这一步等于白剥');
+    }
   }
   var nrNeedle = 'hasFlag(' + "'no-remote'" + ')';
   if (cliCode.indexOf(nrNeedle) < 0) {
