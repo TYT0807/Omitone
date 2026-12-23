@@ -2234,15 +2234,30 @@ f 登记面（本页三个 token 与 AGENTS.md §5 那句规矩指到的出口�
 `require` 那句写成等价形（原句躺进块注释）、把导出那两枚键各加一对括号、把 `windowMin` 整段挪进行尾注释、
 把取证件那一发整行注释掉，修前 `node tools/check.js` 对这四发**一句都没提**（证件
 `.workbuddy/probe287-before-1fd1c8df.log`，修后同名去掉 `before` 的那份逐条点名、还原复绿）。
-落点统一换到薄委托 `wiringFace()`（⛔ 第二份剥注释实现：它只有 `stripComments` 那一手），共 **9** 枚面 ——
-现读 `grep -c "wiringFace(" tools/check.js` 数定义那一枚与夹具那一发。⛔ **字样对账那一族不换面**：
+落点统一换到薄委托 `wiringFace()`（⛔ 第二份剥注释实现：它只有 `stripComments` 那一手），共 **10** 枚面 ——
+批次 489 补进第 10 枚 `checkReleaseRetryBackoff` 的 `srcWiring`；枚数别抄，现读名单本体
+`grep -n "WIRING_FACE_ROSTER = " -A 5 tools/check.js`（那句「名单共 N 枚」只在红的时候印，⛔ 拿它当绿时的读数），
+面数现读 `grep -c "wiringFace(" tools/check.js` 数定义那一枚与夹具那一发。⛔ **字样对账那一族不换面**：
 它们的语义就是 presence，现场证人在本段上面那几行 —— 「用法头有没有提条子里那句 `claimedAt=`」读的仍是
 裸面（现读 `grep -n "hHeaderEnd = srcTxt" tools/check.js`），它证的正是注释；换上剥注释面等于把判据自己抽空。
 名单由第 45 项那一格点名钉（**手敲**），逐枚核三件事：面确实从 `wiringFace` 取、面真有人消费
 （`面.` 与 `.test(面)` 两形都算，只认前一形会把「面成了摆设」读成「面都对」）、`wiringFace` 没退化成
 原样返回（一枚合成夹具：三处 `require` 字样只该数到 1）；`check.js` 自己读不回单独占一格。
-**这一轮没收完的**：`integration-test.js` 那 468 枚裸面字样针脚、以及第 45 项之外那几处「某尺自带 N 格」
-的计数对账 —— 排进队尾，别当接线族已经整体到位。
+**批次 489 量回来的分档口径（队列 #300）**：同一枚变量上既挂「函数体切片比先后」（接线）又挂「那句格名在不在」
+（字样）时，⛔ 整枚换面 —— 先逐枚量。现场：`checkReleaseRetryBackoff` 34 枚切片体针脚与全文计数在裸面、
+剥面两面**一枚都不差**（现读 `node .workbuddy/faces489b-1fd1c8df.js`，等长不变式同发打印），所以换面不抽掉任何一格。
+三发注入（现读 `python .workbuddy/knife489-1fd1c8df.py before`，证件 `.workbuddy/probe300-before-1fd1c8df.log`）：
+把 `swapAsset()` 那发 DELETE 整行注释掉、把 `cmdPreview()` 的回读那一发改成**行尾**块注释 —— 修前 `check.js`
+两句都没提（那一格此时只剩一枚手写的行过滤，只滤行首 `//` 与 `*`，行尾注释照旧漏），修后逐条点名，
+且第三发（往块注释里塞一枚假的 `await swapAsset(rel.id, w, data, …)` 调用）修前被注释顶成**假红**、修后不再说话。
+同一次交掉了 `pvCode` 那枚手写行过滤（那是第二把剥注释尺，口径同 AGENTS §5）—— 名单里那一枚现读
+`grep -n "checkReleaseRetryBackoff., .srcWiring" tools/check.js`。⚠️ 普查那件（`.workbuddy/evid476-1fd1c8df.js`）
+以前只认 `stripComments`／`.strip(`，把 `fbWiring` 两枚**已经走剥面**的针脚报成裸面 —— 队列 #300 登记的那「3 枚裸面」
+里有 2 枚是这么来的；现修后认 `wiringFace(`，且补了第二趟「派生面」继承源变量的目标，同名变量印 `‡同名`
+（面按变量名归属，目标串了别当事实）。
+**这一轮没收完的**：`integration-test.js` 那 468 枚裸面字样针脚、第 45 项之外那几处「某尺自带 N 格」
+的计数对账、以及那把找面的普查件至今住在 `.workbuddy/` 里（一次性取证，没挂进 `npm run check` ——
+名单靠手敲，就还没人替新落点自动报裸面）—— 排进队尾，别当接线族已经整体到位。
 
 ## audit-agents-cell-claims.js（第 47 项）
 

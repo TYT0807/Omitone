@@ -10789,6 +10789,12 @@ function checkReleaseRetryBackoff() {
     bad.push(TOOL + ' 读不出来：' + String((e && e.message) || e) + ' —— 尺读不到源码时不许当成通过');
   }
 
+  // 队列 #300 分档（批次 489）：这一族每一枚针脚问的都是「那一发调用／导出还在不在、先后排没排对」，
+  // 证人若是裸面，被注释掉的那一行照样算证人（现场三发注入见 tools/README 第 45 项那一段）。量回的分档结论：
+  // 本函数 34 枚切片体针脚与全文计数在两面**一枚都不差**（`.workbuddy/faces489b-1fd1c8df.js`），所以整族走剥过的面
+  // 不抽掉任何一格；⛔ 别把这套照抄到字样对账那一族 —— 那些针脚证的正是注释本身，换了面等于把判据自己抽空。
+  var srcWiring = wiringFace(src);
+
   // ---- a. 逐格对照**在这里真跑一次**，格数从它自己打印的那行读回来（不许手抄，同批次 142/151）----
   var selfCells = null;
   var selfErr = null;
@@ -10829,12 +10835,12 @@ function checkReleaseRetryBackoff() {
 
   if (src) {
     // ---- b. 真接线：判据必须长在 api() 身上，不是躺在文件里没人调 ----
-    var at = src.indexOf('async function api(method, urlPath, body)');
+    var at = srcWiring.indexOf('async function api(method, urlPath, body)');
     var body = '';
     if (at < 0) {
       bad.push('切不出 `api()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
     } else {
-      var after = src.slice(at);
+      var after = srcWiring.slice(at);
       // ⚠️ 这份文件是 CRLF（批次 146 量过），拿 '\n}\n' 去切永远切不到 —— 先归一换行再找顶格的收口
       var endAt = after.search(/\r?\n\}\r?\n/);
       if (endAt < 0) bad.push('`api()` 的函数体收不了口（结尾不是顶格的 `}`）—— 切不出来就当读不出');
@@ -10857,9 +10863,9 @@ function checkReleaseRetryBackoff() {
     }
 
     // ---- c. 两张表各只有一份真源，且幂等表不许把 POST 收进去 ----
-    var delayAssign = (src.match(/var\s+API_RETRY_DELAYS_MS\s*=/g) || []).length;
+    var delayAssign = (srcWiring.match(/var\s+API_RETRY_DELAYS_MS\s*=/g) || []).length;
     if (delayAssign !== 1) bad.push('退避表 `API_RETRY_DELAYS_MS` 全文件有 ' + delayAssign + ' 处赋值（要恰好 1）—— 两份真源必然各自漂移');
-    var idem = src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/);
+    var idem = srcWiring.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/);
     if (!idem) bad.push('读不出幂等表 `API_IDEMPOTENT_METHODS` —— 读不出不许当"没这一族"');
     else {
       var verbs = idem[1].replace(/['"\s]/g, '').split(',').filter(Boolean);
@@ -10872,13 +10878,13 @@ function checkReleaseRetryBackoff() {
     }
 
     // ---- d. 只读闸没被"顺手放宽" ----
-    // ⚠️ needle 要挑**只在代码那一行**出现的拼接形状 —— 光 needle「远端没有分支」时，
-    //   文件头那段散文（`:31` / `:176`）会替它兜着，把真消息改掉也照样绿（§5「注释也照样进证据」同一族）。
-    if (src.indexOf("'远端没有分支 ' + branch + '（'") < 0) {
+    // 这一族原先靠「挑一枚只在代码那一行出现的拼接形状」绕开文件头那段散文（`:31` / `:176` 会替真消息兜着）；
+    // 换面之后那层绕行不再是唯一防线 —— 散文与注释都不能作证（队列 #300；绕行的来历仍见 §5「注释也照样进证据」同一族）。
+    if (srcWiring.indexOf("'远端没有分支 ' + branch + '（'") < 0) {
       bad.push('「远端没有分支」那句判定不在源码里了 —— 这一族是"网络抖动 vs 分支真没有"唯一的分界，删了它重试就会把缺分支读成发版成功');
     }
     ['404 一个字不重试', '403 / 401 不靠重试解决', 'POST 传输层断**不**重发'].forEach(function (needle) {
-      if (src.indexOf(needle) < 0) {
+      if (srcWiring.indexOf(needle) < 0) {
         bad.push('自测里少了「' + needle + '」那一格 —— 该格被删后，"把 404 重试成最终通了"或"重发写请求"都不会再有人证');
       }
     });
@@ -10905,44 +10911,42 @@ function checkReleaseRetryBackoff() {
     // ---- f. 预览 tag 落点（批次 298，队列 #106）：四态判据必须真长在 cmdPreview 身上 ----
     // 现场起因：批次 296 那一轮 `preview` 的日志只印「远端 exp/1.3.3 = 7a03c62」，**本地头从头到尾没印过**，
     // 于是"tag 会不会停在上一发提交上"这一格在盘上读不出来 —— 症状不是坏，是**读不出还被当成成功**。
-    var pvAt = src.indexOf('async function cmdPreview() {');
+    var pvAt = srcWiring.indexOf('async function cmdPreview() {');
     var pvBody = '';
     if (pvAt < 0) {
       bad.push('切不出 `cmdPreview()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
     } else {
-      var pvAfter = src.slice(pvAt);
+      var pvAfter = srcWiring.slice(pvAt);
       // ⚠️ 同样先归一换行再找顶格收口（这份文件是 CRLF，拿 '\n}\n' 去切永远切不到）
       var pvEnd = pvAfter.search(/\r?\n\}\r?\n/);
       if (pvEnd < 0) bad.push('`cmdPreview()` 的函数体收不了口 —— 切不出来就当读不出');
       else pvBody = pvAfter.slice(0, pvEnd);
     }
     if (pvBody) {
-      // 挂载问句只对着**有效行**：整段 indexOf 抓不住"把调用行注释掉"这一发偷懒（批次 465 摘刀现场，
-      // 同一族还包含下面那几格静态问句 —— 针脚在函数体里，注释掉以后子串照旧躺在原处）。
-      var pvCode = pvBody.split('\n').filter(function (r) {
-        var t = r.replace(/^\s+/, '');
-        return t.indexOf('//') !== 0 && t.indexOf('*') !== 0;
-      }).join('\n');
+      // 挂载问句只对着**有效行**（批次 465 摘刀现场：整段 indexOf 抓不住"把调用行注释掉"这一发偷懒）。
+      // 这一格以前自己写了一份「只滤掉行首 // 与 *」的行过滤 —— 那是第二把剥注释尺，且实测拦不住
+      // **行尾**注释（注入 `.workbuddy/probe300-before-1fd1c8df.log` 的 I3：把回读那一发改成行尾块注释，
+      // 修前 check.js 一句没提）。面已经在切片之前剥过，体本身就剩有效行，⛔ 再抄一份行过滤。
       ['previewHeadVerdict(', 'previewHeadNotice(', 'previewReadbackNotice(', 'previewLocalTagNotice('].forEach(function (fn) {
-        if (pvCode.indexOf(fn) < 0) {
+        if (pvBody.indexOf(fn) < 0) {
           bad.push('`cmdPreview()` 不再调用 `' + fn.slice(0, -1) + '` —— 四态判据从函数外面看等于没接，' +
             '发完照样打印成功，只是日志读不出 tag 落在哪');
         }
       });
-      if (pvCode.indexOf('if (remoteHead !== localHead) {') >= 0) {
+      if (pvBody.indexOf('if (remoteHead !== localHead) {') >= 0) {
         bad.push('`cmdPreview()` 里还留着裸的 `if (remoteHead !== localHead)` —— 两态判据会把"短号显示串"与"REST 回退重签"' +
           '都读成"本轮没推"（§2 #12 禁止压成两态）');
       }
-      if (pvCode.indexOf('if (headNotice.fatal)') < 0) {
+      if (pvBody.indexOf('if (headNotice.fatal)') < 0) {
         bad.push('`cmdPreview()` 没按 `fatal` 那半截挡线 —— behind / unreadable 两态只剩一句话、不再拦线上动作');
       }
-      if (pvCode.indexOf("'本地 HEAD") < 0 || pvCode.indexOf("'tag 落点判定 '") < 0) {
+      if (pvBody.indexOf("'本地 HEAD") < 0 || pvBody.indexOf("'tag 落点判定 '") < 0) {
         bad.push('`cmdPreview()` 不再把**本地头**与那一格的判定印进日志 —— 队列 #106 要的正是"日志能读出这一发的 tag 落在哪"');
       }
-      if (pvCode.indexOf('readbackErr = eRead.message') < 0) {
+      if (pvBody.indexOf('readbackErr = eRead.message') < 0) {
         bad.push('`cmdPreview()` 的回读把异常咽了（没留下原因）—— 「复查没做成」与「tag 没移动」必须分得开（§2 #12）');
       }
-      if (pvCode.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
+      if (pvBody.indexOf("+ '\\n  → 预览包的源码要能在仓库里找得到") < 0) {
         bad.push('挡线那句不再点名「工具不替你 push」—— 自动替人 push 会把未审的提交推上线（队列 #106 明确排除的做法）');
       }
     }
@@ -10988,12 +10992,12 @@ function checkReleaseRetryBackoff() {
     // 撞上 fetch failed 时下载口空了约 25 秒，用户点下载看到的是 404。
     // 这一格钉的是**先后**，不是「有没有报错」—— 顺序摆对了，任何一次中断都只剩「暂存件躺在服务器上」，
     // 旧附件照旧在位；顺序倒了既不报错也不留日志，只在那一段窗口里让所有人下不到包。
-    var swAt = src.indexOf('async function swapAsset(relId, w, data, label) {');
+    var swAt = srcWiring.indexOf('async function swapAsset(relId, w, data, label) {');
     var swBody = '';
     if (swAt < 0) {
       bad.push('切不出 `swapAsset()` 的函数体（那句签名变了）—— 下面几格全部失去证人，不许静默跳过');
     } else {
-      var swAfter = src.slice(swAt);
+      var swAfter = srcWiring.slice(swAt);
       // 同样按「顶格收口」切，且先归一换行（这份文件是 CRLF，拿字面换行加花括号去切永远切不到）
       var swEnd = swAfter.search(/\r?\n\}\r?\n/);
       if (swEnd < 0) bad.push('`swapAsset()` 的函数体收不了口 —— 切不出来就当读不出，不许当成通过');
@@ -11023,36 +11027,36 @@ function checkReleaseRetryBackoff() {
         bad.push('`swapAsset()` 不再说「旧附件照旧在位」—— 挡下的那一发到底有没有把下载口腾空，只剩人自己猜（§2 #12）');
       }
       // 只许有一条路：三个落点都走 helper，helper 之外不许再出现「删附件」，也不许有第二处传字节。
-      var dgAt = src.indexOf('async function dropAssetQuietly(');
+      var dgAt = srcWiring.indexOf('async function dropAssetQuietly(');
       var dgBody = '';
       if (dgAt < 0) {
         bad.push('切不出 `dropAssetQuietly()` —— 它是 helper 家族里唯一合法的「静默清暂存件」出口，读不到就当没有尺');
       } else {
-        var dgAfter = src.slice(dgAt);
+        var dgAfter = srcWiring.slice(dgAt);
         var dgEnd = dgAfter.search(/\r?\n\}\r?\n/);
         if (dgEnd < 0) bad.push('`dropAssetQuietly()` 的函数体收不了口 —— 切不出来就当读不出');
         else dgBody = dgAfter.slice(0, dgEnd);
       }
       if (dgBody) {
         // 把两个 helper 的正文从全文里摘掉，剩下的就是「命令层」—— 那里出现删附件就等于从后门绕回旧顺序。
-        var swRest = src.replace(swBody, '').replace(dgBody, '');
+        var swRest = srcWiring.replace(swBody, '').replace(dgBody, '');
         var strayDel = (swRest.match(/api\(\s*'DELETE'\s*,\s*base\s*\+\s*'\/releases\/assets\//g) || []).length;
         if (strayDel > 0) {
           bad.push('两个 helper 之外还有 ' + strayDel + ' 处「删附件」调用 —— 三个落点只要有一处退回自己删，' +
             '「先删后传」就能绕开这一族，而它不报错');
         }
       }
-      var upPosts = (src.match(/\/assets\?name=/g) || []).length;
+      var upPosts = (srcWiring.match(/\/assets\?name=/g) || []).length;
       if (upPosts !== 1) {
         bad.push('全文件传字节的 POST 有 ' + upPosts + ' 处（应为 1）—— 第二处上传等于第二把尺：' +
           '「证到位才删旧」只装在其中一处时，另一条路照样是裸的');
       }
-      var throwOnce = (src.match(/throw new Error\('附件上传失败/g) || []).length;
+      var throwOnce = (srcWiring.match(/throw new Error\('附件上传失败/g) || []).length;
       if (throwOnce !== 1) {
         bad.push('「附件上传失败」那一句出口有 ' + throwOnce + ' 处（应为 1）—— 上传的失败出口一分叉，' +
           '每一支各自决定要不要动旧附件，#136 那 25 秒就会从另一支漏出来');
       }
-      var swapCalls = (src.match(/await swapAsset\(rel\.id, w, data, /g) || []).length;
+      var swapCalls = (srcWiring.match(/await swapAsset\(rel\.id, w, data, /g) || []).length;
       if (swapCalls !== 3) {
         bad.push('三个落点里只有 ' + swapCalls + ' 处真调 `swapAsset()`（应为 3：release / replace-asset / preview）—— ' +
           '少一处就是那一条命令还走在旧顺序上，而它一个字都不报错');
@@ -11976,7 +11980,7 @@ function checkCommentStripper() {
     ['checkConcurrencyGate', 'srcWiring'], ['checkLivePointers', 'selfWiring'],
     ['checkTokenPolicy', 'selfWiring'], ['checkCommentStripper', 'selfWiring'],
     ['checkRingRestated', 'selfWiring'], ['checkRuleShape', 'selfWiring'],
-    ['checkLedgerPointers', 'selfWiring']];
+    ['checkLedgerPointers', 'selfWiring'], ['checkReleaseRetryBackoff', 'srcWiring']];
   var faceWired = 0, faceNaked = [];
   if (!selfSrc) {
     bad.push('读不回 check.js 自己 —— 接线族那几枚扫的什么面量不到，单独占一格，不许塌进"面都对"（§2 #12）');
@@ -12011,7 +12015,7 @@ function checkCommentStripper() {
         '\n      注释掉的调用行仍然算证人 —— 那正是队列 #280／批次 465 的假绿形状；要改的是那一枚面，' +
         '⛔ 把名单删短、也⛔ 顺手把字样对账那一族一起换面');
     }
-    // 夹具：wiringFace 退化成原样返回时，名单那九枚其实还是裸面
+    // 夹具：wiringFace 退化成原样返回时，名单里那些枚其实全是裸面（枚数由上面那句「名单共 N 枚」自己打印）
     var fx45 = "var a = require('./x.js');\n// var b = require('./x.js');\n/* var c = require('./x.js'); */";
     if (wiringFace(fx45).split("require('./x.js')").length - 1 !== 1) {
       bad.push("wiringFace 没真剥（夹具里三枚只该数到 1）—— 名单形同虚设，接线族又回到「注释也算证人」");

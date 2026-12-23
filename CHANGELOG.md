@@ -4,6 +4,21 @@
 1.0.2 之前的记录未留存。
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
+### 批次 489 · 2026-12-23 · 队列 #300 拆盘：换附件的先后钉在**裸面**上 —— 把 DELETE 整行注释掉，它照样说"顺序对"
+
+- **这一枚以前卡在哪**：第 42 项 `checkReleaseRetryBackoff` 拿 `tools/github-release.js` 的裸面当证人，同一枚 `src` 上既问「函数体里三枚落点的先后」（接线）又问「那句自测格名在不在」（字样）。现场注入证明接线那一半是空的：把 `api('DELETE', base + '/releases/assets/' + old.id)` 整行注释掉，`node tools/check.js` 对「三个落点读不齐」「顺序倒了」**两句都没提**（`.workbuddy/probe300-before-1fd1c8df.log`）—— 字面照旧躺在切片里，先后照算"对"；把 `cmdPreview()` 的回读那一发改成**行尾**块注释同样没提，因为那一格只挡行首的 `//` 与 `*`。
+- **分档是量出来的，不是猜的**：动手前逐枚问「这串字剥完还在吗」—— 34 枚切片体针脚加全文计数在两面**一枚都不差**，等长不变式同发打印「过」（现读 `node .workbuddy/faces489b-1fd1c8df.js`，落盘 `.workbuddy/evid489c-1fd1c8df.log`）。所以整族换面**不抽掉任何一格**；⛔ 把这套照抄进字样对账那一族 —— 那些针脚证的正是注释本身（口径现读 `grep -n "字样对账那一族不换面" tools/README.md`）。
+- **落法（六件套①）**：加 `var srcWiring = wiringFace(src);`，b／c／d／f／g 五族针脚整体走那一枚面；名单登记到第 10 枚（现读 `grep -n "checkReleaseRetryBackoff., .srcWiring" tools/check.js`；枚数现读名单本体
+`grep -n "WIRING_FACE_ROSTER = " -A 5 tools/check.js` —— 那句「名单共 N 枚」只在红的时候印，⛔ 当绿时的读数、
+也⛔ 往文档抄数）。同一次交掉 `pvCode` 那枚手写的行过滤 —— 它是第二把剥注释尺（AGENTS §5），且实测拦不住行尾注释。
+- **抬层当场被邻居尺挡下一发**：我先写的是 `src ? wiringFace(src) : ''`，第 45 项 e2 那一格只认薄委托那一形，当场点名「`checkReleaseRetryBackoff` 的 srcWiring 不是从 wiringFace 取的（回潮成裸面）」（`.workbuddy/check489-1fd1c8df.log`）。改的是**我的落法**，⛔ 放宽那一格 —— 它正是靠形状认账的。
+- **反向验证（三发齐，含假红方向与绿控）**：同一把刀跑两面（现读 `python .workbuddy/knife489-1fd1c8df.py before`）。修前：前两发**都没提**，第三发（往块注释里塞一枚假的 `await swapAsset(rel.id, w, data, …)`）反被注释顶成**假红**「只有 4 处真调」；修后：前两发逐条点名（`删旧附件=-1`、`不再调用 previewReadbackNotice`），第三发不再说话（`.workbuddy/probe300-after2-1fd1c8df.log`，FAIL **1** 条）；还原后 `node tools/check.js` CHECK_EXIT=**0** 是绿控。注入落在 `tools/github-release.js`，逐字节还原复量 **CRLF 3492／0**、211694 字节、`git status` 该份干净。
+- **普查那件的两枚假计（看板原文改正）**：队列 #300 登记「接线族裸面 3 枚」，其中 2 枚（`fbWiring` 那两针）其实**早已走剥面** —— 普查只认 `stripComments`／`.strip(`，把 `wiringFace(` 取的面报成裸面。修后它认 `wiringFace(`，并补了第二趟让派生面继承源变量：接线族裸面 **0 枚**／已剥面 **50 枚**（修前 3／3），字样族 635／82，合计 **767** 枚（修前 721）。⚠️ 面按**变量名**归属，同名只认先定义那一行（现场：那几枚印成 `tools/browser-e2e.js`，真源是 `tools/github-release.js`），普查现在自己印 `‡同名` 但**不判**。
+- **计数回填**：三本账不动（集成 **1313／1313**、worker **155**、e2e **176 场景／1914 项**）；改动全在 `tools/` ⇒ 进包 **0** 处，用户侧无可见变化。
+- **卫生**：本轮一次性件全部带会话号后缀（`knife489-1fd1c8df.py`／`faces489-1fd1c8df.js`／`faces489b-1fd1c8df.js`／`wb489-1fd1c8df.py`／`evid489*-1fd1c8df.log`／`probe300-*-1fd1c8df.log`／`check489*-1fd1c8df.log`／`test489-1fd1c8df.log`）；注入件已逐字节还原，`%TEMP%` 无新留目录。
+- 尺面 **13909 行／地板总和 450／20 枚**（现读 `node tools/audit-floor-series.js`；本轮 `tools/check.js` 从 CRLF 13904／0 长到 **13908／0**，`tools/README.md` **2612／0**，两形差的那 1 枚是尾部空元素，⛔ 混用）
+- **门面**：不用补（理由：本轮改动全在 `tools/` 的自检与工具页，门面那一页与装扩展的人拿到的字节都没变；说明书、包内容、版本号一律未动）
+- **发布腿（六件套⑥；数字全部从盘上读回，非手敲）**：待回写 —— 主发那一枚先提交 `tools/` 两件加台账两份，再回写本节。
 ### 批次 488 · 2026-12-23 · 队列 #299 拆盘：重印那一发当场比账，比的却只有工作树那一页 —— 门面写了页数它一声不吭
 
 - **这一枚以前卡在哪**：批次 475 给 `npm run manual` 立了「换产物即比账」，可那一发交进判定的只有工作树那一份（`pageGate` 里 `auditPages([工作树], false)`）；同一件事在 `npm run check` 第 34 项第 6 格从批次 472 起是**两页都比**的。于是门面 `main:README.md` 写了一个与 `main:使用说明.pdf` 自相矛盾的页数时，重印收尾照旧印「判定 match」退 0 —— 「改产物那一发」与「巡检那一发」对同一格给出两种答案（AGENTS §2 #23 那一族：同一份账两处基准不同）。登记时门面当场是 0 处承诺，所以这一维**当时抓不到东西**；本轮收的是那一格本身，不是等它下一次漏。
