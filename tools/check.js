@@ -11341,6 +11341,111 @@ function checkReleaseRetryBackoff() {
     }
   }
 
+  // ---- i. 通路预检（批次 497，队列 #308）：`git push` 那句 Failed to connect 得先分格再联网 ----
+  // 这一族管三件事：预检的判据自测真跑、预检真的接在第一次联网之前、以及它只是打印（⛔ 拦线）。
+  var rpBad = [];
+  var rpCells = null;
+  var rpSelfErr = null;
+  var rpSrc = '';
+  var rpTool = 'tools/route-probe.js';
+  try {
+    rpSrc = fs.readFileSync(path.join(__dirname, '..', rpTool), 'utf8');
+  } catch (e) {
+    rpBad.push(rpTool + ' 读不出来：' + String((e && e.message) || e) + ' —— 读不到源码不许当成通过（§2 #12）');
+  }
+  for (var rpAttempt = 0; rpAttempt < 2; rpAttempt++) {
+    var rpRun = spawnSync(process.execPath, [path.join(__dirname, 'route-probe.js'), 'selftest'],
+      { encoding: 'utf8', timeout: 60000 });
+    rpSelfErr = rpRun.error || null;
+    if (!rpRun.error || rpRun.error.code === 'ETIMEDOUT') {
+      if (rpRun.status !== 0) {
+        rpSelfErr = new Error('退出码 ' + rpRun.status + '，末行=' +
+          JSON.stringify(String(rpRun.stdout || '').trim().split(/\r?\n/).pop()));
+      } else {
+        var rpMc = String(rpRun.stdout || '').match(/自测通过（共 (\d+) 格）/);
+        if (!rpMc) {
+          rpSelfErr = new Error('没打印那句「自测通过（共 N 格）」，末行=' +
+            JSON.stringify(String(rpRun.stdout || '').trim().split(/\r?\n/).pop()));
+        } else rpCells = Number(rpMc[1]);
+      }
+      break;
+    }
+  }
+  if (rpSelfErr) {
+    bad.push('通路预检的逐格对照没跑成：' + rpSelfErr.message + ' —— 这一格不许因自测红就早退（同 h 族口径）');
+  }
+  var ROUTE_SELF_MIN_CELLS = 42;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）
+  if (rpCells === null && !rpSelfErr) {
+    bad.push('通路预检的格数读不出（既没红也没打印那句）—— 单独占一格，不许当 0 格通过');
+  } else if (rpCells !== null && rpCells > ROUTE_SELF_MIN_CELLS) {
+    bad.push('通路预检的地板比实跑松了 ' + (rpCells - ROUTE_SELF_MIN_CELLS) + ' 格（下限 ' + ROUTE_SELF_MIN_CELLS +
+      '，实跑 ' + rpCells + '）—— 钉到实跑，或写明为什么留余量（批次 459 那一族口径）');
+  } else if (rpCells !== null && rpCells < ROUTE_SELF_MIN_CELLS) {
+    bad.push('通路预检只报了 ' + rpCells + ' 格（下限 ' + ROUTE_SELF_MIN_CELLS + '）—— 有格被删或跳过时「全绿」就没有内容');
+  }
+  if (src) {
+    var rpRequire = (srcWiring.match(/require\('.\/route-probe\.js'\)/g) || []).length;
+    var rpRequireFace = (src.match(/require\('.\/route-probe\.js'\)/g) || []).length;
+    if (rpRequire !== 1) {
+      bad.push('发版脚本里 require 通路预检有 ' + rpRequire + ' 处（应为 1）—— 接线被拆时预检整族静默消失，而裸面 ' +
+        rpRequireFace + ' 处说明它只是被注释掉了');
+    }
+    // 接线位置：预检必须在**第一次联网之前**。只比源码先后，不看注释、不看被注释掉的那一行。
+    var rpPushAt = srcWiring.indexOf('async function cmdPush(');
+    var rpPrevAt = srcWiring.indexOf('async function cmdPreview(');
+    if (rpPushAt < 0 || rpPrevAt < 0) {
+      bad.push('读不出 cmdPush/cmdPreview 的函数起点（' + rpPushAt + '/' + rpPrevAt + '）—— 接线先后这一维没法判，单独说话');
+    } else {
+      var rpPushBody = srcWiring.slice(rpPushAt, rpPrevAt);
+      var rpPrevBody = srcWiring.slice(rpPrevAt);
+      [['cmdPush', rpPushBody], ['cmdPreview', rpPrevBody]].forEach(function (pair) {
+        var callAt = pair[1].indexOf('routeProbe.precheck(');
+        var netAt = pair[1].search(/await api\(|await fetch\(/);
+        if (callAt < 0) {
+          rpBad.push(pair[0] + ' 里没有通路预检 —— 接线被摘掉时，日志又回到那句光秃秃的 Failed to connect');
+        } else if (netAt >= 0 && netAt < callAt) {
+          rpBad.push(pair[0] + ' 的预检排在第一次联网之后（预检在 ' + callAt + '、联网在 ' + netAt +
+            '）—— 排在后面就永远只能事后解释，事前那一句没了');
+        } else if (netAt < 0) {
+          rpBad.push(pair[0] + ' 里找不到联网那一句 —— 先后没法比，不许读成「预检在前面」');
+        }
+      });
+    }
+  }
+  if (rpSrc) {
+    var rpFace = wiringFace(rpSrc);
+    // 代理地址只许从命令行 / git config / 环境变量现读。写死一枚本机端口，就是把临时状态提交成永久事实。
+    var rpLoop = (rpFace.match(/127\.0\.0\.1/g) || []).length;
+    var rpNamed = (rpFace.match(/proxy\.example/g) || []).length;
+    if (rpLoop > 0) {
+      bad.push('通路预检源码里有 ' + rpLoop + ' 处回环地址字面量（应为 0）—— 同一枚扫描面在 ' + rpNamed +
+        ' 处命中具名占位符，证明这一扫真扫到了东西');
+    } else if (rpNamed === 0) {
+      bad.push('回环地址是 0 枚，但具名占位符也 0 枚 —— 扫描面本身没证人，0 不能当通过（§5：判据自指）');
+    }
+    // ⛔ 拦线：预检只打印。判定不许改退出码，也不许自己起进程退出。
+    var rpSelfAt = rpFace.indexOf('async function cmdSelftest(');
+    var rpExitHits = (rpFace.match(/process\.exit|process\.exitCode/g) || []).length;
+    var rpExitOutside = 0;
+    if (rpSelfAt < 0) {
+      bad.push('读不出 cmdSelftest 的起点 —— 退出码那一维没法分「自测里／自测外」，单独说话');
+    } else {
+      rpExitOutside = (rpFace.slice(0, rpSelfAt).match(/process\.exit|process\.exitCode/g) || []).length;
+      var rpExitInside = rpExitHits - rpExitOutside;
+      if (rpExitOutside > 0) {
+        bad.push('自测之外还有 ' + rpExitOutside + ' 处动退出码 —— 预检一旦能改退出码，它就从「只打印」变成第二把通道闸');
+      }
+      if (rpExitInside === 0) {
+        bad.push('自测里也一枚退出码都没有（' + rpExitHits + ' 处）—— 整份扫描面是空的，上面的 0 不算证');
+      }
+    }
+    var rpSaid = (rpFace.match(/console\.log\(/g) || []).length;
+    if (rpSaid === 0) {
+      bad.push('通路预检里一句打印都没有 —— 它不打印时，这一族只剩「读不出」而没人看得见');
+    }
+  }
+  rpBad.forEach(function (m) { bad.push(m); });
+
   // ---- h. 形状自证：本项自己不许退回「自测红 ⇒ 早退」那一形（队列 #160；口径同第 45/46 项读 check.js 自己）----
   var selfSrc42 = '';
   try {
@@ -11388,6 +11493,7 @@ function checkReleaseRetryBackoff() {
     ((src.match(/var\s+API_IDEMPOTENT_METHODS\s*=\s*\[([^\]]*)\]/) || ['', ''])[1].replace(/['"\s]/g, '')) +
     '（POST 不在其中）；预览 tag 落点 ' + pvCells + ' 格同样当场真跑，且四态判据接在 `cmdPreview()` 身上；' +
     '换附件先后 ' + swCells + ' 格当场真跑，且「传新 → 证到位 → 删旧 → 改名」的次序与三个落点只走 `swapAsset()` 都由源码顺序钉住；' +
+    '通路预检 ' + rpCells + ' 格当场真跑，且它接在 cmdPush/cmdPreview 第一次联网之前、只打印不拦线（队列 #308）；' +
     'AGENTS 与 tools/README 登记都在）');
 }
 

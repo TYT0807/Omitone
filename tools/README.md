@@ -60,6 +60,7 @@
 | `concat-page.js` | `npm run concat`（`npm run concat:check` 只比不改，已并入 `npm test`） | 把 `src/page/*.js` 按文件名排序拼回根目录的 `page.js` —— 那份是**构建产物**（扩展真正加载的是它，`content.js` 用 `getURL('page.js')` 注入），所以改代码改片段、别直接改产物，否则「改完立刻生效、下次拼接全丢」。被 `check.js` 第 14 项 `require`：拼接顺序与桥戳都从它要回来，不在 `check.js` 里抄第二份 |
 | `table-pack.js` | `node tools/table-pack.js --pack` / `--verify` / `--unpack` / `--stats` | 字形哈希表 `resources/table.json` ↔ `table.bin` 的打包、校验、还原（347 KB 文本压成 122 KB，占扩展体积的那一截全靠它）。`--verify` 由 `check.js` 第 6 项 `spawnSync` 跑，两者不一致即红 —— 用户下到的那一份必须与源对得上 |
 | `channel-gate.js` | `node tools/channel-gate.js check <cmd>`（`--selftest` 逐格对照，`check.js` 第 34 项钉这个） | 通道闸：稳定线与实验支线各自只能碰自己那条下载口 —— `release` / `replace-asset` 在支线上挡下，`preview` 只在支线上打得开。四条用户口径方向各不相同，判据只写在这一个文件里，`github-release.js` 与 `check.js` 都薄委托它；在别处重写「哪条线能干什么」就是抄第二份 |
+| `route-probe.js` | `node tools/route-probe.js probe`（`selftest` 逐格对照，**枚数不在本页抄** —— 由 `check.js` 第 42 项从它自己打印那一行读回来） | 发版线第一次联网之前量一次「到 `github.com` / `api.github.com` 到底通在哪」：`git push` 那句 `Failed to connect to github.com port 443` 至少压了四种成因，而 `api()` 的退避重试只对传输层抖动有效，它重试的正是同一条路。分格 `direct-live`／`direct-flaky`／`dns-pinned-dead`／`proxy-needed`／`unreachable`／`no-route`／`unreadable`，判据全住纯函数、现场只攒观测值。⛔ 只打印不拦线、⛔ 不写 hosts、⛔ 不写死任何一枚代理地址（代理只从 `--proxy=`／`git config`／环境变量现读）；接线由第 42 项钉，含「预检排在第一次联网之前」那一维 |
 | `audit-manual-log-names.js` | `node tools/audit-manual-log-names.js`（`--selftest` 逐格对照 / `--dump` 只印字样） | 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句，正反两向都核。第 27 项只管界面字样，这张日志名表曾经谁都不对着；比**整句**而不比冒号前的前缀 —— 批次 117 就是被「前缀还对得上、整句早改名」那一形骗过的。⚠️ 真源从批次 485 起**也扫后台那一族** `submitWatchdogLog` 的第二个实参（它经 `runtime_log_append` 落进面板同一本账，共 14 条；此前只扫页面那两发，所以手册漏 `study displaced, back on study page` 时这把尺一个字都不红 —— 队列 #296）。被 `check.js` 第 32 项 `require`（`--selftest` 现 33 格）|
 | `audit-diagnose-needles.js` | `node tools/audit-diagnose-needles.js`（`--selftest` 逐格对照） | 本地自愈「医生」`libs/diagnose.js` 规则表里每一条 needle 必须是代码里真发出去过的那句日志：needle 写错不抛、不红、不留日志，只让那一条规则一辈子不触发。复用第 32 项的取法但**不复用**它的 `[a-z]` 形状筛 —— 整句中文的日志名会被那道筛静默丢掉。**剥注释那一面自批次 407（队列 #210）起按文件后缀分派**：`commentMask(src, kind)` 仍是一把尺，`.html`/`.htm` 多认 `<!-- … -->`（未闭合一路遮到文件尾 —— 少遮等于把注释读成在场），`.js` 那一路逐字节不变；后缀由 `kindOf()` 独造，六处取源各传自己那一枚，`raw: true` 那一行仍读原样（那一面本来就要看见注释里的字）。要拦的是：弹窗里那句用户看得见的说明被 `<!-- -->` 藏起来后，按 JS 口径它仍算「在盘上」—— 一句没人看得见的承诺被尺读成「已经告诉用户了」。被 `check.js` 第 35 项调用 |
 | `field-browser.js` | `npm run field-browser [url]`（`--selftest` 由 `check.js` 第 37 项每轮 spawn） | 起一台「装了本仓库扩展 + 登着真实学习通」的 Edge 做现场排查与挂刷课。与那套真浏览器验收台架的差别只有一个但决定性：这里**不做任何域名映射**，跑真页面真账号真 DOM。profile 固定在 `.workbuddy/real-edge-profile`（登录态只在那一份里，换目录等于让用户重新扫码）；`profileDir` / `fieldPort` 是现场路径的唯一真源，别处抄第二份由第 33 项点名 |
@@ -1945,6 +1946,45 @@ node tools/github-release.js print-gate-selftest  # 逐格对照，不联网、�
 会被 OneDrive 同步。两层叠加才安全（原因全文见脚本文件头与 HANDOVER §0.5）。
 **有效期由使用者自己定**（现在这一枚是 1 个月）：有效期内直接复用同一份，**不许催他 revoke、不许主动删那份文件**，只有他明确说了之后才删；过期或 401 就请他换一枚写进同一路径（细则见 AGENTS §7.5、HANDOVER §0.5）。
 清理的时机照旧排在发版之后：顺序是"发版 → 核验远端 → 才谈令牌"（§3.5 那次提前删令牌，结果 Release 和附件都没发出去）。
+
+## route-probe.js —— 把「连不上」拆成几格再联网（批次 497／队列 #308）
+
+现场起因：`git push` 报 `Failed to connect to github.com port 443 after 21038 ms`，同一时刻
+`git ls-remote` 与 `api.github.com` 都拿得回读数。这一串字本身不指认任何成因，而它至少压着四种：
+hosts 里那枚钉死了地址、代理没开、这台机器此刻真没路、以及前一发只是运气差。
+第 42 项那把退避重试的尺管的是「答得慢」，管不到「压根连不上」—— 重试的正是同一条钉死的路。
+
+**分格口径**（判据全在 `classifyTarget()` 这一枚纯函数里，量测层只负责攒观测值）：
+
+| 格 | 证人（缺一格就不许报这一格） | 下一步是谁的事 |
+| --- | --- | --- |
+| `direct-live` | 默认路径 N/N 全绿 | 没人 —— 但只跑一发时注里带「单发不足以判持续」 |
+| `direct-flaky` | 默认路径部分绿，或默认全红而分 IP 那一发有绿（同路抽样矛盾） | 人：先别改配置，隔一会再量 |
+| `dns-pinned-dead` | **钉住那枚全红 + 真 DNS 那枚有绿** 两枚同时在 | 人：hosts 里那条要不要删（⛔ AI 不动 hosts） |
+| `proxy-needed` | 默认全红 + `proxyState=configured` + 代理那一维有绿 | 人：把代理配到 git 上（Node 的 fetch 不认环境变量代理） |
+| `unreachable` | 有地址、每一维都测过且全红 | 人：先看是不是整机没网 |
+| `no-route` | 一枚地址都拿不到（hosts 无条目且 DNS 查不到） | 人：域名的归属要先查清 |
+| `unreadable` | 承重的默认那一维 `total=0`，或 hosts 读不出又缺地址 | 这一格永远不许塌进上面任何一格 |
+
+几条只在这里说、不进 AGENTS 的口径（AGENTS 余量只剩几十个字，且这些维度永不改判定）：
+
+- **`dns.resolve4` 绕开 hosts、`dns.lookup` 不绕** —— 这是「钉住那枚」与「真 DNS 那枚」两枚证人能分家的
+  唯一办法；同一枚 IP 时 `sameAnswer` 单独说话，此时「删了钉就好」这句话没有证人。
+- **代理地址三个来源先收敛成一种写法**：`--proxy=` > `git config https.proxy/http.proxy` > 环境变量，
+  值是 `direct`/`none` 视作没配。写死本机某一枚端口就是把临时状态提交成永久事实（第 42 项有负尺，
+  负尺自带正控：同一份扫描面必须扫得到具名占位符，否则那个 0 不算证）。
+- **`NO_PROXY` 命中目标单独占一格**，不许被「代理不通」吸收 —— 否则下一轮有人照着结论去开代理，方向就反了。
+- **接线只打印**：`cmdPush` 与 `cmdPreview` 各在第一次联网之前调一发 `precheck()`，探针崩了、超时了都
+  只落成一列印句；预检不许改退出码，它一旦能拦线就成了第二把通道闸（通道口径的真源是 `channel-gate.js`）。
+
+```bash
+node tools/route-probe.js probe                    # 默认两枚域名各 2 发、单发上限 2500ms
+node tools/route-probe.js probe --rounds=3 --host=github.com
+node tools/route-probe.js selftest                 # 离线逐格对照，不联网、不读令牌
+```
+
+⚠️ 本件**不改任何配置、不写 hosts、不读令牌文件**，也永远不把「已修」写进结论：它只把成因分开摆出来，
+处置由人裁。批次 497 那一轮的现场读数（同一台机器同一小时内三种结果）见 `CHANGELOG.md` 该批次段。
 
 ## audit-live-pointers.js
 

@@ -96,6 +96,7 @@ var crypto = require('crypto');
 
 var ROOT = path.join(__dirname, '..');
 var channelGate = require('./channel-gate.js');
+var routeProbe = require('./route-probe.js');   // 通路预检：只打印，永不拦线（队列 #308）
 var manualPdf = require('./manual-pdf.js');   // 印刷记录闸：摘要口径只从这一份真源来（§2 #18，批次 431）
 var OWNER = 'TYT0807';
 var REPO = 'Omitone';
@@ -730,6 +731,8 @@ async function cmdPush(files, messageFile, deletions, flagBranch) {
     throw new Error('提交信息不合格，本次没有提交任何东西');
   }
 
+  // 通路预检：把「连不上」拆成钉死／要代理／没路／到不了几格再联网（只打印，§7.3）
+  await routeProbe.precheck('push ' + target);
   var ref = await api('GET', base + '/git/ref/heads/' + target);
   var parentSha = ref.object.sha;
   var parent = await api('GET', base + '/git/commits/' + parentSha);
@@ -1994,6 +1997,9 @@ async function cmdPreview() {
   // 印刷记录闸：预览包同样带着 使用说明.pdf，先问「PDF 与记录配不配」对（队列 #192-A）
   var pgReason = printGateBlockReason();
   if (pgReason) { console.log(pgReason); process.exitCode = 1; return; }
+
+  // 通路预检：发预览包第一次联网之前量一次（只打印，队列 #308）
+  await routeProbe.precheck('preview');
 
   // ---- 远端必须已经有这一支的同一个提交 ----
   var ref;
