@@ -5,7 +5,7 @@
   "description": "学习通（chaoxing）课程自动化浏览器扩展：视频/音频播放、PPT 翻页、AI 答题、验证码识别、讨论任务点",
   "license": "GPL-3.0",
   "scripts": {
-    "test": "node tools/check.js && node tools/prompt-bench.js && node tools/integration-test.js && node tools/background-test.js && node omitone-regression.cjs && node omitone-regression.cjs --self-test && node omitone-fuzz-test.cjs && node omitone-pet-game-test.cjs && node omitone-log-store-test.cjs && node omitone-popup-log-test.cjs && node omitone-update-plan-test.cjs && node omitone-acceptance-test.cjs && node tools/check-agents-bloat.js && node tools/audit-doc-selftest-counts.js && node tools/audit-floor-series.js",
+    "test": "node tools/check.js && node tools/prompt-bench.js && node tools/integration-test.js && node tools/background-test.js && node omitone-regression.cjs && node omitone-regression.cjs --self-test && node omitone-fuzz-test.cjs && node omitone-pet-game-test.cjs && node omitone-log-store-test.cjs && node omitone-popup-log-test.cjs && node omitone-update-plan-test.cjs && node omitone-acceptance-test.cjs && node tools/doctor-answer-dist.js --selftest && node tools/check-agents-bloat.js && node tools/audit-doc-selftest-counts.js && node tools/audit-floor-series.js",
     "check": "node tools/check.js",
     "concat": "node tools/concat-page.js",
     "concat:check": "node tools/concat-page.js --check",
@@ -54,6 +54,8 @@
     "concurrency:selftest": "node tools/check-concurrency.js --selftest",
     "restore:audit": "node tools/restore-hygiene.js --audit=tools",
     "restore:selftest": "node tools/restore-hygiene.js --selftest",
+    "doctor:dist": "node tools/doctor-answer-dist.js",
+    "doctor:dist:selftest": "node tools/doctor-answer-dist.js --selftest",
     "test:all": "npm test && npm run e2e",
     "build": "node tools/build.js",
     "manual": "node tools/manual-pdf.js",
