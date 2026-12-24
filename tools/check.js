@@ -4169,6 +4169,7 @@ function checkE2eExprParsable() {
   // 第 1 格证明它会响；第 2 格证明它不把「函数体片段」当错（`return 1` 按脚本解析必红，
   // 而那是合法内容 —— 会误报的守卫和没有守卫一样害人）；
   // 第 3 格证明含变量的实参**不计入已检查**；第 4 格证明注释与字符串里的调用点不算。
+  // 第 6/7 格（批次 501 / 队列 #312）证明**夹在实参里的注释**既不把坏串挤出射程，也不因注释里的撇号误报。
   var CASES = [
     {
       name: '少一个右花括号必报', src: "c.evaluate('(function(){try{x();}catch(e){});');",
@@ -4190,6 +4191,18 @@ function checkE2eExprParsable() {
     {
       name: 'waitFor 认第二个实参（坏串要响）', src: "waitFor(c, '(function(){return 1);');",
       problems: 1, checked: 1, skipped: 0
+    },
+    {
+      // 队列 #312 / 批次 501：此前「链里夹一行注释」能把整枚串挤出射程（实测净漏 144 枚：709→853），
+      // 而这 144 枚里没有一枚含变量 —— 打印那句却把它们统称为「含变量/模板串」。
+      name: '实参里夹一行注释：坏串仍要响（不许被注释挤出射程）',
+      src: "waitFor(c,\n  // 注：这里有逗号, 还有个单引号'与右括号)\n  'a(' + 'b', 300);",
+      problems: 1, checked: 1, skipped: 0
+    },
+    {
+      name: '同一形状的干净串不许误报（注释里的撇号不许吃掉后面的实参）',
+      src: "waitFor(c, // 注：don't touch\n  '(function(){return 1})', 300);",
+      problems: 0, checked: 1, skipped: 0
     }
   ];
   var bad = [];

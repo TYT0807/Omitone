@@ -14,6 +14,8 @@
  * 覆盖范围（说清楚，别让人以为它什么都管）：
  *   1. `X.evaluate(<纯字面串>)` —— 只由字符串字面量与 `+` 组成的实参；
  *   2. `waitFor(X, <纯字面串>)` 的**第二个**实参（它最终发的是同一个 evaluate）。
+ *   实参里夹的**注释**在切槽位那一发整段摘掉（批次 501 / 队列 #312：此前一行注释就能把整枚串
+ *   挤出射程，实测净漏 **144** 枚，而漏的形状正是「少一枚右括号」这类真会犯的语法错）。
  * 不覆盖（计入 `skipped` 并**当场打印条数**，免得"零条问题"被读成"全都干净"）：
  *   含变量、模板串、函数引用的实参 —— 那些折叠不出唯一内容；
  *   它们多来自 `runIn(client, function(){…})` 那类**从真函数 toString() 生成**的写法，
@@ -31,7 +33,7 @@ function isIdent(c) { return /[A-Za-z0-9_$]/.test(c); }
 /**
  * 单遍扫描源码，产出**代码上下文里**（不在字符串/注释/正则字面量里）的调用点。
  * 必须自己走一遍：`var s = 'c.evaluate("(function(){")'` 拿正则去匹配会当成真调用点，
- * 九格自证里有这两格（注释里的、字符串里的）。
+ * 自证表里有这两格（注释里的、字符串里的）。
  */
 function findEntries(src) {
   var out = [];
@@ -173,6 +175,15 @@ function splitTopLevel(argsText) {
   var n = argsText.length;
   while (i < n) {
     var c = argsText[i];
+    // 注释整段折成一枚空格：实参永远从这一发切出来，注释在这里摘掉后 foldLiterals 根本见不到它。
+    // ⚠️ 落点由读数选而非方法名（AGENTS §2 第 26 条）：同一族跳过装在 foldLiterals 里只到 852/191，
+    //    只装这一发就到 853/190，两装不多收一枚 —— 故只留这一发（批次 501 / 队列 #312）。
+    if (c === '/' && (argsText[i + 1] === '/' || argsText[i + 1] === '*')) {
+      if (argsText[i + 1] === '/') { var lc = argsText.indexOf('\n', i); i = lc < 0 ? n : lc; }
+      else { var bc = argsText.indexOf('*/', i + 2); i = bc < 0 ? n : bc + 2; }
+      buf += ' ';
+      continue;
+    }
     if (c === '"' || c === "'") { var q = c; var a = i; i = skipQuoted(argsText, i, q); buf += argsText.slice(a, i); continue; }
     if (c === '`') { var b = i; i = skipTemplate(argsText, i); buf += argsText.slice(b, i); continue; }
     if (c === '(' || c === '[' || c === '{') depth++;
@@ -265,7 +276,7 @@ function scan(src, label) {
 }
 
 /**
- * 九格自证。⚠️ `checked` / `skipped` 也要钉 ——
+ * 自证（格数从表里算，⛔ 在文案里手抄数字）。⚠️ `checked` / `skipped` 也要钉 ——
  * 只钉"红几条"的话，守卫整个不认调用点也会报"0 条问题"通过（AGENTS §5 第四类假绿）。
  */
 function selfTest() {
@@ -290,6 +301,18 @@ function selfTest() {
         "var s = 'c.evaluate(\"(function(){\");';\n" +
         "var re = /['\"]\\)/g;\n" +
         "c.evaluate('(function(){return re.test(s);})()');"
+    },
+    {
+      name: '10 拼接链里夹整行注释：坏串照样折得出来（必报）', red: 1, checked: 1, skipped: 0,
+      src: "c.evaluate('a(' + // 夹一行注释\n  'b');"
+    },
+    {
+      name: '11 实参注释里带逗号/引号/右括号：不许顶偏 waitFor 的槽位（坏串必报）', red: 1, checked: 1, skipped: 0,
+      src: "waitFor(c,\n  // 注：这里有逗号, 还有个单引号'与右括号)\n  'a(' + 'b', 300);"
+    },
+    {
+      name: '12 同一形状的干净串不许假红（注释里的撇号不许吃掉后面的实参）', red: 0, checked: 1, skipped: 0,
+      src: "waitFor(c, // 注：don't touch\n  '(function(){return 1})', 300);"
     }
   ];
   var bad = [];
@@ -306,6 +329,7 @@ function selfTest() {
       bad.push(t.name + '：期望跳过 ' + t.skipped + ' 条，实报 ' + r.skipped + ' 条');
     }
   });
+  bad.cells = cases.length;   // 格数从表里算回来，文案里不手抄（口径同 check.js 第 28 项末那两段）
   return bad;
 }
 
@@ -317,11 +341,11 @@ if (require.main === module) {
   var path = require('path');
   var grid = selfTest();
   if (grid.length) {
-    console.log('  ❌ 九格自证未过：\n      ' + grid.join('\n      '));
+    console.log('  ❌ ' + grid.cells + ' 格自证里有 ' + grid.length + ' 格未过：\n      ' + grid.join('\n      '));
     process.exit(1);
   }
-  console.log('  ✅ 九格自证全过（坏串必报、函数体片段不误报、变量与模板串计入 skipped、' +
-    '注释/字符串/正则里的调用点不算）');
+  console.log('  ✅ ' + grid.cells + ' 格自证全过（坏串必报、函数体片段不误报、变量与模板串计入 skipped、' +
+    '注释/字符串/正则里的调用点不算、链里与实参里夹的注释整段跳过不再挤出射程）');
   var target = process.argv[2] || path.join(__dirname, 'browser-e2e.js');
   var res = scan(fs.readFileSync(target, 'utf8'), path.basename(target));
   console.log('页面脚本串守卫：' + path.basename(target) + ' 共认到 ' + res.total + ' 处页面脚本入口，' +
