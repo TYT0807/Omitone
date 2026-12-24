@@ -2127,6 +2127,51 @@
           <b>不是故障。</b></td>
     </tr>
     <tr>
+      <td><code>quiz submit watchdog alarm create failed</code><br><code>quiz submit watchdog fallback alarm failed</code><br><code>quiz submit watchdog tick unreadable, rearmed</code></td>
+      <td>你点「提交」之后，插件会<b>盯着这一卷有没有提交成功</b>：每 45 秒醒一次，问一句「还卡着吗」。
+          这三句说的都是<b>那个闹钟自己出了事</b>，<b>不是卷子出了问题</b>。<br>
+          <code>alarm create failed</code> 与 <code>fallback alarm failed</code> —— 连「下一次醒来的闹钟」都<b>没排上</b>
+          （浏览器拒了，或存储读超时把那一发闹钟用掉了）。<b>掉的那一段里没人来看提交</b>，
+          表现就是提交完迟迟没下文。<b>要你做的</b>：等几分钟再点一次提交，插件会重新登记。<br>
+          <code>tick unreadable, rearmed</code> —— 醒来那一拍<b>读不出存储</b>。插件<b>只吞掉这一拍</b>、
+          并<b>先把下一次闹钟排上</b>（不让单发闹钟永久消失），所以这一句<b>通常已经自愈</b>。<br>
+          前两句<b>5 分钟里最多说一次</b>，不会刷屏。三句都是 <b>warn</b> 级（面板会写「有情况」）。</td>
+    </tr>
+    <tr>
+      <td><code>quiz submit hung, reload page</code><br><code>quiz submit hung, give up quiz</code><br><code>quiz submit hung, reload to hand off</code></td>
+      <td>这三句才是<b>「提交真的卡住了」</b>，按顺序读：<br>
+          <code>hung, reload page</code> —— 看门狗问了一圈<b>页面不应答</b>，插件<b>替你重载这一页</b>再试
+          （括号里 <code>attempt</code> 是第几次，<b>最多重载 2 次</b>）；<b>不用你动手</b>。<br>
+          <code>hung, give up quiz</code> —— 重载次数用尽仍不应答，插件<b>放弃这一卷</b>：
+          记下「这一卷 <b>24 小时内不再自动重提</b>」，然后<b>重载一次把页面交还给你</b>。
+          <b>要你做的</b>：手动看一眼那一页（多半是题目或提交按钮的形状变了），需要时自己点一次提交。
+          <b>看到这一句就说明插件已经停了</b>，不会再自己重试。<br>
+          <code>hung, reload to hand off</code> —— <b>紧跟</b>在上一句后面的那一发：这次重载是<b>为了把页面交还给人</b>，
+          <b>不是又在试</b>，别读成「它还在重载」。<br>
+          三句都是 <b>warn</b> 级。</td>
+    </tr>
+    <tr>
+      <td><code>quiz submit guard deferred, tab not ready</code><br><code>quiz submit guard deferred too long, reload once</code><br><code>quiz submit guard dropped, tab not ready too long</code><br><code>quiz submit guard dropped, tab discarded too long</code><br><code>quiz submit guard ignored, quiz already gave up</code><br><code>quiz submit guard dropped, page instance changed</code><br><code>quiz submit guard dropped, page runtime not injected</code></td>
+      <td>这七句都<b>不是</b>「卷子卡死」，而是<b>看门狗把自己那条登记先等一等、或干脆撤掉</b> ——
+          也就是「这一页现在问不到、或不值得再问」。<b>多半不用你动手</b>，逐句读：<br>
+          <code>deferred, tab not ready</code>（<b>info</b>）—— 页面<b>一直没加载完</b>，插件先不等，
+          <b>每 10 分钟说一句</b>；<br>
+          <code>deferred too long, reload once</code>（<b>error</b>）—— 连续 10 分钟没加载完，
+          插件<b>重载一次交页</b>，<b>不记放弃账</b>；<br>
+          <code>dropped, tab not ready too long</code>（<b>error</b>）—— 重载一次仍未加载完，
+          插件<b>停止看门狗</b>，同样<b>不记放弃账</b>；<br>
+          <code>dropped, tab discarded too long</code>（<b>warn</b>）—— 那一页<b>被浏览器休眠</b>了。
+          <b>休眠不是卷子卡死的证据</b>：唤醒后重新点提交会重新登记，<b>不记 24h 放弃账</b>；<br>
+          <code>ignored, quiz already gave up</code>（<b>info</b>）—— 这一卷<b>已经被放弃过</b>，
+          插件<b>不再重新盯着</b>（你重载后又点提交时，不会再武装一遍）；<br>
+          <code>dropped, page instance changed</code>（<b>info</b>）—— 页面实例换了（重载过），
+          <b>旧的那条登记作废</b>；<br>
+          <code>dropped, page runtime not injected</code>（<b>warn</b>）—— 那一页里<b>插件的页面脚本没注入</b>
+          （括号里 <code>why</code> 写着 <code>no-content</code> 还是 <code>no-page</code>），问不到，登记作废。<br>
+          ⚠️ 这七句说的是「插件<b>不再盯着</b>」，<b>不等于</b>「这一卷做完了」；
+          真正要你管的只有上面那一族 <code>give up quiz</code>。</td>
+    </tr>
+    <tr>
       <td><code>fill answers not splittable per blank</code></td>
       <td>多空填空题<b>没能一格一个答案</b>：模型只交回一串、或者段数和格子数对不上。
           这时它会<b>把同一串写进每一格</b>（不是留白），所以你会看到<b>几格内容一模一样</b>。<br>

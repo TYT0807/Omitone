@@ -5407,7 +5407,7 @@ function checkManualLogNames() {
   }
   var bad = [];
 
-  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那 33 格 selftest（口径同第 24 / 31 项）：
+  // ⚠️ 期望表写在 check.js 里，不吃审计自带的那一套 selftest（口径同第 24 / 31 项）：
   //    只把审计里的期望改掉不能把这道闸蒙过去。
   var NAMES = [
     { name: 'quiz paused: text stays garbled', where: 'x', via: 'panel' },
@@ -5505,6 +5505,52 @@ function checkManualLogNames() {
     }
   });
 
+  // ---- 后台那一族（批次 498／队列 #309）的阴性对照 ----
+  // ⚠️ 这一族的真名全是英文，`reverseAudit` 那条「只收含中文的」射程**结构上**看不见它 ——
+  //    上面 a…f 六格全绿也证明不了这一维有人盯（批次 485 之前正是这样漏了 13 条）。
+  //    所以这一维自己也要有五格：没教要红／教过算过／射程为空单独说话／别家名字不许掺进来／散文格不冒充。
+  var WDNAMES = [
+    { name: 'quiz submit watchdog alarm create failed', where: 'x', via: 'panel', chan: 'worker' },
+    { name: 'study displaced, back on study page', where: 'x', via: 'panel', chan: 'worker' },
+    { name: 'study stuck: 这一节真的走不动了', where: 'x', via: 'panel', chan: 'worker' },
+    { name: 'quiz answers count: 这一屏只认到 0 道', where: 'x', via: 'console' }
+  ];
+  var WDCASES = [
+    { name: '后台 a：手册有那一格 → 教过',
+      cells: [rcell('study displaced, back on study page')], only: WDNAMES.slice(1, 2), scope: 1, untaught: 0, none: false },
+    { name: '后台 b：手册删了那一行 → 必须红',
+      cells: [rcell('study stuck: 这一节真的走不动了')], only: WDNAMES.slice(1, 2),
+      scope: 1, untaught: 1, none: false, needle: 'study displaced' },
+    { name: '后台 c：一条都没扫到 → 单独说话，不许读成通过',
+      cells: [], only: [], scope: 0, untaught: 0, none: true },
+    { name: '后台 d：只在 F12 那一面的名字不进这一族射程',
+      cells: [], only: WDNAMES.slice(3), scope: 0, untaught: 0, none: true },
+    { name: '后台 e：散文格不许冒充"教过"',
+      cells: [rcell('study displaced, back on study page', true)], only: WDNAMES.slice(1, 2),
+      scope: 1, untaught: 1, none: false, needle: 'study displaced' }
+  ];
+  WDCASES.forEach(function (t) {
+    var r;
+    try {
+      r = audit.workerDebt(t.cells, t.only);
+    } catch (e10) {
+      bad.push(t.name + '：后台那一族的核对本身抛了 ' + String((e10 && e10.message) || e10));
+      return;
+    }
+    if (r.scope !== t.scope) {
+      bad.push(t.name + '：射程 ' + r.scope + ' 条，期望 ' + t.scope + ' 条（这一族的射程判据被改宽/改窄了）');
+    }
+    if (r.untaught.length !== t.untaught) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，期望 ' + t.untaught + ' 条 ' +
+        JSON.stringify(r.untaught.map(function (n) { return n.name; })));
+    } else if (t.needle && !r.untaught.some(function (n) { return n.name.indexOf(t.needle) >= 0; })) {
+      bad.push(t.name + '：没教 ' + r.untaught.length + ' 条，但没有一条点到「' + t.needle + '」');
+    }
+    if (r.none !== t.none) {
+      bad.push(t.name + '：射程为空那一格读成 ' + r.none + '，期望 ' + t.none);
+    }
+  });
+
   // 表形那一族：找不到表 / 只圈出三格，都必须交回 error，**不许读成"0 条 = 通过"**
   function tableHtml(rows, headerInTh) {
     return '<table><tr><th>字样</th><th>' + (headerInTh ? '日志里的字样' : '什么意思') + '</th></tr>' +
@@ -5536,10 +5582,11 @@ function checkManualLogNames() {
     }
   });
 
-  // 审计自带的那 33 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
+  // 审计自带的那 38 格也要跑，且**格数不许被人删**（自证掉格只少打几行，没人会发现）
   // 批次 485（队列 #296）：28 → 33 —— 真源补上后台 `submitWatchdogLog` 那一族，随迁 ㉙…㉝ 五格；
+  // 批次 498（队列 #309）：33 → 38 —— 给后台那一族立「手册教没教」的递增式反向闸，随迁 ㉞…㊳ 五格；
   // ⚠️ 这里是**随审计长大回来钉**，不是为凑绿改数（口径同 `CELL_FLOOR` 那一族的注释）。
-  var SELFTEST_LINES = 33;
+  var SELFTEST_LINES = 38;
   var stOut = '';
   var stStatus = null;
   var stErr = null;
@@ -5608,13 +5655,29 @@ function checkManualLogNames() {
       '\n      要补的是手册那一行（改 docs/manual.html 后跑 npm run manual 重出 pdf，并看 README 那句页数要不要同步）');
     return;
   }
+  // 后台那一族（批次 498／队列 #309）：递增式反向闸，地板是 **0** —— 新发一句就得教一句。
+  // ⚠️ 不钉「现在有几条」那种手抄计数（会随真源长大而腐烂）；钉的是「没教的那一枚数必须是 0」＋「射程为空要单独说话」。
+  var wd = audit.workerDebt(got.cells, reg.names);
+  if (wd.none) {
+    fail('手册日志名对账的后台那一族一条都没扫到 —— `chan` 那一格被改哑了？这一族的判据只认 ' +
+      '`submitWatchdogLog` 的**第二个**实参，扫不到就等于这一维没人盯（AGENTS §2 #21）。要改的是判据的成因，不是这里的下限');
+    return;
+  }
+  if (wd.untaught.length) {
+    fail('后台真会发的英文日志名，说明书 §7 没教 ' + wd.untaught.length + ' 处：\n      ' +
+      wd.untaught.map(function (n) { return n.name + '  ← 出处 ' + n.where; }).join('\n      ') +
+      '\n      地板是 0：新发一句后台日志就得在同一轮教一句。要补的是手册那一行' +
+      '（改 docs/manual.html 后跑 npm run manual 重出 pdf，并看 README 那句页数要不要同步）');
+    return;
+  }
   pass('说明书日志名对账（表内 ' + res.checked + ' 条逐个对着代码里真发过的那一句；' +
     '反向：面板发的 ' + rev.scope + ' 条中文日志名说明书都教了；' +
+    '后台那一族：' + wd.scope + ' 条英文日志名说明书都教了（地板 0）；' +
     '真源 ' + reg.names.length + ' 条 = 面板 ' +
     reg.names.filter(function (n) { return n.via === 'panel'; }).length + ' / 控制台 ' +
     reg.names.filter(function (n) { return n.via === 'console'; }).length +
     '，另有 ' + reg.dynamic + ' 处名字整个拼自变量静态核不到；含 ' + CASES.length + ' 格合成表 + ' +
-    REVCASES.length + ' 格反向对照 + ' +
+    REVCASES.length + ' 格反向对照 + ' + WDCASES.length + ' 格后台对照 + ' +
     shape.length + ' 格表形 FATAL + 审计自带 ' + SELFTEST_LINES + ' 格自证）');
 }
 

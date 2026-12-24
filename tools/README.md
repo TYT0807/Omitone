@@ -61,7 +61,7 @@
 | `table-pack.js` | `node tools/table-pack.js --pack` / `--verify` / `--unpack` / `--stats` | 字形哈希表 `resources/table.json` ↔ `table.bin` 的打包、校验、还原（347 KB 文本压成 122 KB，占扩展体积的那一截全靠它）。`--verify` 由 `check.js` 第 6 项 `spawnSync` 跑，两者不一致即红 —— 用户下到的那一份必须与源对得上 |
 | `channel-gate.js` | `node tools/channel-gate.js check <cmd>`（`--selftest` 逐格对照，`check.js` 第 34 项钉这个） | 通道闸：稳定线与实验支线各自只能碰自己那条下载口 —— `release` / `replace-asset` 在支线上挡下，`preview` 只在支线上打得开。四条用户口径方向各不相同，判据只写在这一个文件里，`github-release.js` 与 `check.js` 都薄委托它；在别处重写「哪条线能干什么」就是抄第二份 |
 | `route-probe.js` | `node tools/route-probe.js probe`（`selftest` 逐格对照，**枚数不在本页抄** —— 由 `check.js` 第 42 项从它自己打印那一行读回来） | 发版线第一次联网之前量一次「到 `github.com` / `api.github.com` 到底通在哪」：`git push` 那句 `Failed to connect to github.com port 443` 至少压了四种成因，而 `api()` 的退避重试只对传输层抖动有效，它重试的正是同一条路。分格 `direct-live`／`direct-flaky`／`dns-pinned-dead`／`proxy-needed`／`unreachable`／`no-route`／`unreadable`，判据全住纯函数、现场只攒观测值。⛔ 只打印不拦线、⛔ 不写 hosts、⛔ 不写死任何一枚代理地址（代理只从 `--proxy=`／`git config`／环境变量现读）；接线由第 42 项钉，含「预检排在第一次联网之前」那一维 |
-| `audit-manual-log-names.js` | `node tools/audit-manual-log-names.js`（`--selftest` 逐格对照 / `--dump` 只印字样） | 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句，正反两向都核。第 27 项只管界面字样，这张日志名表曾经谁都不对着；比**整句**而不比冒号前的前缀 —— 批次 117 就是被「前缀还对得上、整句早改名」那一形骗过的。⚠️ 真源从批次 485 起**也扫后台那一族** `submitWatchdogLog` 的第二个实参（它经 `runtime_log_append` 落进面板同一本账，共 14 条；此前只扫页面那两发，所以手册漏 `study displaced, back on study page` 时这把尺一个字都不红 —— 队列 #296）。被 `check.js` 第 32 项 `require`（`--selftest` 现 33 格）|
+| `audit-manual-log-names.js` | `node tools/audit-manual-log-names.js`（`--selftest` 逐格对照 / `--dump` 只印字样） | 说明书 §7「日志里的字样」那张表教的字样 == 代码真发得出来的那一句，正反两向都核。第 27 项只管界面字样，这张日志名表曾经谁都不对着；比**整句**而不比冒号前的前缀 —— 批次 117 就是被「前缀还对得上、整句早改名」那一形骗过的。⚠️ 真源从批次 485 起**也扫后台那一族** `submitWatchdogLog` 的第二个实参（它经 `runtime_log_append` 落进面板同一本账，共 14 条；此前只扫页面那两发，所以手册漏 `study displaced, back on study page` 时这把尺一个字都不红 —— 队列 #296）。批次 498 起这一族**另有一道递增式反向闸** `workerDebt()`：地板是 **0**，新发一句后台日志就得在同一轮教一句 —— 立项时那 14 枚里 **13** 枚手册从没教过（队列 #309）。被 `check.js` 第 32 项 `require`（`--selftest` 现 38 格）|
 | `audit-diagnose-needles.js` | `node tools/audit-diagnose-needles.js`（`--selftest` 逐格对照） | 本地自愈「医生」`libs/diagnose.js` 规则表里每一条 needle 必须是代码里真发出去过的那句日志：needle 写错不抛、不红、不留日志，只让那一条规则一辈子不触发。复用第 32 项的取法但**不复用**它的 `[a-z]` 形状筛 —— 整句中文的日志名会被那道筛静默丢掉。**剥注释那一面自批次 407（队列 #210）起按文件后缀分派**：`commentMask(src, kind)` 仍是一把尺，`.html`/`.htm` 多认 `<!-- … -->`（未闭合一路遮到文件尾 —— 少遮等于把注释读成在场），`.js` 那一路逐字节不变；后缀由 `kindOf()` 独造，六处取源各传自己那一枚，`raw: true` 那一行仍读原样（那一面本来就要看见注释里的字）。要拦的是：弹窗里那句用户看得见的说明被 `<!-- -->` 藏起来后，按 JS 口径它仍算「在盘上」—— 一句没人看得见的承诺被尺读成「已经告诉用户了」。被 `check.js` 第 35 项调用 |
 | `field-browser.js` | `npm run field-browser [url]`（`--selftest` 由 `check.js` 第 37 项每轮 spawn） | 起一台「装了本仓库扩展 + 登着真实学习通」的 Edge 做现场排查与挂刷课。与那套真浏览器验收台架的差别只有一个但决定性：这里**不做任何域名映射**，跑真页面真账号真 DOM。profile 固定在 `.workbuddy/real-edge-profile`（登录态只在那一份里，换目录等于让用户重新扫码）；`profileDir` / `fieldPort` 是现场路径的唯一真源，别处抄第二份由第 33 项点名 |
 | `publish-audit.js` | `npm run audit:publish`（`--all` 才连未跟踪件一起看） | 发布前审查公开面：疑似密钥、本机绝对路径、邮箱手机号、大文件。私有信息推到 GitHub 上**删了提交历史也不算彻底删除**（GH Archive / fork / 搜索引擎缓存都可能留着），所以赶在 push 之前扫一遍。`check.js` 第 21 项把它列在「自带解释的文件」名单里读取 —— 那份名单里的正则本来就会在自己的注释里出现，不豁免就自己抓自己 |
@@ -517,6 +517,15 @@
     全教了。「头 … 尾」那一族缩写**算教过**，散文格（第一个 td 没有 `<code>`）**不算教过**。
     闸门侧另有 6 格合成对照（教过／没教／只在 F12／纯英文／散文冒充／省略号），审计自带自证的格数
     由它自己打印那一行读回来，不在文档里手抄。
+    批次 498（队列 #309）给后台那一族补**第三向** `workerDebt()`：射程换成 `chan === 'worker'`
+    （`submitWatchdogLog` 的第二个实参），匹配仍走同一条 `matches()` 梯子，⛔ 不抄第二份判据。
+    ⚠️ 上面那一族「只收含汉字」的窄射程**结构上**看不见它：立项时量到面板会发的后台英文日志名 **14** 枚、
+    手册 §7 教过 **1** 枚，而反向那一维照旧 3/3 全绿 —— **窄尺的绿证明不了宽处有人盯**（批次 485 之前
+    正是这个形态，补了一枚 `study displaced, back on study page` 就再没人管剩下 13 枚）。
+    地板是 **0**，⛔ 不是「现在有几条」那种手抄计数（那会随真源长大而腐烂）；三格不塌进谁：
+    射程为空（`chan` 那一格被改哑）／有没教的（点名到 `出处 文件:行`，要补的是手册那一行）／全教了。
+    闸门侧另有 5 格合成对照（教过／没教／射程为空／别家名字不许掺进来／散文冒充），
+    其中「别家名字不许掺进来」那一格专门防**用别人家的绿冒充自己家的**。
 33. **临时测试浏览器的 profile 跑完就清 + e2e 开局的端口自己收** —— `clean-e2e-profiles.js` / `clear-e2e-ports.js`
     **为什么要单独守**：`%LOCALAPPDATA%\Temp` 里实测积了 **106 枚** Edge 临时 profile / **10.2 GB**，
     而 `browser-e2e.js` 每次只打印一句「可手动删除」—— 一句**没有任何东西执行**的承诺。

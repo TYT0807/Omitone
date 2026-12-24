@@ -411,6 +411,31 @@ function reverseAudit(cells, names) {
   return { scope: scope.length, taught: scope.length - untaught.length, untaught: untaught, none: scope.length === 0 };
 }
 
+/**
+ * 后台那一族（队列 #309）：`submitWatchdogLog` 经 `runtime_log_append` 落进**面板同一本账**，
+ * 它发的每一句都是用户看得见的一面。⚠️ 这一族的名字全是英文 ⇒ `reverseAudit` 那条
+ * 「只收含中文的」射程**结构上**看不见它，于是「手册没教」这一维以前谁都不盯。
+ * 匹配走与 `reverseAudit` 同一条梯子（`matches`），⛔ 抄第二份匹配器（AGENTS §2 #18）。
+ * 地板是 **0**：新发一句后台日志而不教，这一维当场红（递增式反向闸）。
+ */
+function workerDebt(cells, names) {
+  var scope = (names || []).filter(function (n) { return n && n.chan === 'worker'; });
+  var list = cells || [];
+  var untaught = scope.filter(function (n) {
+    return !list.some(function (c) {
+      if (c.skip) return false;
+      var r = matches(c.text, [n]);
+      return !!(r && r.ok);
+    });
+  });
+  return {
+    scope: scope.length,
+    taught: scope.length - untaught.length,
+    untaught: untaught,
+    none: scope.length === 0
+  };
+}
+
 function audit() {
   var reg = emittedNames();
   var got = manualCells();
@@ -459,6 +484,23 @@ function audit() {
     return 1;
   }
   console.log('[ok] 面板发的 ' + rev.scope + ' 条中文日志名，说明书 §7 都教了');
+  // 后台那一族（队列 #309）：射程换成 `chan=worker` 的**全英文**名字 ——
+  // `reverseAudit` 只收含中文的，所以这一族在上一维里是结构性盲区（批次 485 只补过一枚）。
+  var wd = workerDebt(got.cells, reg.names);
+  console.log('[i] 后台那一族: 面板会发的英文后台日志名 ' + wd.scope + ' 条，说明书 §7 教过 ' + wd.taught + ' 条');
+  if (wd.none) {
+    console.log('[X] 后台那一族一条都没扫到 —— `chan` 那一格被改哑了？这一族的判据只认 `submitWatchdogLog` 的**第二个**实参（AGENTS §2 #21）。');
+    return 1;
+  }
+  if (wd.untaught.length) {
+    console.log('[X] 后台会发的英文日志名，说明书 §7 没教 ' + wd.untaught.length + ' 处：');
+    wd.untaught.forEach(function (n) {
+      console.log('    ' + n.name + '  ← 出处 ' + n.where);
+    });
+    console.log('    要补的是手册那一行（改 `docs/manual.html` 后跑 `npm run manual` 重出 pdf，并看 README 那句页数要不要同步）。地板是 0：新发一句就得教一句。');
+    return 1;
+  }
+  console.log('[ok] 后台会发的 ' + wd.scope + ' 条英文日志名，说明书 §7 都教了');
   return rc;
 }
 
@@ -545,6 +587,15 @@ function selftest() {
   var w3 = wd("submitWatchdogLog('warn', msg, meta);");
   var w4 = wd("runtimeLogs.handle({ type: 'runtime_log_append' }); // 这一发压根没有名字");
   var w5 = wd("submitWatchdogLog('warn', 'study stuck: 这一节真的走不动了', {});");
+  // 后台那一族的「教没教」（队列 #309）：与反向那一族同一条 `matches()` 梯子，射程换成 `chan=worker`。
+  // ⚠️ 夹具的 scope 长度也要断言 —— 射程被改宽（比如误收控制台那一面）时，"没教要红"那一格照样会红，
+  //    只有长度能证明**这一族自己**没被掺进别家的名字（AGENTS §5「判据自指」的反面：别用别人家的绿冒充自己家的）。
+  function wdCase(names, cells) { return workerDebt(cells, names); }
+  var k33 = wdCase([w1[0]], []);
+  var k34 = wdCase([w1[0]], [{ row: 1, line: 9, text: 'quiz submit watchdog alarm …' }]);
+  var k35 = wdCase([], []);
+  var k36 = wdCase([w5[0]], [{ row: 1, line: 9, text: 'study stuck: …这一节真的走不动了', skip: true }]);
+  var k37 = wdCase([pCon, pCJK], []);
   var extra = [
     ['⑮控制台那句收进真源', c1.length === 1 && c1[0].name === 'quiz answers count' && c1[0].via === 'console'],
     ['⑯不带 [Omitone] 的不收', c2.length === 0],
@@ -564,7 +615,12 @@ function selftest() {
     ['㉚后台那一族等级是变量也认得到名字', w2.length === 1 && w2[0].name === 'study displaced, back on study page'],
     ['㉛后台那一族名字是变量时交回空', w3.length === 0],
     ['㉜没有那一发的文件不许凭空造名', w4.length === 0],
-    ['㉝后台那一族落的是面板同一本账（中文名进反向射程）', w5.length === 1 && w5[0].via === 'panel' && revCase([w5[0]], []).scope === 1]
+    ['㉝后台那一族落的是面板同一本账（中文名进反向射程）', w5.length === 1 && w5[0].via === 'panel' && revCase([w5[0]], []).scope === 1],
+    ['㉞后台那一族没教要红，且射程只收这一族', k33.scope === 1 && k33.taught === 0 && k33.untaught.length === 1 && !k33.none],
+    ['㉟教过算过（省略号那一档照常算）', k34.scope === 1 && k34.taught === 1 && k34.untaught.length === 0],
+    ['㊱一条都没扫到要单独说话，不许读成通过', k35.scope === 0 && k35.none === true],
+    ['㊲散文格不许冒充"教过"', k36.untaught.length === 1 && k36.taught === 0],
+    ['㊳控制台那一面与中文那一族都不进这一族射程', k37.scope === 0 && k37.none === true]
   ];
   extra.forEach(function (p) {
     console.log((p[1] ? '  [ok] ' : '  [X]  ') + p[0]);
@@ -599,6 +655,8 @@ module.exports = {
   // 反向那一族（队列 #33）：判据只许有一份，check.js 第 32 项复用这两个函数做阴性对照
   panelCjkNames: panelCjkNames,
   reverseAudit: reverseAudit,
+  // 后台那一族（队列 #309）：`chan=worker` 的英文真名手册教没教 —— check.js 第 32 项拿它当递增式反向闸
+  workerDebt: workerDebt,
   matches: matches,
   isCheckable: isCheckable,
   looksLikeLogName: looksLikeLogName,
