@@ -16,8 +16,20 @@
  *   ③ `unrecorded-drift`：最新段没记，而台账里**最近一次**记录的那一对已与盘上现读不同 ⇒ **红**
  *      （尺面漂了却没留新读数 —— 正是「每轮记一对」想拦的那一发）。
  *   ④ `not-this-round`：最新段没记，且现读与最近一次记录逐枚相等 ⇒ 放行（尺面确实一个字没动）。
+ *      ⚠️ 这一格只说明**盘上没动**，⛔ 不许读成「这一轮回填过」—— 回填那一句有没有落，看 ⑥。
  *   ⑤ `no-phrase`／`mixed-eol`／`family-absent`／`unreadable`：读不出或扫描面空转 ⇒ 退出码 **2**，
  *      既不放行也不判漂。⛔ 「整份一枚都没扫到」绝不能读成「通过」（§5 空尺禁令）。
+ *   ⑥ `phrase-drift`（批次 499，队列 #310）：最新段里**有**那三枚数字（`N 行／地板总和 M／K 枚`），
+ *      却没钉成粗体那一句式 ⇒ **红**并点名行号。立这一格的现场：批次 484 与 485 头一版写的是
+ *      `**尺面**：现读 **…**`，而当时 `PHRASE_RE` 只认 `尺面 **…**` 一形 —— 于是本件读成
+ *      「最新段没记」，又因为**那一轮恰好没动尺面**而落进 ④ 放行，把「这一轮记过（只是形不对）」
+ *      说成「这一轮没动」。⛔ 补一形不算防住：下一轮换第三形照样静默，所以钉的是
+ *      「数字在、粗体不在」这个**差集**，不是某一枚具体装饰（§5 判据自指禁令）。
+ *      ⚠️ 记录判据 = **甲（行首「尺面」）+ 乙（一枚粗体标签 + 冒号 +「尺面」）两形取并集，段内甲形优先**；
+ *      散形网**比两形都宽**（不锚行首、不问「尺面」、不问粗体）。批次 499 第一版只加宽不锚行，台账里
+ *      **引用**别轮数字那一行当场冒充本轮记录（`stale`，`npm test` 当场红）；第二版只锚行首，又把
+ *      批次 461..470 连着八轮真写过的乙形挡在门外 —— 那是拿尺逼文档迁就判据（AGENTS §1）。
+ *      盘上量过：甲 27／并集 **35**（旧尺 34 一枚不丢），第 10 行那枚引用仍挡住 —— 见自证 16／17／20／21／22 格。
  *
  * ⚠️ 这一尺**量不到**的（写在盘上，免得被当成核过了）：
  *   「连续 ≥3 轮总和不动而行数涨」这个**信号**要跨轮才成立，单轮永远量不到 —— 本件只保证
@@ -39,7 +51,24 @@ var path = require('path');
 var ROOT = path.join(__dirname, '..');
 var RULER = path.join('tools', 'check.js');
 var LEDGER = 'CHANGELOG.md';
-var PHRASE_RE = /尺面\s*\*\*\s*(\d+)\s*行／地板总和\s*(\d+)／(\d+)\s*枚\s*\*\*/;
+// 记录行判据 = **两形取并集，并分先后**（批次 499，队列 #310）：
+//   甲形「行首就是尺面」——`尺面 **…**`／`- 尺面 **…**`／`- **尺面**：现读 **…**`（粗体、冒号、「现读」都不问）；
+//   乙形「一枚粗体标签 + 冒号 + 尺面」——批次 461..470 连着八轮写的是 `- **尺面现读（…）**：尺面 **…**`。
+// ⛔ 只要求「行里某处出现那三枚」：批次 499 第一版这么写，台账里**引用**别轮数字那一行当场冒充本轮记录（`stale`）；
+// ⛔ 也只锚行首：第一版补的锚把乙形那 8 枚真记录挡在门外，下一轮照乙形落账就红成「散形」——那是拿尺逼文档迁就判据。
+// 并集在盘上量过：甲 27／乙补回 8／合 **35** 枚，旧尺 34 枚一枚不丢，第 10 行那枚引用仍挡得住。
+var TRAIL = '\\*\\*\\s*(\\d+)\\s*行／地板总和\\s*(\\d+)／(\\d+)\\s*枚\\s*\\*\\*';
+var LEAD_A = '^\\s*(?:[-*]\\s*)?\\*{0,2}尺面\\*{0,2}[^\\d]{0,16}';
+var LEAD_B = '^\\s*(?:[-*]\\s*)?\\*\\*[^*\\d]{0,44}\\*\\*[：:]\\s*尺面[^\\d]{0,8}';
+var PHRASES = [
+  { rank: 1, re: new RegExp(LEAD_A + TRAIL) },
+  { rank: 2, re: new RegExp(LEAD_B + TRAIL) }
+];
+var PHRASE_RE = PHRASES[0].re;
+// 散形网**比记录判据宽**（不锚行首、不问粗体）：最新段里只要出现过那三枚，就一定有个落点说话 ——
+// 判据若与网共用同一个锚，写成「`- **计数回填**：… 尺面 **N 行／…**」那一形会**两把都扫不到**，
+// 又退回本轮要治的那一发（静默）。宽网 + 严记录 = 「看见了但没当成记录」这件事是可说的。
+var LOOSE_RE = /(\d+)\s*行\s*／\s*地板总和\s*(\d+)\s*／\s*(\d+)\s*枚/;
 var HEAD_RE = /^### 批次 /;
 var FLOOR_RE = /_SELF_MIN_CELLS = (\d+)/g;
 
@@ -66,7 +95,16 @@ function measureRuler(raw) {
   return { state: 'ok', rows: rows, newlines: crlf, sum: sum, cells: cells };
 }
 
-/** 台账：返回「最新段」边界与全份第一枚（=最近一次）记录。 */
+/** 这一行是不是记录行；返回甲／乙形与那三枚。甲形优先不是审美：同一节里「引用别轮」那一发多是乙形。 */
+function matchRecord(line) {
+  for (var k = 0; k < PHRASES.length; k++) {
+    var m = line.match(PHRASES[k].re);
+    if (m) return { rank: PHRASES[k].rank, rows: num(m[1]), sum: num(m[2]), cells: num(m[3]) };
+  }
+  return null;
+}
+
+/** 台账：返回「最新段」边界与全份第一枚（=最近一次）记录。段内取记录按**甲形优先**，再按行号。 */
 function readLedger(lines) {
   var heads = [];
   lines.forEach(function (ln, i) { if (HEAD_RE.test(ln)) heads.push(i); });
@@ -74,15 +112,23 @@ function readLedger(lines) {
   var newestEnd = heads.length > 1 ? heads[1] : lines.length;
   var inNewest = null;
   var latest = null;
+  var loose = [];
+  var formB = 0;
   for (var i = 0; i < lines.length; i++) {
-    var m = lines[i].match(PHRASE_RE);
-    if (!m) continue;
-    var hit = { ln: i + 1, rows: num(m[1]), sum: num(m[2]), cells: num(m[3]) };
-    if (!latest) latest = hit;
-    if (!inNewest && i >= heads[0] && i < newestEnd) inNewest = hit;
+    var hit = matchRecord(lines[i]);
+    if (i >= heads[0] && i < newestEnd && !hit) {
+      var lm = lines[i].match(LOOSE_RE);
+      if (lm) loose.push({ ln: i + 1, rows: num(lm[1]), sum: num(lm[2]), cells: num(lm[3]) });
+    }
+    if (!hit) continue;
+    if (!lines[i].match(PHRASES[0].re)) formB++;
+    var rec = { ln: i + 1, rows: hit.rows, sum: hit.sum, cells: hit.cells, rank: hit.rank };
+    // 台账倒序落账 ⇒ 行序上第一枚就是最近一次记录；这段不许看 rank（历史段的甲形不许盖掉更新的那一节）。
+    if (!latest) latest = rec;
+    if (i >= heads[0] && i < newestEnd && (!inNewest || rec.rank < inNewest.rank)) inNewest = rec;
   }
-  if (!latest) return { state: 'no-phrase', why: '整份台账扫不到那句 `尺面 **N 行／地板总和 N／N 枚**`' };
-  return { state: 'ok', newest: inNewest, latest: latest, headLine: heads[0] + 1, newestEnd: newestEnd };
+  if (!latest) return { state: 'no-phrase', why: '整份台账扫不到记录行（甲形「行首尺面」或乙形「粗体标签：尺面」+ 被粗体钉住的那三枚）—— ⛔ 不许退回散形网放行，那张网本来就不是记录判据' };
+  return { state: 'ok', newest: inNewest, latest: latest, loose: loose, formB: formB, headLine: heads[0] + 1, newestEnd: newestEnd };
 }
 
 function diffPair(rec, live) {
@@ -99,6 +145,17 @@ function audit(input) {
   if (live.state !== 'ok') return { verdict: live.state, why: live.why };
   var led = readLedger(input.ledgerLines);
   if (led.state !== 'ok') return { verdict: led.state, why: led.why };
+  if (!led.newest && led.loose.length) {
+    return {
+      verdict: 'phrase-drift',
+      atLine: led.loose[0].ln,
+      loose: led.loose, formB: led.formB,
+      live: live,
+      why: '最新段（第 ' + led.headLine + '..' + led.newestEnd + ' 行）没有一行是记录行，那三枚只落在非记录行上（' +
+        led.loose.map(function (d) { return '第 ' + d.ln + ' 行 ' + d.rows + '/' + d.sum + '/' + d.cells; }).join('、') +
+        '）—— 散形或引用别轮都算，甲乙两形都不认它，⛔ 更不许退回历史段冒充「这一轮没动」'
+    };
+  }
   var rec = led.newest || led.latest;
   var drift = diffPair(rec, live);
   if (drift.length) {
@@ -106,6 +163,7 @@ function audit(input) {
       verdict: led.newest ? 'stale' : 'unrecorded-drift',
       atLine: rec.ln,
       inNewestSection: !!led.newest,
+      loose: led.loose, formB: led.formB,
       bad: drift,
       live: live,
       why: (led.newest ? '最新段记的那一对与盘上现读不符' : '最新段没记，而台账最后一次记录（第 ' + rec.ln + ' 行）已与盘上现读不符')
@@ -115,12 +173,13 @@ function audit(input) {
     verdict: led.newest ? 'ok' : 'not-this-round',
     atLine: rec.ln,
     inNewestSection: !!led.newest,
+    loose: led.loose, formB: led.formB,
     live: live,
-    why: led.newest ? '最新段记的三枚逐枚等于现读' : '最新段没记，尺面自最后一次记录起零改动'
+    why: led.newest ? '最新段记的三枚逐枚等于现读' : '最新段没落那一句式，且现读与最后一次记录逐枚相等 —— 这一格只说盘上没动，⛔ 不等于这一轮回填过'
   };
 }
 
-var RED = { stale: 1, 'unrecorded-drift': 1 };
+var RED = { stale: 1, 'unrecorded-drift': 1, 'phrase-drift': 1 };
 var UNKNOWN = { 'no-phrase': 2, 'mixed-eol': 2, 'family-absent': 2, unreadable: 2 };
 
 function runLive() {
@@ -140,7 +199,7 @@ function runLive() {
 }
 
 // ---------------------------------------------------------------------------
-// 自证：十一格，含「一处都没扫到」那一格与「段边界真的在切」那一格
+// 自证：21 格，含「一处都没扫到」那一格、「段边界真的在切」那一格、「散形必须单独红」那三格，与「引用别轮的数不许冒充」那一格
 // ---------------------------------------------------------------------------
 function selftest() {
   var fails = [];
@@ -181,6 +240,67 @@ function selftest() {
       var r = audit({ rulerText: LIVE_TEXT, ledgerLines: ['### 批次 999 · x', '- 没记', '', '### 批次 998 · y', '尺面 **4 行／地板总和 12／2 枚**', '', '### 批次 997 · z', '尺面 **9 行／地板总和 7／1 枚**'] });
       return r.verdict === 'not-this-round' && r.atLine === 5;
     })());
+  t('12 第二形 `**尺面**：现读 **…**` 现在认得 ⇒ ok 且落点在最新段（批次 484／485 头一版正是这一形被静默漏掉）',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('**尺面**：现读 **4 行／地板总和 12／2 枚**') });
+      return r.verdict === 'ok' && r.inNewestSection === true && r.atLine === 2;
+    })());
+  t('13 最新段把三枚写成散形（没被粗体钉住）⇒ phrase-drift 红，且点名那一行',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('尺面现读 4 行／地板总和 12／2 枚') });
+      return r.verdict === 'phrase-drift' && RED['phrase-drift'] === 1 && r.atLine === 2 && (r.loose || []).length === 1;
+    })());
+  t('14 三枚全对也拦不住散形；同一行只补粗体就立刻 ok ⇒ 红的是"形"不是"值"（⛔ 两形同义）',
+    (function () {
+      var a = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('尺面现读 4 行／地板总和 12／2 枚') }).verdict;
+      var b = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('尺面现读 **4 行／地板总和 12／2 枚**') }).verdict;
+      return a === 'phrase-drift' && b === 'ok';
+    })());
+  t('15 散形只在最新段那一格判：历史段那枚散形不许拉红，也不许塞进出参（网加宽之后，段界仍是唯一射程）',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: ['### 批次 999 · x', '尺面 **4 行／地板总和 12／2 枚**', '', '### 批次 998 · y', '尺面现读 9 行／地板总和 7／1 枚'] });
+      return r.verdict === 'ok' && r.inNewestSection === true && (r.loose || []).length === 0;
+    })());
+  t('16 带标签却不提「尺面」（`- **计数回填**：现读 **…**`）⇒ 甲乙两形都不认，宽网兜住：phrase-drift 点名，⛔ 静默',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('- **计数回填**：现读 **4 行／地板总和 12／2 枚**') });
+      return r.verdict === 'phrase-drift' && r.atLine === 2 && (r.loose || []).length === 1;
+    })());
+  t('17 同一节里先引用别轮那三枚、后落真记录 ⇒ 记录行赢：ok 且点名第 3 行，引用只作证人被宽网看见（批次 499 第一版的真伤）',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: ['### 批次 999 · x',
+        '- 动手前引用：第 130 行嵌着「现读 **9 行／地板总和 7／1 枚**」（那是别轮的数，只当证人）',
+        '尺面 **4 行／地板总和 12／2 枚**', '', '### 批次 998 · y', '尺面 **9 行／地板总和 7／1 枚**'] });
+      return r.verdict === 'ok' && r.atLine === 3 && r.inNewestSection === true && (r.loose || []).length === 1 && r.loose[0].ln === 2;
+    })());
+  t('18 台账一枚记录都没有 ⇒ no-phrase 红（⛔ 空表塌进「没刷新」那格放行）',
+    audit({ rulerText: LIVE_TEXT, ledgerLines: [] }).verdict === 'no-phrase');
+  t('19 那一节只有引用没有记录 ⇒ 宽网兜住：phrase-drift 点名引用行，⛔ 不许静默退回历史段说「这一轮没动」',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: ['### 批次 999 · x',
+        '- 动手前引用：第 130 行嵌着「现读 **9 行／地板总和 7／1 枚**」（那是别轮的数，只当证人）',
+        '- 本轮没落尺面那一行', '', '### 批次 998 · y', '尺面 **9 行／地板总和 7／1 枚**'] });
+      return r.verdict === 'phrase-drift' && r.atLine === 2 && RED['phrase-drift'] === 1;
+    })());
+  t('20 乙形 `- **尺面现读（…）**：尺面 **…**` 认得 ⇒ ok 且落点 2（批次 461..470 连着八轮写的是这一形，⛔ 只锚行首会把它们全挡在门外）',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: wrap('- **尺面现读（`tools/x.js` 要的那一句）**：尺面 **4 行／地板总和 12／2 枚**') });
+      return r.verdict === 'ok' && r.atLine === 2 && r.inNewestSection === true;
+    })());
+  t('21 同一节里乙形在前甲形在后 ⇒ 取甲形那一枚当记录（段内甲形优先，不是审美：引用别轮那一发多是带标签的乙形）',
+    (function () {
+      var led = readLedger(['### 批次 999 · x',
+        '- **上一轮的证人**：尺面 **9 行／地板总和 7／1 枚**',
+        '尺面 **4 行／地板总和 12／2 枚**', '', '### 批次 998 · y', '尺面 **9 行／地板总和 7／1 枚**']);
+      return led.newest.ln === 3 && led.newest.rank === 1 && led.formB >= 1;
+    })());
+  t('22 别轮那三枚**嵌在本轮句子中间**且「尺面」紧邻 ⇒ 行首锚挡住它（去掉锚这一格就红：批次 499 那发 stale 的原形）',
+    (function () {
+      var r = audit({ rulerText: LIVE_TEXT, ledgerLines: ['### 批次 999 · x',
+        '- 动手前引用：那一轮原话「尺面 **9 行／地板总和 7／1 枚**」只当证人',
+        '- 尺面 **4 行／地板总和 12／2 枚**', '', '### 批次 998 · y', '尺面 **9 行／地板总和 7／1 枚**'] });
+      return r.verdict === 'ok' && r.atLine === 3 && (r.loose || []).length === 1;
+    })());
 
   if (fails.length) {
     console.log('SELFTEST-RED 共 ' + n + ' 格，红 ' + fails.length + '：' + fails.join('、'));
@@ -190,7 +310,7 @@ function selftest() {
   return 0;
 }
 
-module.exports = { audit: audit, measureRuler: measureRuler, readLedger: readLedger };
+module.exports = { audit: audit, measureRuler: measureRuler, readLedger: readLedger, matchRecord: matchRecord, PHRASES: PHRASES, PHRASE_RE: PHRASE_RE, LOOSE_RE: LOOSE_RE };
 
 function main() {
   var argv = process.argv.slice(2);
@@ -202,16 +322,22 @@ function main() {
     console.log('  尺面现读：' + live.rows + ' 行（切开口径；换行符 ' + live.newlines + ' 枚，两形差 1 是尾部空元素，⛔ 混用）' +
       '／地板总和 ' + live.sum + '／' + live.cells + ' 枚');
   }
-  if (r.atLine) console.log('  台账落点：第 ' + r.atLine + ' 行' + (r.inNewestSection ? '（最新段）' : '（历史段 —— 最新段没记）'));
+  if (r.atLine) console.log('  台账落点：第 ' + r.atLine + ' 行' + (r.verdict === 'phrase-drift' ? '（最新段里那一行散形）' : (r.inNewestSection ? '（最新段）' : '（历史段 —— 最新段没记）')));
+  if (r.formB) console.log('  乙形（`- **标签**：尺面 **…**`）那一路认出 ' + r.formB + ' 枚 —— 只锚行首会把这一族全挡在门外（⛔ 别改台账迁就尺）');
+  if (r.loose && (r.loose || []).length) console.log('  非记录行 ' + (r.loose || []).length + ' 行：' + r.loose.map(function (d) { return '第 ' + d.ln + ' 行（' + d.rows + '／' + d.sum + '／' + d.cells + '）'; }).join('、'));
   if (r.bad) console.log('  对不上：' + r.bad.join('；'));
   console.log('  结论：' + r.verdict + ' —— ' + (r.why || ''));
   console.log('  ⚠️ 本尺不判「连续 ≥3 轮总和不动」那个信号（单轮量不到），也不判 `*_SELF_MIN_CELLS` 那一族之外的地板。');
   process.exit(UNKNOWN[r.verdict] || RED[r.verdict] || 0);
 }
 
-try {
-  main();
-} catch (err) {
-  console.log('FAIL crash ' + (err && err.name) + ': ' + (err && err.message));
-  process.exit(2);
+// ⛔ 裸 `main()`：被 require 的一代（取证探针／台账侧普查）会连本件那次 `process.exit` 一起端走，
+//    于是探针一个字没印、外面却读回退出码 0 —— 这是 §5「绿不等于执行过」那一族的现场形状（批次 499 量到）。
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.log('FAIL crash ' + (err && err.name) + ': ' + (err && err.message));
+    process.exit(2);
+  }
 }
