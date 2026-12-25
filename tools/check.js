@@ -6640,6 +6640,75 @@ function ledgerSections(text) {
   return out;
 }
 
+var PREVIEW_BAN_RE = /不发预览包/;   // 只认这一族；「不重打预览包／预览包不重发」说的是同一轮补账那一发，是另一格（⛔ 并成一族）
+var PREVIEW_BAN_MENTION_RE = /「[^」\r\n]*不发预览包[^」\r\n]*」/g;   // 引号包住的整串是**提及**（在说那句话），不是本轮这么做 —— 同族先例：`audit-live-pointers` 的历史句掩码、`audit-release-line-claims` 的引述句只登记不判
+/* 预览包口径结案扫描（批次 505／队列 #316）：**真源与常挂对照走同一份代码**（口径同 `ledgerSections`／
+   `facadeClaimParse` 那一族 —— 自测若抄一份简化版，绿的是抄的那份）。
+   判据的形状：作者已裁「预览包**每轮收口都发**，⛔ 拿进包 0 份当豁免」，所以台账里「**本轮不发预览包**」那一族
+   句子从结案线之后就是**违例**；而「不重打预览包／预览包不重发」说的是**同一轮发完之后补账那一发**，是合法格 ——
+   两族必须分开，否则下一轮为了过尺去删历史（append-only 破了）或者干脆不写发布腿。 */
+function previewBanScan(text, ended) {
+  var lines = String(text === null || text === undefined ? '' : text).split(/\r?\n/);
+  var cur = 0, heads = 0, hits = [], orphans = 0, quoted = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var h = lines[i].match(I4D_HEAD_RE);
+    if (h) { heads++; cur = Number(h[1]); }
+    if (PREVIEW_BAN_RE.test(lines[i])) {
+      if (!PREVIEW_BAN_RE.test(lines[i].replace(PREVIEW_BAN_MENTION_RE, ''))) { quoted++; continue; }   // 整行只是提及 ⇒ 只数不判
+      if (cur === 0) orphans++;                       // 第一枚批次标题之前的句子：无处可挂
+      else hits.push({ no: cur, ln: i + 1 });
+    }
+  }
+  var viol = hits.filter(function (x) { return x.no > ended; });
+  var maxNo = hits.reduce(function (m, x) { return x.no > m ? x.no : m; }, 0);
+  return { heads: heads, hits: hits.length, maxNo: maxNo, viol: viol, orphans: orphans, quoted: quoted };
+}
+
+/* k2 的常挂对照（钉到实跑，⛔ 删格）：每一格各挡一种假绿。 */
+function previewBanTest() {
+  var HEAD = '### 批次 ', STAMP = ' · 2026-12-25 · x';
+  function doc(rows) { return rows.join('\n'); }
+  var cells = [];
+  var E = 398;
+  // ① 空文本／只有标题：一枚命中都没有 —— 这一维**读不出**，不许读成"口径干净所以通过"
+  var c1 = previewBanScan(doc([HEAD + '400' + STAMP, '- 正文里没有那句话']), E);
+  cells.push(['0 命中读成 hits=0/maxNo=0（调用方据此单独出声，⛔ 当通过）', c1.hits === 0 && c1.maxNo === 0 && c1.heads === 1]);
+  // ② 结案线**之后**出现旧口径 ⇒ 必须逐枚点名
+  var c2 = previewBanScan(doc([HEAD + '400' + STAMP, '- 本轮**不发预览包**（进包 0 份）']), E);
+  cells.push(['结案线之后的旧口径被抓且逐枚点名', c2.viol.length === 1 && c2.viol[0].no === 400 && c2.maxNo === 400]);
+  // ③ 边界：恰好等于结案线那一发是**最后一条合法历史记录**，不许算违例（否则结案线自己就是红的）
+  var c3 = previewBanScan(doc([HEAD + '398' + STAMP, '- 本轮不发预览包']), E);
+  cells.push(['等于结案线那一枚不算违例（边界）', c3.viol.length === 0 && c3.maxNo === 398 && c3.hits === 1]);
+  // ④ 结案线**之前**整段历史都合法（台账 append-only，⛔ 为了过尺回改历史）
+  var c4 = previewBanScan(doc([HEAD + '152' + STAMP, '- 不发预览包', HEAD + '331' + STAMP, '- 本轮不发预览包']), E);
+  cells.push(['结案线之前的历史枚数只数不判', c4.viol.length === 0 && c4.hits === 2 && c4.maxNo === 331]);
+  // ⑤ 第一枚标题之前的**裸写**句子：无处可挂 ⇒ 进 orphans 单独一格，⛔ 混进 hits 或 viol（会凭空造违例）
+  var c5 = previewBanScan(doc(['- 页首裸写：本轮不发预览包', HEAD + '400' + STAMP, '- 正文']), E);
+  cells.push(['标题之前的命中落 orphans 且不进违例', c5.orphans === 1 && c5.hits === 0 && c5.viol.length === 0]);
+  // ⑥ 合法族不误伤：同一轮补账那一发的两种写法都必须 0 违例（这正是两族的分界，⛔ 合并成一族）
+  var c6 = previewBanScan(doc([HEAD + '503' + STAMP, '- 回填那一发**不重打预览包**', HEAD + '504' + STAMP, '- **预览包不重发**（重发只让 tag 白白挪一格）']), E);
+  cells.push(['「不重打／不重发」两形合法且不误伤', c6.hits === 0 && c6.viol.length === 0]);
+  // ⑦ CRLF 台账与 LF 台账切出同一形状（§7.12：还原与判据都要复量两枚）
+  var rows = [HEAD + '505' + STAMP, '- 本轮不发预览包'];
+  var crlf = previewBanScan(rows.join('\r\n'), E), lf = previewBanScan(rows.join('\n'), E);
+  cells.push(['CRLF 与 LF 两枚切出同一读数', crlf.hits === lf.hits && crlf.viol.length === lf.viol.length && crlf.maxNo === lf.maxNo && crlf.hits === 1]);
+  // ⑧ 批次号从标题现读，⛔ 从行序推（台账哪天改成 oldest 在前，行序推就整体错位）
+  var c8 = previewBanScan(doc([HEAD + '900' + STAMP, '- 不发预览包', HEAD + '401' + STAMP, '- 不发预览包']), E);
+  cells.push(['批次号按标题现读（倒序台账不错位）', c8.maxNo === 900 && c8.viol.length === 2 && c8.viol[0].no === 900 && c8.heads === 2]);
+  // ⑨ 引号包住的整串是**提及**（本仓库的规矩得能在台账里被讨论），只数不判，⛔ 混进 hits／viol／orphans 任何一格
+  var c9 = previewBanScan(doc([HEAD + '506' + STAMP, '- 现场拆开：含「不发预览包」的批次段历史上一大把']), E);
+  cells.push(['引号提及只数不判且单独落 quoted', c9.hits === 0 && c9.viol.length === 0 && c9.orphans === 0 && c9.quoted === 1]);
+  // ⑩ 同一行既提及又裸写 ⇒ 裸写那一枚照判（掩码只吃引号包住的那一段，⛔ 整行豁免 = 把刀套上壳）
+  var c10 = previewBanScan(doc([HEAD + '506' + STAMP, '- 旧话写着「不发预览包」，而本轮决定不发预览包']), E);
+  cells.push(['同行提及＋裸写只豁免提及那一段', c10.hits === 1 && c10.viol.length === 1 && c10.quoted === 0]);
+  // ⑪ 标题**之前**的引号提及：只落 quoted，⛔ 占 orphans —— 这一格钉的是「吃掩码」排在 orphans 分支之前；顺序倒了就凭空造无处可挂
+  var c11 = previewBanScan(doc(['- 页首叙述写着「不发预览包」是旧口径', HEAD + '400' + STAMP, '- 正文']), E);
+  cells.push(['标题之前的引号提及不占 orphans', c11.orphans === 0 && c11.hits === 0 && c11.quoted === 1]);
+  var bad = cells.filter(function (c) { return !c[1]; }).map(function (c) { return c[0]; });
+  return { total: cells.length, bad: bad };
+}
+
+
 /* 门面那一格切成「数字声称 + 格内 sha」（同样原样搬上来）：claims 直接从 hits 派生，
    ⛔ 全局与非全局各扫一遍台账 —— 两把尺量同一件事，枚数迟早对不上（§2 #18）。
    `ok:false` 那一支按构造走不到（命中串必然整串自匹配）；留着是因为它不是判据，是**读不出的兜底**，
@@ -8447,6 +8516,45 @@ function checkChannelGate() {
     }
   }
 
+  // ---- k2. 台账里「本轮不发预览包」那一族口径已废止（批次 505／队列 #316，作者裁定：每轮都发，写死）----
+  //     k 格管的是**页面文本**里两族口径并存，射程不含 CHANGELOG 的历史段 —— 那 38 枚旧口径正是从这条缝里
+  //     一路躺到批次 398 的（批次 289 当场记了一句「这一句与盘上做法相反」，此后 106 批没人再写）。
+  //     k2 管**台账**：结案线之后任何一段再出现「不发预览包」即红并逐枚点名；「不重打预览包／预览包不重发」
+  //     说的是同一轮发完之后补账那一发，是合法格（两族混成一格 = 下一轮要么删历史要么干脆不写发布腿）。
+  var PREVIEW_BAN_ENDED = 398;    // 结案线 = 台账里最后一枚「不发预览包」所在批次，**现读自盘**（下面与 maxNo 不齐就红）
+  var PREVIEW_BAN_CELLS_MIN = 11;  // 实测 11 格，**钉到实跑**：删一格当场红，加格没回来钉也当场红（口径同 `WB_CELLS_MIN` 那一族两向）
+  var pbSelf = previewBanTest();
+  var clText44 = exists('CHANGELOG.md') ? read('CHANGELOG.md') : '';
+  var pb = previewBanScan(clText44, PREVIEW_BAN_ENDED);
+  if (pbSelf.bad.length) {
+    bad.push('k2 自己的对照没跑绿：' + pbSelf.bad.join('、') + ' —— 尺自己红的时候不许拿它判台账（§5 判据自指＝永远绿的空尺）');
+  } else if (pbSelf.total > PREVIEW_BAN_CELLS_MIN) {
+    bad.push('k2 常挂对照的地板比实跑松了 ' + (pbSelf.total - PREVIEW_BAN_CELLS_MIN) + ' 格（下限 ' + PREVIEW_BAN_CELLS_MIN + '，实跑 ' + pbSelf.total +
+      '）—— 加格没回来钉，账面那枚数就还是旧的一维；改的永远是常数，不是把对照删掉凑数');
+  } else if (pbSelf.total < PREVIEW_BAN_CELLS_MIN) {
+    bad.push('k2 常挂对照的格数从下限 ' + PREVIEW_BAN_CELLS_MIN + ' 掉到 ' + pbSelf.total + ' —— 删掉的那格不会自己喊，也不要顺手把下限改小');
+  }
+  if (!clText44) {
+    bad.push('CHANGELOG.md 读不出 —— k2 没有基准可对，⛔ 把"没跑"读成"口径已结案"（§2 #12）');
+  } else if (!pb.heads) {
+    bad.push('CHANGELOG 里一枚批次标题都没切出来 —— k2 的切节口径与 i 族共用的那枚正则对不上，' +
+      '单独占一格，不许塌进"0 处违例"这种最坏的绿');
+  } else if (!pb.hits) {
+    bad.push('台账现读不到任何一枚「不发预览包」（已切出 ' + pb.heads + ' 段）—— 结案线 ' + PREVIEW_BAN_ENDED +
+      ' 失去盘证：要么历史被回改了（append-only 破了），要么这一维该整体退役并同步删掉 k2；⛔ 靠推高结案线让这一格闭嘴');
+  } else if (pb.maxNo !== PREVIEW_BAN_ENDED) {
+    bad.push('结案线写的是批次 ' + PREVIEW_BAN_ENDED + '，盘上现读最后一枚「不发预览包」在批次 ' + pb.maxNo +
+      ' —— 两枚不齐：推高了＝放行新一轮不发，推低了＝历史被回改。要么把台账改回来，要么在这一格写明线该挪并同步作者口径');
+  }
+  if (pb.viol.length) {
+    bad.push('结案线（批次 ' + PREVIEW_BAN_ENDED + '）之后还有 ' + pb.viol.length + ' 枚「不发预览包」：' +
+      pb.viol.map(function (x) { return '批次 ' + x.no + '（磁盘第 ' + x.ln + ' 行）'; }).join('、') +
+      ' —— 作者 2026-12-25 已裁「预览包每轮收口都发，⛔ 拿进包 0 份当豁免」，这一族句子再出现，下一轮就照着它漏做六件套⑥');
+  }
+  if (pb.orphans) {
+    bad.push('另有 ' + pb.orphans + ' 枚「不发预览包」写在第一枚批次标题之前（无处可挂）—— 既不判违例也不当没有，点名让人把它挪进段内或改写');
+  }
+
   if (bad.length) {
     fail('实验支线发布闸没接牢（这族事故的表现是「下载的人装到了实验版」，而每条命令都打印成功）：\n      ' +
       bad.join('\n      '));
@@ -8459,6 +8567,7 @@ function checkChannelGate() {
     '预览附件名与 prerelease 与发布后回读三格齐，' +
     '预览通道口径：真源读回 **' + stance + '**，扫 ' + stanceDocs.length + ' 页、与它反着说 0 处' +
     (stanceUnread.length ? '（读不出 ' + stanceUnread.length + ' 页）' : '') + '，' +
+    '预览包口径结案（k2）：线 ' + PREVIEW_BAN_ENDED + '／台账 ' + pb.heads + ' 段里旧口径 ' + pb.hits + ' 枚（引号提及 ' + pb.quoted + ' 枚只数不判）（最后一枚在批次 ' + pb.maxNo + '）→ 线后违例 ' + pb.viol.length + '／无处可挂 ' + pb.orphans + '，k2 自带 ' + pbSelf.total + ' 格纯内存对照全对（下限 ' + PREVIEW_BAN_CELLS_MIN + '），' +
     '门面逐轮登记：批次 ≥' + FACADE_FROM + ' 共 ' + ledger.total + ' 节，引门面 ' + ledger.cited +
     ' 条、写明不用补 ' + ledger.waived + ' 条（比对面 ' + ledgerCorpus.length + ' 份），旧节今天全取不到 ' +
     (ledger.notFound.length + ledger.rolled.length + ledger.rollUnreadable.length) + ' 枚 = 已滚走 ' +
