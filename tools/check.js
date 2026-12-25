@@ -3025,7 +3025,18 @@ function checkTestSuiteWiring() {
   // ⚠️ 存量欠账**只报不判**（递增式硬闸）：只有 `SELFTEST_CLEARED` 里的参与红绿，其余印在收尾那句并排进队尾
   //   （看板 #315）。一上来把修前那 5 枚全判红等于把这一项永久按住 —— 那与没有一样。
   var DOC_SELFCOUNT_SELF_MIN_CELLS = 62;   // 比较与红名那句同读这一枚（队列 #163：地板不许散在字符串里）；批次 490 钉到实跑（现读 62，`node tools/audit-doc-selftest-counts.js --selftest`）
-  var SELFTEST_CLEARED = ['audit-doc-selftest-counts.js'];
+  var FLOOR_SERIES_SELF_MIN_CELLS = 26;    // 批次 504 钉到实跑（现读 `node tools/audit-floor-series.js --selftest` 末行那句）
+  var AGENTS_BLOAT_SELF_MIN_CELLS = 27;    // 批次 504 钉到实跑（现读 `node tools/check-agents-bloat.js --selftest` 末行那句）
+  var RESTORE_HYGIENE_SELF_MIN_CELLS = 14; // 批次 504 钉到实跑（现读 `node tools/restore-hygiene.js --selftest` 末行那句）
+  // 已收口那几枚**各自打印那句的形不同**（`自测通过（共 N 格）` 与 `自证共 N 格全部通过`），这里只把读数
+  //   收敛成**一枚数**再比（AGENTS §2 #18）；⛔ 为省字去改它们的打印面 —— 台账与工具页引过那些原话。
+  //   每枚各带自己的 `rx`：措辞一改就读不回，读不回单独占一格，⛔ 顺势当通过（§2 #12）。
+  var SELFTEST_CLEARED = [
+    { tool: 'audit-doc-selftest-counts.js', floor: DOC_SELFCOUNT_SELF_MIN_CELLS, rx: /自测通过（共 (\d+) 格）/ },
+    { tool: 'audit-floor-series.js', floor: FLOOR_SERIES_SELF_MIN_CELLS, rx: /自证共 (\d+) 格全部通过/ },
+    { tool: 'check-agents-bloat.js', floor: AGENTS_BLOAT_SELF_MIN_CELLS, rx: /自测通过（共 (\d+) 格）/ },
+    { tool: 'restore-hygiene.js', floor: RESTORE_HYGIENE_SELF_MIN_CELLS, rx: /自测通过（共 (\d+) 格）/ }
+  ];
   var selfWiring = wiringFace(read('tools/check.js'));
   var selfScripts = [];
   Object.keys(scripts).forEach(function (k) {
@@ -3035,8 +3046,20 @@ function checkTestSuiteWiring() {
   });
   var selfBad = [];
   var selfUntouched = [];
+  // ⛔ 这一维不许靠**删条目**闭嘴（批次 504）：名单缩一格 = 那把尺从「已挂」静默退回「只报不判」，
+  //   而 `pass` 那句只会把枚数印小一号，看着仍然全绿。名单本身因此也有枚数地板与重名检查。
+  var SELF_MIN_CLEARED = 4;   // 只许变长；缩名单要在 `check.js` 里改这一枚，改的人就看得见上面那两行
+  var seenCleared = {};
+  SELFTEST_CLEARED.forEach(function (e) { seenCleared[e.tool] = (seenCleared[e.tool] || 0) + 1; });
+  var dupCleared = Object.keys(seenCleared).filter(function (k) { return seenCleared[k] > 1; });
+  if (dupCleared.length) {
+    selfBad.push('已收口名单里 `' + dupCleared.join('`／`') + '` 出现多次 —— 那一枚的地板只有头一条在参与判定，别用重复凑名单长度');
+  }
+  if (SELFTEST_CLEARED.length < SELF_MIN_CLEARED) {
+    selfBad.push('已收口名单只剩 ' + SELFTEST_CLEARED.length + ' 枚（下限 ' + SELF_MIN_CLEARED + '）—— 删条目会让那几把尺退回「只报不判」，这一维不能靠缩小被管的集合变绿');
+  }
   var selfUnnameable = [];   // 被「循环 spawn」的候选圈到、但点不出名字的枚 —— 第三格（队列 #302 实测）
-  var stCells = null;
+  var stReport = [];   // 批次 504 起「已收口」是张表：逐枚的地板／实跑在这里现读拼装
   if (!selfScripts.length) {
     selfBad.push('`package.json` 里一枚 `*:selftest` 口都数不到 —— 这一维失效比没有它更糟（正则写坏也长这样）：核对上面那条 match');
   } else if (!selfWiring) {
@@ -3052,6 +3075,16 @@ function checkTestSuiteWiring() {
     //    证人（over-claim＝假绿）；只问单行又漏掉工具里那几处 `['…js',\n      '--selftest',` 换行形。窗口封顶 4 行。
     var SPAWN_ARG = /(?:spawnSync|execFileSync)\s*\(\s*process\.execPath\s*,\s*\[(.*?),\s*['"]--selftest['"]/;
     var SPAWN_ARG2 = /runTool\s*\(\s*\[(.*?),\s*['"]--selftest['"]/;
+    /** 返回 text 里**最后**一枚匹配（带 `index`）；没有就返回 null。⛔ 用 `match(re)` 取第一枚。 */
+    function lastMatch(text, re) {
+      var g = new RegExp(re.source, re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g');
+      var out = null, mm;
+      while ((mm = g.exec(String(text))) !== null) {
+        out = mm;
+        if (mm.index === g.lastIndex) g.lastIndex++;
+      }
+      return out;
+    }
     // 顶格 `function ` 之前的边界：回溯常量声明不许跨到上一个函数去（同名 `var SRC` 在几项里都有）。
     function fnTop(lines, i) {
       for (var k = i; k >= 0; k--) if (/^function /.test(lines[k])) return k;
@@ -3084,7 +3117,11 @@ function checkTestSuiteWiring() {
     selfLines.forEach(function (ln, i) {
       if (ln.indexOf("'--selftest'") < 0 && ln.indexOf('"--selftest"') < 0) return;
       var ctx = selfLines.slice(Math.max(0, i - 3), i + 1).join(' ');
-      var site = ctx.match(SPAWN_ARG) || ctx.match(SPAWN_ARG2);
+      // ⛔ 取窗口里的**第一枚**匹配 = 把紧挨着写的第二枚 spawn 的证人记到第一枚头上（批次 504 现场：
+      //   四枚字面 spawn 连写，只有头一枚登记上，另外三枚被这一项说成「没人跑」—— 假红那一形，
+      //   口径同批次 491「把别人的活计说成没干」）。取**离当前行最近**的那一枚才对。
+      var sA = lastMatch(ctx, SPAWN_ARG), sB = lastMatch(ctx, SPAWN_ARG2);
+      var site = (sA && sB) ? (sB.index > sA.index ? sB : sA) : (sA || sB);
       if (!site) return;   // 不是 spawn 调用点（npm scripts 表、indexOf 检查都落在这格）
       var expr = site[1];
       // 字面量允许带目录（现场 `var SRC = 'tools/check-concurrency.js'`；上一发把类写成 [A-Za-z0-9._-] 认不出 `/`）
@@ -3119,7 +3156,8 @@ function checkTestSuiteWiring() {
       var re = new RegExp('node tools/' + tool.replace(/\./g, '\\.') + '\\b[^&|]*--selftest');
       return re.test(testChain) || !!spawned[tool];
     }
-    SELFTEST_CLEARED.forEach(function (tool) {
+    SELFTEST_CLEARED.forEach(function (e) {
+      var tool = e.tool;
       if (!selfScripts.some(function (s) { return s.tool === tool; })) {
         selfBad.push('已收口名单里的 `' + tool + '` 在 `package.json` 里已经没有 `*:selftest` 口 —— 名单该删这一条，否则这一维在盯一把不存在的尺');
         return;
@@ -3129,32 +3167,54 @@ function checkTestSuiteWiring() {
       }
     });
     selfScripts.forEach(function (s) {
-      if (SELFTEST_CLEARED.indexOf(s.tool) >= 0 || selfMounted(s.tool)) return;
+      if (SELFTEST_CLEARED.some(function (e) { return e.tool === s.tool; }) || selfMounted(s.tool)) return;
       if (dynCands[s.tool]) { selfUnnameable.push(s.tool + '（' + dynCands[s.tool] + '）'); return; }
       selfUntouched.push(s.tool + '（`npm run ' + s.name + '`）');
     });
-    // 已收口那把的格数地板：真跑一发，格数从它自己打印那一句读回来（⛔ 文档里再抄第二份，队列 #158）。
-    // ⚠️ 只认「自测通过（共 N 格）」那一句：改了措辞就读不回来，读不回来单独占一格，不许顺势当通过。
-    var stRes = spawnSync(process.execPath, [path.join(__dirname, 'audit-doc-selftest-counts.js'), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
-    var stOut = String(stRes.stdout || '') + String(stRes.stderr || '');
-    var stm = stOut.match(/自测通过（共 (\d+) 格）/);
-    if (stRes.error) {
-      selfBad.push('计数尺自身的逐格对照 spawn 不起来：' + stRes.error.message + ' —— 读不出当失败');
-    } else if (stRes.status !== 0) {
-      selfBad.push('计数尺自身的逐格对照是红的（退码 ' + stRes.status + '）—— 它自己都没绿，谈不上盯着别人的枚数');
-    } else if (!stm) {
-      selfBad.push('计数尺跑绿了，但打印里读不回「自测通过（共 N 格）」那一句 —— 地板没有真源，单独占一格');
-    } else {
-      stCells = Number(stm[1]);
-      if (stCells > DOC_SELFCOUNT_SELF_MIN_CELLS) {
-        selfBad.push('计数尺的地板比实跑松了 ' + (stCells - DOC_SELFCOUNT_SELF_MIN_CELLS) + ' 格（下限 ' +
-          DOC_SELFCOUNT_SELF_MIN_CELLS + '，实跑 ' + stCells + '）—— 加了格子没回来钉地板，那几格余量正是"删掉的那格不会自己喊"的藏身处（批次 459 那一形）');
-      } else if (stCells < DOC_SELFCOUNT_SELF_MIN_CELLS) {
-        selfBad.push('计数尺的逐格对照只报了 ' + stCells + ' 格（下限 ' + DOC_SELFCOUNT_SELF_MIN_CELLS +
-          '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+    // 已收口那几枚各自的格数地板：逐枚真跑一发，格数从**它自己打印那一句**读回来（⛔ 文档里再抄第二份，队列 #158）。
+    // ⚠️ 每枚只认自己那一句的形（`rx`）：措辞改了就读不回来，读不回来**单独占一格**，不许顺势当通过（§2 #12）。
+    // ⚠️ spawn 点**逐枚写成字面量**（批次 504 现场）：本项认「本文件真 spawn 过」只认参数位上那枚工具名，
+    //   把这里收成一枚 `spawn(e.tool)` 之后四枚全掉进「点不出名字」，已收口那一维当场自己失明（第 22 项 c 段那一句）。
+    //   表里加一枚而这里漏一行，由下面 `无 spawn 点` 那一格点名，⛔ 塌进「已挂」。
+    var ST_OPTS = { encoding: 'utf8', timeout: 60000 };
+    var stSpawn = {};
+    stSpawn['audit-doc-selftest-counts.js'] = spawnSync(process.execPath, [path.join(__dirname, 'audit-doc-selftest-counts.js'), '--selftest'], ST_OPTS);
+    stSpawn['audit-floor-series.js'] = spawnSync(process.execPath, [path.join(__dirname, 'audit-floor-series.js'), '--selftest'], ST_OPTS);
+    stSpawn['check-agents-bloat.js'] = spawnSync(process.execPath, [path.join(__dirname, 'check-agents-bloat.js'), '--selftest'], ST_OPTS);
+    stSpawn['restore-hygiene.js'] = spawnSync(process.execPath, [path.join(__dirname, 'restore-hygiene.js'), '--selftest'], ST_OPTS);
+    stReport = [];
+    SELFTEST_CLEARED.forEach(function (e) {
+      var res = stSpawn[e.tool];
+      if (!res) {
+        selfBad.push('已收口名单里有 `' + e.tool + '`，本文件却**没有它的字面 spawn 点** —— 那一枚的格数今天压根没量（读不出当失败，⛔ 落进「已收口」）');
+        stReport.push(e.tool + ' 无 spawn 点');
+        return;
       }
-    }
+      var out = String(res.stdout || '') + String(res.stderr || '');
+      var mm = out.match(e.rx);
+      if (res.error) {
+        selfBad.push('`' + e.tool + '` 的逐格对照 spawn 不起来：' + res.error.message + ' —— 读不出当失败，⛔ 落进「已收口」');
+        stReport.push(e.tool + ' 读不出');
+        return;
+      }
+      if (res.status !== 0) {
+        selfBad.push('`' + e.tool + '` 的逐格对照是红的（退码 ' + res.status + '）—— 它自己都没绿，谈不上盯着别人的格数');
+        stReport.push(e.tool + ' 红');
+        return;
+      }
+      if (!mm) {
+        selfBad.push('`' + e.tool + '` 跑绿了，但打印里读不回它那句格数（要 `/自测通过…共 N 格/` 或 `/自证共 N 格全部通过/` 一形）—— 地板没有真源，单独占一格');
+        stReport.push(e.tool + ' 读不回格数');
+        return;
+      }
+      var n = Number(mm[1]);
+      stReport.push(e.tool + ' 地板 ' + e.floor + '／实跑 ' + n + ' 格');
+      if (n > e.floor) {
+        selfBad.push('`' + e.tool + '` 的地板比实跑松了 ' + (n - e.floor) + ' 格（下限 ' + e.floor + '，实跑 ' + n + '）—— 加了格子没回来钉地板，那几格余量正是"删掉的那格不会自己喊"的藏身处（批次 459 那一形）');
+      } else if (n < e.floor) {
+        selfBad.push('`' + e.tool + '` 的逐格对照只报了 ' + n + ' 格（下限 ' + e.floor + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
+      }
+    });
   }
   selfBad.forEach(function (s) { msg.push(s); });
   if (msg.length) {
@@ -3164,7 +3224,7 @@ function checkTestSuiteWiring() {
   }
   pass('独立套件挂载（链内 ' + expected.length + ' 个 + 链外重件 ' + Object.keys(HEAVY).length +
     ' 个，排除项均有脚本可跑；工具侧 `*:selftest` 口 ' + selfScripts.length + ' 枚，判据盯已收口那 ' +
-    SELFTEST_CLEARED.length + ' 枚（地板 ' + DOC_SELFCOUNT_SELF_MIN_CELLS + '，实跑 ' + stCells + ' 格），另有 ' +
+    SELFTEST_CLEARED.length + ' 枚（名单下限 ' + SELF_MIN_CLEARED + '；逐枚现读：' + (stReport.join('｜') || '无') + '），另有 ' +
     selfUntouched.length + ' 枚未收口只报不判：' + (selfUntouched.join(' / ') || '无') +
     '；点不出名字的 spawn 点 ' + (spawnBlind || []).length + ' 处（' + ((spawnBlind || []).join(' / ') || '无') +
     '），其中候选圈到 ' + (selfUnnameable || []).length + ' 枚只报不判：' + ((selfUnnameable || []).join(' / ') || '无') +
