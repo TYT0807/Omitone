@@ -15497,7 +15497,7 @@ SCENARIOS.push({
       'st.textContent=".log-item{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";' +
       'document.head.appendChild(st);undo.push(function(){st.remove();});}' +
       'if(mode==="dataCut"){' +
-      'var r0=rowOf("487short");' +
+      'var r0=rowOf("OMITP487short");' +
       // 只改**尾巴那一个字符**（`}` → `…`）：证人字样留在原位，行照样找得到，
       // 唯一该红的就是「逐字相等」那一枚 —— 另两枚必须仍然绿，否则这枚判据是白刀。
       'if(r0&&r0.lastChild&&r0.lastChild.nodeType===3){var old=r0.lastChild.nodeValue;' +
@@ -15509,7 +15509,7 @@ SCENARIOS.push({
       'var st2=document.createElement("style");st2.setAttribute("data-b487","1");' +
       'st2.textContent=".log-item{display:none}";' +
       'document.head.appendChild(st2);undo.push(function(){st2.remove();});}' +
-      'var rs=rowOf("487short");var rl=rowOf("487long");' +
+      'var rs=rowOf("OMITP487short");var rl=rowOf("OMITP487long");' +
       'out.found=(rs?1:0)+(rl?1:0);' +
       'out.rows=panel.querySelectorAll(".log-item").length;' +
       'out.shown=(panel.classList.contains("show")&&panel.offsetHeight>0&&' +
@@ -15550,16 +15550,16 @@ SCENARIOS.push({
       'var prev=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];' +
       'window.__b487prev=prev;' +
       'var rows=[' +
-      '{level:"info",time:Date.now(),message:"doctor said",meta:{probe:"487short",answerChars:window.__b487short.length,bubbleCap:78,full:window.__b487short}},' +
-      '{level:"info",time:Date.now()+1,message:"doctor said",meta:{probe:"487long",full:window.__b487long}}];' +
+      '{level:"info",time:Date.now(),message:"doctor said",meta:{probe:"OMITP487short",answerChars:window.__b487short.length,bubbleCap:78,full:window.__b487short}},' +
+      '{level:"info",time:Date.now()+1,message:"doctor said",meta:{probe:"OMITP487long",full:window.__b487long}}];' +
       'window.__b487rows=rows;' +
       'chrome.storage.local.set({runtimeLogs:prev.concat(rows)},function(){' +
       // 回读一次：期望串的键序必须取**盘上那份**（上面注释说的那一形），⛔ 拿刚写进去的内存对象充当
       'chrome.storage.local.get("runtimeLogs",function(r2){' +
       'var a=(r2&&Array.isArray(r2.runtimeLogs))?r2.runtimeLogs:[];' +
       'for(var k=a.length-1;k>=0;k--){var m=a[k]&&a[k].meta;' +
-      'if(m&&String(m.probe)==="487short")window.__b487metaS=m;' +
-      'if(m&&String(m.probe)==="487long")window.__b487metaL=m;}' +
+      'if(m&&String(m.probe)==="OMITP487short")window.__b487metaS=m;' +
+      'if(m&&String(m.probe)==="OMITP487long")window.__b487metaL=m;}' +
       'window.__b487rowsR=a.slice(a.length-2);' +
       'res({max:lib?Number(lib.MAX_STRING):-1,prevLen:prev.length,added:rows.length,' +
       'backS:!!window.__b487metaS,backL:!!window.__b487metaL});});});});});})()');
@@ -15569,7 +15569,7 @@ SCENARIOS.push({
       'b.click();return "clicked";})()');
     var shown487 = await waitFor(ctx.client,
       '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
-      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("487short")>=0)return true;}' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("OMITP487short")>=0)return true;}' +
       'return false;})()', 12000);
     var real487 = await ctx.client.evaluate('(window.__w487("real"))');
     check('批次 487 前提：真浏览器里点了「查看日志」才出现面板，两条证人都在**渲染出来的行**里找得到（不是只有纯函数）' +
@@ -15618,30 +15618,76 @@ SCENARIOS.push({
         dataCut: kCut && [kCut.verbatim, kCut.notStyleClipped, kCut.scrollReachable],
         rowHidden: kHidden && [kHidden.verbatim, kHidden.notStyleClipped, kHidden.scrollReachable],
         back: kBack && [kBack.verbatim, kBack.notStyleClipped, kBack.scrollReachable] }));
+    // ---- 批次 506 / 队列 #317：清台为什么在全量跑里偶尔数到 2 ----
+    // 症状：全量那一发红在 `domLeft:2`（存储面 `ringLeft=0` 已经自己说了话），同一场定向跑却全绿 —— 判据两侧不同口径：
+    // 存储那一侧按 `meta.probe` 前缀精确认，DOM 那一侧只按 `textContent.indexOf("487")` 子串数行，于是别的场景留在环里
+    // 的坐标／时长那一类数字（`x=487.5`／`1487ms`）撞名就算成它自己的，形状因此**顺序相关**。
+    // ⚠️ 这组对照把「撞名」与「认出自己」两向都钉在**真实渲染出来的行**上（AGENTS §5：只量一向＝永远绿的空尺）：
+    //    只含数字的诱饵该被裸串多数一枚、⛔ 不该被标记口径多数；带标记的诱饵两把都该多数到 —— 少了后一半，
+    //    把判据换成一枚永不命中的串也能当场「绿」。任何一格读不到都记 false 并带着成因，不许塌成通过。
+    await ctx.client.evaluate(
+      '(window.__c487=function(){var rows=Array.prototype.slice.call(document.querySelectorAll("#logPanel .log-item"));' +
+      'var marker=0,bare=0,heads=[];for(var i=0;i<rows.length;i++){var t=rows[i].textContent;' +
+      'if(t.indexOf("OMITP487")>=0)marker++;if(t.indexOf("487")>=0){bare++;if(t.indexOf("OMITP487")<0&&heads.length<3)heads.push(t.slice(0,46));}}' +
+      'return {marker:marker,bare:bare,heads:heads,rows:rows.length};},true)');
+    function seedCol487(probe, msg) {
+      return ctx.client.evaluate('(function(){return new Promise(function(res){' +
+        'chrome.storage.local.get("runtimeLogs",function(r){var a=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];' +
+        'chrome.storage.local.set({runtimeLogs:a.concat([{level:"info",time:Date.now()+2,message:"' + msg + '",meta:{probe:"' + probe + '"}}])},' +
+        'function(){res({before:a.length,after:a.length+1});});});});})()');
+    }
+    var col0 = await ctx.client.evaluate('(window.__c487())');
+    await seedCol487('col487-num', 'coord x=487.5 settled in 1487ms');
+    var colNumShown = await waitFor(ctx.client,
+      '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("col487-num")>=0)return true;}return false;})()', 12000);
+    var col1 = await ctx.client.evaluate('(window.__c487())');
+    await seedCol487('OMITP487decoy', 'coord carries the marker');
+    var colTagShown = await waitFor(ctx.client,
+      '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("OMITP487decoy")>=0)return true;}return false;})()', 12000);
+    var col2 = await ctx.client.evaluate('(window.__c487())');
+    var colBack = await ctx.client.evaluate(
+      '(function(){return new Promise(function(res){' +
+      'chrome.storage.local.get("runtimeLogs",function(r){var a=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];' +
+      'var b=a.filter(function(x){var p=(x&&x.meta)?String(x.meta.probe||""):"";' +
+      'return p!=="col487-num"&&p!=="OMITP487decoy";});' +
+      'chrome.storage.local.set({runtimeLogs:b},function(){res({before:a.length,after:b.length});});});});})()');
+    var colClean = !!col0 && !!col1 && !!col2 && !!colBack;
+    check('撞名与认出自己两向都钉在真实渲染的行上（批次 506／队列 #317）：只含数字 487 的诱饵只被裸串多数一枚、带标记的诱饵两把都多数到 —— 前一半说明旧口径为什么会在别人的行上误报清台失败，后一半说明新口径不是空尺',
+      colClean && colNumShown === true && colTagShown === true &&
+      colBack.before - colBack.after === 2 &&
+      col1.marker === col0.marker && col1.bare === col0.bare + 1 &&
+      col2.marker === col0.marker + 1 && col2.bare === col0.bare + 2,
+      JSON.stringify({ s0: col0 && [col0.marker, col0.bare, col0.rows], s1: col1 && [col1.marker, col1.bare],
+        s2: col2 && [col2.marker, col2.bare], numShown: colNumShown, tagShown: colTagShown,
+        heads: (col1 && col1.heads) || [], back: colBack && [colBack.before, colBack.after],
+        clean: colClean }));
+
     await ctx.client.evaluate(
       '(function(){return new Promise(function(res){' +
       'chrome.storage.local.set({runtimeLogs:window.__b487prev||[]},function(){res(true);});});})()');
     var cleared487 = await waitFor(ctx.client,
       '(function(){var rows=document.querySelectorAll("#logPanel .log-item");' +
-      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("487")>=0)return false;}' +
+      'for(var i=0;i<rows.length;i++){if(rows[i].textContent.indexOf("OMITP487")>=0)return false;}' +
       'return true;})()', 12000);
     var clean487 = await ctx.client.evaluate(
       '(function(){return new Promise(function(res){' +
       'chrome.storage.local.get("runtimeLogs",function(r){' +
       'var a=(r&&Array.isArray(r.runtimeLogs))?r.runtimeLogs:[];var left=0;' +
-      'for(var i=0;i<a.length;i++){if(a[i]&&a[i].meta&&String(a[i].meta.probe||"").indexOf("487")===0)left++;}' +
-      'var rows=Array.prototype.slice.call(document.querySelectorAll(".log-item"));var dom=0;' +
-      'for(var j=0;j<rows.length;j++){if(rows[j].textContent.indexOf("487")>=0)dom++;}' +
+      'for(var i=0;i<a.length;i++){if(a[i]&&a[i].meta&&String(a[i].meta.probe||"").indexOf("OMITP487")===0)left++;}' +
+      'var rows=Array.prototype.slice.call(document.querySelectorAll(".log-item"));var dom=0,bare=0;' +
+      'for(var j=0;j<rows.length;j++){var tj=rows[j].textContent;if(tj.indexOf("OMITP487")>=0)dom++;if(tj.indexOf("487")>=0)bare++;}' +
       'var b=document.getElementById("toggleLogs");if(b&&b.getAttribute("aria-expanded")==="true"){b.click();}' +
-      'delete window.__b487prev;delete window.__b487rows;delete window.__b487rowsR;' +
+      'delete window.__c487;delete window.__b487prev;delete window.__b487rows;delete window.__b487rowsR;' +
       'delete window.__b487short;delete window.__b487long;' +
       'delete window.__b487metaS;delete window.__b487metaL;' +
-      'res({ringLeft:left,domLeft:dom});});});})()');
+      'res({ringLeft:left,domLeft:dom,bareLeft:bare});});});})()');
     check('跑完清台（AGENTS §2 第 24 条：「可手动删除」不算交付）：这一场塞进环里的两条已从盘上与面板 DOM 里一起摘掉，' +
       '临时夹具与全局读数一并删干净',
       cleared487 === true && !!clean487 && clean487.ringLeft === 0 && clean487.domLeft === 0,
       JSON.stringify({ clearedWait: cleared487, ringLeft: clean487 && clean487.ringLeft,
-        domLeft: clean487 && clean487.domLeft }));
+        domLeft: clean487 && clean487.domLeft, bareLeft: clean487 && clean487.bareLeft }));
 
     // ---- 批次 31：保存失败要说清为什么（线上 issue #1）----
     // 症状：macOS 上后台脚本起不来时，弹窗一直只弹一句「无法保存配置」，日志面板同时是空的。
