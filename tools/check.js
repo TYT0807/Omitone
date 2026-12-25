@@ -12505,6 +12505,86 @@ function checkCommentStripper() {
   }
 
 
+  // ---- h. 接线面普查转正成第 45 项的一格（批次 503 / 队列 #314）----
+  // 出身是未跟踪目录里的一次性取证件：它把裸面从 3 枚量到 0 枚，自己却没挂进任何链 —— 下一轮没人重跑，
+  // 「名单靠手敲＋人肉找面」就回来了。转正只允许薄委托真源，⛔ 第三把剥注释实现。
+  var WF_TOOL = 'audit-wiring-faces.js';
+  var WF_MIN_FILES = 40;   // 普查面 = tools/*.js 现读 67 份；掉到几十份是扫描面塌了，不是"裸面清零"
+  var wfSelf = runTool([path.join(__dirname, WF_TOOL), '--selftest']);
+  var wfRan = null;
+  if (wfSelf.err || wfSelf.status !== 0) {
+    bad.push('接线面普查的逐格对照没跑成或本身是红的：' +
+      String(wfSelf.err || ('退出码 ' + wfSelf.status + '，末行=' + JSON.stringify(String(wfSelf.out).trim().split(/\r?\n/).pop()))) +
+      '\n      读不出当失败 —— 这一格不早退，下面的实跑判据照跑（形状同 b 格）');
+  } else {
+    var wfm = String(wfSelf.out).match(/(\d+) 格实跑／(\d+) 处调用点/);
+    if (!wfm) {
+      bad.push('普查自测没打印那句「N 格实跑／M 处调用点」，末行=' +
+        JSON.stringify(String(wfSelf.out).trim().split(/\r?\n/).pop()) + ' —— 格数读不回来，全绿没有内容');
+    } else {
+      wfRan = Number(wfm[1]);
+    }
+  }
+  // 两本账：它自报的实跑格数 vs 盘上数回来的 `cell(` 调用点（⛔ 拿它打印的第二个数当证人 —— 那枚也是手写的）
+  var wfSrc = '';
+  try { wfSrc = fs.readFileSync(path.join(__dirname, WF_TOOL), 'utf8'); } catch (e) { wfSrc = ''; }
+  var wfSites = -1;
+  if (!wfSrc) {
+    bad.push('读不回 ' + WF_TOOL + ' 自己 —— 调用点那一本账没有数（不许拿它自报的那一枚当证人，§2 #12）');
+  } else {
+    var wfEff = wiringFace(wfSrc);
+    wfSites = (wfEff.match(/^\s*cell\(/gm) || []).length;
+    if (wfSites === 0) {
+      bad.push('普查源码里一枚 `cell(` 调用点都数不到 —— 扫描面瞎了，"全部通过"那句话没有指代');
+    } else if (wfRan !== null && wfRan !== wfSites) {
+      bad.push('普查自测自报 ' + wfRan + ' 格实跑，盘上数回来 ' + wfSites + ' 处调用点 —— 有格被包进条件或 return 跳过，"全绿"只剩 ' + wfRan + ' 格的证据');
+    }
+    // 本件不许长出自己的剥注释实现（第 45 项治的就是这一形）
+    if (!/require\(\s*['"]\.\/strip-comments\.js['"]\s*\)/.test(wfEff)) {
+      bad.push(WF_TOOL + ' 里没有一句 require 拿到 ./strip-comments.js —— 它到底拿哪一份字节剥注释读不出来，正是"第三把尺"的形状');
+    }
+    if (/^\s*(?:function\s+strip[A-Z]\w*\s*\(|var\s+in[A-Z]\w*Comment\b)/m.test(wfEff)) {
+      bad.push(WF_TOOL + ' 里又长出一份自己的剥注释实现 —— 只能薄委托真源，要改的是这一手，⛔ 放宽本格');
+    }
+  }
+  var wfJson = runTool([path.join(__dirname, WF_TOOL), '--json']);
+  var wf = null;
+  // ⛔ 只在退出码 0 时取 JSON —— 它判红那一发照样把 JSON 打在 stdout（口径同 HANDOVER 1.131 那一格）：
+  //    拿退出码当"读不出"会把「裸面 > 0」这一族读成"尺面读不出"，红因就换了一句不相干的话。
+  if (!wfJson.err) {
+    var wfs = String(wfJson.out).indexOf('{'), wfe = String(wfJson.out).lastIndexOf('}');
+    if (wfs >= 0 && wfe > wfs) { try { wf = JSON.parse(String(wfJson.out).slice(wfs, wfe + 1)); } catch (e) { wf = null; } }
+  }
+  if (!wf) {
+    bad.push('普查的 --json 那一格读不出（' + String(wfJson.err || ('退出码 ' + wfJson.status + '／没交出可解析的 JSON')) + '）—— 裸面枚数量不到，单独说话，不许塌进"没有裸面"');
+  } else {
+    if (wf.state !== 'ok') {
+      bad.push('普查报 state=' + wf.state + ' —— 一枚面都没扫到时要的是"没扫到"这句话，不是「0 枚裸面 = 通过」（§2 #12）');
+    }
+    if (!(wf.faces > 0)) {
+      bad.push('普查只认到 ' + wf.faces + ' 枚面定义 —— 面这一维整族消失（取面那句改了写法），针脚落点全无可归，本格成了空尺');
+    }
+    if (wf.wiringBare !== 0) {
+      bad.push('接线族有 ' + wf.wiringBare + ' 枚拿未剥注释的面问「接线在不在」：\n      ' +
+        String((wf.wiringBareAt || []).join('\n      ') || '（读不出落点名单）') +
+        '\n      改法是那一枚面换成 wiringFace／stripMod.strip 过的一面，不是把名单删短');
+    }
+    if (wf.stripperDivergent !== 0) {
+      bad.push('普查里有 ' + wf.stripperDivergent + ' 份文件剥完不等长 —— 行号对不上，落点出处会指错行，宁红勿猜');
+    }
+    if (!(wf.files >= WF_MIN_FILES)) {
+      bad.push('普查只扫了 ' + wf.files + ' 份 tools/*.js（下限 ' + WF_MIN_FILES + '）—— 少扫几份不等于扫过了');
+    }
+    if (toolsReadme) {
+      // 登记表那一行才算户口 —— 正文里提一句名字不算登记（同一份字节在别处露过脸，尺会以为登记还在）
+      var wfRow = String(toolsReadme).split(/\r?\n/).some(function (l) { return l.indexOf('| `' + WF_TOOL + '` |') === 0; });
+      if (!wfRow) {
+        bad.push('tools/README.md 没登记 `' + WF_TOOL + '` 那一行**表行** —— 转正的尺在工具页上查不到户口，' +
+          '下一轮只会当它是一次性取证件（正文里提一句名字不算登记）');
+      }
+    }
+  }
+
   assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  \} catch \(e\) \{([\s\S]*?)^  \}/m, '剥注释顶部真源', true);
   assertEarlyExitShape(bad, shSrc45, 'checkCommentStripper', /^  if \(srcOut\.err \|\| srcOut\.status !== 0\) \{([\s\S]*?)^  \}/m, '剥注释真源自证', true);
   if (bad.length) {
@@ -12519,7 +12599,9 @@ function checkCommentStripper() {
     '真盘 候选 ' + (res ? res.stats.defs : '读不出') + ' / 委托 ' + (res ? res.stats.delegators : '?') +
     ' / 别名 ' + (res ? res.stats.aliases : '?') + ' / 未登记副本 ' + (res ? res.stats.impls : '?') +
     ' / 豁免 ' + (res ? res.stats.exempted : '?') + ' / 语料 ' + (res ? res.stats.corpus : '?') + ' 份；' +
-    '接线族名单 ' + WIRING_FACE_ROSTER.length + ' 枚里面都对 ' + faceWired + ' 枚；本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在）');
+    '接线族名单 ' + WIRING_FACE_ROSTER.length + ' 枚里面都对 ' + faceWired + ' 枚；本进程真源在手且没走过兜底；判据接在执行段；AGENTS 与 tools/README 登记都在；' +
+    '接线面普查 ' + (wf ? wf.files : '读不出') + ' 份／面 ' + (wf ? wf.faces : '?') + ' 枚／落点 ' + (wf ? wf.rows : '?') +
+    ' 枚里裸面 ' + (wf ? wf.wiringBare : '?') + ' 枚（自测 ' + (wfRan === null ? '读不出' : wfRan) + ' 格＝盘上 ' + (wfSites < 0 ? '读不出' : wfSites) + ' 处调用点））');
 }
 
 // ---------------------------------------------------------------------------
