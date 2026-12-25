@@ -34,8 +34,15 @@
  * ⚠️ 这一尺**量不到**的（写在盘上，免得被当成核过了）：
  *   「连续 ≥3 轮总和不动而行数涨」这个**信号**要跨轮才成立，单轮永远量不到 —— 本件只保证
  *   每一轮记下的那一对是真的，不判那个信号，也不许任何一轮据它写「已防住」。
- *   还有：总和只算 `*_SELF_MIN_CELLS` 那一族名字，尺面另有若干枚地板不住这一族名（批次 459
- *   的普查量到 24 枚）—— 所以「总和不动」说的是**这一族**不动，不等于夹具一枚没加。
+ *   还有：总和只算 `*_SELF_MIN_CELLS` 那一族名字。尺面另有**不住这一族名**的地板 —— `*_CELLS_MIN`
+ *   那一族是倒装的，函数里还有三枚重名的裸 `CELLS_MIN`。批次 459 的普查当时量到 24 枚，那个数
+ *   早就烂了（批次 502 / 队列 #313 起改成每轮现印，口径见 `main()` 里「射程外的地板」那一行）：
+ *   枚数与总和**只报不判**，且⛔ **不并入上面那枚总和** —— 序列账本历轮记的都是窄族那一枚，
+ *   并进来会让所有历史段当场变成 `unrecorded-drift`，那是拿尺逼台账迁就判据（AGENTS §1）。
+ *   这一族自己的红绿住在 `tools/check.js` 各自的对照格里（加格没回来钉与掉格双向都红），出口句
+ *   现读 `grep -nE "[A-Za-z0-9_]*CELLS_MIN = " tools/check.js`（⛔ 写成 `grep -n "_CELLS_MIN = "`：
+ *   那把裸名的三枚顶着一枚下划线扫不到，12 枚会读成 9 枚）；本件只负责让它**每轮在盘上有个数**，
+ *   免得「总和不动」被读成「夹具一枚没加」。
  *
  * 用法：
  *   node tools/audit-floor-series.js            只量（已挂进 `npm test` 链尾）
@@ -71,6 +78,9 @@ var PHRASE_RE = PHRASES[0].re;
 var LOOSE_RE = /(\d+)\s*行\s*／\s*地板总和\s*(\d+)\s*／\s*(\d+)\s*枚/;
 var HEAD_RE = /^### 批次 /;
 var FLOOR_RE = /_SELF_MIN_CELLS = (\d+)/g;
+// 射程外那一族的名字是**倒装**的（`*_CELLS_MIN`，另有函数里重名的裸 `CELLS_MIN`）。本尺不判它，
+// 但每轮把枚数与总和印出来 —— 「没印」与「印了 0 枚」是两格，⛔ 拿前者当后者（§2 #12）。
+var OFF_RE = /[A-Za-z0-9_]*CELLS_MIN = (\d+)/g;
 
 function num(x) { return Number(x); }
 
@@ -91,8 +101,14 @@ function measureRuler(raw) {
   var m;
   FLOOR_RE.lastIndex = 0;
   while ((m = FLOOR_RE.exec(raw))) { sum += num(m[1]); cells++; }
-  if (!cells) return { state: 'family-absent', why: '尺面一枚 `*_SELF_MIN_CELLS` 都没扫到 —— 那一族被改名了，0 不能当通过' };
-  return { state: 'ok', rows: rows, newlines: crlf, sum: sum, cells: cells };
+  var off = 0;
+  var offSum = 0;
+  var om;
+  OFF_RE.lastIndex = 0;
+  while ((om = OFF_RE.exec(raw))) { offSum += num(om[1]); off++; }
+  var offRead = { off: off, offSum: offSum, offState: off ? 'ok' : 'off-family-absent' };
+  if (!cells) return Object.assign({ state: 'family-absent', why: '尺面一枚 `*_SELF_MIN_CELLS` 都没扫到 —— 那一族被改名了，0 不能当通过' }, offRead);
+  return Object.assign({ state: 'ok', rows: rows, newlines: crlf, sum: sum, cells: cells }, offRead);
 }
 
 /** 这一行是不是记录行；返回甲／乙形与那三枚。甲形优先不是审美：同一节里「引用别轮」那一发多是乙形。 */
@@ -199,7 +215,10 @@ function runLive() {
 }
 
 // ---------------------------------------------------------------------------
-// 自证：21 格，含「一处都没扫到」那一格、「段边界真的在切」那一格、「散形必须单独红」那三格，与「引用别轮的数不许冒充」那一格
+// 自证：枚数**以 `--selftest` 末行打印的那一枚为准**（⛔ 在这儿手抄 —— 本文件头一版抄的「21 格」
+// 在磁盘上已经是 22 格，正是批次 501 那一轮治的「计数会烂」）。格子里含「一处都没扫到」那一格、
+// 「段边界真的在切」那一格、「散形必须单独红」那三格、「引用别轮的数不许冒充」那一格，
+// 以及射程外那一族的三格（算得回来／与主尺互不相认／整族改名单独说话）。
 // ---------------------------------------------------------------------------
 function selftest() {
   var fails = [];
@@ -302,6 +321,26 @@ function selftest() {
       return r.verdict === 'ok' && r.atLine === 3 && (r.loose || []).length === 1;
     })());
 
+  // 射程外那一族（批次 502 / 队列 #313）：只报不判，但必须**每轮在盘上有个数**，且两族互不相认。
+  var OFF_TEXT = 'var A_SELF_MIN_CELLS = 7;\r\nvar P_CELLS_MIN = 5;\r\nvar Q_CELLS_MIN = 4;\r\nvar CELLS_MIN = 3;\r\n';
+  t('23 射程外的枚数与总和是从文本算回来的（倒装那一族 + 裸名那一枚都算进来，⛔ 只数带前缀的）',
+    (function () {
+      var m = measureRuler(OFF_TEXT);
+      return m.state === 'ok' && m.cells === 1 && m.sum === 7 && m.off === 3 && m.offSum === 12 && m.offState === 'ok';
+    })());
+  t('24 两族互不相认：`*_SELF_MIN_CELLS` 整族改名了，射程外那一族照样读得回（⛔ 主尺红就顺带把它压成 0）',
+    (function () {
+      var m = measureRuler('var P_CELLS_MIN = 5;\r\nvar CELLS_MIN = 3;\r\n');
+      return m.state === 'family-absent' && m.off === 2 && m.offSum === 8 && m.offState === 'ok';
+    })());
+  t('25 射程外那一族也被改名 ⇒ 单独一格 `off-family-absent`（⛔ 印成 0 枚／总和 0 当通过，§5 空尺禁令）',
+    (function () {
+      var m = measureRuler('var A_SELF_MIN_CELLS = 7;\r\nvar NOPE = 3;\r\n');
+      return m.state === 'ok' && m.cells === 1 && m.off === 0 && m.offState === 'off-family-absent';
+    })());
+  t('26 射程外加多少格都不改判定（账本记的仍是窄族那三枚）⇒ ok（这一尺不许因为只报的那维变胖而变红）',
+    audit({ rulerText: OFF_TEXT, ledgerLines: wrap('尺面 **5 行／地板总和 7／1 枚**') }).verdict === 'ok');
+
   if (fails.length) {
     console.log('SELFTEST-RED 共 ' + n + ' 格，红 ' + fails.length + '：' + fails.join('、'));
     return 1;
@@ -321,13 +360,17 @@ function main() {
   if (live) {
     console.log('  尺面现读：' + live.rows + ' 行（切开口径；换行符 ' + live.newlines + ' 枚，两形差 1 是尾部空元素，⛔ 混用）' +
       '／地板总和 ' + live.sum + '／' + live.cells + ' 枚');
+    // 只报不判（批次 502 / 队列 #313）：这一族的红绿住在 check.js 各自的对照格，这里只让它在盘上每轮有个数。
+    console.log('  射程外的地板（`*_CELLS_MIN` 倒装那一族，含裸 `CELLS_MIN`；只报不判，⛔ 不并入上面那枚总和）：' +
+      (live.offState === 'ok' ? live.off + ' 枚／总和 ' + live.offSum
+        : '一枚都没扫到 —— 那一族也被改名了，⛔ 印成 0 枚／总和 0 当通过'));
   }
   if (r.atLine) console.log('  台账落点：第 ' + r.atLine + ' 行' + (r.verdict === 'phrase-drift' ? '（最新段里那一行散形）' : (r.inNewestSection ? '（最新段）' : '（历史段 —— 最新段没记）')));
   if (r.formB) console.log('  乙形（`- **标签**：尺面 **…**`）那一路认出 ' + r.formB + ' 枚 —— 只锚行首会把这一族全挡在门外（⛔ 别改台账迁就尺）');
   if (r.loose && (r.loose || []).length) console.log('  非记录行 ' + (r.loose || []).length + ' 行：' + r.loose.map(function (d) { return '第 ' + d.ln + ' 行（' + d.rows + '／' + d.sum + '／' + d.cells + '）'; }).join('、'));
   if (r.bad) console.log('  对不上：' + r.bad.join('；'));
   console.log('  结论：' + r.verdict + ' —— ' + (r.why || ''));
-  console.log('  ⚠️ 本尺不判「连续 ≥3 轮总和不动」那个信号（单轮量不到），也不判 `*_SELF_MIN_CELLS` 那一族之外的地板。');
+  console.log('  ⚠️ 本尺不判「连续 ≥3 轮总和不动」那个信号（单轮量不到）；`*_SELF_MIN_CELLS` 那一族之外的地板**只报不判** —— 枚数与总和就是上面「射程外的地板」那一行，它自己的红绿住在 check.js 各自的对照格里。');
   process.exit(UNKNOWN[r.verdict] || RED[r.verdict] || 0);
 }
 
