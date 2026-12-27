@@ -11,7 +11,7 @@
  * 单选 / 多选 / 判断 / 填空的填答实现
  * 提交按钮与站点确认弹窗（#workpop / #popok）的处理
  *
- * 本段的方法（64 个）：
+ * 本段的方法（66 个）：
  *   _collectQuestionContainers、_cleanQuestionTitle、_parseQuestionElement、
  *   _detectQuestionType、_getOptionItems、_getOptionsFromAncestor、_pairOptionControls、_textWithLatex、_latexToReadableText、_humanizeQuizAnswerText、_isReadableQuizTextAnswer、_extractOptionText、
  *   _normalizeAnswerValue、_normalizeJudgeAnswerValue、_isJudgeOptionMatch、
@@ -27,7 +27,7 @@
  *   _getQuizQuestionFilledValue、
  *   _isQuizQuestionFilled、_isQuizQuestionFilledWithKnownWrong、
  *   _clearKnownWrongFilledQuizAnswers、_areQuizAnswersFilled、_findButtonByText、
- *   _resolveQuizSubmitDocument、_shouldAutoSubmitQuiz、_quizPartialAllowsSubmit、_auditQuizFillBeforeSubmit、
+ *   _resolveQuizSubmitDocument、_shouldAutoSubmitQuiz、_whyAutoSubmitBlocked、_quizReviewWindowLive、_quizPartialAllowsSubmit、_auditQuizFillBeforeSubmit、
  *   _maybeSubmitQuiz、
  *   _isSubmitConfirmDialog、_findDialogButtonByText、_checkSubmitConfirmDialog、
  *   _findWorkVerifyWindow、_noteQuizSubmitAlert、_dismissQuizSubmitAlerts、_solveWorkVerifyCaptcha、
@@ -2293,6 +2293,44 @@
       return !!submitDoc.querySelector('.btnSubmit, .bluebtn, .workBtnIndex, #form1');
     },
 
+    /**
+     * 「这一页为什么没资格自动交卷」—— 给 `auto submit skipped` 那一条出处，⛔ 只说"跳过了"。
+     * 判据与 `_shouldAutoSubmitQuiz` 逐条对齐（同一份文档、同一串选择器），所以它不会给出相反的结论；
+     * 真出现相反结论时它返回 `unknown`，那一格单独说话（AGENTS §2 #12）。
+     */
+    _whyAutoSubmitBlocked: function (preferredDoc) {
+      var submitDoc = this._resolveQuizSubmitDocument(preferredDoc);
+      if (!submitDoc) return 'no-submit-doc';
+      try {
+        var quizWindow = submitDoc.defaultView || submitDoc.parentWindow;
+        if (quizWindow && (typeof quizWindow.btnBlueSubmit === 'function' || typeof quizWindow.submitCheckTimes === 'function')) return '';
+      } catch (e) { return 'window-unreadable'; }
+      if (String(this._getCurrentTitle() || '').indexOf('章节测验') !== -1) return '';
+      return submitDoc.querySelector('.btnSubmit, .bluebtn, .workBtnIndex, #form1') ? '' : 'no-submit-hooks';
+    },
+
+    /**
+     * 乱选交卷前的复核窗口现在还活着吗 —— 全仓**唯一**一枚对外可读的窗口谓词。
+     * 为什么必须有：判据原先只住在 `_maybeSubmitQuiz` 里面（三个读点都在同一段），
+     * 于是「按住这一节」与「停止空转」那两条离开的路径**都不知道有窗口这回事**，
+     * 现场就只剩一句「到点没交卷、日志里什么都没有」—— 那一格是读不出，不是没发生（AGENTS §2 #20）。
+     * 返回 `state`：`none`（没窗口）／`waiting`（还在等用户）／`elapsed`（到点了没人驱动交卷）／`unreadable`（账读不出，单独占一格）。
+     */
+    _quizReviewWindowLive: function (now) {
+      var until = Number(this._quizReviewUntil);
+      if (!isFinite(until)) return { state: 'unreadable', remainingMs: -1, key: '' };
+      if (until === 0) return { state: 'none', remainingMs: 0, key: '' };
+      var t = (typeof now === 'number' && isFinite(now)) ? now : Date.now();
+      var rawKey = this._quizReviewPaperKey;
+      return {
+        state: t < until ? 'waiting' : 'elapsed',
+        remainingMs: Math.max(0, until - t),
+        overdueMs: Math.max(0, t - until),
+        armedSec: Number(this._quizReviewArmedSec) || 0,
+        key: rawKey == null ? '' : String(rawKey).slice(0, 60)
+      };
+    },
+
     // 「多空没填满」最多按第几回，过了这一回交卷照走。⚠️ 断言从源码把这个数读回来比，不许在测试里写死。
     _QUIZ_PARTIAL_HOLD_MAX: 3,
 
@@ -2489,6 +2527,17 @@
       var effectiveDoc = preferredDoc || questionDoc || null;
       if (!this._shouldAutoSubmitQuiz(effectiveDoc)) {
         console.log('[Omitone] auto submit skipped');
+        var blocked = this._whyAutoSubmitBlocked(effectiveDoc);
+        var blockedKey = 'skip|' + String(blocked || 'unknown');
+        if (!this._quizSubmitLogSeen || !this._quizSubmitLogSeen[blockedKey]) {
+          if (!this._quizSubmitLogSeen) this._quizSubmitLogSeen = {};
+          this._quizSubmitLogSeen[blockedKey] = 1;
+          emitRuntimeLog('warn', 'auto submit skipped', {
+            reason: blocked || 'unknown',
+            key: String(this._getQuizWorkKey(effectiveDoc) || '').slice(0, 60),
+            hint: '这一页没有可交卷的入口（不是"答完了不交"）；若题面已经渲染，多半是文档取错了那一格'
+          });
+        }
         return false;
       }
       var submitDoc = this._resolveQuizSubmitDocument(effectiveDoc);
@@ -2559,6 +2608,7 @@
         if (this._quizReviewPaperKey !== reviewKey || this._quizReviewUntil === 0) {
           this._quizReviewPaperKey = reviewKey;
           this._quizReviewUntil = reviewNow + reviewSec * 1000;
+          this._quizReviewArmedSec = reviewSec;
           emitRuntimeLog('info', 'quiz review window armed before submit', {
             seconds: reviewSec,
             key: reviewKey.slice(0, 60),
@@ -2567,20 +2617,44 @@
           return false;
         }
         if (reviewNow < this._quizReviewUntil) return false;
+        emitRuntimeLog('info', 'quiz review window elapsed, submitting', {
+          key: reviewKey.slice(0, 60),
+          armedSec: Number(this._quizReviewArmedSec) || 0,
+          overdueMs: reviewNow - this._quizReviewUntil
+        });
         this._quizReviewPaperKey = '';
         this._quizReviewUntil = 0;
+        this._quizReviewArmedSec = 0;
       }
 
       if (submitQuestions) {
         this._rememberSubmittedQuizAnswers(submitQuestions, effectiveDoc || submitDoc);
       }
       var now = Date.now();
+      var reviewKeyForLog = String(this._getQuizWorkKey(effectiveDoc || submitDoc) || '');
       // 平台刚说过“提交失败”：30 秒内不再原样重交，先交给 hold/观察；
       // 窗口过后仍由原有 20/2 次预算与停滞放手接管（不新增永久跳过）。
+      // 这三道闸原先是**静默** `return true`：调用方拿到 true 就当"这一拍handled"，
+      // 于是日志里既没有"交了"也没有"没交"，只剩用户数出来的 5 分钟空转（#318 现场）——
+      // 静音≠忘记（AGENTS §2 #16），但这条每秒被调到，所以按「家族|gate|卷子键」只打一次。
+      var deferGate = '';
       if (typeof this._quizSubmitRejectedBlocksRetry === 'function' &&
-          this._quizSubmitRejectedBlocksRetry(now, effectiveDoc || submitDoc)) return true;
-      if (this._quizSubmitPending) return true;
-      if (this._quizLastSubmitAttemptAt && now - this._quizLastSubmitAttemptAt < 3000) return true;
+          this._quizSubmitRejectedBlocksRetry(now, effectiveDoc || submitDoc)) deferGate = 'rejected-30s';
+      else if (this._quizSubmitPending) deferGate = 'pending';
+      else if (this._quizLastSubmitAttemptAt && now - this._quizLastSubmitAttemptAt < 3000) deferGate = 'throttle-3s';
+      if (deferGate) {
+        var deferKey = 'defer|' + deferGate + '|' + reviewKeyForLog;
+        if (!this._quizSubmitLogSeen) this._quizSubmitLogSeen = {};
+        if (!this._quizSubmitLogSeen[deferKey]) {
+          this._quizSubmitLogSeen[deferKey] = 1;
+          emitRuntimeLog('info', 'quiz submit deferred', {
+            gate: deferGate,
+            key: String(reviewKeyForLog || '').slice(0, 60),
+            sinceLastMs: this._quizLastSubmitAttemptAt ? now - this._quizLastSubmitAttemptAt : -1
+          });
+        }
+        return true;
+      }
 
       var self = this;
       // 站点确认框不一定在 900ms 内长出来（现场 #popok 在 1.2s 后才可见）。
@@ -2604,11 +2678,19 @@
           var quizWindow = submitDoc.defaultView || submitDoc.parentWindow;
           if (quizWindow && typeof quizWindow.btnBlueSubmit === 'function') {
             console.log('[Omitone] call btnBlueSubmit()');
+            emitRuntimeLog('info', 'quiz submit attempted', {
+              via: 'btnBlueSubmit',
+              key: String(this._getQuizWorkKey(effectiveDoc || submitDoc) || '').slice(0, 60),
+              questions: submitQuestions ? submitQuestions.length : -1
+            });
             // 先把「平台会提交什么」打出来 —— 失败原因排查全靠它
             this._logSubmitPayload(submitQuestions, effectiveDoc || submitDoc);
             this._markQuizSubmitPending(effectiveDoc || submitDoc, 'btnBlueSubmit');
             setTimeout(function () {
-              try { quizWindow.btnBlueSubmit(); } catch (e) { console.error('[Omitone] btnBlueSubmit failed', e); }
+              try { quizWindow.btnBlueSubmit(); } catch (e) {
+                console.error('[Omitone] btnBlueSubmit failed', e);
+                emitRuntimeLog('error', 'quiz submit call threw', { msg: String((e && e.message) || e).slice(0, 160) });
+              }
             }, 300);
 
             setTimeout(tryConfirm, 1200);
@@ -2617,11 +2699,28 @@
           }
         } catch (directErr) {
           console.error('[Omitone] direct quiz submit failed', directErr);
+          emitRuntimeLog('error', 'quiz submit direct path failed', { msg: String((directErr && directErr.message) || directErr).slice(0, 160) });
         }
       }
 
       var submit = this._findButtonByText(['提交', '交卷', '完成']);
-      if (!submit) return false;
+      if (!submit) {
+        var noBtnKey = 'no-submit-button|' + reviewKeyForLog;
+        if (!this._quizSubmitLogSeen) this._quizSubmitLogSeen = {};
+        if (!this._quizSubmitLogSeen[noBtnKey]) {
+          this._quizSubmitLogSeen[noBtnKey] = 1;
+          emitRuntimeLog('warn', 'quiz submit attempted but no button found', {
+            key: reviewKeyForLog.slice(0, 60),
+            hint: '站点既没给 btnBlueSubmit，也没给按文字找得到的提交按钮 —— 这一格是"交不出去"，不是"没尝试"'
+          });
+        }
+        return false;
+      }
+      emitRuntimeLog('info', 'quiz submit attempted', {
+        via: 'submit-button',
+        key: reviewKeyForLog.slice(0, 60),
+        questions: submitQuestions ? submitQuestions.length : -1
+      });
       this._markQuizSubmitPending(effectiveDoc || submitDoc, 'submit-button');
       setTimeout(function () {
         try { submit.click(); } catch (e) {}

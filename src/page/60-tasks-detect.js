@@ -2410,6 +2410,11 @@
                 emitRuntimeLog('error', 'study stuck: 下一节点了没反应，已停止空转', {
                   rounds: noop.rounds,
                   attachments: discovery.seen,
+                  // #318：停掉空转正是「到点没人驱动交卷」那一发的落点。
+                  // 这里只把窗口状态带上（⛔ 改停摆判定），让现场读得出「不是没交，是没人去交」。
+                  quizReview: (typeof self._quizReviewWindowLive === 'function')
+                    ? (function (w) { return { state: (w && w.state) || 'unreadable', remainingMs: (w && w.remainingMs != null) ? w.remainingMs : -1 }; })(self._quizReviewWindowLive())
+                    : { state: 'unreadable', remainingMs: -1 },
                   hint: '本学习卡片上还有没做完的任务点，平台因此不让往下走。请手动处理它（例如把这道题做完交卷）；' +
                         '处理完会自动继续，也可在控制台执行 xxtAI.next() 手动推进'
                 });

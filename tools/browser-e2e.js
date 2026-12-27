@@ -23519,9 +23519,12 @@ SCENARIOS.push({
       await new Promise(function (res) { setTimeout(res, 400); });
       var out = await ctx.client.evaluate(
         '(function(){var names=(window.__b24||[]).map(function(m){return String(m.message||"")});' +
-        'var held=0,armed=0;(window.__b24||[]).forEach(function(m){var n=String(m.message||"");' +
-        '  if(n==="quiz held for manual review")held++;if(n==="quiz review window armed before submit")armed++;});' +
-        'window.__b24=[];return {names:names.slice(-8),held:held,armed:armed};})()'
+        'var held=0,armed=0,elapsed=0,attempted=0,deferred=0,dropped=0,gates=[];(window.__b24||[]).forEach(function(m){var n=String(m.message||"");' +
+        '  if(n==="quiz held for manual review")held++;if(n==="quiz review window armed before submit")armed++;' +
+        '  if(n==="quiz review window elapsed, submitting")elapsed++;if(n==="quiz submit attempted")attempted++;' +
+        '  if(n==="quiz submit deferred"){deferred++;gates.push(String((m.meta&&m.meta.gate)||""));}' +
+        '  if(n==="quiz review window dropped by runtime reset")dropped++;});' +
+        'window.__b24=[];return {names:names.slice(-8),held:held,armed:armed,elapsed:elapsed,attempted:attempted,deferred:deferred,dropped:dropped,gates:gates};})()'
       );
       return out;
     };
@@ -23606,6 +23609,71 @@ SCENARIOS.push({
     check('站点自己的确认框也被点了（#popok），卷子真的进入已提交状态',
       !!sim && !!sim.done && sim.done.blue >= 1 && sim.done.ok >= 1 && sim.done.submitted === true,
       JSON.stringify(sim && sim.done));
+    check('★ #318 第一刀：到点那一拍与交卷动作本身都进了环（原先只有 console，日志里既没有"交了"也没有"没交"）',
+      !!armedLogs && armedLogs.elapsed === 1 && armedLogs.attempted === 1,
+      JSON.stringify(armedLogs && { elapsed: armedLogs.elapsed, attempted: armedLogs.attempted, names: armedLogs.names }));
+
+    // ===== ⑥ 交卷那一族从此读得到（批次 507 / 队列 #318）=====
+    // 三格各自验：窗口谓词四格、三道静默闸各占一格且同一道闸只说一次、复位把窗口带走。
+    // ⚠️ 这里只**读**判定，⛔ 动 `_runTick` 的判定顺序，也⛔ 新增第二条交卷驱动（板上写死）。
+    var probe = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var out={};' +
+      'app._quizReviewUntil=0;app._quizReviewPaperKey="";app._quizReviewArmedSec=0;' +
+      'out.none=app._quizReviewWindowLive();' +
+      'app._quizReviewUntil=Date.now()+8000;app._quizReviewPaperKey="P507W";app._quizReviewArmedSec=8;' +
+      'out.waiting=app._quizReviewWindowLive();' +
+      'out.elapsed=app._quizReviewWindowLive(Date.now()+9000);' +
+      'app._quizReviewUntil="abc";out.bad=app._quizReviewWindowLive();' +
+      // 三道静默闸：pending 与 3 秒节流各占一格，同一道闸连调两次只说一次。
+      // ⚠️ 必须先把乱选关掉再验闸 —— 复核窗口那段住在三道闸**之前**，留着乱选它就是重新 arm 后 `return false`，
+      //    闸永远够不着（这一发第一版就红在这里）。窗口那一族由 ①–④ 与下面的谓词各自验，不靠这里。
+      'app.configs=Object.assign({},app.configs,{randomAnswer:false});' +
+      'app._quizReviewUntil=0;app._quizReviewPaperKey="";app._quizSubmitLogSeen={};window.__b24=[];' +
+      'var rk=String(app._getQuizWorkKey(null)||"");' +
+      'app._quizReadyToSubmit=true;app._quizReadyWorkKey=rk;' +
+      'app._quizSubmitPending=true;app._quizLastSubmitAttemptAt=0;if(app._quizSubmitOutcome)app._quizSubmitOutcome=null;' +
+      'out.g1=app._maybeSubmitQuiz(null);out.g2=app._maybeSubmitQuiz(null);' +
+      'app._quizSubmitPending=false;app._quizLastSubmitAttemptAt=Date.now();' +
+      'out.g3=app._maybeSubmitQuiz(null);' +
+      'out.blueNow=window.__omBlueCalls||0;out.seen=Object.keys(app._quizSubmitLogSeen||{});' +
+      'out.why=app._whyAutoSubmitBlocked(null);' +
+      'return out;})()'
+    );
+    var gateLogs = await drainLogs();
+    check('★ 窗口活着这件事有了全仓唯一一枚可读谓词：none／waiting／elapsed／unreadable 各占一格（§2 #12）',
+      !!probe && probe.none.state === 'none' && probe.waiting.state === 'waiting' &&
+      probe.waiting.remainingMs > 6000 && probe.waiting.armedSec === 8 && probe.waiting.key === 'P507W' &&
+      probe.elapsed.state === 'elapsed' && probe.elapsed.remainingMs === 0 &&
+      probe.bad.state === 'unreadable' && probe.bad.remainingMs === -1,
+      JSON.stringify(probe && { none: probe.none, waiting: probe.waiting, elapsed: probe.elapsed, bad: probe.bad }));
+    check('★ 三道静默闸从此各占一格、同一道闸只说一次，且按住那一拍真的没多点一次提交（静音≠忘记，§2 #16）',
+      !!probe && probe.g1 === true && probe.g2 === true && probe.g3 === true &&
+      probe.blueNow === (sim && sim.done ? sim.done.blue : -1) &&
+      !!gateLogs && gateLogs.deferred === 2 &&
+      gateLogs.gates.indexOf('pending') >= 0 && gateLogs.gates.indexOf('throttle-3s') >= 0,
+      JSON.stringify({ probe: probe && { g1: probe.g1, g2: probe.g2, g3: probe.g3, blueNow: probe.blueNow, seen: probe.seen },
+        logs: gateLogs && { deferred: gateLogs.deferred, gates: gateLogs.gates } }));
+    check('这一页有没有资格自动交卷有了出处（⛔ 只说"跳过了"）：夹具这页交卷入口齐 → 空串',
+      !!probe && probe.why === '',
+      JSON.stringify(probe && { why: probe.why }));
+
+    // ⑥-c 复位那一发（#318 第二刀）：旧写法清了答题位却留着 `_quizReviewUntil`，
+    //     跨复位回到同一份卷子时 `reviewNow >= until` 当场成立 —— 用户那几十秒一秒都不剩就直接交。
+    var resetProbe = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'app._quizReviewUntil=Date.now()+9000;app._quizReviewPaperKey="P507R";app._quizReviewArmedSec=9;' +
+      'app._quizSubmitLogSeen={"defer|pending|x":1};window.__b24=[];' +
+      'app._resetRuntimeState();' +
+      'return {until:Number(app._quizReviewUntil),key:String(app._quizReviewPaperKey||""),' +
+      'armedSec:Number(app._quizReviewArmedSec||0),live:app._quizReviewWindowLive().state,' +
+      'seenKeys:Object.keys(app._quizSubmitLogSeen||{}).length};})()'
+    );
+    var resetLogs = await drainLogs();
+    check('★ 跨复位回来时那几十秒不会凭空蒸发：窗口跟着这一族一起清，且清之前先说一句（⛔ 静默清）',
+      !!resetProbe && resetProbe.until === 0 && resetProbe.key === '' && resetProbe.armedSec === 0 &&
+      resetProbe.live === 'none' && resetProbe.seenKeys === 0 &&
+      !!resetLogs && resetLogs.dropped === 1,
+      JSON.stringify({ probe: resetProbe, logs: resetLogs && { dropped: resetLogs.dropped, names: resetLogs.names } }));
 
     // ===== ⑤ 窗口设成 0：完全不自动交卷，且不许把用户的答案反复随机冲掉 =====
     // ⚠️ 这一段的"钉"要先落到**存储**，再刷新（批次 177 / 任务 #63）。刷新后 page.js 走的是
