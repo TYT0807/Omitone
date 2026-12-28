@@ -16,6 +16,8 @@
 - **文件面 CRLF／裸 LF（§7.12 两枚都复量）**：`tools/check.js` 14801 行／裸 LF 0（Edit 落刀后当场量，未混形）；`CHANGELOG.md` 插写完裸 LF 0。
 - **真源出口句（⛔ 拿号当锚，号会烂）**：`grep -n "SELF_MAX_BLINDSITE" tools/check.js`、`grep -n "rSelf.logs" tools/check.js`、`grep -n "却没有它那一枚字面 spawn 点" tools/check.js`、`grep -n "var PAIRS =" tools/check.js`、`grep -n "点不出名字的 spawn 点" tools/check.js`。
 - **门面**：不用补（理由带证人：本轮真源只有 `tools/check.js` 一枚，`npm run build` 按白名单收文件、`tools/` 整目录排除（现读「已排除: tools/ legacy/ .workbuddy/ dist/ …」），预览包里的运行时字节只差构建戳，用户侧没有任何新的可见症状；⛔ 为了门面句去编一条用户能感知的改动，也⛔ 把内部尺名写进 `release-notes-preview.md`（§3.6））
+- **发布腿（六件套⑥，本轮收口后补记）**：提交 `16a6f9f`（只 `git add` `tools/check.js`／`CHANGELOG.md`／`HANDOVER.md` 三份，⛔ `-A`），推完从远端读回 `16a6f9f5e10a…` 与本机逐字同一发；`npm run build` BUILD_EXIT=0（证人 `.workbuddy/build509-1fd1c8df.log`：进包 131 枚／2467.3 KB，门面那句「已排除: tools/」就是这一发量回来的）；`npm run release -- preview` REL_EXIT=0，tag 落点 **match**、附件按「先传新、证到位才删旧」走（新 sha256 `5f04a738987f…`，`.workbuddy/rel509-1fd1c8df.log`）；`verify preview` VERIFY_EXIT=0（两条通道无交集、说明与 `release-notes-preview.md` 逐字一致 9983 字，`.workbuddy/verify509-1fd1c8df.log`）。
+- **教训落点**：HANDOVER 新格 `### 1.138`（驱动 `.workbuddy/ho509-1fd1c8df.js`，草稿 `.workbuddy/notes/ho509-draft-1fd1c8df.md`）—— 拆循环与补守卫成对、新地板不住两族账本名里、两本数字账是逐行扫、`stale` 那一红改台账不改常数。
 
 ### 批次 508 · 2026-12-28 · 队列 #319：「1.3.3 的医生基本没什么用」在现场量得到的第二半成因 —— 规矩账里从来没有「卷子填完却交不出去」这一族，批次 507 好不容易写出去那几发日志她一个字都读不到
 
