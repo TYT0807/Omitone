@@ -3049,6 +3049,9 @@ function checkTestSuiteWiring() {
   // ⛔ 这一维不许靠**删条目**闭嘴（批次 504）：名单缩一格 = 那把尺从「已挂」静默退回「只报不判」，
   //   而 `pass` 那句只会把枚数印小一号，看着仍然全绿。名单本身因此也有枚数地板与重名检查。
   var SELF_MIN_CLEARED = 4;   // 只许变长；缩名单要在 `check.js` 里改这一枚，改的人就看得见上面那两行
+  // 批次 509／队列 #320：链里那一处循环 spawn 已拆成逐枚字面，于是「点不出名字的 spawn 点」钉成 0 ——
+  //   **只许变紧**；这一枚不住 `*_SELF_MIN_CELLS` 那两族名字里，跨轮尺面看不见它（批次 504 的裁定：在台账单独记一笔，⛔ 为并进账本改名字）。
+  var SELF_MAX_BLINDSITE = 0;
   var seenCleared = {};
   SELFTEST_CLEARED.forEach(function (e) { seenCleared[e.tool] = (seenCleared[e.tool] || 0) + 1; });
   var dupCleared = Object.keys(seenCleared).filter(function (k) { return seenCleared[k] > 1; });
@@ -3215,6 +3218,13 @@ function checkTestSuiteWiring() {
         selfBad.push('`' + e.tool + '` 的逐格对照只报了 ' + n + ' 格（下限 ' + e.floor + '）—— 有格被跳过或删掉时，"全绿"这两个字就没有内容');
       }
     });
+    // 「点不出名字的 spawn 点」那一格从此参与红绿（批次 509／队列 #320）：靠循环或变量拼出来的挂法，本项认不出
+    //   它跑的是哪把尺，那把尺的 selftest 格子被删掉时不会有人听见 —— 只报不判等于给这一族留了藏身处。
+    //   读不出那一维在上面已单独出声（AGENTS §2 #12），这里判的是「量到了却点不出名字」的枚数。
+    if (spawnBlind.length > SELF_MAX_BLINDSITE) {
+      selfBad.push('点不出名字的 spawn 点有 ' + spawnBlind.length + ' 处（上限 ' + SELF_MAX_BLINDSITE + '）：' + spawnBlind.join(' / ') +
+        ' —— 那一形本项认不出跑的是哪把尺，删掉那把尺的格子照样全绿；正解是把工具名写在参数位上（逐枚字面），⛔ 放宽这一枚上限');
+    }
   }
   selfBad.forEach(function (s) { msg.push(s); });
   if (msg.length) {
@@ -9163,12 +9173,25 @@ function checkBridgeVerdictGrids() {
    ['logs', 'tools/field-logs.js', '读环少一格对照就回到"命中数与打印数挑一个数"'],
    ['browser', 'tools/field-browser.js', '启动器少一格对照就回到"CDP 没起来只有一句话"']];
   // 顺序闸没过时**连这一档的 spawn 都不做**：红已经推上去了，不必再拿一次真浏览器换一句读数。
-  if (!browserSafe) PAIRS = PAIRS.filter(function (p) { return p[0] !== 'browser'; });
-  PAIRS.forEach(function (pair) {
+  // ⚠️ 三枚 spawn **逐枚把工具名写在参数位上**（批次 509／队列 #320）：第 41 项认「本文件真 spawn 过」只认
+  //   参数位上那枚字面量，循环里 `path.basename(file)` 那一形它只能记成「点不出名字」，那几把尺从此住在
+  //   只报不判那一格里 —— 删掉它们的 selftest 格子照样全绿。同一枚坑在下面 a 段那句写过、那一处已拆成逐枚字面。
+  var SELF_OPTS = { encoding: 'utf8', timeout: 60000 };
+  var rSelf = {};
+  rSelf.bridge = spawnSync(process.execPath, [path.join(__dirname, 'field-bridge.js'), '--selftest'], SELF_OPTS);
+  rSelf.logs = spawnSync(process.execPath, [path.join(__dirname, 'field-logs.js'), '--selftest'], SELF_OPTS);
+  if (browserSafe) {
+    rSelf.browser = spawnSync(process.execPath, [path.join(__dirname, 'field-browser.js'), '--selftest'], SELF_OPTS);
+  }
+  (browserSafe ? PAIRS : PAIRS.filter(function (p) { return p[0] !== 'browser'; })).forEach(function (pair) {
     var name = pair[0], file = pair[1];
     if (!exists(file)) { bad.push('判定层的真源不存在：' + file); return; }
-    var r = spawnSync(process.execPath, [path.join(__dirname, path.basename(file)), '--selftest'],
-      { encoding: 'utf8', timeout: 60000 });
+    var r = rSelf[name];
+    if (!r) {
+      bad.push(file + ' 在 `PAIRS` 表里，本文件却没有它那一枚字面 spawn 点 —— 表加一行而上面漏一行，' +
+        '这一档的逐格对照今天压根没跑（读不出当失败，⛔ 落进「跑过了且没问题」）');
+      return;
+    }
     var out = String(r.stdout || '') + String(r.stderr || '');
     if (r.error) {
       bad.push(file + ' 的逐格对照没跑成：' + String(r.error.code || r.error) + ' —— 读不出当失败，不当通过');
