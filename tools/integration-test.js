@@ -9664,6 +9664,62 @@ async function testLocalDoctor() {
     JSON.stringify({ progress: D.PROGRESS_NEEDLES.length, quiet: pvQuiet.verdict + '/' + pvCodes(pvQuiet),
       loud: pvLoud.verdict + '/' + pvCodes(pvLoud), bad: pvBad.slice(0, 3) }));
 
+  // ---- 508-a…e：批次 508／队列 #319「填完未交卷」那一族（圈号到 ㊿ 用尽，而 [51] 那一节已占 `51-` 前缀 ⇒ 拿批次号打头保证 grep 独占）----
+  var UN_CODES = ['quiz-unsubmitted', 'quiz-submit-error', 'quiz-submit-held'];
+  var unRules = [];
+  var unMissing = [];
+  UN_CODES.forEach(function (c) {
+    var r = D.RULES.filter(function (x) { return x.code === c; })[0];
+    if (!r) unMissing.push(c); else unRules.push(r);
+  });
+  var unSeenTitle = {};
+  var unDupTitle = [];
+  unRules.forEach(function (r) { if (unSeenTitle[r.title]) unDupTitle.push(r.title); unSeenTitle[r.title] = 1; });
+  check('508-a 规矩账里「填完未交卷」那一族三枚都在表、标题两两不撞、每枚 ≥2 针且 action 全空 —— 按钮治不了这一型：交卷动作长在页面里，重载只会把填好的卷子一起丢掉（AGENTS §2 #26 落点由现场读数选，不由方法名选）',
+    unMissing.length === 0 && unDupTitle.length === 0 &&
+      unRules.every(function (r) { return r.needles.length >= 2 && r.action === ''; }),
+    JSON.stringify({ missing: unMissing, dupTitle: unDupTitle, shape: unRules.map(function (r) {
+      return r.code + ':' + r.severity + '/' + r.needles.length + '/' + JSON.stringify(r.action);
+    }) }));
+
+  var unCross = [];
+  unRules.forEach(function (r) {
+    r.needles.forEach(function (k) {
+      var codes = (D.analyze([log(k, 'warn')], { now: T0 }).findings || []).map(function (f) { return f.code; }).join('|');
+      if (codes !== r.code) unCross.push(r.code + ' 的针「' + k + '」实得 ' + (codes || '没命中'));
+    });
+  });
+  check('508-b 三枚规则各自的针逐枚单独喂进去都只点自己那一格 —— 入口根本没有／动作发出去报错／只是被临时闸按住，这三件事用户要做的是三件不同的事；混成一格就还是那句「她说得含糊」（AGENTS §2 #12）',
+    unCross.length === 0,
+    JSON.stringify({ needles: unRules.reduce(function (n, r) { return n + r.needles.length; }, 0), cross: unCross.slice(0, 3) }));
+
+  var unNormal = D.analyze([
+    log('quiz review window armed before submit {"seconds":30,"key":"9527"}', 'info'),
+    log('quiz review window elapsed, submitting {"armedSec":30,"overdueMs":412}', 'info'),
+    log('quiz submit attempted {"via":"btnBlueSubmit","questions":10}', 'info'),
+    log('quiz held for manual review {"key":"9527"}', 'info')
+  ], { now: T0 });
+  var unFalse = (unNormal.findings || []).filter(function (f) { return UN_CODES.indexOf(f.code) >= 0; });
+  check('508-c 正常走完那一串（武装→到点→真交）与「用户自己设成不自动交卷」都不许被点成毛病 —— 这一格是绿控：⛔ 把三枚针放宽成一条带「交卷」的字样就能把它恒红（AGENTS §5 自指空尺那一族）',
+    unFalse.length === 0,
+    JSON.stringify({ fired: unFalse.map(function (f) { return f.code; }),
+      all: (unNormal.findings || []).map(function (f) { return f.code; }) }));
+
+  var unHeld = D.analyze([log('quiz submit deferred {"gate":"rejected-30s","sinceLastMs":12000}', 'info')], { now: T0 });
+  var unHeldF = (unHeld.findings || [])[0] || {};
+  check('508-d 卡片那句话带得出**是哪道闸**按住的：取证那一行原样留着日志负载里的 gate 名（批次 507 落的出处，这一格证它真进得了卡片，而不是只进得了环）',
+    unHeldF.code === 'quiz-submit-held' && String(unHeldF.evidence || '').indexOf('rejected-30s') >= 0,
+    JSON.stringify({ code: unHeldF.code, evidence: unHeldF.evidence }));
+
+  var unMinSev = constOf(contentSrc, 'DOCTOR_MIN_SEVERITY');
+  var unSpeak = unRules.filter(function (r) { return r.severity >= unMinSev; });
+  var unCardOnly = unRules.filter(function (r) { return !(r.severity >= unMinSev); });
+  check('508-e 门槛那一维按这一轮的裁定落位：' + unSpeak.length + ' 型够得到主动开口（DOCTOR_MIN_SEVERITY=' + unMinSev +
+    ' 从 content.js 读回来，⛔ 手抄），' + unCardOnly.length + ' 型永远只在卡片 —— 想让她说得多不许靠抬门槛',
+    Number.isFinite(unMinSev) && unSpeak.length === 2 && unCardOnly.length === 1,
+    JSON.stringify({ minSev: unMinSev, speak: unSpeak.map(function (r) { return r.code + ':' + r.severity; }),
+      cardOnly: unCardOnly.map(function (r) { return r.code + ':' + r.severity; }) }));
+
 }
 
 async function testPreviewChannelNotice() {

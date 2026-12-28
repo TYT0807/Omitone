@@ -213,6 +213,27 @@
       title: '自动换课被上限或开关拦住',
       advice: '设置「任务点」那一栏里开「刷完自动换下一门」；上限没有界面入口，也可手动进下一门，或关掉再打开刷课重新起账'
     },
+    // 「乱选把整卷填满之后没交卷」那一族（队列 #319 / 批次 508）—— 三格分开，⛔ 压成一条「交卷失败」：
+    // 入口根本没有／动作发出去报错／只是被临时闸按住，用户要做的是三件不同的事。
+    // 针逐字抄自批次 507 真写出去那几发（号现读 grep -n "auto submit skipped" src/page/75-quiz-dom.js）。
+    {
+      code: 'quiz-unsubmitted', severity: 2, action: '',
+      needles: ['auto submit skipped', 'quiz submit attempted but no button found'],
+      title: '卷子填完却交不出去',
+      advice: '这一页既没给提交函数也没给按文字找得到的按钮，插件交不出去；自己点一次提交，反复出现把日志发出来'
+    },
+    {
+      code: 'quiz-submit-error', severity: 2, action: '',
+      needles: ['quiz submit call threw', 'quiz submit direct path failed'],
+      title: '交卷动作发出去报错了',
+      advice: '插件已停止原样重交，免得反复触发平台报错；自己点一次提交，仍报错把日志发出来'
+    },
+    {
+      code: 'quiz-submit-held', severity: 1, action: '',
+      needles: ['quiz submit deferred', 'quiz review window dropped by runtime reset'],
+      title: '到点先按住没交卷',
+      advice: '刚交过还在等平台回话、或几秒内已试过；中途换页回来那几十秒会重新留一次，先等一会儿'
+    },
     {
       code: 'unsupported', severity: 1, action: '',
       needles: ['unsupported task point type, skipped'],
@@ -515,6 +536,15 @@
       want: 'issue', code: 'switch-budget' },
     { id: 'unsupported', logs: [{ time: 3000, level: 'warn', message: 'unsupported task point type, skipped' }],
       want: 'issue', code: 'unsupported' },
+    // 批次 508／队列 #319「她说不出口」那一族：三格各自要点名，且**故意不自动交卷**那一格不许混进来
+    { id: 'quizunsub', logs: [{ time: 3000, level: 'warn', message: 'auto submit skipped {"reason":"no-submit-hooks","key":"9527"}' }],
+      want: 'issue', code: 'quiz-unsubmitted', why: '填完交不出去要说得出是入口那一格（不是「没尝试」）' },
+    { id: 'quizsuberr', logs: [{ time: 3000, level: 'error', message: 'quiz submit direct path failed {"msg":"cannot read property click"}' }],
+      want: 'issue', code: 'quiz-submit-error', why: '动作报错与入口没有是两型，落点不同' },
+    { id: 'quizsubheld', logs: [{ time: 3000, level: 'info', message: 'quiz submit deferred {"gate":"pending","sinceLastMs":812}' }],
+      want: 'issue', code: 'quiz-submit-held', why: '提醒级：进得来卡片，但够不到主动开口那道门槛' },
+    { id: 'quizmanual', logs: [{ time: 3000, level: 'info', message: 'quiz held for manual review {"key":"9527"}' }],
+      want: 'healthy', why: '用户自己设成不自动交卷 —— 不是交不出去，⛔ 混进 quiz-unsubmitted' },
     { id: 'keepalive', logs: [{ time: 3000, level: 'warn', message: 'audio keepalive stayed suspended: browser has no user gesture for it' }],
       want: 'note', code: 'keepalive', why: '提醒级不许渲染成警报' },
     { id: 'alldone', logs: [{ time: 3000, level: 'warn', message: 'course finished, auto switch is off' }],
