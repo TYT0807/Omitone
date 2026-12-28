@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '276ee834c3';
+var OMITONE_CODE_REV_BRIDGE = '92e91c9e2b';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2082,11 +2082,20 @@ var OMITONE_CODE_REV_BRIDGE = '276ee834c3';
         task = '任务框还在加载';
         detail = '看了 ' + (data.frames == null ? '?' : data.frames) + ' 个帧，每一帧都还写着在加载，' +
           '先按住不翻页，逐帧的原因写在这一条日志里';
+      } else if (data.stateCells && Number(data.stateCells.conflict) > 0) {
+        // 批次 510／队列 #321：帧里说"这份已完成、不再重做"，目录同一节还写着待完成 ——
+        // 这一格以前落进下面那句「这一节的帧挑不出活」，用户听得是"没活了"，事实是**两处对不上**。
+        state = 'warn';
+        task = '两处说法不一致';
+        detail = '页面里说这些任务点已经做完，目录同一节还写着 ' +
+          (typeof data.catalogClaimed === 'number' ? data.catalogClaimed : '若干') +
+          ' 个待完成 —— 两处对不上，先看日志里带 ⚠️ 的那条原因，别把这当成"这一节做完了"';
       } else {
         state = 'warn';
         task = '这一节的帧挑不出活';
         detail = '看了 ' + (data.frames == null ? '?' : data.frames) + ' 个帧、清单上 ' +
-          (data.attachments == null ? '?' : data.attachments) + ' 个任务点，逐帧的原因写在这一条日志里';
+          (data.attachments == null ? '?' : data.attachments) + ' 个任务点，逐帧的原因写在这一条日志里' +
+          (data.catalogRead === false ? '（这一轮的目录那一侧压根没参与对照，两处合不合看不出来）' : '');
       }
     } else if (/task frame still loading, search window extended/.test(msg)) {
       // 帧自己写着「正在加载」（或整张白纸）—— 这是**插件主动多等一轮**，不是出了事。

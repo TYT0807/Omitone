@@ -14,9 +14,10 @@
  *    （等页面版本号变化才退出），里面还可能有 `await job.func()`。它们都调了
  *    `this._tickProgress(...)` 刷心跳 —— **别删**，否则正常推进的一轮会被看门狗当成卡死。
  *
- * 本段的方法（49 个）：
+ * 本段的方法（50 个）：
  *   _detectPageChange、_isCurrentCompleted、_skipIfCompleted、_hasTaskPoint、
- *   _catalogItemForChapter、_catalogUnfinishedCount、_catalogLeafStates、_catalogCourseScan、
+ *   _catalogItemForChapter、_catalogUnfinishedCount、_convergeTaskState、
+ *   _catalogLeafStates、_catalogCourseScan、
  *   _classifyTaskFrame、_collectVisibleTaskFrames、_getChaoxingAttachments、
  *   _getChaoxingFrameData、_findJobIdInAncestorFrames、_detectChaoxingJobElements、
  *   _matchChaoxingAttachment、_kindFromAttachment、_kindFromChaoxingElements、
@@ -179,6 +180,37 @@
       if (!/^\d+$/.test(raw)) return NaN;
       var num = Number(raw);
       return isNaN(num) ? NaN : num;
+    },
+
+    /**
+     * 批次 510／队列 #321：把「这一节还有没有可做的任务点」这**同一件事**的两个状态源收敛成
+     * 一种写法再放在一起看（AGENTS §2 第 18 条）。两侧原本不可比：
+     *   · 帧内那一份是附件属性 —— `_getAttachmentWorkType` 给 `job` / `finished` / `not-job`；
+     *   · 目录那一份是 `input.jobUnfinishCount` 的**整数或 NaN**（上面那枚只读 `.value` 的尺）。
+     * 直接比会把「目录读不出」当成「目录说没有」（§2 第 12 条那一族），所以先各归一格，
+     * 规范形四格 **全序** `work > unreadable > clear > no-evidence`：
+     *   · `work` = 这一侧说还有可做的；`clear` = 这一侧说没有可做的；
+     *   · `unreadable` = 这一侧有证据但读不出（NaN / 认不出的取值）—— **永远不许塌进 `clear`**；
+     *   · `no-evidence` = 这一侧压根没在说话（目录里没有这一节）。
+     * 对照格也四格各占一格：`agree` / `conflict` / `one-sided` / `unreadable`。
+     * ⚠️ 这一枚**只说话、不改判**：推进顺序仍由 `_getAttachmentWorkType` 那份顺序仲裁
+     *   （§2 第 5 / 第 8 条：顺序即仲裁，动它 = 高风险）。
+     */
+    _convergeTaskState: function (frameType, claimed, restudy) {
+      var frame;
+      if (frameType === 'job') frame = 'work';
+      else if (frameType === 'finished') frame = restudy ? 'work' : 'clear';
+      else if (frameType === 'not-job') frame = 'clear';
+      else frame = 'unreadable';
+      var catalog;
+      if (claimed === null || claimed === undefined || claimed === '') catalog = 'no-evidence';
+      else if (isNaN(Number(claimed))) catalog = 'unreadable';
+      else catalog = Number(claimed) > 0 ? 'work' : 'clear';
+      var cell;
+      if (frame === 'unreadable' || catalog === 'unreadable') cell = 'unreadable';
+      else if (frame === 'no-evidence' || catalog === 'no-evidence') cell = 'one-sided';
+      else cell = frame === catalog ? 'agree' : 'conflict';
+      return { frame: frame, catalog: catalog, cell: cell };
     },
 
     /**
@@ -1608,6 +1640,22 @@
         }
         rejects.push(item);
       };
+      // 批次 510／队列 #321：目录那一份证据**每轮只读一次**（下面那个帧循环每秒被调一次，
+      // ⛔ 把读目录挂到主干上），而且只在「帧里说这一条不用做了」那一支才去问。
+      // 三格分开：`claimed` 是数字（目录说了几个）/ `NaN`（有目录项却读不出）/ `null`（压根没有这一项）。
+      var catalogOnce = null;
+      var readCatalogEvidence = function () {
+        if (catalogOnce) return catalogOnce;
+        var claimed = NaN;
+        try {
+          var it = appRef._catalogItemForChapter();
+          claimed = it ? appRef._catalogUnfinishedCount(it) : null;
+        } catch (eEv) { claimed = NaN; }
+        catalogOnce = { claimed: claimed };
+        return catalogOnce;
+      };
+      // 两侧对照的格数（§2 第 12 条：四格各占一格，⛔ 压成"有冲突／没冲突"两态）
+      var stateCells = { agree: 0, conflict: 0, 'one-sided': 0, unreadable: 0 };
       for (var i = 0; i < iframes.length; i++) {
         var frame = iframes[i];
         try {
@@ -1733,7 +1781,19 @@
               continue;
             }
             if (!(workType === 'job' || (workType === 'finished' && this.configs.restudy))) {
-              noteReject(frame, '是测验任务，但被判定为「' + workType + '」——重学模式没开时不再重做');
+              var convReason = '是测验任务，但被判定为「' + workType + '」——重学模式没开时不再重做';
+              if (workType === 'finished') {
+                var conv = appRef._convergeTaskState(workType, readCatalogEvidence().claimed, appRef.configs.restudy);
+                stateCells[conv.cell] = (stateCells[conv.cell] || 0) + 1;
+                if (conv.cell === 'conflict') {
+                  // 现场那一形（用户旁证：8.4 节「看了 2 个帧、清单上 1 个任务点」）：
+                  // 附件属性说这份卷子已通过，目录同一节还写着待完成 —— ⛔ 拿任何一侧当结论，
+                  // 也⛔ 把这一条读成「这一节做完了」。跳过这一节另有 `_maybeHoldSkipForCatalog` 那一拍按住。
+                  convReason += '（⚠️ 目录这一节还写着 ' + Number(readCatalogEvidence().claimed) +
+                    ' 个待完成 —— 两处说法不一致，这一条不许读成「这一节做完了」）';
+                }
+              }
+              noteReject(frame, convReason);
               continue;
             }
             func = function (self, jobDoc, jobKey) {
@@ -1926,7 +1986,16 @@
             // 前者界面该说「任务框还在加载」（等待中），后者才该说「这一节的帧挑不出活」（注意）。
             // 同族规矩见 AGENTS §2 #12（四态不许压成两态）与批次 61（把"为什么"做成读得回来的值）。
             allLoading: allStillLoading,
-            rejects: rejects
+            rejects: rejects,
+            // 批次 510／队列 #321：目录那一份证据**这一轮到底读没读**要自己说一句话
+            // （⛔ 没读过就塌进「没有冲突」—— 那是 §2 第 12 条反对的那种压格）。
+            // `catalogClaimed` 三形分开：数字 / `'NaN'`（有目录项读不出）/ `'no-item'`（没这一项）。
+            catalogRead: !!catalogOnce,
+            catalogClaimed: catalogOnce
+              ? (catalogOnce.claimed === null ? 'no-item'
+                : (isNaN(Number(catalogOnce.claimed)) ? 'NaN' : Number(catalogOnce.claimed)))
+              : 'not-read',
+            stateCells: stateCells
           });
         }
       }

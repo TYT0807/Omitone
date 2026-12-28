@@ -1496,7 +1496,7 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 
 | 你动了什么 | 必须跑什么 | 判据 |
 | --- | --- | --- |
-| 任何东西 | `npm test` | **全绿**（自检 55 项 + 提示词基准 + 集成 1320 项 + worker 155 项 + 根目录那批秒级独立套件） |
+| 任何东西 | `npm test` | **全绿**（自检 55 项 + 提示词基准 + 集成 1344 项 + worker 155 项 + 根目录那批秒级独立套件） |
 | 答题链路 / 抠题 / 媒体 / 任务点调度 / `content.js` | `npm run e2e` | **全绿**（约 1~2 分钟，会起一个独立 Edge 临时 profile，不碰你正在用的浏览器）。**别在这里写死项数** —— 精确数字由 `npm run check` 对着 `.workbuddy/e2e-counts.json` 核，写死一份就会漂 |
 | 提示词（`libs/prompt.js`） | `npm run bench` | 总 token **不反弹**，且「前缀缓存可命中性」那一节**不能变差** |
 | 发版前 | `node tools/publish-audit.js` | 无密钥 / 本机路径 / 邮箱 / 大文件误入公开仓库 |
@@ -2185,6 +2185,17 @@ node tools/check-concurrency.js --quiet; echo "EXIT=$?"   # 0=quiet/restored-not
 - 逐处改成 `app._setQuizApiFailUntil(0);`（生产方法在 `<=0` 时内存与键一起清）。替换 13 处、残留 0 处；
   `node tools/check.js` EXIT=0；定向 e2e「PDF.js 文档」5/5 绿（该场景含这一发复位调用）。
 - 不改生产代码；只动测试台。
+
+### 1.139 「两个状态源要不要收敛成一处」—— 收的是**写法**，不是**权威**：先同形、再分格、只说话不改判（批次 510，队列 #321）
+
+- **合并权威 = 动顺序仲裁**：现场那一形是附件属性说 `finished`、目录同一节写着「1 个待完成」。最省事的写法是让目录当权威（`hasWork` 就直接判有活），但那会把 `_getAttachmentWorkType` 那份 `isPassed → job:true → job:false` 的顺序架空（AGENTS §2 第 5 条：顺序不能动；第 8 条：动判定顺序 = 高风险）。落法改成**两侧先各归同一枚四格规范形**（`work / clear / unreadable / no-evidence`，全序 `work > unreadable > clear > no-evidence`），再对照出四格结论（`agree / conflict / one-sided / unreadable`），**推进判据一个字不动** —— 保守那一头本来就住在 `_maybeHoldSkipForCatalog` 那一拍里，本轮缺的是"说出来"。
+- **规范形里必须留 `unreadable` 与 `no-evidence` 两格**：目录读不出（`NaN`）与「目录里压根没这一节」是两件事，把它们并进 `clear` 就是 §2 第 12 条反对的压格；`_getAttachmentWorkType` 以后新增取值也只会落 `unreadable`，⛔ 塌进"没有可做的"（70-I/J/L 三刀钉的就是这一格）。
+- **贵读数挂在"真要说话"那一支，且每轮只读一次**：读目录（`_catalogItemForChapter` + `_catalogUnfinishedCount`）只在 `workType === 'finished'` 那一支被问，结果缓存在 `catalogOnce` 里 —— 这一段代码住在每秒一调的 OCS 循环里，挂到主干就是每拍扫一次 DOM。
+- **新日志字段要让「没读过」自己说一句**：汇总那一发带 `catalogRead`／`catalogClaimed`／`stateCells` 三枚，卡片侧 `data.catalogRead === false` 单独一句「这一轮的目录那一侧压根没参与对照」。**旧日志没有这些字段 = `undefined`，不许读成"没有冲突"**（§2 第 12 条同一族，本轮把它写成断言 70-W 而不是留给下一轮踩）。
+- **纯函数落在片段里 = 集成侧可以只抠那一枚**：`Reflect.construct(Function, ['return (' + 切片 + ')'])()` 从 `src/page/*.js` 里取出单个方法打分格表（同 [51] 那一族的既有招法），⛔ 为了测一枚纯函数把整份 `page.js` 拉起来。⚠️ 切片终止符是 `'\n    },'`（四个空格），方法体里若出现同形的嵌套对象会切早 —— 70-0 那一枚「取不出函数就报红并 return」就是这一格的哨兵。
+- **反向验证的期望表要按「这一刀改掉的判定面」写，⛔ 按「这条断言的名字听起来相关」写**（驱动 `.workbuddy/rv510-1fd1c8df.js` 第一发）：K1 把帧侧 fallback 从 `unreadable` 改成 `clear`，我却期望 `70-I／J／L` 三枚齐红 —— 红了两枚，`70-L`（一侧读不出整体读不出）那一格的帧侧取值是 `job`，**压根不走 fallback**，它不红是判据正确。把"名字像"当"同一判定面"会把一把好尺判成"不符"，然后人去"修"本来对的代码。
+- **`crashed` 那一格只能认进程，不能认词面**（同一发的真事故）：驱动拿 `/TypeError|ReferenceError|Cannot read|SyntaxError/` 匹配整份输出，而集成测试的**断言名里**就有一句「…当场 TypeError；而 `fetchWithTimeout` 把代理失败吞成…」—— 四发（含 EXIT 0、红 0 的阴性对照 N0）各命中一次，于是四枚全被判「不符✗」。改法是把判据换成 `!!r.error || !!r.signal`（真崩才有），第二发驱动 `.workbuddy/rv510b-1fd1c8df.js` 起就是这么写的（逐枚可在 `.workbuddy/rv510-*-1fd1c8df.log` 复量）。
+- **门面那句引片段只截到加粗词的前面，⛔ 把星号一起抄进引号**（第 34 项 i4 实测红的一发）：尺比的是 `anchorNorm` 摘掉 markdown 标记后的正文，而门面页写作 `**两处说法不一致**`，照抄整句必带 `*`，于是判「片段里带了 markdown 的 `*` 或 `_` —— 照抄星号必定取不到」。同一族还有一格：`不用补（理由）` 那个理由去掉空白不足 6 字等于没写 —— 两种表态都得能机检，⛔ 用第三种写法绕开闸。
 
 ### 1.138 把「表 + 循环」拆成逐枚字面调用点，那一维从「表自带成对」变成「人工对齐」—— 拆完必须补一道守卫（批次 509，队列 #320）
 

@@ -19394,6 +19394,98 @@ async function testCourseEndBlockCells() {
 
 }
 
+
+// [70] 批次 510／队列 #321：帧内那一份与目录那一份先收敛成一种写法再对照（AGENTS §2 第 18 条）
+async function testFrameCatalogStateConvergence() {
+  console.log('\n[70] 两个状态源收敛：`finished` 对上「目录还有 N 个待完成」时四格各占一格（队列 #321）');
+
+  var detectSrc = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  var at70 = detectSrc.indexOf('_convergeTaskState: function');
+  var start70 = at70 >= 0 ? detectSrc.indexOf('function', at70) : -1;
+  var end70 = start70 >= 0 ? detectSrc.indexOf('\n    },', start70) : -1;
+  if (start70 < 0 || end70 <= start70) {
+    check('70-0 取出两侧收敛的纯函数', false, JSON.stringify({ start: start70, end: end70 }));
+    return;
+  }
+  var convFn = Reflect.construct(Function, ['return (' + detectSrc.slice(start70, end70) + '\n    })'])();
+  check('70-0 取出两侧收敛的纯函数', typeof convFn === 'function', JSON.stringify({ type: typeof convFn }));
+
+  var table = [
+    { a: ['job', 1, false], f: 'work', c: 'work', cell: 'agree', why: '两侧都说还有活' },
+    { a: ['finished', 1, false], f: 'clear', c: 'work', cell: 'conflict', why: '现场那一形：属性说做完、目录说没做完' },
+    { a: ['finished', 0, false], f: 'clear', c: 'clear', cell: 'agree', why: '两侧都说做完了' },
+    { a: ['finished', null, false], f: 'clear', c: 'no-evidence', cell: 'one-sided', why: '目录里没有这一节 = 只有帧那一侧说话' },
+    { a: ['finished', NaN, false], f: 'clear', c: 'unreadable', cell: 'unreadable', why: '有目录项读不出 ≠ 没有待完成' },
+    { a: ['finished', 'x', false], f: 'clear', c: 'unreadable', cell: 'unreadable', why: '脏值落 unreadable，⛔ 吃成数字' },
+    { a: ['not-job', 2, false], f: 'clear', c: 'work', cell: 'conflict', why: '老师没设任务点，目录却写着待完成' },
+    { a: ['finished', 1, true], f: 'work', c: 'work', cell: 'agree', why: '重学模式开着，帧那一侧就改口说有活' },
+    { a: ['weird', 1, false], f: 'unreadable', c: 'work', cell: 'unreadable', why: '以后新增的取值落 unreadable，不许塌进 clear' },
+    { a: [undefined, 1, false], f: 'unreadable', c: 'work', cell: 'unreadable', why: '整枚缺失也算读不出' },
+    { a: ['job', null, false], f: 'work', c: 'no-evidence', cell: 'one-sided', why: '帧说有活而目录没这一项' },
+    { a: ['job', NaN, false], f: 'work', c: 'unreadable', cell: 'unreadable', why: '一侧读不出就整体读不出，⛔ 拿另一侧当结论' }
+  ];
+  for (var t = 0; t < table.length; t++) {
+    var got = convFn.apply(null, table[t].a);
+    check('70-' + String.fromCharCode(65 + t) + ' ' + table[t].why,
+      got.frame === table[t].f && got.catalog === table[t].c && got.cell === table[t].cell,
+      JSON.stringify({ got: got, want: [table[t].f, table[t].c, table[t].cell] }));
+  }
+
+  // 调用点：只在「帧里说不用做了」那一支去读目录，⛔ 把读目录挂到每秒一拍的主干上
+  var callAt = detectSrc.indexOf('appRef._convergeTaskState(workType, readCatalogEvidence().claimed, appRef.configs.restudy)');
+  check('70-M 出口真的问这枚收敛（判据写好而调用点没接 = 一把死的地板）', callAt > 0, JSON.stringify({ at: callAt }));
+  var gateAt = detectSrc.lastIndexOf('if (workType === \'finished\') {', callAt);
+  check('70-N 收敛只在 `finished` 那一支被问（不挂主干）',
+    callAt > 0 && gateAt > 0 && gateAt < callAt && callAt - gateAt < 900,
+    JSON.stringify({ gate: gateAt, call: callAt, span: callAt - gateAt }));
+  var readerDef = detectSrc.indexOf('var readCatalogEvidence = function ()');
+  var loopAt = detectSrc.indexOf('for (var i = 0; i < iframes.length; i++) {', readerDef);
+  check('70-O 每轮只读一次的 reader 定义在帧循环之前（缓存写在 reader 里面）',
+    readerDef > 0 && loopAt > readerDef && detectSrc.slice(readerDef, loopAt).indexOf('if (catalogOnce) return catalogOnce;') > 0,
+    JSON.stringify({ readerDef: readerDef, loopAt: loopAt }));
+
+  var emitAt = detectSrc.indexOf('search job: every candidate frame was rejected');
+  var emitBody = emitAt > 0 ? detectSrc.slice(emitAt, emitAt + 2200) : '';
+  check('70-P 汇总那一发带上 `stateCells`（四格的计数，⛔ 压成有／没有冲突）',
+    emitBody.indexOf('stateCells: stateCells') > 0, JSON.stringify({ has: emitBody.indexOf('stateCells: stateCells') }));
+  check('70-Q 汇总那一发自己说「这一轮读没读目录」（`catalogRead`）',
+    emitBody.indexOf('catalogRead: !!catalogOnce') > 0, JSON.stringify({ has: emitBody.indexOf('catalogRead') }));
+  check('70-R `catalogClaimed` 三形分开：数字 / `NaN` / `no-item`，读不出不许塌成 0',
+    emitBody.indexOf("'no-item'") > 0 && emitBody.indexOf("'NaN'") > 0 && emitBody.indexOf("'not-read'") > 0,
+    JSON.stringify({ noItem: emitBody.indexOf("'no-item'"), nan: emitBody.indexOf("'NaN'"), notRead: emitBody.indexOf("'not-read'") }));
+  var cellsDef = detectSrc.indexOf('var stateCells = {');
+  var cellsBody = cellsDef > 0 ? detectSrc.slice(cellsDef, detectSrc.indexOf('\n', cellsDef)) : '';
+  check('70-S 对照格的名单本身是四格（少一格就是压格）',
+    cellsBody.indexOf('agree') > 0 && cellsBody.indexOf('conflict') > 0 &&
+    cellsBody.indexOf("'one-sided'") > 0 && cellsBody.indexOf('unreadable') > 0, cellsBody.slice(0, 120));
+
+  // §2 第 5 条：那枚顺序是仲裁，本轮只加"说话"，一个字不许动它
+  var wtAt = detectSrc.indexOf('_getAttachmentWorkType: function');
+  var wtBody = wtAt > 0 ? detectSrc.slice(wtAt, detectSrc.indexOf('\n    },', wtAt)) : '';
+  var ord = [wtBody.indexOf('attachment.isPassed === true'), wtBody.indexOf('attachment.job === true'),
+    wtBody.indexOf('jobFlag === false')];
+  check('70-T 附件那一份的判定顺序原样（isPassed → job:true → job:false）',
+    ord[0] > 0 && ord[1] > ord[0] && ord[2] > ord[1], JSON.stringify(ord));
+
+  // content.js：冲突那一格必须在通用那句「这一节的帧挑不出活」之前抢下来（顺序即仲裁）
+  var cSrc = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+  var famAt = cSrc.indexOf('/every candidate frame was rejected/.test(msg)');
+  var famBody = famAt > 0 ? cSrc.slice(famAt, famAt + 2600) : '';
+  var loadAt = famBody.indexOf('data.allLoading === true');
+  var confAt = famBody.indexOf('data.stateCells.conflict');
+  var plainAt = famBody.indexOf('这一节的帧挑不出活');
+  check('70-U 卡片那一侧有「两处说法不一致」这一格，且排在"挑不出活"之前',
+    loadAt > 0 && confAt > loadAt && confAt < plainAt, JSON.stringify({ load: loadAt, conflict: confAt, plain: plainAt }));
+  check('70-V 卡片说"不一致"时不许写"做完了"（那句话本身就是本轮要修的口径）',
+    famBody.slice(confAt, plainAt).indexOf('做完了') < 0 ||
+    famBody.slice(confAt, plainAt).indexOf('别把这当成"这一节做完了"') > 0,
+    JSON.stringify({ snippet: famBody.slice(confAt, confAt + 260) }));
+  check('70-W 「这一轮没读目录」单独说一句（⛔ 沉默地当成"没有冲突"）',
+    famBody.indexOf('data.catalogRead === false') > 0 &&
+    famBody.indexOf('目录那一侧压根没参与对照') > 0, JSON.stringify({ at: famBody.indexOf('catalogRead') }));
+}
+
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -19473,6 +19565,7 @@ async function main() {
   await testClosedQuizNotPending();
   await testQuizSubmitRecoveryWiring();
   await testCourseHomeDiscussionCell();
+  await testFrameCatalogStateConvergence();
   await testPlayheadRewindAttribution();
   await testSameCourseExamMutex();
   await testDeclaredQuizTypeAndTickAudit();
