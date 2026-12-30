@@ -7398,6 +7398,13 @@ SCENARIOS.push({
     if (pre.sayFrom === 'diagnose' || pre.skip === 'throttle') return;
     var tOn = Date.now();
     var on = await doctorEmit(ctx.client, 'warn', T.media.needle);
+    // 只在「图还没解出来」时等它：这一格判的是「png 真在包里且 web_accessible 生效」，不是「220 毫秒内解码完成」。
+    // ⛔ 等不到照旧红（下面只认 natW>0 那一次读数），⛔ 不新增断言格 —— 场景数与项数一个字都不变。
+    for (var dec = 0; dec < 40 && on && on.natW === 0; dec++) {
+      await sleep(80);
+      var decAgain = await ctx.client.evaluate(DOC_READ);
+      if (decAgain && decAgain.natW > 0) { on = decAgain; break; }
+    }
     var wantLine = T.prefix + T.media.title;
     var wantSrc = 'chrome-extension://' + ctx.extensionId + '/popup/' + T.file;
     check('② 同一句硬伤在开关打开后让她：换上医生装（文件名读自 ROLES.doctor=' + T.file + '）、' +

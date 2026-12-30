@@ -77,8 +77,8 @@
       code: 'bridge-lost', severity: 3, action: 'reload',
       needles: ['page script no response after tag injection', 'scope lost, bridge stopped',
         'page change restart failed', 'content startup failed'],
-      title: '页面里的脚本没接上',
-      advice: '先点「重载这一页」刷新学习通页面；还不行就自己去 edge://extensions 重载扩展 —— 按钮不做那一发'
+      title: '这一页没跟插件接上',
+      advice: '先点「重载这一页」，多半就好了；还是不行就去 edge://extensions 自己重新加载一次（这个按钮只管刷新页面）'
     },
     {
       code: 'media-dead', severity: 3, action: 'reload',
@@ -91,24 +91,24 @@
     {
       code: 'media-giveup', severity: 3, action: 'reload',
       needles: ['media recovery exhausted, element quarantined', 'ppt-audio media quarantined, stop flipping'],
-      title: '视频反复失败已隔离',
-      advice: '重载这一页清本页隔离；仍被跳过就把这段日志发出来'
+      title: '这段视频反复放不出来',
+      advice: '先点「重载这一页」，这一小段被跳过的记录会跟着没；还是放不出来就把日志发我看看'
     },
     {
       code: 'task-giveup', severity: 2, action: 'reload',
       needles: ['task point given up (stuck without progress)'],
-      title: '任务点卡住被跳过',
+      title: '有一处任务点先跳过去了',
       // ⚠️ 这一型挂的按钮治不了它自己的抱怨：放弃名单落 localStorage（`_taskGiveUpStoreKey`，24 小时），
       //    整页重载以后照旧 —— 与上面 `media-giveup` 那份 `WeakMap` 正好相反。所以这句话必须写明
       //    "重载不清这份名单"，并给出盘上真存在的那一发（手册 §3.6 的控制台入口表里有）。
       //    由第 35 项判据 13（落点维）对着 `src/page/*.js` 钉住，不许改回含糊写法。
-      advice: '这一处 24 小时内不再尝试；重载不清这份名单，控制台 xxtAI.clearTaskGiveUp() 才放行，或把日志发出来'
+      advice: '这一处一天内不再试。重载不清这份名单，明天它会自己再试；一直跳过就把日志发我看看'
     },
     {
       code: 'disc-giveup', severity: 2, action: '',
       needles: ['discussion reply keeps failing, give up for now'],
-      title: '讨论任务点发不出去',
-      advice: '手动回一次帖；24 小时内不再自动重试'
+      title: '讨论的回帖发不出去',
+      advice: '你自己在讨论页手动回一次；这一天这边不再自动试这一条，明天它会自己再来'
     },
     // 尽头闸（`_courseEndBlock`）那一族：四格各占一条，**不许并成一句「这门卡着」**——
     // 拦①是目录计数与放弃名单的差值、拦②是站点首页进度、还有一格是根本没读出来（§2 第 12 条）。
@@ -116,8 +116,8 @@
     {
       code: 'course-end-held', severity: 2, action: '',
       needles: ['course leave held, not at course end'],
-      title: '这门走到尽头却没换课',
-      advice: '剩下的多半是刚放弃过的任务点或带闯关锁的章节；24 小时后会自己重试，也可以手动做一次那一节'
+      title: '这门走到头却没换下一门',
+      advice: '剩下的多半是你刚跳过的那几处，或者要先闯关的章节；一天后它会自己再试，你也可以手动做一次那一节'
     },
     {
       code: 'course-home-need', severity: 2, action: '',
@@ -128,8 +128,8 @@
     {
       code: 'course-home-unreadable', severity: 2, action: '',
       needles: ['course leave blocked by unreadable course home'],
-      title: '课程首页进度读不出来',
-      advice: '刷新课程首页没用：进度是后台自己抓的；重载学习页那一枚才会重新问一次。读不出既不当刷完也不硬换课，所以停在这一门等'
+      title: '这门作业进度看不准',
+      advice: '刷新课程首页没用：进度是这边在后台自己看的；要点「重载这一页」才会重新问一次。看不准时它不说做完了，也不硬换课'
     },
     {
       code: 'disc-leave-blocked', severity: 2, action: '',
@@ -153,8 +153,8 @@
       code: 'captcha-human', severity: 3, action: '',
       needles: ['needs a human', 'stop spending', 'waiting for a human',
         'captcha submit: no strategy worked'],
-      title: '验证码要人工处理',
-      advice: '手动过一次验证码再继续，这边已停掉该题请求'
+      title: '验证码要你亲自看一眼',
+      advice: '手动过一次验证码就好，这一题这边先不碰它；过完它会自己接着做下去'
     },
     {
       code: 'displaced', severity: 3, action: '',
@@ -171,8 +171,8 @@
     {
       code: 'foreign-ext', severity: 2, action: '',
       needles: ['检测到其他浏览器扩展注入了页面资源'],
-      title: '有其它扩展抢管线',
-      advice: '先停掉其它刷课或脚本类扩展，避免抢占同一视频管线'
+      title: '有别的扩展在抢视频',
+      advice: '先停掉别的刷课类扩展，免得两边抢同一段视频；停完点「重载这一页」再看看'
     },
     {
       code: 'garbled', severity: 2, action: 'reload',
@@ -184,21 +184,21 @@
       code: 'api-missing', severity: 2, action: 'open-settings',
       needles: ['skip quiz because api unavailable', 'skip popup quiz because api unavailable',
         'api connection failed, skip quiz', 'quiz blocked by api, holding unit'],
-      title: '缺 API 地址或 Key',
-      advice: '去设置里填好 API 地址与 Key，再点「检测 API 连接」确认'
+      title: '还没填 API 地址或 Key',
+      advice: '去设置里填好 API 地址与 Key，再点「检测 API 连接」确认一下；这两样要你自己填，这边不替你找'
     },
     {
       code: 'llm-fail', severity: 2, action: 'open-settings',
       needles: ['llm_request rejected (permanent)', 'quiz llm rejected permanently, no retry',
         'llm_request direct failed', 'vision request failed', 'llm_request aborted'],
-      title: '模型请求失败',
-      advice: '核对余额与模型名是否正确，先切到普通对话模型试一轮'
+      title: '问模型没要到答案',
+      advice: '看看那家还剩多少钱、模型名有没有写错；先换成常用的那个模型试一轮'
     },
     {
       code: 'watchdog', severity: 2, action: 'reload',
       needles: ['tick watchdog: stuck tick force-released'],
-      title: '发生卡死后已强制放行',
-      advice: '单次可自愈；反复出现先点「重载这一页」，仍反复再去 edge://extensions 自己重载扩展（按钮只刷新页面），附上这段日志'
+      title: '这一拍卡住后被放行了',
+      advice: '偶尔一次会自己过去；反复出现先点「重载这一页」，还是反复就去 edge://extensions 自己重载（按钮只刷新页面），并附上这段日志'
     },
     {
       code: 'quiz-zero', severity: 1, action: 'reload',
@@ -225,20 +225,20 @@
     {
       code: 'quiz-unsubmitted', severity: 2, action: '',
       needles: ['auto submit skipped', 'quiz submit attempted but no button found'],
-      title: '卷子填完却交不出去',
-      advice: '这一页既没给提交函数也没给按文字找得到的按钮，插件交不出去；自己点一次提交，反复出现把日志发出来'
+      title: '卷子填满了却交不出去',
+      advice: '这一页没给能按得动的交卷按钮，这边交不出去；你自己点一次交卷，反复这样就发日志来看看'
     },
     {
       code: 'quiz-submit-error', severity: 2, action: '',
       needles: ['quiz submit call threw', 'quiz submit direct path failed'],
-      title: '交卷动作发出去报错了',
-      advice: '插件已停止原样重交，免得反复触发平台报错；自己点一次提交，仍报错把日志发出来'
+      title: '按了交卷，那边报错了',
+      advice: '这边已不再原样重交，免得一次次数着报错；你自己点一次交卷，还是不行就发日志来看看'
     },
     {
       code: 'quiz-submit-held', severity: 1, action: '',
       needles: ['quiz submit deferred', 'quiz review window dropped by runtime reset'],
-      title: '到点先按住没交卷',
-      advice: '刚交过还在等平台回话、或几秒内已试过；中途换页回来那几十秒会重新留一次，先等一会儿'
+      title: '到点了先按住没交',
+      advice: '刚交过一次还在学习通回话，或者几秒内已经试过；中途换页回来那几十秒会重新留一次，先等一会儿'
     },
     // 后台那一侧「交卷看护」那一族（队列 #323 / 批次 512）—— 14 枚针逐字抄自 `background.js` 的
     // `submitWatchdogLog(` 调用点（号现读 `grep -n "submitWatchdogLog(" background.js`）。

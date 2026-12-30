@@ -9829,6 +9829,34 @@ async function testLocalDoctor() {
     swBody.indexOf('runtime_log_append') >= 0 && swRing > 0,
     JSON.stringify({ body: swBody ? '读到 ' + swBody.length + ' 字' : '读不出', ring: swRing }));
 
+  // ---- 513-a／513-b：说辞维（板上 #324；用户 2026-12-28 裁「本轮连老的一起改」，批次 513 落地）----
+  // 名单⛔ 抄词典：前 10 串是改写**前**在盘上真命中、改写后归零的（证人 cs513c 那发输出），后 4 串是英文工程探针
+  //（盘上原本没有，进来只为拦住「下一轮把它写回去」）。两格都是**缺席即红**的反向尺，⛔ 做成 presence 尺。
+  var unJargon = ['提交函数', 'clearTaskGiveUp', 'xxtAI', '抢管线', '后台自己抓的', '平台回话',
+    '人工处理', '反复失败', '强制放行', '自愈', 'payload', 'service worker', 'iframe', 'DOM'];
+  var unSpeech = [], unThin = [];
+  var unAll = Array.isArray(D.RULES) ? D.RULES : null;
+  if (unAll && unAll.length) {
+    unAll.forEach(function (r) {
+      var ut = String(r.title || ''), ua = String(r.advice || '');
+      var uLine = ut + ' ' + ua;
+      unJargon.forEach(function (k) { if (uLine.indexOf(k) >= 0) unSpeech.push((r.code || 'NA') + ':' + k); });
+      if (ut.length < 4 || ua.length < 12) unThin.push((r.code || 'NA') + ':T' + ut.length + '/A' + ua.length);
+    });
+  }
+  check('513-a 卡片那句话里没有工程黑话 —— ' + unJargon.length + ' 串逐枚扫过整本规矩表（现读 ' +
+    (unAll ? unAll.length : 0) + ' 枚）；名单是从这一轮改写前后的差集里长出来的，⛔ 拿整本词典当判据' +
+    '（会误报的守卫和没有守卫一样害人，AGENTS §5）；规矩表读不出单独占一格，不许塌进"一条都没有"',
+    !!unAll && unAll.length > 0 && unSpeech.length === 0,
+    JSON.stringify({ rules: unAll ? unAll.length : 0, banned: unJargon.length,
+      hits: unSpeech.slice(0, 4), table: unAll ? '读到' : '读不出' }));
+  check('513-b 把黑话删掉不许顺手把话也删空 —— 整本规矩表每枚标题 ≥4 字、建议 ≥12 字；' +
+    '这一格是给 513-a 补的另一条腿：只禁字样不禁空心，谁把 advice 削成一句"看看日志"就红在这里' +
+    '（AGENTS §5 自指空尺那一族）',
+    !!unAll && unAll.length > 0 && unThin.length === 0,
+    JSON.stringify({ rules: unAll ? unAll.length : 0, thin: unThin.slice(0, 4),
+      shortest: unAll ? Math.min.apply(null, unAll.map(function (r) { return String(r.advice || '').length; })) : -1 }));
+
 
 }
 
