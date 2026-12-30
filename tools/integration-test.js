@@ -9720,6 +9720,116 @@ async function testLocalDoctor() {
     JSON.stringify({ minSev: unMinSev, speak: unSpeak.map(function (r) { return r.code + ':' + r.severity; }),
       cardOnly: unCardOnly.map(function (r) { return r.code + ':' + r.severity; }) }));
 
+  // ---- 512-a…f：批次 512／队列 #323「后台那一侧 14 枚交卷看护名字」（圈号早用尽，拿批次号打头保证 grep 独占）----
+  // 板面的口径是「⛔ 与 508 新落那三枚混成一格」，所以这一族独立六格：名单从 background.js 现读，
+  // 归属从**真规则表**反查（⛔ 手抄 needle）—— 名字换了这里跟着换。
+  var SW_CODES = ['submit-reload', 'submit-handed-back', 'submit-no-hook', 'submit-stale-guard',
+    'submit-tab-asleep', 'submit-alarm-missing', 'displaced-back'];
+  var swNames = [];
+  (function () {
+    var re = /submitWatchdogLog\(\s*'(?:info|warn|error)'\s*,\s*'([^']+)'/g, mm;
+    while ((mm = re.exec(bgSrc))) swNames.push(mm[1]);
+  })();
+  // 命中口径照抄 `analyze`：`message.indexOf(needle) >= 0`，所以 needle 被那枚名字包住才算点亮那一格。
+  var swOwners = {};
+  swNames.forEach(function (n) {
+    swOwners[n] = D.RULES.filter(function (r) {
+      return (r.needles || []).some(function (k) { return n.indexOf(k) >= 0; });
+    }).map(function (r) { return r.code; });
+  });
+  var swOrphan = swNames.filter(function (n) { return swOwners[n].length === 0; });
+  var swMulti = swNames.filter(function (n) { return swOwners[n].length > 1; });
+  check('512-a 后台交卷看护那族名字**一枚都不许没有针**（名单现读 ' + swNames.length + ' 枚，逐枚对着真规则表反查）：' +
+    '没有针 = 用户在弹窗那张卡片只看到「这次没查出问题」，而这把尺此前对整族是哑的 —— 队列 #323 要的就是这一格。' +
+    '名单读不出（0 枚）也算红，⛔ 塌进「都覆盖了」；一枚名字被两条规则点亮同样算红（四条上限会被同族挤满）',
+    swNames.length > 0 && swOrphan.length === 0 && swMulti.length === 0,
+    JSON.stringify({ roster: swNames.length, orphan: swOrphan.slice(0, 3), multi: swMulti.slice(0, 3),
+      owners: swNames.map(function (n) { return swOwners[n].join('|') || '没针'; }) }));
+
+  var swRules = [];
+  var swMissCode = [];
+  SW_CODES.forEach(function (c) {
+    var r = D.RULES.filter(function (x) { return x.code === c; })[0];
+    if (!r) swMissCode.push(c); else swRules.push(r);
+  });
+  var swOverlap = SW_CODES.filter(function (c) { return UN_CODES.indexOf(c) >= 0; });
+  var swTitleSeen = {};
+  var swDupTitle = [];
+  swRules.forEach(function (r) { if (swTitleSeen[r.title]) swDupTitle.push(r.title); swTitleSeen[r.title] = 1; });
+  var swTitlesInto508 = swRules.filter(function (r) {
+    return unRules.some(function (u) { return u.title === r.title; });
+  }).map(function (r) { return r.code; });
+  check('512-b 这一族另起七格、⛔ 并入 508 那三枚：七枚 code 全在表、与 508 那一族既不同 code 也不同标题、' +
+    '标题两两不撞 —— 两族讲的是两件不同的事（页面里那一发交卷动作 vs 后台替它收尾时看到了什么）。' +
+    '名单现读 ' + swNames.length + ' 枚，变了要回来改这张表（⛔ 把红读成「名单本来就短」）',
+    swNames.length === 14 && swMissCode.length === 0 && swOverlap.length === 0 &&
+      swDupTitle.length === 0 && swTitlesInto508.length === 0,
+    JSON.stringify({ roster: swNames.length, missing: swMissCode, overlap: swOverlap,
+      dupTitle: swDupTitle, sameTitleAs508: swTitlesInto508 }));
+
+  var swCross = [];
+  swNames.forEach(function (n) {
+    var res = D.analyze([log(n + ' {"tab":42,"attempt":1}', 'warn')], { now: T0 });
+    var codes = (res.findings || []).map(function (f) { return f.code; });
+    if (codes.length !== 1 || codes[0] !== swOwners[n][0]) {
+      swCross.push(n + ' → ' + (codes.join('|') || '没命中') + '（要 ' + swOwners[n].join('|') + '）');
+    }
+  });
+  check('512-c ' + swNames.length + ' 枚名字逐枚单独喂进去都只点自己那一格 —— 一条日志点亮两条规则时，' +
+    '卡片那四条上限会被同一族挤满；这一格钉的是「分族分得对不对」，⛔ 靠 needle 字样近似就能糊过去（AGENTS §2 #12）',
+    swCross.length === 0,
+    JSON.stringify({ fed: swNames.length, cross: swCross.slice(0, 3) }));
+
+  var swBack = D.analyze([log('study displaced, back on study page {"rescues":3,"courseMatch":"same"}', 'warn')], { now: T0 });
+  var swBackCodes = (swBack.findings || []).map(function (f) { return f.code; });
+  var swNormal = D.analyze([
+    log('quiz submit guard armed {"tab":42,"key":"9527"}', 'info'),
+    log('quiz submit attempted {"via":"btnBlueSubmit","questions":10}', 'info'),
+    log('quiz held for manual review {"key":"9527"}', 'info')
+  ], { now: T0 });
+  var swNormalHit = (swNormal.findings || []).filter(function (f) { return SW_CODES.indexOf(f.code) >= 0; });
+  check('512-d 绿控两格：「被顶掉后又回到学习页」只许报平安（verdict=note、⛔ 点亮「账号被其它页面顶掉」那条警报）；' +
+    '正常登记＋真交＋用户自己设成不自动交卷都不许被点成这一族的毛病 —— 把针放宽成带「交卷」的字样就能把它恒红（§5 自指空尺）',
+    swBack.verdict === 'note' && swBackCodes.indexOf('displaced-back') >= 0 &&
+      swBackCodes.indexOf('displaced') < 0 && swNormalHit.length === 0,
+    JSON.stringify({ back: swBack.verdict + '/' + swBackCodes.join('|'),
+      normal: (swNormal.findings || []).map(function (f) { return f.code; }),
+      family: swNormalHit.map(function (f) { return f.code; }) }));
+
+  var swMinSev = constOf(contentSrc, 'DOCTOR_MIN_SEVERITY');
+  var swSpeak = swRules.filter(function (r) { return r.severity >= swMinSev; });
+  var swCardOnly = swRules.filter(function (r) { return !(r.severity >= swMinSev); });
+  var swTooLong = swRules.filter(function (r) {
+    return r.title.length > L.TITLE_MAX || r.advice.length > L.ADVICE_MAX;
+  }).map(function (r) { return r.code + ':' + r.title.length + '/' + r.advice.length; });
+  check('512-e 话有界、门槛按裁定落位：七型里没有一格标题／建议超上限（' + L.TITLE_MAX + '／' + L.ADVICE_MAX +
+    ' 从 D.LIMITS 读回来，⛔ 手抄），且 ' + swSpeak.length + ' 型够得到主动开口、' + swCardOnly.length +
+    ' 型永远只在卡片 —— 「闹钟没排上」「换页作废」「报平安」是形状问题，不配让她主动喊（#319 那道门槛没动）',
+    Number.isFinite(swMinSev) && swTooLong.length === 0 && swSpeak.length === 4 && swCardOnly.length === 3,
+    JSON.stringify({ minSev: swMinSev, tooLong: swTooLong,
+      speak: swSpeak.map(function (r) { return r.code + ':' + r.severity; }),
+      cardOnly: swCardOnly.map(function (r) { return r.code + ':' + r.severity; }) }));
+
+  // 落点维：这一族的日志由后台那枚包装器写进**持久环**，页面气泡读的是 content 侧自己那枚内存环 ——
+  // 两枚探针各占一格，取不出单独说话（AGENTS §2 #20：0 条日志有两种成因、方向相反）。
+  var swBody = (function () {
+    var at = bgSrc.indexOf('function submitWatchdogLog(');
+    if (at < 0) return '';
+    var j = bgSrc.indexOf('{', at), depth = 0;
+    for (var k = j; k < bgSrc.length; k += 1) {
+      if (bgSrc[k] === '{') depth += 1;
+      else if (bgSrc[k] === '}') { depth -= 1; if (!depth) return bgSrc.slice(at, k + 1); }
+    }
+    return '';
+  })();
+  var swRing = (contentSrc.match(/doctorRing/g) || []).length;
+  check('512-f 落点说得出来：包装器函数体逐字扫回 `runtime_log_append`（它写的是持久环，弹窗那张「本地体检」读得到）、' +
+    'content.js 里 `doctorRing` 命中 ' + swRing + ' 处（页面那一句读的是自己那枚内存环，永远看不见后台那一发）——' +
+    '任一枚探针扫不到就单独红，⛔ 把「气泡没说话」读成「没这回事」（AGENTS §2 #16 静音≠忘记）',
+    swBody.indexOf('runtime_log_append') >= 0 && swRing > 0,
+    JSON.stringify({ body: swBody ? '读到 ' + swBody.length + ' 字' : '读不出', ring: swRing }));
+
+
 }
 
 async function testPreviewChannelNotice() {

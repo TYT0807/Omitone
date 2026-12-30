@@ -8788,7 +8788,9 @@ function checkDiagnoseRuleTable(manifest) {
     'CH 判据 17 的对照面吃剥注释：出路那句被 `<!-- -->` 包住必须红 `doc-commented`，同一份里注释外的活句不许被吞（批次 413 / #216 的假在场那一形）',
     'CI 剥面为空而原文非空 → 红 `doc-invisible`（整页出路都在注释里，不许塌进 `no-doc`：那格的处置是去找文件）（批次 413 / #216）',
     'CJ 只交剥面不交原文 → 红 `no-raw-face`（接线断在注释维这一手，不许照旧读成 covered；带原文那一发必须照旧 covered）（批次 413 / #216）',
-    'CK 真仓判据 17 那一面：对照面真剥掉 900 字以上、表里每枚出路在剥面仍逐字扫得到，且原文面由盘上独立复量（证人住在尺外）（批次 413 / #216）'
+    'CK 真仓判据 17 那一面：对照面真剥掉 900 字以上、表里每枚出路在剥面仍逐字扫得到，且原文面由盘上独立复量（证人住在尺外）（批次 413 / #216）',
+    'CL 后台那枚包装器 `submitWatchdogLog` 也算发过：只由它发出的名字必须针得住（承重：摘掉这一支，交卷看护那一族 14 枚针当场全红）（批次 512 / 队列 #323）',
+    'CM 第三枚只吃「名字那一格」这一条窄口径：同一形状挂在别的调用（`noteSubmitGuard`）上仍算没发过（批次 512 的假在场那一形）'
 
   ];
 
@@ -8808,7 +8810,7 @@ function checkDiagnoseRuleTable(manifest) {
 
   // ---- b. 审计自带的逐格对照真跑一遍（含真仓库那一格）----
     // 本仓「打印数 == 独立数回来的枚数」那一形的现成先例（右值 = gotPins.length）；地板只在等式右值读不出时兜底。
-  var CELLS_MIN = 96;  // 批次 459 钉到实跑（现读 96）
+  var CELLS_MIN = 98;  // 批次 512 钉到实跑（现读 98；96 来自批次 459）
   var script = path.join(__dirname, 'audit-diagnose-needles.js');
   var stOut = '', stStatus = null, stErr = null;
   for (var attempt = 0; attempt < 2; attempt++) {

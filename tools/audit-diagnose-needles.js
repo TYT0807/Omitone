@@ -20,6 +20,11 @@
  *   1. 规则的 `needles` 与 `PROGRESS_NEEDLES` 的每一条，必须出现在某个
  *      `emitRuntimeLog(等级, 名字…)` / `appendRuntimeLog(…)` 的**名字那一格**的字面量里
  *      （整句包含即可 —— `study stuck:` 这种前缀写法是合法的）。
+ *      ⚠️ 第三枚发射器 `submitWatchdogLog(等级, 名字…, meta)`（`background.js`，批次 512 / 队列 #323）：
+ *      它自己 `runtimeLogs.handle({type:'runtime_log_append'})` 写进**同一枚持久环**，参数形状与前两枚同
+ *      （第一格等级、第二格名字），所以取法照抄；只认前两枚时，后台交卷看护那 14 枚真名在这把尺里全是"没发过"，
+ *      于是这一族的规则**写不进表**——尺的射程比用户的日志环窄，本身就是 #323 那半截账。
+ *      第三枚只吃"名字那一格"这一条窄口径，⛔ 放宽成"任何两参调用的第二个字面量"（对照格 CM 钉着）。
  *   2. **注释里的不算**：只在注释里提到过的字样，等于从来没发过。
  *   3. 一条 needle 只许属于**一条**规则（同一条日志点亮两条，四条上限会被同族挤满）。
  *   4. `needles` 不许为空（空 needles 的规则恒不触发，写在表里只是给人误读成"有这条"）。
@@ -178,13 +183,16 @@ function commentMask(src, kind) {
 
 /**
  * 代码里「作为日志名发出去过」的那些字面量整句（不做第 32 项那条 `[a-z]` 形状筛）。
+ * 三枚发射器：`emitRuntimeLog` / `appendRuntimeLog`（页面与弹窗自己发）、
+ * `submitWatchdogLog`（`background.js` 那枚包装器，批次 512 —— 它直接 `runtimeLogs.handle`
+ * 写进同一枚持久环，形状同为「等级、名字、元数据」）。⛔ 不许放宽成"任意两参调用"。
  * @returns {{texts:string[], sites:number, dropped:number}}
  */
 function emitNameTexts(srcs) {
   var texts = [], sites = 0, dropped = 0;
   srcs.forEach(function (x) {
     var mask = commentMask(x.src, kindOf(x.f));
-    var re = /(?:emit|append)RuntimeLog\s*\(\s*/g;
+    var re = /(?:emit|append)RuntimeLog\s*\(\s*|submitWatchdogLog\s*\(\s*/g;
     var m;
     while ((m = re.exec(x.src))) {
       if (mask[m.index]) continue;                       // 注释里的那一句不算发过
@@ -804,7 +812,7 @@ function evaluate(inp) {
       if (!emitted(n)) {
         problems.push(code + ': needle「' + n + '」在代码里从来没作为日志名发出去过 —— ' +
           '这一条规则一辈子不会命中，用户只会看到「这次没查出问题」。' +
-          '正解是去 src/page/*.js、content.js、background.js 里 grep emitRuntimeLog( 把真名抄回来，别改这把尺');
+          '正解是去 src/page/*.js、content.js、background.js 里 grep emitRuntimeLog( 或 submitWatchdogLog( 把真名抄回来，别改这把尺');
       }
       if (owner[n]) {
         problems.push('needle「' + n + '」同时属于 ' + owner[n] + ' 与 ' + code +
@@ -3152,6 +3160,33 @@ var CELLS = [
       return { fatal: false, problems: extra, stats: r.stats };
     },
     want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CL 后台那枚包装器 `submitWatchdogLog` 也算发过：只由它发出的名字必须针得住（承重：摘掉这一支，交卷看护那一族 14 枚针当场全红）（批次 512 / 队列 #323）',
+    run: function () {
+      var src = "submitWatchdogLog('warn', 'cl wrapper fired', {a:1});";
+      var e = emitNameTexts([{ f: 'bg.js', src: src }]);
+      var extra = [];
+      if (e.texts.indexOf('cl wrapper fired') < 0) {
+        extra.push('包装器那一支没被收进真源（texts 读不回那一枚名字）—— 后台那一族的针写不进表，正是 #323 那半截账');
+      }
+      if (e.sites !== 1) extra.push('包装器调用点没数进 sites：实得 ' + e.sites + '（要 1）');
+      var i = baseInput({ srcs: BASE_SRC.concat([{ f: 'bg.js', src: src }]) });
+      i.rules[0].needles = ['cl wrapper fired'];
+      var r = evaluate(i);
+      if (r.problems.length) extra.push('只由包装器发出的名字仍被判成没发过：' + String(r.problems[0]).slice(0, 120));
+      return { fatal: r.fatal, problems: extra, stats: r.stats };
+    },
+    want: { fatal: false, count: 0 }
+  },
+  {
+    pin: 'CM 第三枚只吃「名字那一格」这一条窄口径：同一形状挂在别的调用（`noteSubmitGuard`）上仍算没发过（批次 512 的假在场那一形）',
+    run: function () {
+      var i = baseInput({ srcs: BASE_SRC.concat([{ f: 'bg.js', src: "noteSubmitGuard('warn', 'cm other call');" }]) });
+      i.rules[0].needles = ['cm other call'];
+      return evaluate(i);
+    },
+    want: { fatal: false, count: 1, has: 'needle「cm other call」' }
   }
 ];
 

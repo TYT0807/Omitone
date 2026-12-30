@@ -163,6 +163,12 @@
       advice: '同一账号只留一个学习通标签页，关掉多余页再刷这门'
     },
     {
+      code: 'displaced-back', severity: 0, action: '',
+      needles: ['study displaced, back on study page'],
+      title: '被顶掉后又回到了学习页',
+      advice: '这一句只是报平安：页面已回到章节，不用你做什么'
+    },
+    {
       code: 'foreign-ext', severity: 2, action: '',
       needles: ['检测到其他浏览器扩展注入了页面资源'],
       title: '有其它扩展抢管线',
@@ -233,6 +239,54 @@
       needles: ['quiz submit deferred', 'quiz review window dropped by runtime reset'],
       title: '到点先按住没交卷',
       advice: '刚交过还在等平台回话、或几秒内已试过；中途换页回来那几十秒会重新留一次，先等一会儿'
+    },
+    // 后台那一侧「交卷看护」那一族（队列 #323 / 批次 512）—— 14 枚针逐字抄自 `background.js` 的
+    // `submitWatchdogLog(` 调用点（号现读 `grep -n "submitWatchdogLog(" background.js`）。
+    // ⛔ 与上面 508 那三枚混成一格：那三枚说的是**页面里那一发交卷动作**（入口没有／发出去报错／被临时闸按住），
+    // 这一族说的是**后台替那一发收尾时看到了什么**，用户要做的事不同（切前台／按 F5／手动点一次提交／什么都不用做）。
+    // ⚠️ 落点：这一族由后台写进**持久环**（`runtimeLogs.handle`），只有弹窗那张「本地体检」读得到；
+    //   页面她自己开口那一句读的是 content 侧那枚内存环 `doctorRing`，永远看不见后台那一发 ——
+    //   气泡的沉默不等于「没这回事」，别拿气泡没说话当这一族不存在的证据（AGENTS §2 #26）。
+    {
+      code: 'submit-reload', severity: 2, action: '',
+      needles: ['quiz submit hung, reload page', 'quiz submit guard deferred too long, reload once'],
+      title: '交卷没回音，已自动刷新那一页',
+      advice: '后台等不到回话，自己刷新过一次那一页；开着别关，它还会再试一次'
+    },
+    {
+      code: 'submit-handed-back', severity: 2, action: '',
+      needles: ['quiz submit hung, give up quiz', 'quiz submit hung, reload to hand off',
+        'quiz submit guard ignored, quiz already gave up'],
+      title: '这一卷交不上，已交回给你',
+      advice: '刷新过还是没回音，插件不再自动重试这一题；请自己点一次提交'
+    },
+    {
+      code: 'submit-no-hook', severity: 2, action: 'reload',
+      needles: ['quiz submit guard dropped, page runtime not injected'],
+      title: '那一页的插件那一半没接上',
+      advice: '先点「重载这一页」；若是刚重载过扩展，还要自己去 edge://extensions 再刷新页面（按钮不做那一发）'
+    },
+    {
+      code: 'submit-stale-guard', severity: 1, action: '',
+      needles: ['quiz submit guard dropped, page instance changed'],
+      title: '换页之后那笔交卷账作废了',
+      advice: '人已离开当时那一卷，后台不再追它；回到这一节重新点提交就会重新登记'
+    },
+    {
+      code: 'submit-tab-asleep', severity: 2, action: '',
+      needles: ['quiz submit guard dropped, tab discarded too long',
+        'quiz submit guard dropped, tab not ready too long',
+        'quiz submit guard deferred, tab not ready'],
+      title: '那一页睡着或一直没开完',
+      advice: '标签被挂起或长时间没加载完，看护已放手；把那一页切到前台再点提交'
+    },
+    {
+      code: 'submit-alarm-missing', severity: 1, action: '',
+      needles: ['quiz submit watchdog alarm create failed',
+        'quiz submit watchdog fallback alarm failed',
+        'quiz submit watchdog tick unreadable, rearmed'],
+      title: '后台那台交卷闹钟没排上',
+      advice: '定时那一发创建或读账失败，已尽力补排；偶尔出现不用管，反复出现把日志发出来'
     },
     {
       code: 'unsupported', severity: 1, action: '',
@@ -545,6 +599,22 @@
       want: 'issue', code: 'quiz-submit-held', why: '提醒级：进得来卡片，但够不到主动开口那道门槛' },
     { id: 'quizmanual', logs: [{ time: 3000, level: 'info', message: 'quiz held for manual review {"key":"9527"}' }],
       want: 'healthy', why: '用户自己设成不自动交卷 —— 不是交不出去，⛔ 混进 quiz-unsubmitted' },
+    // 后台交卷看护那一族各占一格（批次 512 / 队列 #323）：14 枚名字此前**一条都不在表里**，
+    // 弹窗那张卡片只能回一句「这次没查出问题」。消息一律逐字抄 `background.js` 真发出去的那句。
+    { id: 'subreload', logs: [{ time: 3000, level: 'warn', message: 'quiz submit hung, reload page {"tab":42,"attempt":1}' }],
+      want: 'issue', code: 'submit-reload', why: '后台自己刷新过那一页，卡片要说得出是谁刷的' },
+    { id: 'subhandback', logs: [{ time: 3000, level: 'warn', message: 'quiz submit hung, give up quiz {"tab":42,"reloads":2}' }],
+      want: 'issue', code: 'submit-handed-back', why: '已停手交回给用户 —— 与「自动刷新过」那一格做的是两件不同的事' },
+    { id: 'subnohook', logs: [{ time: 3000, level: 'warn', message: 'quiz submit guard dropped, page runtime not injected {"why":"no-content"}' }],
+      want: 'issue', code: 'submit-no-hook', why: '那一页的插件没接上，出路是 F5 而不是等' },
+    { id: 'substaleguard', logs: [{ time: 3000, level: 'info', message: 'quiz submit guard dropped, page instance changed {"guardDoc":"a","liveDoc":"b"}' }],
+      want: 'issue', code: 'submit-stale-guard', why: '换页作废只是形状，不该与「交不出去」同级别' },
+    { id: 'subasleep', logs: [{ time: 3000, level: 'warn', message: 'quiz submit guard dropped, tab discarded too long {"hint":"标签休眠不是卷子卡死的证据"}' }],
+      want: 'issue', code: 'submit-tab-asleep', why: '标签被浏览器挂起那一族要单独说，⛔ 并入放弃账' },
+    { id: 'subalarm', logs: [{ time: 3000, level: 'warn', message: 'quiz submit watchdog alarm create failed {"error":"alarms unavailable"}' }],
+      want: 'issue', code: 'submit-alarm-missing', why: '闹钟没排上是后台自己的形状问题，1 级不配占主动开口' },
+    { id: 'displacedback', logs: [{ time: 3000, level: 'warn', message: 'study displaced, back on study page {"rescues":3,"courseMatch":"same"}' }],
+      want: 'note', code: 'displaced-back', why: '回来那一发是报平安，不许点亮「账号被其它页面顶掉」那条警报' },
     { id: 'keepalive', logs: [{ time: 3000, level: 'warn', message: 'audio keepalive stayed suspended: browser has no user gesture for it' }],
       want: 'note', code: 'keepalive', why: '提醒级不许渲染成警报' },
     { id: 'alldone', logs: [{ time: 3000, level: 'warn', message: 'course finished, auto switch is off' }],
