@@ -135,7 +135,7 @@
       code: 'disc-leave-blocked', severity: 2, action: '',
       needles: ['course leave blocked by discussion'],
       title: '讨论没发出去扣着这门',
-      advice: '手动回一次帖就放行；一直发不出去就等它 24 小时后自己放弃再换'
+      advice: '手动回一次帖就放行；一直发不出去就等它一天后自己放弃再换'
     },
     {
       code: 'start-stuck', severity: 2, action: 'reload',
@@ -258,7 +258,7 @@
       needles: ['quiz submit hung, give up quiz', 'quiz submit hung, reload to hand off',
         'quiz submit guard ignored, quiz already gave up'],
       title: '这一卷交不上，已交回给你',
-      advice: '刷新过还是没回音，插件不再自动重试这一题；请自己点一次提交'
+      advice: '刷新过还是没回音，这一题它不再自己发第二次；请自己点一次提交'
     },
     {
       code: 'submit-no-hook', severity: 2, action: 'reload',

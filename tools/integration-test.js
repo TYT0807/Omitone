@@ -9833,7 +9833,11 @@ async function testLocalDoctor() {
   // 名单⛔ 抄词典：前 10 串是改写**前**在盘上真命中、改写后归零的（证人 cs513c 那发输出），后 4 串是英文工程探针
   //（盘上原本没有，进来只为拦住「下一轮把它写回去」）。两格都是**缺席即红**的反向尺，⛔ 做成 presence 尺。
   var unJargon = ['提交函数', 'clearTaskGiveUp', 'xxtAI', '抢管线', '后台自己抓的', '平台回话',
-    '人工处理', '反复失败', '强制放行', '自愈', 'payload', 'service worker', 'iframe', 'DOM'];
+    '人工处理', '反复失败', '强制放行', '自愈', 'payload', 'service worker', 'iframe', 'DOM',
+    // 514 补的两串：改前各真命中 1 枚（`.workbuddy/kn514-1fd1c8df.js` 印的是改前账）、改后归零才进名单。
+    // ⛔ 把 `回话`／`模型名` 那两串一起塞进来 —— 它们是**别的格里的现行说法**（「还在学习通回话」是 513 引进来的口语，
+    //   「模型名」指用户自己填的东西），塞进去这把尺当场常红。
+    '24 小时', '重试'];
   var unSpeech = [], unThin = [];
   var unAll = Array.isArray(D.RULES) ? D.RULES : null;
   if (unAll && unAll.length) {
