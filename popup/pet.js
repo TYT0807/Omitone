@@ -800,6 +800,7 @@
     var diagLog = document.getElementById("petDiagLog");
     var diagMeta = document.getElementById("petDiagMeta");
     var diagAskBtn = document.getElementById("petDiagAsk");
+    var diagCopyBtn = document.getElementById("petDiagCopy");
     var roleProp = document.getElementById("petRoleProp");
     var diagOpen = false;
     var diagBusy = false;
@@ -975,6 +976,17 @@
       undressRole();      // 关上卡片 = 这一轮结束，不许把医生装留在身上
     }
 
+    /** 这轮诊断的**唯一**摘要算法：「让她解释」与「复制诊断」都从这里取，⛔ 各拼一份第二基准
+     *  （AGENTS §2 #18/#23：同一件事两份写法早晚会漂 —— 漂了以后用户贴出来的和模型听到的不是同一段）。
+     *  算不出来交空串，由调用方单独说「这一格读不出」，⛔ 塌进「没有诊断」（§2 #12）。 */
+    function diagDigest() {
+      if (!diagLast) return "";
+      try {
+        return (self.OmitoneDiagnose && self.OmitoneDiagnose.buildDigest)
+          ? String(self.OmitoneDiagnose.buildDigest(diagLast) || "") : "";
+      } catch (eD) { return ""; }
+    }
+
     if (diagPanel) {
       var diagCloseBtn = document.getElementById("petDiagClose");
       if (diagCloseBtn) diagCloseBtn.addEventListener("click", function (ev) { ev.stopPropagation(); closeDiag(); });
@@ -985,10 +997,7 @@
         ev.stopPropagation();
         if (!diagLast || diagExplain || diagAskBtn.disabled) return;
         if (diagLast.verdict === "unknown") { diagExplain = "读不出来的东西没法解释 —— 先按 F5 让页面把日志重新写起来。"; renderDiag(diagLast); return; }
-        var digest = "";
-        try {
-          digest = (self.OmitoneDiagnose && self.OmitoneDiagnose.buildDigest) ? self.OmitoneDiagnose.buildDigest(diagLast) : "";
-        } catch (eD) { digest = ""; }
+        var digest = diagDigest();
         if (!digest) { diagExplain = "摘要算不出来，这一条只能照上面的话手动做。"; renderDiag(diagLast); return; }
         diagAskBtn.disabled = true;
         diagAskBtn.textContent = "…";
@@ -1002,6 +1011,42 @@
           : (res && res.noKey ? "没填 API Key，这一句问不到模型 —— 上面的建议照做就行。"
             : (res && res.error ? "问模型没成（" + String(res.error).slice(0, 60) + "），上面的建议照做就行。"
               : "问模型没成，上面的建议照做就行。"));
+        if (diagOpen) renderDiag(diagLast);
+      });
+      // 「复制诊断」（批次 515 / 队列 #326）：用户要发给别人的就是**上面那一段**，所以取同一份摘要。
+      // 四格各占一格：还没查过 / 摘要算不出来 / 真写成 / 写不成（§2 #12）—— ⛔ 静默，也 ⛔ 没写成还说「已复制」。
+      var diagCopying = false;
+      if (diagCopyBtn) diagCopyBtn.addEventListener("click", async function (ev) {
+        ev.stopPropagation();
+        if (diagCopying || diagCopyBtn.disabled) return;
+        if (!diagLast) {
+          // 这一格的话只能写进**永远在的那行抬头**：`diagActNote` 那一行只由 `renderDiag` 印，而空结果那一发
+          // 在开头 `!res` 处印完「日志读不出」就 return —— 写进去既落不到卡上，又会在下一次重画时顶着
+          // 「刚做过那一发」的身份冒出来（AGENTS §2 #14／#16：静音与停在「决定不做」都不算诚实）。
+          if (diagMeta) diagMeta.textContent = "还没查过 · 先按「再查一次」";
+          return;
+        }
+        var digest2 = diagDigest();
+        if (!digest2) {
+          diagActNote = "摘要算不出来 —— 长按选中上面那几行也能带走。";
+          if (diagMeta) diagMeta.textContent = "没动手 · 只读本地";
+          if (diagOpen) renderDiag(diagLast);
+          return;
+        }
+        diagCopying = true;
+        var prevCopy = diagCopyBtn.textContent;
+        diagCopyBtn.disabled = true;
+        diagCopyBtn.textContent = "…";
+        var rCopy = null;
+        try {
+          rCopy = typeof window.omitonePetDiagCopy === "function" ? await window.omitonePetDiagCopy(digest2) : null;
+        } catch (eCopy) { rCopy = null; }
+        diagCopyBtn.disabled = false;
+        diagCopyBtn.textContent = prevCopy;
+        diagCopying = false;
+        diagActNote = (rCopy && rCopy.note) ? String(rCopy.note).slice(0, 80)
+          : "复制这一发没接上界面 —— 长按选中上面那几行吧";
+        if (diagMeta) diagMeta.textContent = rCopy && rCopy.ok ? "已复制 · 只读本地" : "没复制上 · 只读本地";
         if (diagOpen) renderDiag(diagLast);
       });
       // 修复按钮：转交 popup.js 那两个现成动作，第二拍换侦探装（"她正在查/正在动手"）。

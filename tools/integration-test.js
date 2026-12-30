@@ -9861,6 +9861,255 @@ async function testLocalDoctor() {
     JSON.stringify({ rules: unAll ? unAll.length : 0, thin: unThin.slice(0, 4),
       shortest: unAll ? Math.min.apply(null, unAll.map(function (r) { return String(r.advice || '').length; })) : -1 }));
 
+  // ---- 515-a…515-h：卡片底部第三枚按钮「复制诊断」（批次 515 / 队列 #326）----
+  // 承重的几格一律把**盘上源码里的函数体切出来真跑**（同 8505／8624 那一族的办法）：只 grep 字样的话，
+  // 「剪贴板挂住会不会把卡片冻在那儿」这一格永远量不到 —— 那是 presence 尺，AGENTS §5 说的自指空尺。
+  // 判据读的是**剥完注释的代码** —— 本轮那条解释性注释里就写着 `renderDiag(null)` 这种字面量，
+  // 拿原文扫等于让注释自己作证。剥注释只有一把尺（AGENTS §5）⇒ 薄委托真源，⛔ 在本文件再抄一份正则。
+  var SC515 = null;
+  try { SC515 = require(path.join(ROOT, 'tools/strip-comments.js')); } catch (eSC) { SC515 = null; }
+  var petCode = SC515 && typeof SC515.strip === 'function' ? SC515.strip(petSrc) : '';
+  var popCode = SC515 && typeof SC515.strip === 'function' ? SC515.strip(popSrc) : '';
+  var rulerReady = !!petCode && !!popCode && petCode.length === petSrc.length && popCode.length === popSrc.length;
+  var rulerWhy = !SC515 ? '真源 require 不回来' : (rulerReady ? '真源剥得动、等长不变式成立' :
+    '剥完长度对不上（等长不变式破了）pet ' + petCode.length + '/' + petSrc.length + ' pop ' + popCode.length + '/' + popSrc.length);
+
+  var copyBody = fnText(popCode, 'async function petDiagCopy(text)');
+  var wtBody = fnText(popCode, 'function withTimeout(promise, timeoutMs, message)');
+  var deBody = fnText(popCode, 'function diagErr(error)');
+  var realDiagErr = null, realWithTimeout = null, mkCopy = null;
+  var copyErr = [];
+  try {
+    if (!copyBody || !wtBody || !deBody) throw new Error('三枚函数体里切出了空串（改名或删了）');
+    realDiagErr = new Function('return (' + deBody + ')')();
+    realWithTimeout = new Function('return (' + wtBody + ')')();
+    mkCopy = new Function('navigator', 'withTimeout', 'diagErr', 'return (' + copyBody + ')');
+  } catch (eMk) {
+    mkCopy = null;
+    copyErr.push(String((eMk && eMk.message) || eMk));
+  }
+  // 超时用**真的** withTimeout 跑，只把那一发夹到 40 毫秒（判据一个字不动，测试也不陪跑 5 秒），并逐笔记账。
+  var wtCalls = [];
+  var wtStub = function (p, ms, label) {
+    wtCalls.push({ thenable: !!p && typeof p.then === 'function', ms: ms, label: String(label || '') });
+    if (!realWithTimeout) return Promise.reject(new Error('包装器没取到'));
+    return realWithTimeout(p, Math.min(Number(ms) || 0, 40), label);
+  };
+  var navBoxes = [];
+  var mkNav = function (mode) {
+    var box = { n: 0, text: null };
+    navBoxes.push(box);
+    return { clipboard: { writeText: function (t) {
+      box.n += 1;
+      box.text = t;
+      if (mode === 'ok') return Promise.resolve();
+      if (mode === 'boom') return Promise.reject(new Error('Document is not focused. ' + 'x'.repeat(80)));
+      return new Promise(function () {});
+    } } };
+  };
+  var copyRes = {};
+  if (mkCopy) {
+    try {
+      var bFrom = navBoxes.length;
+      copyRes.blank = [await mkCopy(mkNav('ok'), wtStub, realDiagErr)(''),
+        await mkCopy(mkNav('ok'), wtStub, realDiagErr)(null),
+        await mkCopy(mkNav('ok'), wtStub, realDiagErr)(undefined)];
+      copyRes.blankWrites = navBoxes.slice(bFrom).reduce(function (a, b) { return a + b.n; }, 0);
+      copyRes.noApi = [await mkCopy({}, wtStub, realDiagErr)('甲\n乙'),
+        await mkCopy({ clipboard: {} }, wtStub, realDiagErr)('甲\n乙')];
+      var bGood = navBoxes.length;
+      copyRes.good = await mkCopy(mkNav('ok'), wtStub, realDiagErr)('行一\n行二');
+      copyRes.goodSpy = navBoxes[bGood];
+      copyRes.bad = await mkCopy(mkNav('boom'), wtStub, realDiagErr)('行一');
+      wtCalls.length = 0;
+      var tHang = Date.now();
+      copyRes.hang = await mkCopy(mkNav('hang'), wtStub, realDiagErr)('行一');
+      copyRes.hangMs = Date.now() - tHang;
+      copyRes.hangWt = wtCalls.slice(0, 1);
+    } catch (eRun) {
+      copyErr.push('真跑时抛了：' + String((eRun && eRun.message) || eRun));
+    }
+  }
+  var copyBodySay = copyBody ? '读到 ' + copyBody.length + ' 字' : '读不出';
+  var noteOf = function (r) { return r && r.note ? String(r.note) : '没回执'; };
+  check('515-a 空串那一格：交回空（`\'\'`／`null`／`undefined` 三形都试）时**剪贴板一次都没被碰**（实得 ' +
+    (copyRes.blankWrites === undefined ? '没跑到' : copyRes.blankWrites) + ' 次）、回执说的是「这一步没动」——' +
+    '不许把「没东西可复制」写成「已复制 0 字」（AGENTS §2 #14：不许停在"决定不做"，也不许假装有做）',
+    !!(copyRes.blank && copyRes.blank.length === 3) && copyRes.blankWrites === 0 &&
+      copyRes.blank.every(function (r) { return r && r.ok === false && noteOf(r).indexOf('这一步没动') >= 0; }),
+    JSON.stringify({ body: copyBodySay, notes: (copyRes.blank || []).map(noteOf),
+      writes: copyRes.blankWrites, err: copyErr }));
+  check('515-b 这台浏览器不让写那一格：`navigator` 整枚缺席、以及 `clipboard` 在而 `writeText` 不在，' +
+    '两种都要落「长按选中上面那几行」这句退路（ok:false）—— 剪贴板权限模型在各家浏览器不一样，' +
+    '拿不到 API 时不许塌进「复制失败（undefined）」，也不许一声不吭。⚠️ 判据⛔ 只认「长按选中」那半句 —— ' +
+    '写砸那一格也带着它（K2 反向验证量到：把这一格短路掉红的是隔壁 515-h，这一格照绿，等于四格压成两格）。' +
+    '所以这里要**点名这一格自己的话**，且不许冒写砸那句：',
+    !!(copyRes.noApi && copyRes.noApi.length === 2) && copyRes.noApi.every(function (r) {
+      var nt = noteOf(r);
+      return r && r.ok === false && nt.indexOf('不给插件写剪贴板') >= 0 && nt.indexOf('长按选中') >= 0 &&
+        nt.indexOf('复制没成') < 0;
+    }), JSON.stringify({ notes: (copyRes.noApi || []).map(noteOf), err: copyErr }));
+  check('515-c 写成那一格：回执点名「已复制 N 字」且 N **等于送进去那串的字数**（' +
+    (copyRes.good ? String(copyRes.good.note || '').slice(0, 24) : '没跑到') + '），' +
+    '且写进剪贴板的那一串与传进来的**逐字相等**（原样带走，⛔ 再拼一次头、⛔ 加前缀 —— 用户贴出去的就是卡片上那段）',
+    !!(copyRes.good && copyRes.goodSpy) && copyRes.good.ok === true &&
+      copyRes.good.note.indexOf('已复制') >= 0 && copyRes.goodSpy.n === 1 &&
+      copyRes.goodSpy.text === '行一\n行二' && copyRes.good.note.indexOf(String(copyRes.goodSpy.text.length) + ' 字') >= 0,
+    JSON.stringify({ note: noteOf(copyRes.good), wroteOnce: copyRes.goodSpy && copyRes.goodSpy.n,
+      same: copyRes.goodSpy && copyRes.goodSpy.text === '行一\n行二', len: copyRes.goodSpy && String(copyRes.goodSpy.text || '').length }));
+  var badX = copyRes.bad ? ((String(copyRes.bad.note || '').match(/x/g) || []).length) : -1;
+  check('515-d 写砸那一格：抛错时 ok:false、回执同时带「复制没成」与那句退路，且错误字样被**盘上那个真的** `diagErr` ' +
+    '夹到 40 字（实得 x 串 ' + badX + ' 枚）—— 喂进去一条 ' + (106) + ' 字的原始 message，回执总长 ' +
+    (copyRes.bad ? String(copyRes.bad.note || '').length : '没跑到') + ' 字（卡片只有八行，输出必须有界）',
+    !!(copyRes.bad && copyRes.bad.ok === false) && copyRes.bad.note.indexOf('复制没成') >= 0 &&
+      copyRes.bad.note.indexOf('长按选中') >= 0 && copyRes.bad.note.indexOf('不给插件写剪贴板') < 0 && badX <= 40 && copyRes.bad.note.length <= 80 &&
+      !!realDiagErr && realDiagErr(new Error('y'.repeat(200))).length === 40,
+    JSON.stringify({ len: copyRes.bad && copyRes.bad.note ? copyRes.bad.note.length : -1,
+      note: noteOf(copyRes.bad), xRun: badX, cap: realDiagErr ? realDiagErr(new Error('y'.repeat(200))).length : -1 }));
+  check('515-e 挂住那一格：`writeText` 永不 resolve 时这一发在 ' + (copyRes.hangMs === undefined ? '没跑到' : copyRes.hangMs) +
+    ' 毫秒内自己收尾（用的是 popup.js 里**真的那个** `withTimeout`，只把实参夹短），且代码里那一发的预算字面仍是 ' +
+    '5000 —— AGENTS §2 #2「新增 await 必须可超时」，剪贴板挂住不许把整张卡冻在「…」',
+    !!(copyRes.hang && copyRes.hang.ok === false) && copyRes.hang.note.indexOf('复制超时') >= 0 &&
+      copyRes.hangMs < 1000 && copyBody.indexOf('5000') >= 0 &&
+      !!(copyRes.hangWt && copyRes.hangWt[0] && copyRes.hangWt[0].thenable && copyRes.hangWt[0].ms === 5000),
+    JSON.stringify({ ms: copyRes.hangMs, note: noteOf(copyRes.hang),
+      wt: copyRes.hangWt && copyRes.hangWt[0] ? copyRes.hangWt[0] : '没记到账',
+      literal5000: copyBody.indexOf('5000') >= 0 }));
+
+  // 单一基准维（AGENTS §2 #18/#23）：「让她解释」与「复制诊断」必须取同一份摘要，⛔ 各拼一份第二写法。
+  var ddBody = fnText(petCode, 'function diagDigest()');
+  var ddAt = ddBody ? petCode.indexOf(ddBody) : -1;
+  var ddIn = 0, ddOut = 0, mBD, rxBD = /buildDigest/g;
+  while ((mBD = rxBD.exec(petCode))) {
+    if (ddAt >= 0 && mBD.index >= ddAt && mBD.index < ddAt + ddBody.length) ddIn += 1; else ddOut += 1;
+  }
+  var mkDD = null;
+  var ddErr = [];
+  try {
+    if (!ddBody) throw new Error('切不出 diagDigest（改名或删了）');
+    // `diagDigest` 的 `diagLast`／`self` 是**闭包里的自由变量**（它在 pet.js 那个 IIFE 内部），切出来直接跑
+    // 会当场 `ReferenceError`。做法是把它们摆成外层 `new Function` 的形参、由闭包接住，再把内层**调一发**：
+    // ⛔ 少那最后一对 `()` —— 那会儿五格全成 `undefined`，看着像"实现了但没返回值"，其实是尺在空跑。
+    var mkDDOuter = new Function('diagLast', 'self', 'return (' + ddBody + ')');
+    if (typeof mkDDOuter !== 'function') throw new Error('取出来的不是工厂：' + typeof mkDDOuter);
+    mkDD = function (diagLast, self) { return mkDDOuter(diagLast, self)(); };
+  } catch (eDd) { mkDD = null; ddErr.push(String((eDd && eDd.message) || eDd)); }
+  var ddRes = mkDD ? {
+    nothing: mkDD(null, { OmitoneDiagnose: { buildDigest: function () { return '不该被调用'; } } }),
+    noLib: mkDD({ findings: [] }, {}),
+    throws: mkDD({ findings: [] }, { OmitoneDiagnose: { buildDigest: function () { throw new Error('算法自己炸了'); } } }),
+    nullish: mkDD({ findings: [] }, { OmitoneDiagnose: { buildDigest: function () { return null; } } }),
+    real: mkDD({ findings: [] }, { OmitoneDiagnose: { buildDigest: function () { return '行一\n行二'; } } })
+  } : null;
+  check('515-f 摘要只有一份基准：`pet.js` 里 `buildDigest` 命中 ' + ddIn + ' 处、**全在** `diagDigest` 体内（体外 ' +
+    ddOut + ' 处），两个调用点（「让她解释」的 `var digest =`／「复制诊断」的 `var digest2 =`）都走它 —— ' +
+    '漂开成两份写法以后，用户贴出去的和她听到的就不是同一段话了',
+    !!ddBody && ddIn >= 1 && ddOut === 0 && /var digest = diagDigest\(\);/.test(petCode) &&
+      /var digest2 = diagDigest\(\);/.test(petCode),
+    JSON.stringify({ inside: ddIn, outside: ddOut, body: ddBody ? '读到 ' + ddBody.length + ' 字' : '读不出',
+      askSite: /var digest = diagDigest\(\);/.test(petCode), copySite: /var digest2 = diagDigest\(\);/.test(petCode) }));
+  check('515-fb `diagDigest` 本体四格各交空串、只有真算得出来那一格原样回：还没查过／判断层没挂上／' +
+    '算法自己抛／算法回 null → ' + JSON.stringify([ddRes && ddRes.nothing, ddRes && ddRes.noLib,
+      ddRes && ddRes.throws, ddRes && ddRes.nullish]) + '，正常 → ' + JSON.stringify(ddRes && ddRes.real) +
+    ' —— 交空串后由调用方单独说「这一格读不出」，⛔ 塌进「没有诊断」（§2 #12）',
+    !!ddRes && ddRes.nothing === '' && ddRes.noLib === '' && ddRes.throws === '' &&
+      ddRes.nullish === '' && ddRes.real === '行一\n行二',
+    JSON.stringify({ cells: ddRes, err: ddErr.length ? ddErr : '取到了函数体' }));
+
+  var htmlSrc = '';
+  try { htmlSrc = read('popup/popup.html'); } catch (eH) { htmlSrc = ''; }
+  var wire = {
+    htmlRead: htmlSrc.length > 0,
+    html: htmlSrc.indexOf('id="petDiagCopy"') >= 0,
+    petBtn: petCode.indexOf('document.getElementById("petDiagCopy")') >= 0,
+    export: popCode.indexOf('window.omitonePetDiagCopy = petDiagCopy;') >= 0,
+    petCall: petCode.indexOf('window.omitonePetDiagCopy') >= 0,
+    notWired: petCode.indexOf('复制这一发没接上界面') >= 0
+  };
+  var copyCells = ['还没查过', '摘要算不出来', '已复制 · 只读本地', '没复制上 · 只读本地'];
+  var copyCellSeen = copyCells.filter(function (c) { return petCode.indexOf(c) >= 0; });
+  check('515-g 第三枚按钮不是死的：html 里那枚 id（页面取得到：' + wire.htmlRead + '）、pet.js 里挂监听的那一枚、' +
+    'popup.js 那个 `window.omitonePetDiagCopy` 出口、pet.js 的调用点四处同名成对，且「没接上界面」那一格有字；' +
+    '卡片回执四格 ' + copyCells.join('/') + ' 各占一名（读到 ' + copyCellSeen.length + '/' + copyCells.length + '）—— ' +
+    '#325 那枚死按钮的同族：按钮画出来了、点了什么都不会发生，比没有按钮更害人',
+    wire.html && wire.petBtn && wire.export && wire.petCall && wire.notWired &&
+      copyCellSeen.length === copyCells.length,
+    JSON.stringify({ wire: wire, seen: copyCellSeen,
+      missing: copyCells.filter(function (c) { return copyCellSeen.indexOf(c) < 0; }) }));
+
+  // 分层维（批次 515 实测出来的第二条）：日志面板那一枚复制按钮**早就存在**（`popup-log-view.js` 把
+  // `writeClipboard` 当**注入能力**要，宿主在 popup.js 里给 `(text) => navigator.clipboard.writeText(text)`）——
+  // 所以判据不是「全盘只有我这一处」，而是「`navigator.clipboard` 只出现在宿主那一层」：视图模块与宠物窗口一律 0 处。
+  var at2 = copyBody ? popCode.indexOf(copyBody) : -1;
+  var ncIn = 0, ncHost = [], mNC, rxNC = /navigator\.clipboard/g;
+  while ((mNC = rxNC.exec(popCode))) {
+    if (at2 >= 0 && mNC.index >= at2 && mNC.index < at2 + copyBody.length) { ncIn += 1; continue; }
+    var eol = popCode.indexOf('\n', mNC.index);
+    ncHost.push(popCode.slice(popCode.lastIndexOf('\n', mNC.index) + 1, eol < 0 ? popCode.length : eol).trim().slice(0, 76));
+  }
+  var ncElsewhere = [], ncScanned = 0, ncScanErr = [];
+  try {
+    var ncFiles = { 'popup/pet.js': petCode, 'popup/pet-game.js': gameSrc, 'content.js': contentSrc, 'background.js': bgSrc };
+    try { ncFiles['popup-log-view.js'] = read('popup-log-view.js'); } catch (eV) { ncScanErr.push('popup-log-view.js 读不出'); }
+    Object.keys(ncFiles).forEach(function (rel) {
+      ncScanned += 1;
+      var n = (String(ncFiles[rel] || '').match(/navigator\.clipboard/g) || []).length;
+      if (n) ncElsewhere.push(rel + ':' + n);
+    });
+    ['libs', 'src/page'].forEach(function (dir) {
+      fs.readdirSync(path.join(ROOT, dir)).forEach(function (f) {
+        if (!/\.js$/.test(f)) return;
+        ncScanned += 1;
+        var n = (read(dir + '/' + f).match(/navigator\.clipboard/g) || []).length;
+        if (n) ncElsewhere.push(dir + '/' + f + ':' + n);
+      });
+    });
+  } catch (eScan) { ncScanErr.push('目录扫不动：' + String((eScan && eScan.message) || eScan)); }
+  var hostIsInjection = ncHost.length === 1 && /writeClipboard:\s*\(text\)\s*=>\s*navigator\.clipboard\.writeText/.test(ncHost[0]);
+  check('515-h 剪贴板只住在宿主那一层：`popup.js` 里 `navigator.clipboard` 命中 ' + (ncIn + ncHost.length) +
+    ' 处 —— ' + ncIn + ' 处在 `petDiagCopy` 体内、剩下 ' + ncHost.length + ' 处**必须**就是日志视图那一行注入点（' +
+    (hostIsInjection ? '认得出' : '认不出：' + JSON.stringify(ncHost)) + '）；另外 ' + ncScanned +
+    ' 份源码（含全部 libs/ 与 src/page/）里 ' + (ncElsewhere.length ? '命中 ' + JSON.stringify(ncElsewhere) : '一处都没有') +
+    ' —— 视图模块⛔ 自己摸剪贴板，越层的代价是两套权限模型各活各的（#326 盘点时我就把这一枚既有出口漏了，⛔ 拿"没有第二处"当判据）',
+    ncScanErr.length === 0 && ncIn >= 2 && hostIsInjection && ncElsewhere.length === 0 && ncScanned >= 20,
+    JSON.stringify({ inCopy: ncIn, hostLines: ncHost, scanned: ncScanned, elsewhere: ncElsewhere,
+      scanErr: ncScanErr, emptyRuler: ncIn + ncHost.length === 0 ? '一把空尺' : '扫得到东西' }));
+
+  // ---- 515-i：「还没查过」那一格的回执必须落在**永远在的那行**上 ----
+  // 反例是本轮自己踩出来的：那一支原先只写 `diagActNote`，而 `renderDiag` 在 `res` 为空时先印「日志读不出」
+  // 就 return —— 用户点了第三枚按钮什么也看不到。只断言"某处有『还没查过』这四个字"是一把 presence 尺，
+  // 抓不到这件事（AGENTS §5 自指空尺），所以这里切的是**那一支的支体**。
+  var copyHandler = fnText(petCode, 'diagCopyBtn.addEventListener("click", async function (ev) {');
+  var nullBranch = '';
+  if (copyHandler) {
+    var nbAt = copyHandler.indexOf('if (!diagLast) {');
+    if (nbAt >= 0) {
+      var nbDepth = 0;
+      for (var nb = nbAt + 3; nb < copyHandler.length; nb += 1) {
+        if (copyHandler[nb] === '{') nbDepth += 1;
+        else if (copyHandler[nb] === '}') { nbDepth -= 1; if (!nbDepth) { nullBranch = copyHandler.slice(nbAt, nb + 1); break; } }
+      }
+    }
+  }
+  var nbSaysMeta = nullBranch.indexOf('diagMeta.textContent =') >= 0;
+  var nbPoints = nullBranch.indexOf('再查一次') >= 0;
+  check('515-i 「还没查过」那一支把话写进了**永远在的那行抬头**：支体里出现 `diagMeta.textContent =`（' +
+    (nbSaysMeta ? '在' : '不在') + '）且那句点名「再查一次」（' + (nbPoints ? '点名了' : '没点名') + '），' +
+    '并且**不**去调 `renderDiag`（空结果那一发只会印「日志读不出」再 return，等于把「这一格读不出」说成' +
+    '「没这回事」）—— 支体切出来 ' + (nullBranch ? '读到 ' + nullBranch.length + ' 字' : '读不出') +
+    '，切不出直接红，⛔ 拿"没扫到"当通过',
+    !!copyHandler && nullBranch !== '' && nbSaysMeta && nbPoints && nullBranch.indexOf('renderDiag(') < 0,
+    JSON.stringify({ handler: copyHandler ? '读到 ' + copyHandler.length + ' 字' : '读不出',
+      branchLen: nullBranch.length, meta: nbSaysMeta, points: nbPoints,
+      callsRender: nullBranch.indexOf('renderDiag(') >= 0, branch: nullBranch.slice(0, 90) }));
+
+
+  check('515-j 这把尺自己是有电的：上面 515-a…515-i 读的全是**剥完注释**那一份文本（`strip-comments.js` 真源' +
+    'require 得回来、且逐行等长），真源取不到或剥完长度对不上时这十格一律当红 —— 否则"注释里写了但代码没做"' +
+    '也能糊过去（AGENTS §5 自指空尺那一族：判据建立在被注释污染的文本上，读到的就是假绿）',
+    rulerReady,
+    JSON.stringify({ why: rulerWhy, pet: petCode.length + '/' + petSrc.length,
+      pop: popCode.length + '/' + popSrc.length, cells: 10 }));
 
 }
 

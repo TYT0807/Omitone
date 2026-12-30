@@ -967,6 +967,24 @@ window.omitonePetDiagReadLogs = petDiagReadLogs;
 window.omitonePetDiagExplain = petDiagExplain;
 window.omitonePetDiagAction = petDiagAction;
 
+/** 卡片底部「复制诊断」的剪贴板出口（批次 515 / 队列 #326）。
+ *  四格各占一格（AGENTS §2 #12）：**交回空串** / **这台浏览器不让写** / **写成** / **写砸**，
+ *  回执只说这一发真做到的事；`await` 一律可超时（§2 #2），剪贴板挂住不许把卡片冻在那儿。 */
+async function petDiagCopy(text) {
+  const s = String(text == null ? "" : text);
+  if (!s) return { ok: false, note: "摘要自己是空的，往剪贴板里写东西这一步没动" };
+  if (!navigator.clipboard || !navigator.clipboard.writeText) {
+    return { ok: false, note: "这台浏览器不给插件写剪贴板 —— 长按选中上面那几行" };
+  }
+  try {
+    await withTimeout(navigator.clipboard.writeText(s), 5000, "复制超时");
+    return { ok: true, note: "已复制这轮诊断（" + s.length + " 字），原样发给能看懂的人就行" };
+  } catch (error) {
+    return { ok: false, note: "复制没成（" + diagErr(error) + "）—— 长按选中上面那几行" };
+  }
+}
+window.omitonePetDiagCopy = petDiagCopy;
+
 async function appendPopupLog(level, message, meta) {
   try {
     await sendRuntimeMessageWithTimeout({ type: "runtime_log_append", payload: {
