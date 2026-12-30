@@ -110,6 +110,21 @@ function section(title) {
   console.log('\n[' + title + ']');
 }
 
+/**
+ * 场景自己登记的「无论如何都要做的那一发」：跑完、跑红、还是半路抛了，都在同一格执行。
+ * 只为一件事 —— 有的场景会碰**这台机器上共享的东西**（批次 516 碰的是系统剪贴板），
+ * 那种还原不能写成场景最后一行的顺路活：它一抛就没人还了，用户粘到别处的还是测试那串。
+ */
+var sceneTeardowns = [];
+function onSceneTeardown(fn) { sceneTeardowns.push(fn); }
+async function runSceneTeardowns() {
+  while (sceneTeardowns.length) {
+    var tear = sceneTeardowns.shift();
+    try { await tear(); }
+    catch (eT) { check('场景登记的那一发收尾自己没抛', false, String(eT && eT.message ? eT.message : eT)); }
+  }
+}
+
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
 function findEdge() {
@@ -223,6 +238,74 @@ function killEdgeByProfile(profileDir) {
     killer.on('error', function () { clearTimeout(timer); resolve(); });
   });
 }
+
+/**
+ * 读／写**操作系统**剪贴板（批次 516 / 队列 #327）—— 只为钉住一件事：
+ * 「复制诊断」按下去之后，用户粘到别处的那一串真是卡片上那份摘要。
+ *
+ * ⚠️ 走 PowerShell + 临时文件，不走 stdout：控制台代码页会把中文咬成问号（本机踩过），
+ *    从管道里读回来的那串不能当「用户粘出来的那一串」；写文件一律无 BOM UTF-8。
+ * ⚠️ 剪贴板是全机共享的，这一发会盖掉用户当下拷的东西 —— 所以每次运行都先 `read` 快照、
+ *    收尾 `write` 还原；非文本内容（图片／文件）还原不了，这一维在台账里单独说过。
+ * 三格分开：`ok` / `empty` / `unreadable`（非 win32、powershell 起不来、超时、退出码非零）——
+ * ⛔ 把「量不到」印成「剪贴板是空的」（AGENTS §2 #12）。
+ *
+ * @returns {Promise<{state:string, text?:string, why?:string}>}
+ */
+function psClipboard(action, text) {
+  return new Promise(function (resolve) {
+    if (process.platform !== 'win32') return resolve({ state: 'unreadable', why: '非 win32，量不到系统剪贴板' });
+    var file = path.join(os.tmpdir(), 'omitone-e2e-clip-' + process.pid + '-' + Date.now() + '.txt');
+    var script;
+    if (action === 'read') {
+      script = "$ErrorActionPreference='Stop';$t=Get-Clipboard -Raw;if($null -eq $t){$t=''};" +
+        "[IO.File]::WriteAllText('" + file + "',$t,(New-Object Text.UTF8Encoding($false)))";
+    } else if (action === 'write') {
+      // 空串不能交给 Set-Clipboard —— 它当场拒收（"无法将参数绑定到 Value，因为它是空字符串"）。
+      // 原来就是空的话，正解是清空；而这台机器上的 powershell 没有 Clear-Clipboard 那枚 cmdlet
+      // （实测 CommandNotFoundException），走 WinForms 的 Clipboard.Clear() —— 它要 STA 套间。
+      if (!String(text == null ? '' : text)) {
+        script = "Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.Clipboard]::Clear()";
+      } else {
+        try { fs.writeFileSync(file, String(text), 'utf8'); }
+        catch (eW) { return resolve({ state: 'unreadable', why: '临时文件写不下去: ' + String(eW) }); }
+        script = "$ErrorActionPreference='Stop';Set-Clipboard -Value ([IO.File]::ReadAllText('" + file +
+          "',[Text.Encoding]::UTF8))";
+      }
+    } else {
+      return resolve({ state: 'unreadable', why: '不认识的动作 ' + String(action) });
+    }
+    var child;
+    try { child = spawn('powershell', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { stdio: 'ignore', windowsHide: true }); }
+    catch (eS) { try { fs.unlinkSync(file); } catch (eU) {} return resolve({ state: 'unreadable', why: 'powershell 起不来: ' + String(eS) }); }
+    var err = '';
+    var done = false;
+    var finish = function (r) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { fs.unlinkSync(file); } catch (eU) {}
+      resolve(r);
+    };
+    var timer = setTimeout(function () {
+      try { child.kill(); } catch (eK) {}
+      finish({ state: 'unreadable', why: action + ' 超时（15 秒）' });
+    }, 15000);
+    if (child.stderr) child.stderr.on('data', function (b) { err += String(b); });
+    child.on('error', function (e) { finish({ state: 'unreadable', why: 'powershell 报错: ' + String(e) }); });
+    child.on('close', function (code) {
+      if (code !== 0) return finish({ state: 'unreadable', why: '退出码 ' + String(code) + ' ' + err.slice(0, 120) });
+      if (action === 'write') return finish({ state: 'ok' });
+      var raw;
+      try { raw = fs.readFileSync(file, 'utf8'); } catch (eR) { return finish({ state: 'unreadable', why: '读不回临时文件: ' + String(eR) }); }
+      finish(raw.length ? { state: 'ok', text: raw } : { state: 'empty', text: '' });
+    });
+  });
+}
+
+/** Windows 剪贴板（CF_UNICODETEXT）会把 LF 写成 CRLF，粘出来才还原 —— 比较前先归一这一种差。 */
+function clipNorm(s) { return String(s == null ? '' : s).replace(/\r\n/g, '\n'); }
 
 // ===========================================================================
 // Mock 页面
@@ -7229,6 +7312,213 @@ SCENARIOS.push({
     check('伴侣连点 30 次：好感条有值、零异常、收起唤回正常',
       !!brute && brute.alive === true && brute.bar !== '' && brute.hid === true && brute.back === true && brute.errs.length === 0,
       JSON.stringify(brute));
+  }
+});
+
+// ── 弹窗医生卡片的「复制诊断」（批次 516 / 队列 #327）：真浏览器里那一发点击 ──────────
+// 集成层 515 那十格量到的是**打桩的 navigator** 与源码落点，量不到真浏览器里的两件事：
+//   ① 按钮真按下去（真鼠标、真焦点、真 transient activation）剪贴板里到底有没有那串；
+//   ② 用户从别处（微信／记事本）粘出来的那一串，和卡片上说的是不是同一份。
+// ⛔ 把这两维算进「用户已可用」之前，必须在这儿真点一次。
+//  needle／标题／摘要上限／存储键一律从页面里那一份读回，测试台不抄第二份（§5）；
+//  跑完把日志环与系统剪贴板原样还回去（剪贴板是全机共享的，见 psClipboard 头上那段）。
+SCENARIOS.push({
+  name: '弹窗医生卡片：真浏览器点「复制诊断」，粘出来的那串就是卡片那份摘要',
+  url: 'chrome-extension://{EXT}/popup/popup.html?play=1&ui=fancy',
+  inject: false,
+  run: async function (ctx) {
+    var client = ctx.client;
+    await client.send('Page.bringToFront');
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 760, deviceScaleFactor: 1, mobile: false });
+    await sleep(600);
+
+    var truth = await client.evaluate('(function(){' +
+      'var out={key:(typeof RUNTIME_LOGS_KEY==="undefined"?"":String(RUNTIME_LOGS_KEY)),lib:!!self.OmitoneDiagnose};' +
+      'var d=self.OmitoneDiagnose;' +
+      'if(d){out.cap=Number(d.LIMITS&&d.LIMITS.DIGEST_MAX);' +
+      'out.rule=d.RULES&&d.RULES[0]?String(d.RULES[0].title):"";' +
+      'out.needle=d.RULES&&d.RULES[0]&&d.RULES[0].needles?String(d.RULES[0].needles[0]):"";}' +
+      'out.focus=document.hasFocus();out.panel=!!document.getElementById("petDiag");' +
+      'out.copy=!!document.getElementById("petDiagCopy");out.entry=!!document.getElementById("imDiag");' +
+      'return out;})()');
+    check('前提：卡片要用的每一样都从页面里的真源读回来了（存储键、摘要上限、第一型规则的针与标题），' +
+      '且「本地体检」入口与那三枚按钮都在 DOM 里、页面真拿到焦点',
+      !!truth && truth.lib === true && truth.panel === true && truth.copy === true && truth.entry === true &&
+      /^[A-Za-z0-9]+$/.test(String(truth.key)) && Number(truth.cap) > 0 && !!truth.rule && !!truth.needle &&
+      truth.focus === true, JSON.stringify(truth));
+    if (!truth || !truth.lib || !truth.needle || !truth.key) return;
+
+    // 开卡前两格账：日志环与系统剪贴板都先快照，收尾原样还回去
+    var keyJson = JSON.stringify(truth.key);
+    var snap = await client.evaluate('new Promise(function(res){chrome.storage.local.get(' + keyJson +
+      ',function(r){var v=r&&r[' + keyJson + '];res({arr:Array.isArray(v),n:Array.isArray(v)?v.length:-1,json:JSON.stringify(v||null)});})})');
+    var clip0 = await psClipboard('read');
+    check('夹具自证：日志环与系统剪贴板两格都先读回了原样（读不出的那一格单独说，不当"本来就是空的"）',
+      !!snap && (snap.arr === true || snap.n === -1) &&
+      (clip0.state === 'ok' || clip0.state === 'empty' || clip0.state === 'unreadable'),
+      JSON.stringify(snap) + ' clip0=' + JSON.stringify(clip0).slice(0, 160));
+
+    var SENTINEL = 'OMITONE-E2E-516-SENTINEL-' + Date.now();
+    var sent = await psClipboard('write', SENTINEL);
+    var seeded = await client.evaluate('(function(){var now=Date.now();' +
+      'var logs=[{time:now-90000,level:"info",message:"study begin",meta:null},' +
+      '{time:now-60000,level:"error",message:' + JSON.stringify(truth.needle) + ',meta:null}];' +
+      'var o={};o[' + keyJson + ']=logs;' +
+      'return new Promise(function(res){chrome.storage.local.set(o,function(){res(logs.length);});});})()');
+    check('夹具自证：两格种子都落得下去（假哨兵进了系统剪贴板、' + seeded + ' 条日志进了环）',
+      sent.state === 'ok' && seeded === 2, 'sent=' + JSON.stringify(sent) + ' seeded=' + String(seeded));
+
+    // 还回去这一发不能放在场景最后一行当顺路活：中途任一格抛了就没人为用户兜底。
+    // 登记成 teardown（跑完／跑红／抛异常都在同一格执行），且只认真正还回去了。
+    var gave = null;
+    async function giveBack() {
+      if (gave) return gave;
+      var restored = await client.evaluate('new Promise(function(res){var o={};var raw=' +
+        JSON.stringify(snap.json) + ';var v=raw?JSON.parse(raw):null;' +
+        'if(v===null){chrome.storage.local.remove(' + keyJson + ',function(){res(-1);});}else{' +
+        'o[' + keyJson + ']=v;chrome.storage.local.set(o,function(){res(Array.isArray(v)?v.length:0);});}})');
+      var clipBack = await psClipboard('write', clip0.state === 'ok' ? clip0.text : '');
+      var clipBackRead = await psClipboard('read');
+      var traceOff = await client.evaluate('(function(){var ob=window.__omDiagOb;if(ob)ob.disconnect();' +
+        'var c=document.getElementById("petDiagClose");if(c)c.click();return !!c;})()');
+      gave = { seededBack: restored, preN: snap.n, clipBack: clipBack.state, clipBackWhy: clipBack.why || '',
+        pre: clip0.state, after: clipBackRead.state,
+        same: clip0.state === 'empty' ? clipBackRead.state === 'empty'
+          : (clipBackRead.state === 'ok' && clipBackRead.text === clip0.text),
+        closed: traceOff };
+      return gave;
+    }
+    onSceneTeardown(giveBack);
+
+    // ── ① 「还没查过」那一格：开卡同一拍就按复制 ──────────────────────────
+    // 观察窗只能挂在抬头那一行上：`diagActNote` 那一行只由 renderDiag 印，空结果那一发根本到不了它（批次 515）。
+    var notYet = await client.evaluate('(function(){' +
+      'var meta=document.getElementById("petDiagMeta"),log=document.getElementById("petDiagLog"),' +
+      'entry=document.getElementById("imDiag"),copy=document.getElementById("petDiagCopy");' +
+      'if(!meta||!log||!entry||!copy)return {missing:true};' +
+      'var trace=[];var ob=new MutationObserver(function(){trace.push(String(meta.textContent));});' +
+      'ob.observe(meta,{childList:true,subtree:true,characterData:true});' +
+      'window.__omDiagTrace=trace;window.__omDiagOb=ob;' +
+      'entry.click();copy.click();' +
+      'return {meta:String(meta.textContent),rows:log.children.length,enabled:!copy.disabled,shown:log.parentElement?/show/.test(document.getElementById("petDiag").className):false};})()');
+    var clipAfterNotYet = await psClipboard('read');
+    check('① 卡片刚开、日志还没翻完时按「复制诊断」：抬头当场说了这一格的话（' +
+      '「还没查过 · 先按「再查一次」」），不是按下去没反应',
+      !!notYet && notYet.missing !== true && notYet.enabled === true &&
+      notYet.meta === '还没查过 · 先按「再查一次」', JSON.stringify(notYet));
+    check('①-bis 这一发一个字都没写进剪贴板（系统里还是那枚哨兵）——' +
+      '「还没查过」不许顺手拷一份别的东西走',
+      clipAfterNotYet.state === 'ok' && clipAfterNotYet.text === SENTINEL,
+      JSON.stringify({ state: clipAfterNotYet.state, same: clipAfterNotYet.text === SENTINEL,
+        head: String(clipAfterNotYet.text || '').slice(0, 40) }));
+
+    // ── 等卡片真翻完日志（抬头换成有条数／没问题／读不出三格之一，且卡上有行）──
+    var settled = null;
+    for (var i = 0; i < 40; i++) {
+      settled = await client.evaluate('(function(){var meta=document.getElementById("petDiagMeta"),' +
+        'log=document.getElementById("petDiagLog");var t=String(meta?meta.textContent:"");' +
+        'return {meta:t,rows:log?log.children.length:0,done:/条|没问题|读不出|不花钱/.test(t)&&log&&log.children.length>0};})()');
+      if (settled && settled.done) break;
+      await sleep(250);
+    }
+    var trace = await client.evaluate('window.__omDiagTrace?window.__omDiagTrace.slice(0,40):null');
+    check('② 卡片自己翻完了日志：抬头报了条数、卡上有行，且「还没查过」那一格的话只在这一发里出现过、' +
+      '不会在下一次重画时顶着「刚做过那一发」冒出来',
+      !!settled && settled.done === true && Array.isArray(trace) &&
+      trace.filter(function (t) { return t === '还没查过 · 先按「再查一次」'; }).length === 1 &&
+      trace.length >= 2, JSON.stringify({ settled: settled, trace: trace }));
+
+    // ── ② 真鼠标点「复制诊断」：这是用户那一发 ────────────────────────────
+    var box = await client.evaluate('(function(){var b=document.getElementById("petDiagCopy");' +
+      'if(!b)return null;var r=b.getBoundingClientRect();' +
+      'return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),w:Math.round(r.width),h:Math.round(r.height)};})()');
+    check('前提：那枚按钮在屏幕上占得到盒子（读不到盒子=这格单独红，不许当"点过了"）',
+      !!box && box.w > 0 && box.h > 0, JSON.stringify(box));
+    if (!box || !box.w) return;
+    // 回执是**异步**落上去的：处理函数在 `await omitonePetDiagCopy(...)` 之后才写抬头与那一行，
+    // 所以按下去立刻读只能读到**上一发**留下的那一句（⑧ 第一版就是这么读成「已复制」的）。
+    // 判据因此是「相对前一发的变化」，不是「命中某个字样」—— 后者会把上一发的残影当成这一发的回执。
+    async function diagReceipt(prev, re, tries) {
+      var got = null;
+      for (var t = 0; t < (tries || 30); t++) {
+        got = await client.evaluate('(function(){var meta=document.getElementById("petDiagMeta"),' +
+          'log=document.getElementById("petDiagLog");var d=log?log.querySelector(".pet-diag-done"):null;' +
+          'var m=d?String(d.textContent):"";var g=m.match(/（(\\d+) 字）/);' +
+          'return {meta:String(meta?meta.textContent:""),note:m,claim:g?Number(g[1]):-1};})()');
+        if (got && got.meta !== prev && re.test(got.meta)) return got;
+        await sleep(200);
+      }
+      return got;
+    }
+    await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+    await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    var wrote = await diagReceipt(settled.meta, /已复制|没复制上/, 40);
+    var clipCopy = await psClipboard('read');
+    var perm = await client.send('Browser.grantPermissions',
+      { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).then(function () { return 'granted'; },
+      function (e) { return 'grant-failed: ' + String(e && e.message ? e.message : e).slice(0, 80); });
+    var inpage = await client.evaluate('(function(){if(!navigator.clipboard||!navigator.clipboard.readText)' +
+      'return {state:"no-reader"};return navigator.clipboard.readText()' +
+      '.then(function(t){return {state:"ok",text:String(t)};},function(e){return {state:"denied",err:String(e&&e.message||e).slice(0,90)};});})()');
+    var osText = String(clipCopy.text || '');
+    var inText = inpage && inpage.state === 'ok' ? String(inpage.text) : '';
+    var normOs = clipNorm(osText), normIn = clipNorm(inText);
+    check('③ 真点下去之后回执说的是这一发：抬头「已复制 · 只读本地」，卡上那一行报了字数',
+      !!wrote && wrote.meta === '已复制 · 只读本地' && wrote.note.indexOf('已复制这轮诊断（') === 0 &&
+      wrote.claim > 0, JSON.stringify({ wrote: wrote, perm: perm }));
+    check('④ 系统剪贴板（OS 级读回）真拿到了那串，开头是「本地体检结论：」、带卡片点名那一型的标题',
+      clipCopy.state === 'ok' && normOs.length > 0 && normOs.indexOf('本地体检结论：') === 0 &&
+      normOs.indexOf(String(truth.rule)) !== -1,
+      JSON.stringify({ state: clipCopy.state, why: clipCopy.why || '', head: normOs.slice(0, 46) }));
+    check('⑤ 粘出来的那串**长度就是卡片自己报的字数**（LF 口径）——回执报的数与真带走的东西对得上',
+      normOs.length === wrote.claim, JSON.stringify({ claim: wrote.claim, osRaw: osText.length, osNorm: normOs.length }));
+    check('⑥ 有界这一维在真浏览器里成立：那串不超过 libs/diagnose.js 里的 DIGEST_MAX（=' + truth.cap + '）',
+      normOs.length > 0 && normOs.length <= Number(truth.cap), String(normOs.length));
+    check('⑦ 页面里 readText 读回的与 OS 读回的是同一串（原样逐字相等，或只差在 Windows 剪贴板把 LF 写成 CRLF）',
+      inpage.state === 'ok' && normIn === normOs && inText.length > 0,
+      JSON.stringify({ page: inpage.state, err: inpage.err || '', raw: inText === osText,
+        norm: normIn === normOs, pl: inText.length, ol: osText.length }));
+
+    // ── ⑧ 「这台浏览器不给写」那一格：真点，只是把 API 摘掉 ─────────────────
+    // ⚠️ 这一格在真浏览器里**没法天然发生**（Edge 的插件页一直能写），所以是**造这一格形状**：
+    //    把 `navigator.clipboard` 摘掉再按 —— 走的是宿主层那一条真出口，⛔ 当成"这台机器真不给写"现场观测过。
+    //    摘与还都发生在同一次同步执行里（处理函数在 await **之前**读 navigator.clipboard），
+    //    回执却要等异步那一发落上来 —— 读早了拿到的是 ③ 那一句「已复制」的残影。
+    var noApiAt = await client.evaluate('(function(){var copy=document.getElementById("petDiagCopy");' +
+      'try{Object.defineProperty(navigator,"clipboard",{configurable:true,get:function(){return undefined;}});}' +
+      'catch(e){return {stub:false,err:String(e)};}' +
+      'copy.click();var out={stub:true,readAtClick:!!navigator.clipboard};' +
+      'delete navigator.clipboard;out.restored=!!navigator.clipboard;return out;})()');
+    var noApi = await diagReceipt(wrote.meta, /没复制上|已复制/, 40);
+    check('⑧ 这台浏览器不给写剪贴板时它照旧说一句（抬头「没复制上 · 只读本地」＋退路那一句），' +
+      '而不是静默 —— 形状是摘掉 API 造的，不是现场量到的拒写',
+      !!noApiAt && noApiAt.stub === true && noApiAt.readAtClick === false && noApiAt.restored === true &&
+      !!noApi && noApi.meta === '没复制上 · 只读本地' && noApi.note.indexOf('不给插件写剪贴板') >= 0 &&
+      noApi.note.indexOf('长按选中') >= 0 && noApi.note.indexOf('复制没成') < 0,
+      JSON.stringify({ at: noApiAt, receipt: noApi }));
+    var clipNoApi = await psClipboard('read');
+    check('⑧-bis 没写成那一发不顺手写半串进剪贴板：系统里仍是上一次真写成那份（长度对得上 ③ 报的字数）',
+      clipNoApi.state === 'ok' && clipNorm(clipNoApi.text).length === wrote.claim,
+      JSON.stringify({ state: clipNoApi.state, why: clipNoApi.why || '', len: clipNorm(clipNoApi.text || '').length,
+        claim: wrote.claim }));
+    await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    var again = await diagReceipt(noApi.meta, /已复制|没复制上/, 40);
+    var clipAgain = await psClipboard('read');
+    check('⑨ 摘掉 API 那一发之后按钮仍然好用：抬头回到「已复制 · 只读本地」，系统里那串与卡片报的字数对得上',
+      !!again && again.meta === '已复制 · 只读本地' && again.claim > 0 &&
+      clipAgain.state === 'ok' && clipNorm(clipAgain.text).length === again.claim,
+      JSON.stringify({ again: again, state: clipAgain.state }));
+    check('⑩ 全程没有未捕获异常（真点击、真摘 API、真还原都没把页面弄抛）',
+      client.errors().length === 0, client.errors().join(' | ').slice(0, 300));
+
+    // ── 收尾：环与剪贴板原样还回去（§7.9「跑完就清」，可手动删除不算交付）──
+    var g = await giveBack();
+    check('⑪ 清台：日志环按开卡前那份快照还了回去（原来没有这个键就整枚删掉）、卡片关上、' +
+      '系统剪贴板**读回来确认**交回了用户原来那一串（原来就是空则要真是空）',
+      g.seededBack === snap.n && g.clipBack === 'ok' && g.same === true && g.closed === true, JSON.stringify(g));
   }
 });
 
@@ -30250,6 +30540,7 @@ async function main() {
       } catch (error) {
         check('场景执行未抛异常', false, error && error.message ? error.message : String(error));
       } finally {
+        await runSceneTeardowns();
         if (ctx) await ctx.close();
       }
     }
