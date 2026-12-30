@@ -147,7 +147,7 @@
       code: 'stuck', severity: 3, action: 'reload',
       needles: ['study stuck:'],
       title: '这一节卡住已停转',
-      advice: '重新加载这一页；还不动就手动点一次下一节'
+      advice: '插件已自己刷新过一次、随后按住这一节不再重扫（右下角有倒计时）；把压着的那枚任务点做完或手动点一次下一节会立刻继续'
     },
     {
       code: 'captcha-human', severity: 3, action: '',

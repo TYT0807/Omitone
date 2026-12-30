@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = '92e91c9e2b';
+var OMITONE_CODE_REV_BRIDGE = 'b2a0f18343';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -2097,6 +2097,18 @@ var OMITONE_CODE_REV_BRIDGE = '92e91c9e2b';
           (data.attachments == null ? '?' : data.attachments) + ' 个任务点，逐帧的原因写在这一条日志里' +
           (data.catalogRead === false ? '（这一轮的目录那一侧压根没参与对照，两处合不合看不出来）' : '');
       }
+    } else if (/study stuck: 下一节点了没反应|ocs study runner held after next-noop/.test(msg)) {
+      // 批次 511／队列 #322：熔断这一族以前在卡片上压根没有自己的格子 ——
+      // error 那一句落进通用的「异常运行」，随后每七秒一句「这一节的帧挑不出活」又把它盖掉，
+      // 用户看到的就是"说停了却没停"。这两句现在共用一格，谁在后面都说同一件事。
+      var b511Sec = Number(data.remainingSec) > 0 ? Number(data.remainingSec)
+        : (Number(data.hold && data.hold.seconds) > 0 ? Number(data.hold.seconds) : 0);
+      var b511Mins = Math.ceil(b511Sec / 60);
+      state = 'wait';
+      task = '已停手，不再空转';
+      detail = '点了下一节、页面没动，这一节先按着不再重扫了' +
+        (b511Mins > 0 ? '，约 ' + b511Mins + ' 分钟后再看一眼' : '') +
+        '（不是还在找任务点）；手动点一次下一节，或把压着的那枚任务点做完，会立刻继续';
     } else if (/task frame still loading, search window extended/.test(msg)) {
       // 帧自己写着「正在加载」（或整张白纸）—— 这是**插件主动多等一轮**，不是出了事。
       state = 'wait';

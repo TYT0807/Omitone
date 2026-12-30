@@ -14,7 +14,7 @@
  *    （等页面版本号变化才退出），里面还可能有 `await job.func()`。它们都调了
  *    `this._tickProgress(...)` 刷心跳 —— **别删**，否则正常推进的一轮会被看门狗当成卡死。
  *
- * 本段的方法（50 个）：
+ * 本段的方法（54 个）：
  *   _detectPageChange、_isCurrentCompleted、_skipIfCompleted、_hasTaskPoint、
  *   _catalogItemForChapter、_catalogUnfinishedCount、_convergeTaskState、
  *   _catalogLeafStates、_catalogCourseScan、
@@ -31,6 +31,7 @@
  *   _noteTaskFrameStillLoading、_skipCompletedEvidence、_searchIFramesOcs、
  *   _taskDiscoveryWindowMs、_noteOcsDiscoveryTick、
  *   _searchChaoxingJobOcs、_jobRejectLogDue、_rejectsAllStillLoading、_studyProgressKey、_nextUnitNoopMemo、_clearNextUnitNoop、
+ *   _nextNoopHoldPlan、_nextNoopHoldVerdict、_armNextUnitHold、_holdNextNoopRunner、
  *   _ensureOcsStudyRunner、_searchChaoxingJob、
  *   _getVisibleTaskCompletionState、_isActiveDocumentPending、
  *   _isActiveStudyJobPending
@@ -2067,6 +2068,115 @@
     },
 
     /**
+     * 熔断那一拍「这一档停多久、要不要刷一次」的纯判据（批次 511／队列 #322）。
+     *
+     * ⚠️ 账落在会话账本而不是内存，理由与四本刷新账同一条（`_sessionLedgerUsable` 上面那段）：
+     *   这一格最贵的动作就是刷新，而内存账活不过一次刷新 —— 记在内存里等于「每轮都能再刷一次」。
+     * ⚠️ `prev` 只有「对象」与「null」两种形状：底座把「压根没账」与「账读不出」并成一格，
+     *   所以没账那一格只能报 `absent-or-unreadable`，⛔ 不许在话里说成「这一节还没刷过」（#12）。
+     * 换了节点（`other-key`）等于给它第二次机会：停手档从第一档重算、刷新预算重新有一发 ——
+     * 代价是 A→B→A 来回卡时每一趟多刷一发，但每一趟都要先白转满三轮才轮得到它。
+     */
+    _nextNoopHoldPlan: function (now, prev, liveKey) {
+      var key = String(liveKey || '');
+      if (!key) return { cell: 'no-key', holds: 0, holdMs: 0, until: 0, reloadsSpent: 0, willReload: false };
+      var obj = (prev && typeof prev === 'object') ? prev : null;
+      var same = !!(obj && String(obj.key || '') === key);
+      var holds = (same ? (Number(obj.holds) || 0) : 0) + 1;
+      var reloadsSpent = same ? (Number(obj.reloadsSpent) || 0) : 0;
+      var holdMs = Math.min(5 * 60000 * Math.pow(2, holds - 1), 30 * 60000);
+      var willReload = reloadsSpent < 1;
+      if (willReload) reloadsSpent += 1;
+      return {
+        cell: same ? 'repeat' : (obj ? 'other-key' : 'absent-or-unreadable'),
+        holds: holds,
+        holdMs: holdMs,
+        until: now + holdMs,
+        reloadsSpent: reloadsSpent,
+        willReload: willReload
+      };
+    },
+
+    /**
+     * 每一拍那一格「还按着没按着」的纯判据（同上，无副作用）。
+     * `arm:true` = 这一格不拦，允许重新起手；六格各占一格，其中 `unreadable`
+     * 是「账上写着停手、可停到几点读不出来」—— 那一格宁可照常跑，也不许把页面永久按死。
+     */
+    _nextNoopHoldVerdict: function (now, prev, liveKey) {
+      var key = String(liveKey || '');
+      if (!key) return { cell: 'no-key', arm: true, holdMs: 0 };
+      var obj = (prev && typeof prev === 'object') ? prev : null;
+      if (!obj) return { cell: 'no-ledger', arm: true, holdMs: 0 };
+      if (String(obj.key || '') !== key) return { cell: 'other-key', arm: true, holdMs: 0 };
+      var until = Number(obj.until);
+      if (!isFinite(until) || until <= 0) return { cell: 'unreadable', arm: true, holdMs: 0 };
+      var remaining = until - now;
+      if (remaining <= 0) return { cell: 'expired', arm: true, holdMs: 0 };
+      return {
+        cell: 'held',
+        arm: false,
+        holdMs: remaining,
+        holds: Number(obj.holds) || 0,
+        reloadsSpent: Number(obj.reloadsSpent) || 0
+      };
+    },
+
+    /**
+     * 熔断那一拍落账。返回判据那一格本体，让调用方把**同一份**读数写进 error payload ——
+     * ⛔ 在 payload 里另算一遍时长（两处说法不一致这一族，批次 510 刚踩过）。
+     */
+    _armNextUnitHold: function (liveKey) {
+      var now = Date.now();
+      var prev = null;
+      try { prev = this._readSessionLedger('omitone:next-noop-hold'); } catch (eR) {}
+      var plan = this._nextNoopHoldPlan(now, prev, liveKey);
+      if (!liveKey) return plan;
+      try {
+        this._writeSessionLedger('omitone:next-noop-hold', {
+          key: liveKey,
+          holds: plan.holds,
+          until: plan.until,
+          reloadsSpent: plan.reloadsSpent,
+          armedAt: now
+        });
+      } catch (eW) {}
+      return plan;
+    },
+
+    /**
+     * `_ensureOcsStudyRunner` 起手那一格。老写法「已停止空转」之后停手只活了**一拍**：
+     * 熔断那一格放倒 `_ocsStudyStarted` 就 return，而 `_runTick` 每拍都会重新问一次
+     * `_ensureOcsStudyRunner()`（`64-tasks-loop.js` 那一格），于是每拍重新起一轮、
+     * 重新扫一遍帧、重新打一句 `every candidate frame was rejected`
+     *（现场 2026-12-27：熔断之后 5 分钟 40+ 轮）。
+     *
+     * @returns {boolean} true = 这一拍被停手账认领，不许重新起手
+     */
+    _holdNextNoopRunner: function () {
+      var now = Date.now();
+      // 真有活在跑（视频还在播、题还在做）就不算空转 —— 巡检掉了比多扫几轮贵（批次 190 那一族）。
+      try { if (this._isActiveStudyJobPending('next-noop-hold')) return false; } catch (eP) {}
+      var key = '';
+      try { key = String(this._studyProgressKey() || ''); } catch (eK) {}
+      var prev = null;
+      try { prev = this._readSessionLedger('omitone:next-noop-hold'); } catch (eR) {}
+      var verdict = this._nextNoopHoldVerdict(now, prev, key);
+      if (verdict.arm) return false;
+      if (now - (this._nextNoopHoldLogAt || 0) > 60000) {
+        this._nextNoopHoldLogAt = now;
+        emitRuntimeLog('warn', 'ocs study runner held after next-noop', {
+          remainingSec: Math.ceil(verdict.holdMs / 1000),
+          holds: verdict.holds,
+          reloadsSpent: verdict.reloadsSpent,
+          hint: '上一轮「点了下一节、页面没动」之后已经停手，这段时间不再重新起手 —— 不是还在找任务点。' +
+            '约 ' + Math.ceil(verdict.holdMs / 60000) + ' 分钟后再看一眼；手动点一次下一节、' +
+            '或把压着的那枚任务点做完，会立刻解除'
+        });
+      }
+      return true;
+    },
+
+    /**
      * 「这一节的附件清单可能还没渲染完」给多长的发现窗口 —— 两条 runner 共用一份口径。
      *
      * ⚠️ 0 个附件**反而要等最久**。真实日志（2026-11-11，3.1 那一节 8 秒被翻过去）：
@@ -2161,6 +2271,8 @@
 
     _ensureOcsStudyRunner: function () {
       if (this._ocsStudyStarted) return true;
+      // 批次 511／队列 #322：熔断之后的「停手」活不过一拍，就是缺这一格。
+      if (this._holdNextNoopRunner()) return true;
       var knowCardWin = this._getMainWindow();
       if (!knowCardWin) return false;
       var knowCardDoc = this._safeWinDoc(knowCardWin); // 跨域窗口裸读 .document 会抛 SecurityError
@@ -2474,8 +2586,17 @@
                 self._ocsStudyStarted = false;
                 return;
               }
-              if (noop.notified !== progressKey) {
-                noop.notified = progressKey;
+              // 批次 511／队列 #322：老写法到这一格为止做的事只有一件 —— 把 `_ocsStudyStarted`
+              // 放倒。而 `_runTick` 每拍都会重新问一次 `_ensureOcsStudyRunner()`，于是下一拍
+              // 整轮重新起：重新扫帧、重新打 `every candidate frame was rejected`。
+              // 现场 2026-12-27 20:05:56 打完「已停止空转」，到 20:10:15 还在打那一句，5 分钟 40+ 轮。
+              // 停手必须落在**跨轮的账**上才叫停手（§2 第 13 条：这一族的记账不许被同一轮动作清零）。
+              var hold = self._armNextUnitHold(progressKey);
+              // `notified` 从此按「进度键 + 第几档」记：同一档只喊一次，但停手档加深
+              //（5→10→20→30 分钟）与真的又刷了一发都是新话，⛔ 让它哑在原地上。
+              var holdStamp = progressKey + '|' + hold.holds;
+              if (noop.notified !== holdStamp) {
+                noop.notified = holdStamp;
                 emitRuntimeLog('error', 'study stuck: 下一节点了没反应，已停止空转', {
                   rounds: noop.rounds,
                   attachments: discovery.seen,
@@ -2484,11 +2605,24 @@
                   quizReview: (typeof self._quizReviewWindowLive === 'function')
                     ? (function (w) { return { state: (w && w.state) || 'unreadable', remainingMs: (w && w.remainingMs != null) ? w.remainingMs : -1 }; })(self._quizReviewWindowLive())
                     : { state: 'unreadable', remainingMs: -1 },
+                  // 停手多久、刷不刷，都从上面那一格读回来 —— ⛔ 在这里另算一遍（两处说法不一致）。
+                  hold: {
+                    seconds: Math.round(hold.holdMs / 1000),
+                    holds: hold.holds,
+                    cell: hold.cell,
+                    reloadsSpent: hold.reloadsSpent,
+                    willReload: hold.willReload
+                  },
                   hint: '本学习卡片上还有没做完的任务点，平台因此不让往下走。请手动处理它（例如把这道题做完交卷）；' +
-                        '处理完会自动继续，也可在控制台执行 xxtAI.next() 手动推进'
+                        '处理完会自动继续，也可在控制台执行 xxtAI.next() 手动推进' +
+                        (progressKey ? '（这一节先按住 ' + Math.round(hold.holdMs / 60000) + ' 分钟不再空转' +
+                          (hold.willReload ? '，其间插件自己刷新一次这一页试试水' : '，刷新预算已经用掉，只按不刷') +
+                          '）' : '（进度键读不出，这一发只喊不停手）')
                 });
               }
               self._ocsStudyStarted = false;
+              // ⚠️ 语句顺序是硬要求：上面那条 error 打完了才许刷 —— 反过来这一发可能压根进不了日志流。
+              if (hold.willReload) self._reloadBlockedPage();
               return;
             }
             emitRuntimeLog('info', 'study next unit', { searchedCount: searchedJobs.length });

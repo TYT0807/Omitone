@@ -14886,6 +14886,9 @@ async function testOcsRunnerFlagReleased() {
 
   var app = {
     _ocsStudyStarted: false,
+    // 批次 511：`_ensureOcsStudyRunner` 起手多了停手账那一格，这一场的桩必须答"没按住"，
+    // 否则它想验的那几枚出口根本走不到（红了不是回归，是没跟上接线）。
+    _holdNextNoopRunner: function () { return false; },
     _runtimeVersion: 7,
     _getMainWindow: function () { return {}; },
     _safeWinDoc: function () { return {}; },
@@ -19486,6 +19489,265 @@ async function testFrameCatalogStateConvergence() {
 }
 
 
+// [71] 批次 511／队列 #322：熔断那句「已停止空转」必须真停得下来
+async function testNextNoopHoldStopsRearm() {
+  console.log('\n[71] 熔断之后：停手账跨轮、刷新带预算、卡片说得出「已停手」（队列 #322）');
+
+  var detect = fs.readFileSync(path.join(ROOT, 'src/page/60-tasks-detect.js'), 'utf8').replace(/\r\n/g, '\n');
+  var sliceFn71 = function (name) {
+    var at = detect.indexOf(name + ': function');
+    var start = at >= 0 ? detect.indexOf('function', at) : -1;
+    var end = start >= 0 ? detect.indexOf('\n    },', start) : -1;
+    return (start >= 0 && end > start) ? detect.slice(start, end) : '';
+  };
+  var wrapFn71 = function (name, emit) {
+    var body = sliceFn71(name);
+    if (!body) return null;
+    try {
+      return Reflect.construct(Function, ['emitRuntimeLog',
+        'return (' + body + '\n    })'])(emit || function () {});
+    } catch (eW) { return null; }
+  };
+
+  var plan = wrapFn71('_nextNoopHoldPlan');
+  var verdict = wrapFn71('_nextNoopHoldVerdict');
+  var armFn = wrapFn71('_armNextUnitHold');
+  check('71-0 判据与落账三格都抠得出来（抠不出是签名或缩进变了，不等于没有回归）',
+    typeof plan === 'function' && typeof verdict === 'function' && typeof armFn === 'function',
+    JSON.stringify({ plan: typeof plan, verdict: typeof verdict, arm: typeof armFn }));
+  if (typeof plan !== 'function' || typeof verdict !== 'function') return;
+
+  var T0 = 1767225600000;
+  var MIN = 60000;
+
+  var p0 = plan(T0, null, '');
+  check('71-A 进度键读不出 ⇒ 单独一格 `no-key`，时长 0、不刷新 —— ⛔ 把「读不出」实现成「该停手」',
+    p0.cell === 'no-key' && p0.holds === 0 && p0.holdMs === 0 && p0.until === 0 &&
+    p0.reloadsSpent === 0 && p0.willReload === false,
+    JSON.stringify(p0));
+
+  var p1 = plan(T0, null, 'K');
+  check('71-B 第一发熔断：头一档 5 分钟、带着一发刷新预算',
+    p1.cell === 'absent-or-unreadable' && p1.holds === 1 && p1.holdMs === 5 * MIN &&
+    p1.until === T0 + 5 * MIN && p1.willReload === true && p1.reloadsSpent === 1,
+    JSON.stringify(p1));
+
+  var p2 = plan(T0, { key: 'K', holds: 1, reloadsSpent: 1 }, 'K');
+  check('71-C 同一枚节点第二发：档翻倍到 10 分钟，⛔ 再刷一次 —— 预算只有一发，而它必须活过那次刷新',
+    p2.cell === 'repeat' && p2.holds === 2 && p2.holdMs === 10 * MIN &&
+    p2.willReload === false && p2.reloadsSpent === 1,
+    JSON.stringify(p2));
+
+  var p3 = plan(T0, { key: 'K', holds: 2, reloadsSpent: 1 }, 'K');
+  var p4 = plan(T0, { key: 'K', holds: 3, reloadsSpent: 1 }, 'K');
+  var p5 = plan(T0, { key: 'K', holds: 4, reloadsSpent: 1 }, 'K');
+  check('71-D 档位算术 20 分／30 分／封顶 30 分：一直卡着不会越按越久，也不会永远不按（§2 第 7 条 可恢复）',
+    p3.holdMs === 20 * MIN && p4.holdMs === 30 * MIN && p5.holdMs === 30 * MIN && p5.holds === 5,
+    JSON.stringify({ p3: p3.holdMs, p4: p4.holdMs, p5: p5.holdMs }));
+
+  var pOther = plan(T0, { key: 'J', holds: 4, reloadsSpent: 1 }, 'K');
+  check('71-E 换了一枚节点 ⇒ 旧账作废：从第一档重算、刷新预算重新有一发（换回来等于给它第二次机会）',
+    pOther.cell === 'other-key' && pOther.holds === 1 && pOther.holdMs === 5 * MIN &&
+    pOther.willReload === true && pOther.reloadsSpent === 1,
+    JSON.stringify(pOther));
+
+  var pJunk = plan(T0, 'oops', 'K');
+  check('71-F 账本形状不对（字符串）按「没账」算，⛔ 读成「已经刷过了」—— 那样安全阀恰好在存不住账的浏览器上失效',
+    pJunk.cell === 'absent-or-unreadable' && pJunk.holds === 1 && pJunk.willReload === true,
+    JSON.stringify(pJunk));
+
+  var pSparse = plan(T0, { key: 'K' }, 'K');
+  check('71-G 账上缺 `holds`／`reloadsSpent` 字段 ⇒ 当 0 算（不是 NaN，也不是「预算已用完」）',
+    pSparse.holds === 1 && isFinite(pSparse.holdMs) && isFinite(pSparse.reloadsSpent) &&
+    pSparse.reloadsSpent === 1 && pSparse.willReload === true,
+    JSON.stringify(pSparse));
+
+  var monotone = true;
+  var lastHoldMs = 0;
+  for (var gi = 0; gi < 6; gi++) {
+    var gp = plan(T0, gi === 0 ? null : { key: 'K', holds: gi, reloadsSpent: 1 }, 'K');
+    if (gp.holdMs < lastHoldMs || gp.until <= T0) monotone = false;
+    lastHoldMs = gp.holdMs;
+  }
+  check('71-H 单调性（规范形必须全序）：档数只增不减、每一发的 `until` 都落在此刻之后',
+    monotone === true, 'last=' + lastHoldMs);
+
+  var vNoKey = verdict(T0, { key: 'K', until: T0 + MIN }, '');
+  var vNoLedger = verdict(T0, null, 'K');
+  var vOther = verdict(T0, { key: 'J', until: T0 + MIN }, 'K');
+  var vNaN = verdict(T0, { key: 'K', until: NaN }, 'K');
+  var vZero = verdict(T0, { key: 'K', until: 0 }, 'K');
+  var vEdge = verdict(T0, { key: 'K', until: T0, holds: 2 }, 'K');
+  var vLive = verdict(T0, { key: 'K', until: T0 + 90000, holds: 2, reloadsSpent: 1 }, 'K');
+  check('71-I 每一拍那一格六格各占一格：只有「同键 + 未到点」这一格拦人',
+    vNoKey.cell === 'no-key' && vNoLedger.cell === 'no-ledger' && vOther.cell === 'other-key' &&
+    vNaN.cell === 'unreadable' && vZero.cell === 'unreadable' && vEdge.cell === 'expired' &&
+    vLive.cell === 'held',
+    JSON.stringify([vNoKey.cell, vNoLedger.cell, vOther.cell, vNaN.cell, vZero.cell, vEdge.cell, vLive.cell]));
+
+  check('71-J 五格放行、一格按住：`arm` 只在 `held` 那一格是 false —— 读不出永远不许把页面永久按死',
+    vNoKey.arm === true && vNoLedger.arm === true && vOther.arm === true && vNaN.arm === true &&
+    vZero.arm === true && vEdge.arm === true && vLive.arm === false,
+    JSON.stringify({ nan: vNaN.arm, edge: vEdge.arm, live: vLive.arm }));
+
+  check('71-K 边界：`until` 恰好等于此刻算过期（放行），多一毫秒才算按住，并报回剩余',
+    vEdge.arm === true && vEdge.holdMs === 0 && vLive.arm === false && vLive.holdMs === 90000,
+    JSON.stringify({ edge: vEdge.holdMs, live: vLive.holdMs }));
+
+  check('71-L 按住那一格把第几档与刷过几次一并交回；账上缺字段读 0，⛔ 让 undefined 进 payload',
+    vLive.holds === 2 && vLive.reloadsSpent === 1 &&
+    verdict(T0, { key: 'K', until: T0 + MIN }, 'K').holds === 0,
+    JSON.stringify(vLive));
+
+  var cellsSeen = {};
+  [vNoKey, vNoLedger, vOther, vNaN, vEdge, vLive].forEach(function (v) { cellsSeen[v.cell] = true; });
+  check('71-M 六格互不相同（一格一话的自指尺：压成两态就是这把尺自己失效）',
+    Object.keys(cellsSeen).length === 6, JSON.stringify(Object.keys(cellsSeen)));
+
+  var armBody = sliceFn71('_ensureOcsStudyRunner');
+  var startedAt = armBody.indexOf('this._ocsStudyStarted');
+  var holdAt = armBody.indexOf('this._holdNextNoopRunner()');
+  var mainWinAt = armBody.indexOf('this._getMainWindow()');
+  check('71-N 接线：`_ensureOcsStudyRunner` 起手第二格就问停手账，且排在取窗口之前',
+    startedAt >= 0 && holdAt > startedAt && mainWinAt > holdAt,
+    JSON.stringify({ started: startedAt, hold: holdAt, win: mainWinAt }));
+  check('71-Nb 被按住时交回 true（= 这一拍已被认领），⛔ 返回 false 让 `_runTick` 继续往下起第二轮',
+    /if \(this\._holdNextNoopRunner\(\)\) return true;/.test(armBody), '');
+
+  var fuse = armBody.slice(armBody.indexOf("_leaveFinishedCourse('next-noop')"));
+  var armHoldAt = fuse.indexOf('_armNextUnitHold(progressKey)');
+  var stuckLogAt = fuse.indexOf("emitRuntimeLog('error', 'study stuck: 下一节点了没反应");
+  var reloadAt = fuse.indexOf('self._reloadBlockedPage()');
+  check('71-O 熔断格顺序仲裁（批次 510 冻过的那条）：先问换课 → 落停手账 → 打 error → 最后才刷',
+    armHoldAt > 0 && stuckLogAt > armHoldAt && reloadAt > stuckLogAt,
+    JSON.stringify({ arm: armHoldAt, log: stuckLogAt, reload: reloadAt }));
+  check('71-P 刷新必须排在 error 之后：反了的话最贵的那一动可能把这条 error 一起带走（日志流断在半路）',
+    reloadAt > 0 && /if \(hold\.willReload\) self\._reloadBlockedPage\(\);/.test(fuse),
+    'reloadAt=' + reloadAt);
+  var holdMsRefs = fuse.slice(stuckLogAt, reloadAt).match(/holdMs/g) || [];
+  check('71-Q 停手时长全部从落账那一格读回来：payload 与 hint 共用同一个 `hold.holdMs`，⛔ 另起一处算法（「两处说法不一致」这一族批次 510 刚踩过）',
+    /hold: \{[\s\S]{0,240}?seconds: Math\.round\(hold\.holdMs \/ 1000\)/.test(fuse) &&
+    holdMsRefs.length === 2 && fuse.slice(stuckLogAt, reloadAt).indexOf('5 * 60000') < 0 &&
+    fuse.slice(stuckLogAt, reloadAt).indexOf('30 * 60000') < 0,
+    'holdMs 出现 ' + holdMsRefs.length + ' 次');
+  check('71-R 「同一键只喊一次」改成「同一档只喊一次」：哑在原地的话，档加深与又刷了一发都没人说得出来',
+    /var holdStamp = progressKey \+ '\|' \+ hold\.holds;/.test(fuse) &&
+    /noop\.notified !== holdStamp/.test(fuse), '');
+  check('71-Rb 进度键读不出那一发要说在话里（只喊不停手），⛔ 让它悄悄落进「按住 5 分钟」',
+    /进度键读不出，这一发只喊不停手/.test(fuse), '');
+
+  var holdBody = sliceFn71('_holdNextNoopRunner');
+  check('71-S 真有活在跑就不算空转：起手先问 `_isActiveStudyJobPending(\'next-noop-hold\')` 并早退',
+    /_isActiveStudyJobPending\('next-noop-hold'\)/.test(holdBody) &&
+    holdBody.indexOf('_isActiveStudyJobPending') < holdBody.indexOf('_studyProgressKey'),
+    JSON.stringify({ job: holdBody.indexOf('_isActiveStudyJobPending'), key: holdBody.indexOf('_studyProgressKey') }));
+
+  if (typeof armFn !== 'function') {
+    check('71-T 落账那一格抠不出来 ⇒ 下面六格交「没跑到」，不当通过', false, 'arm=' + typeof armFn);
+    return;
+  }
+
+  var ledger = {};
+  var appArm = {
+    _nextNoopHoldPlan: plan,
+    _readSessionLedger: function (k) { return Object.prototype.hasOwnProperty.call(ledger, k) ? ledger[k] : null; },
+    _writeSessionLedger: function (k, v) { ledger[k] = v; }
+  };
+  var r1 = armFn.call(appArm, 'K');
+  var r2 = armFn.call(appArm, 'K');
+  var stored = ledger['omitone:next-noop-hold'];
+  check('71-U 账真跨轮落下去了：同一枚节点连熔断两发，第二发读到的是第一发写下的那一格（不是纯函数自证）',
+    r1.holds === 1 && r2.holds === 2 && r2.holdMs === 10 * MIN && r2.willReload === false &&
+    !!stored && stored.key === 'K' && Number(stored.holds) === 2 && Number(stored.reloadsSpent) === 1 &&
+    Number(stored.until) > Date.now(),
+    JSON.stringify({ r1: { holds: r1.holds, reload: r1.willReload }, r2: { holds: r2.holds, reload: r2.willReload }, stored: stored }));
+
+  var rNoKey = armFn.call(appArm, '');
+  check('71-V 键读不出那一发不落账、不刷新，也不把上一格的账抹掉',
+    rNoKey.cell === 'no-key' && rNoKey.willReload === false &&
+    ledger['omitone:next-noop-hold'] === stored,
+    JSON.stringify({ cell: rNoKey.cell, still: !!ledger['omitone:next-noop-hold'] }));
+
+  var logs71 = [];
+  var emit71 = function (level, msg, meta) { logs71.push({ level: level, msg: msg, meta: meta }); };
+  var holdFn = wrapFn71('_holdNextNoopRunner', emit71);
+  var mkApp71 = function (opts) {
+    return {
+      _nextNoopHoldVerdict: verdict,
+      _readSessionLedger: function (k) { return opts.ledger || null; },
+      _writeSessionLedger: function () {},
+      _studyProgressKey: function () { return opts.key; },
+      _isActiveStudyJobPending: function () { return !!opts.busy; },
+      _nextNoopHoldLogAt: opts.logAt || 0
+    };
+  };
+  var heldLedger = { key: 'K', until: Date.now() + 5 * MIN, holds: 1, reloadsSpent: 1 };
+  check('71-Tb 每拍那一格也抠得出来，且桩进去的日志桩真收得到（⛔ 拿「payload 写了」当「测到了」）',
+    typeof holdFn === 'function', 'hold=' + typeof holdFn);
+  if (typeof holdFn !== 'function') return;
+
+  logs71.length = 0;
+  var appLive = mkApp71({ ledger: heldLedger, key: 'K' });
+  var heldOnce = holdFn.call(appLive);
+  check('71-W 按住那一拍：返回 true（这一拍认领）、日志恰好一枚、字段说得清还剩多久与刷过几次',
+    heldOnce === true && logs71.length === 1 && logs71[0].level === 'warn' &&
+    logs71[0].msg === 'ocs study runner held after next-noop' &&
+    Number(logs71[0].meta.remainingSec) > 240 && Number(logs71[0].meta.remainingSec) <= 300 &&
+    Number(logs71[0].meta.reloadsSpent) === 1 && /停手/.test(String(logs71[0].meta.hint)),
+    JSON.stringify(logs71[0] || null));
+
+  var heldTwice = holdFn.call(appLive, emit71);
+  check('71-X 同一分钟内连问三拍只喊一次（节流是真的）—— 每拍都喊等于把空转换个名字继续刷',
+    heldTwice === true && logs71.length === 1, 'logs=' + logs71.length);
+
+  appLive._nextNoopHoldLogAt = Date.now() - 61000;
+  holdFn.call(appLive, emit71);
+  check('71-Xb 过了 60 秒确实补一句（⛔ 把「按住」实现成「这一页从此一个字都不说」，§2 第 14 条）',
+    logs71.length === 2, 'logs=' + logs71.length);
+
+  logs71.length = 0;
+  var busy = holdFn.call(mkApp71({ ledger: heldLedger, key: 'K', busy: true }), emit71);
+  check('71-Y 视频还在播、题还在做 ⇒ 不按住（巡检掉了比多扫几轮贵），且一条日志不打',
+    busy === false && logs71.length === 0,
+    JSON.stringify({ busy: busy, logs: logs71.length }));
+
+  logs71.length = 0;
+  var moved = holdFn.call(mkApp71({ ledger: heldLedger, key: 'OTHER' }), emit71);
+  var expired = holdFn.call(mkApp71({
+    ledger: { key: 'K', until: Date.now() - 1000, holds: 3, reloadsSpent: 1 }, key: 'K'
+  }), emit71);
+  var noKey = holdFn.call(mkApp71({ ledger: heldLedger, key: '' }), emit71);
+  check('71-Z 三种解除各走各的门：换节点放行、到点放行、进度键读不出放行 —— 一律不喊「按住」',
+    moved === false && expired === false && noKey === false && logs71.length === 0,
+    JSON.stringify({ moved: moved, expired: expired, noKey: noKey, logs: logs71.length }));
+
+  var content = fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8').replace(/\r\n/g, '\n');
+  var cellAt = content.indexOf("task = '已停手，不再空转'");
+  var branchAt = content.lastIndexOf('} else if (', cellAt);
+  var rejectAt = content.indexOf('/every candidate frame was rejected/.test(msg)');
+  var genericErrAt = content.indexOf("task = '异常运行'");
+  check('71-AA 卡片新增这一格（恰好一枚），且排在「这一节的帧挑不出活」之后、通用「异常运行」之前',
+    cellAt > 0 && content.indexOf("task = '已停手，不再空转'", cellAt + 1) < 0 &&
+    branchAt > rejectAt && genericErrAt > branchAt,
+    JSON.stringify({ cell: cellAt, branch: branchAt, reject: rejectAt, generic: genericErrAt }));
+  var cellBranch = content.slice(branchAt, content.indexOf('} else if (', cellAt));
+  check('71-AB 熔断那句与按住那句共用一格（两句说的是同一件事，分成两格就会互相盖）',
+    /study stuck: 下一节点了没反应/.test(cellBranch) && /ocs study runner held after next-noop/.test(cellBranch),
+    cellBranch.slice(0, 160));
+  check('71-AC 没量出剩余时间时不硬编「约 0 分钟」—— 那一格只说停了，不说停多久',
+    /b511Mins > 0 \?/.test(cellBranch) && /不是还在找任务点/.test(cellBranch),
+    cellBranch.slice(0, 40));
+
+  var diag = fs.readFileSync(path.join(ROOT, 'libs/diagnose.js'), 'utf8').replace(/\r\n/g, '\n');
+  var stuckRule = diag.slice(diag.indexOf("code: 'stuck'"));
+  var stuckAdvice = stuckRule.slice(0, stuckRule.indexOf('\n    },'));
+  check('71-AD 医生的说法跟着改口：不再教用户「重新加载这一页」（刷新已经不解这一步，说了就是骗人）',
+    stuckAdvice.indexOf('重新加载这一页') < 0 && stuckAdvice.indexOf('倒计时') > 0 &&
+    stuckAdvice.indexOf('手动点一次下一节') > 0,
+    stuckAdvice.replace(/\s+/g, ' ').slice(0, 200));
+}
+
+
 async function main() {
   console.log('\nOmitone 集成测试（真实 content.js + libs/prompt.js，打桩 chrome.*）');
 
@@ -19575,6 +19837,7 @@ async function main() {
   await testRateEpochAbandon();
   await testMediaFaultGraceAndGiveUpPrune();
   await testCourseEndBlockCells();
+  await testNextNoopHoldStopsRearm();
 
   // 落盘断言总数，供 `npm run check` 核对文档里写的「集成 N 项」。
   // 静态数不出来（每个用例的断言数是动态的），只能由测试自己交出来 ——

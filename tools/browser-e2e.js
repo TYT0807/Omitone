@@ -29903,6 +29903,205 @@ SCENARIOS.push({
   }
 });
 
+/**
+ * ---- 批次 511／队列 #322：`study stuck` 说「已停止空转」，那就得真停下来 ----
+ *
+ * 现场（2026-12-27 20:05:56）：打完 `study stuck: 下一节点了没反应，已停止空转`（rounds 3）
+ * 之后到 20:10:15 仍在打 `search job: every candidate frame was rejected` —— 5 分钟 40+ 轮。
+ * 原因不在熔断那一格写错，而在它管不到**下一拍**：那一格只把 `_ocsStudyStarted` 放倒，
+ * 而 `_runTick` 每拍都会重新问一次 `_ensureOcsStudyRunner()`。
+ *
+ * ⚠️ 这一场钉的是「停手之后不再有新一轮」，不是「payload 写了 hold」——
+ *    后者是空尺（AGENTS §5 那一族：断言绿有两种：走到了、和根本没走到那一层）。
+ * ⚠️ 三处桩都不是这一场的 subject，各自都在断言里点名：`_leaveFinishedCourse`（换课那一支
+ *    批次 82 另有专场）、`_reloadBlockedPage`（真刷会把这枚夹具连根拔掉，这里只数"决定刷了几发"）、
+ *    `_studyProgressKey`（三轮同键是这一族的前提，帧指纹会随桩抖动）。
+ *    `rounds` 预置到 2 是因为 **autoNext 那一段在 while 之外**：一枚 runner 只贡献 1 轮计数，
+ *    跑满三轮要烧 40 秒台架时间，而计数算术由集成 71-B/C/D 单独钉。熔断那一发本身是真走到的。
+ */
+SCENARIOS.push({
+  name: '熔断说停手就真停手：不再每拍重起一轮、刷新只花一发',
+  path: '/media-tick-outer',
+  noAutoResume: true,
+  run: async function (ctx) {
+    var HKEY = 'omitone:next-noop-hold';
+    var PIN = 'b511-card-A';
+
+    var setup = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;' +
+      'if(!app) return {ok:false,why:"no app"};' +
+      'app._clearCheckInterval();app._clearTickLoop();app._resetRuntimeState();' +
+      // 帧全被拒的形状：清单上挂着一枚与页面里对不上的 jobid —— 于是每一帧都会在'在附件清单里找不到'被挡回来。
+      'window.__b511Attachments=window.attachments;' +
+      'window.attachments=[{jobid:"b511-unmatched",property:{_jobid:"b511-unmatched",jobid:"b511-unmatched",mid:"b511-m",name:"对不上的任务点",module:"work",type:"work",job:true}}];' +
+      'window.__b511Calls={busy:0,leave:0,next:0,reload:0,quiz:0,disc:0};' +
+      'window.__b511Restore={leave:app._leaveFinishedCourse,reload:app._reloadBlockedPage,nextUnit:app.nextUnit,' +
+      '  pending:app._isActiveStudyJobPending,quizPending:app._isQuizLearningPending,disc:app._shouldHoldDiscussionBeforeFinish,' +
+      '  progressKey:app._studyProgressKey,memo:app._nextUnitNoopStuck,' + '  autoNext:app.configs.autoNext,slow:app.configs.slowMachineMode};' +
+      // ⚠️ 整轮共用一份扩展存储：前面某个场景会把 `autoNext`／`slowMachineMode` 写成别的值（全量首跑就读回 false／10000）。
+      //    这一族的正主恰好是 autoNext 那一段，⛔ 拿上一场的遗留当现场 —— 夹具自己钉住、收尾还原。
+      'app.configs.autoNext=true;app.configs.slowMachineMode="off";' +
+      'app._leaveFinishedCourse=function(r){window.__b511Calls.leave++;return false;};' +
+      'app._reloadBlockedPage=function(){window.__b511Calls.reload++;};' +   // ⛔ 真刷会把夹具连根拔掉
+      'app.nextUnit=function(){window.__b511Calls.next++;};' +
+      'app._isActiveStudyJobPending=function(){window.__b511Calls.busy++;return false;};' +
+      'app._isQuizLearningPending=function(){return false;};' +
+      'app._shouldHoldDiscussionBeforeFinish=function(){return {hold:false,pending:0,total:0,reason:"none",heldMs:0,budgetMs:0};};' +
+      'app._studyProgressKey=function(){return window.__b511Key||"' + PIN + '";};' +
+      'window.__b511Key="' + PIN + '";' +
+      'app._nextUnitNoopStuck={key:"' + PIN + '",rounds:2,notified:""};' +
+      'sessionStorage.removeItem("' + HKEY + '");' +
+      'window.__b511i=[];' +
+      'window.__b511OnLog=function(e){var m=e.data;if(m&&m.source==="xxt_app"&&m.type==="runtime_log"){' +
+      '  window.__b511i.push({level:String(m.level||""),message:String(m.message||""),meta:m.meta||null});}};' +
+      'window.addEventListener("message",window.__b511OnLog);' +
+      'var winMs=app._taskDiscoveryWindowMs(1);' +
+      'return {ok:true,rev:app._codeRev(),winMs:winMs,marker:app._mainFrameCrossOriginSince||0,' +
+      '  autoNext:app.configs.autoNext===true,led:null,started:app._ocsStudyStarted===true};})()'
+    );
+    check('511-0 夹具自证：app 在、autoNext 为真、发现窗口读得回来（⛔ 秒数不猜，从生产取）',
+      !!setup && setup.ok === true && setup.autoNext === true && Number(setup.winMs) >= 0,
+      JSON.stringify(setup));
+
+    function snap511() {
+      return ctx.client.evaluate(
+        '(function(){var app=window._xxtApp,led=null;try{led=JSON.parse(sessionStorage.getItem("' + HKEY + '")||"null");}catch(e){led={broken:true};}' +
+        'return JSON.stringify({logs:(window.__b511i||[]),led:led,calls:window.__b511Calls||{},' +
+        '  started:!!(app&&app._ocsStudyStarted),key:String(app&&app._studyProgressKey())});})()'
+      ).then(function (t) { return JSON.parse(t); });
+    }
+    function cnt511(s, needle) {
+      var n = 0;
+      (s.logs || []).forEach(function (m) { if (String(m.message || '') === needle) n++; });
+      return n;
+    }
+    var STUCK = 'study stuck: 下一节点了没反应，已停止空转';
+    var HELD = 'ocs study runner held after next-noop';
+
+    var base = await snap511();
+    var arm = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;var w=app._taskDiscoveryWindowMs(1)+3000+5000+6000;' +
+      'app._ensureOcsStudyRunner();return {started:app._ocsStudyStarted===true,waitMs:w};})()'
+    );
+    var deadline = Date.now() + (Number(arm && arm.waitMs) || 20000);
+    var shot = base;
+    while (Date.now() < deadline) {
+      await sleep(400);
+      shot = await snap511();
+      if (cnt511(shot, STUCK) > 0) break;
+    }
+    check('511-① 熔断那一发是**真走到**的：整句 error 出现且 rounds 读到 3 ——' +
+      '这一族以前在全量 e2e 日志里现读 0 枚（板子点单的第一件事：⛔ 拿「payload 写了」当「测到了」）',
+      cnt511(shot, STUCK) === 1 && Number(((shot.logs.filter(function (m) { return m.message === STUCK; })[0] || {}).meta || {}).rounds) === 3,
+      JSON.stringify({ stuck: cnt511(shot, STUCK), err: ((shot.logs || []).filter(function (m) { return m.message === 'study runner error'; })[0] || {}).meta || null, names: (shot.logs || []).map(function (m) { return m.message; }) }));
+
+    var stuckMeta = ((shot.logs || []).filter(function (m) { return m.message === STUCK; })[0] || {}).meta || {};
+    check('511-② 停手账随这句话一起落地：第 1 档 300 秒、带着一发刷新，且刷新确实被决定花了（桩只数次数）',
+      !!stuckMeta.hold && Number(stuckMeta.hold.seconds) === 300 && Number(stuckMeta.hold.holds) === 1 &&
+      stuckMeta.hold.cell === 'absent-or-unreadable' && stuckMeta.hold.willReload === true &&
+      Number(stuckMeta.hold.reloadsSpent) === 1 &&
+      !!shot.calls && Number(shot.calls.reload) === 1,
+      JSON.stringify({ hold: stuckMeta.hold, calls: shot.calls }));
+
+    check('511-③ 顺序仲裁仍成立：熔断先问过换课（1 次），换课不成才落停手账；这一拍没再点下一节',
+      !!shot.calls && Number(shot.calls.leave) === 1 && Number(shot.calls.next) === 0,
+      JSON.stringify(shot.calls));
+
+    var led = shot.led;
+    check('511-④ 账落在会话账本、不在内存：键与档数、`until` 都在，且 `reloadsSpent` 已经记成 1 ——' +
+      '记在内存里等于「刷一次就能再刷一次」（§2 第 25 条）',
+      !!led && led.key === PIN && Number(led.holds) === 1 && Number(led.reloadsSpent) === 1 &&
+      Number(led.until) > Date.now(),
+      JSON.stringify(led));
+
+    // ⑤ 这一发才是板子上那 40+ 轮的正主：熔断之后 `_runTick` 还会每拍重新问一次起手。
+    var beforeReject = cnt511(shot, 'search job: every candidate frame was rejected');
+    var beforeBegin = cnt511(shot, 'study begin');
+    for (var tk = 0; tk < 4; tk++) {
+      await ctx.client.evaluate('(function(){window._xxtApp._ensureOcsStudyRunner();return true;})()');
+      await sleep(1500);
+    }
+    var after = await snap511();
+    check('511-⑤ 熔断之后再问四拍（模拟 `_runTick` 每拍重问）：一轮都没有重新起 ——' +
+      '`study begin` 与逐帧被拒那一句都不再增长，这就是现场「说停了却没停」那一发',
+      cnt511(after, 'study begin') === beforeBegin &&
+      cnt511(after, 'search job: every candidate frame was rejected') === beforeReject &&
+      after.started === false,
+      JSON.stringify({ begin: [beforeBegin, cnt511(after, 'study begin')],
+        reject: [beforeReject, cnt511(after, 'search job: every candidate frame was rejected')], started: after.started }));
+
+    check('511-⑥ 按住这一族自己会说话：`ocs study runner held after next-noop` 恰好一枚（60 秒内不重复），' +
+      '还报得出还剩多久与刷过几次 —— ⛔ 把「按住」实现成「这一页从此一个字都不说」（§2 第 14 条）',
+      cnt511(after, HELD) === 1 &&
+      Number((((after.logs || []).filter(function (m) { return m.message === HELD; })[0] || {}).meta || {}).remainingSec) > 200,
+      JSON.stringify({ held: cnt511(after, HELD), names: (after.logs || []).map(function (m) { return m.message; }).slice(-5) }));
+
+    var released = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp;window.__b511Key="b511-card-B";' +
+      'var r=app._ensureOcsStudyRunner();return {ret:r===true,key:String(app._studyProgressKey())};})()'
+    );
+    await sleep(4200);
+    var unheld = await snap511();
+    check('511-⑦ 换了一枚节点就立刻解除：账作废、新一轮真起得来（`study begin` 又+1）——' +
+      '停手必须可恢复，否则就是把用户的课按死（§2 第 7 条）',
+      !!released && released.key === 'b511-card-B' &&
+      cnt511(unheld, 'study begin') === beforeBegin + 1,
+      JSON.stringify({ ret: released && released.ret, begin: cnt511(unheld, 'study begin'), want: beforeBegin + 1 }));
+
+    // 卡片那一格：这两句必须共用一格，否则「已停手」会被每拍的「挑不出活」盖掉。
+    // 口的形制取自「现场前几名的 warn 各自说清是什么事」那一场：喂真日志、读真面板。
+    var card = JSON.parse(await ctx.client.evaluate(
+      '(async function(){function say(l,m,d){window.postMessage({source:"xxt_app",type:"runtime_log",' +
+      '  level:l,message:m,meta:d||null},"*");}' +
+      'function waitMs(ms){return new Promise(function(r){setTimeout(r,ms);});}' +
+      'function read(){var h=document.getElementById("omitone-status-panel-host");' +
+      '  if(!h||!h.shadowRoot)return null;' +
+      '  var q=function(r){var e=h.shadowRoot.querySelector("[data-role="+r+"]");' +
+      '    return e?String(e.textContent||""):"(无)";};' +
+      '  return {state:q("state"),task:q("task"),detail:q("detail")};}' +
+      'var out={};say("info","start",null);await waitMs(320);out.base=read();' +
+      'say("warn","ocs study runner held after next-noop",{remainingSec:600,holds:2,reloadsSpent:1,hint:"按住"});' +
+      'await waitMs(320);out.held=read();' +
+      'say("error","' + STUCK + '",{rounds:3,hold:{seconds:300,holds:1,willReload:true},hint:"停手"});' +
+      'await waitMs(320);out.stuck=read();' +
+      'say("warn","search job: every candidate frame was rejected",{frames:2,attachments:1,rejects:[]});' +
+      'await waitMs(320);out.rejected=read();' +
+      'say("warn","ocs study runner held after next-noop",{holds:2,reloadsSpent:1,hint:"读不出还剩多久"});' +
+      'await waitMs(320);out.noSec=read();' +
+      'return JSON.stringify(out);})()'
+    ));
+    check('511-⑧ 卡片上这两句共用一格「已停手，不再空转」，且带得出还剩几分钟 —— ' +
+      '⛔ 让它落回通用的「异常运行」，再被每七秒一句「这一节的帧挑不出活」盖掉（那就是"说停了却没停"的界面版）',
+      !!card && !!card.held && card.held.task === '已停手，不再空转' && /约 10 分钟/.test(card.held.detail) &&
+      !!card.stuck && card.stuck.task === '已停手，不再空转' && /约 5 分钟/.test(card.stuck.detail),
+      JSON.stringify({ held: card && card.held, stuck: card && card.stuck }));
+
+    check('511-⑧b 读不出剩余时只说停了、不硬编「约 0 分钟」；而「逐帧被拒」那一格没被这一发抢走',
+      !!card.noSec && card.noSec.task === '已停手，不再空转' && /分钟后再看一眼/.test(card.noSec.detail) === false &&
+      !!card.rejected && card.rejected.task === '这一节的帧挑不出活',
+      JSON.stringify({ noSec: card.noSec, rejected: card.rejected }));
+
+    var clean = await ctx.client.evaluate(
+      '(function(){var app=window._xxtApp,o=window.__b511Restore||{};' +
+      'app._runtimeVersion=(app._runtimeVersion||0)+1;' +
+      'window.removeEventListener("message",window.__b511OnLog);' +
+      'if(window.__b511Attachments) window.attachments=window.__b511Attachments;' +
+      'app._leaveFinishedCourse=o.leave;app._reloadBlockedPage=o.reload;app.nextUnit=o.nextUnit;' +
+      'app._isActiveStudyJobPending=o.pending;app._isQuizLearningPending=o.quizPending;' +
+      'app._shouldHoldDiscussionBeforeFinish=o.disc;app._studyProgressKey=o.progressKey;' +
+      'app.configs.autoNext=o.autoNext;app.configs.slowMachineMode=o.slow;' +
+      'app._nextUnitNoopStuck=o.memo||null;app._ocsStudyStarted=false;app._ocsStudyRunToken=null;' +
+      'sessionStorage.removeItem("' + HKEY + '");delete window.__b511Key;delete window.__b511Restore;' +
+      'delete window.__b511Attachments;delete window.__b511i;delete window.__b511OnLog;delete window.__b511Calls;' +
+      'return {led:sessionStorage.getItem("' + HKEY + '"),key:String(app._studyProgressKey()),stuck:app._nextUnitNoopStuck===null,' + '  cfg:{auto:app.configs.autoNext,slow:String(app.configs.slowMachineMode)}};})()'
+    );
+    check('511-⑨ 收尾复量：账、桩、监听、附件清单全部还原（测试台的残留要跑完就清，§7.9）',
+      !!clean && clean.led === null && clean.key !== 'b511-card-A' && clean.stuck === true,
+      JSON.stringify(clean));
+  }
+});
+
+
 // ===========================================================================
 async function main() {
   // 筛选词支持多个（逗号 / 分号 / 竖线分隔）—— 调试同一批新场景时，
