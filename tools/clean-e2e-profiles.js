@@ -46,6 +46,73 @@ var MIN_LOGIN = Buffer.from('chaoxing', 'latin1');
 // ⚠️ 大小写按真源逐字写死，不加 /i：认不出来只会落进「形状不认」那一格被点名，不会误删。
 var CLIP_SHAPE = /^omitone-e2e-clip-(\d+)-(\d+)\.txt$/;
 
+// ---- 受保护落点那一族（批次 523 / 队列 #333，裁定「只加出声」）----
+//   现场：`.debug-profile` 实测 1.07 GB、`real-edge-profile` 1.18 GB，而 §7.9 那一族工具**从不提它们** ——
+//   于是"盘子被吃光"这件事只在人想起来手查时才知道。本尺的裁定写死了边界：只加读数，
+//   ⛔ 不删（这两枚一枚带着还能用的登录态、一枚是 debug-live 的台）、⛔ 不进可删／可杀名单。
+var PROTECTED_ROOT = path.resolve(__dirname, '..');
+var PROTECTED = [
+  { label: '.debug-profile（debug-live／探针台）', dir: path.join(PROTECTED_ROOT, '.debug-profile') },
+  { label: '.workbuddy/real-edge-profile（现场台，带学习通登录态）', dir: path.join(PROTECTED_ROOT, '.workbuddy', 'real-edge-profile') }
+];
+
+/** 本地墙上时钟那一枚 ISO（带偏移）。⛔ 用 toISOString() 冒充本地时刻 —— 那是队列 #334 咬住的那一形。 */
+function localIso(ms) {
+  var d = new Date(ms), z = function (n) { return (n < 10 ? '0' : '') + n; };
+  var off = -d.getTimezoneOffset(), sg = off >= 0 ? '+' : '-', a = Math.abs(off);
+  return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + 'T' + z(d.getHours()) + ':' +
+    z(d.getMinutes()) + ':' + z(d.getSeconds()) + sg + z(Math.floor(a / 60)) + ':' + z(a % 60);
+}
+
+/**
+ * 量一枚受保护落点：四格各占各的 —— `absent`（盘上没有）/ `unreadable`（顶层读不出）/ `ok`（三样都量到）。
+ * ⛔ 把 absent 或 unreadable 印成「0 MB」：那会被读成"这一枚很小、不用管"，而真相是"没量到"（§2 第 12 条）。
+ * `fsx` 只为自证可注入：EPERM 那一形在本机造不出来，硬造就是条看机器脸色的尺（口径同 fakeProbe）。
+ */
+function walkProtected(dir, fsx) {
+  var x = fsx || fs;
+  var out = { dir: dir, state: 'unreadable', bytes: -1, files: -1, newestMs: 0, stuck: 0, why: '' };
+  var top;
+  try {
+    if (!x.existsSync(dir)) {
+      out.state = 'absent';
+      out.why = 'existsSync 说没有';
+      return out;
+    }
+    top = x.readdirSync(dir, { withFileTypes: true });
+  } catch (e) { out.why = 'readdir:' + ((e && e.code) || e); return out; }
+  var stack = [dir], total = 0, files = 0, newest = 0, stuck = 0, dirs = 0;
+  while (stack.length) {
+    var cur = stack.pop(), entries;
+    try { entries = (cur === dir ? top : x.readdirSync(cur, { withFileTypes: true })); }
+    catch (e) { stuck++; continue; }
+    dirs++;
+    for (var i = 0; i < entries.length; i++) {
+      var full = path.join(cur, entries[i].name);
+      try {
+        if (entries[i].isSymbolicLink()) continue;
+        if (entries[i].isDirectory()) { stack.push(full); continue; }
+        if (entries[i].isFile()) { var st = x.statSync(full); total += st.size; files++; if (st.mtimeMs > newest) newest = st.mtimeMs; }
+        else stuck++;
+      } catch (e) { stuck++; }
+    }
+  }
+  out.state = 'ok'; out.bytes = total; out.files = files; out.newestMs = newest; out.stuck = stuck; out.dirs = dirs;
+  return out;
+}
+
+/** 一行读数，干跑与真删共用同一串（两套印法各写一半 = 某一维只在另一维出现过，口径同 clipReadout）。 */
+function protReadout(items) {
+  var list = items || PROTECTED.map(function (p) { return { label: p.label, r: walkProtected(p.dir) }; });
+  return '受保护落点（只出声，⛔ 不删、⛔ 不进可删名单）：' + list.map(function (it) {
+    var r = it.r;
+    if (r.state === 'absent') return it.label + ' 盘上没有（这一格不等于量到零字节）';
+    if (r.state !== 'ok') return it.label + ' 读不出（' + r.why + '）—— 读不出不是「没有」';
+    return it.label + ' ' + mb(r.bytes) + ' MB／' + r.files + ' 枚文件／' + r.dirs + ' 枚目录／最新 ' + localIso(r.newestMs) +
+      (r.stuck ? '／内有 ' + r.stuck + ' 处读不动（只报）' : '');
+  }).join(' ； ');
+}
+
 /**
  * 那枚 pid 还在不在 —— 三格：`alive` / `dead` / `unknown`。
  * ⛔ 把 `unknown` 读成 `dead`（AGENTS §2 第 12 条）：这一族的后果不是"少删一枚"，是**把另一台
@@ -255,6 +322,9 @@ function main() {
   var running = runningUserDataDirs();
   logLine(opts, '临时目录：' + tmpRoot);
   logLine(opts, '正在跑的浏览器用户目录 ' + running.length + ' 枚（这些一律不动）');
+  // 受保护那两枚落点只出声（批次 523 / 队列 #333）：干跑、真删、quiet 三条路都带同一串读数。
+  var prot = protReadout();
+  logLine(opts, prot);
 
   // 逐条「没动」的说明跟着 quiet 走：quiet 的口径是「只印一行结论」，
   // 而那一行结论本身已经带齐每一格的计数（缺哪格都点得出名），说明只是给人看的旁注。
@@ -308,7 +378,8 @@ function main() {
     ' · 复核前消失 ' + res.gone + ' 枚 / 跳链 ' + res.links + ' 枚 / 跨层 ' + res.junction +
     ' 枚 / 不是目录也不是文件 ' + res.other + ' 枚' +
     (opts.sizes ? ' · 释放约 ' + mb(bytes) + ' MB' : '') +
-    (before === null || after === null ? '' : '（盘上可用 ' + mb(before) + ' → ' + mb(after) + ' MB）'));
+    (before === null || after === null ? '' : '（盘上可用 ' + mb(before) + ' → ' + mb(after) + ' MB）') +
+    ' · ' + prot);
   if (failed || clipFailed) process.exit(1);
 }
 
@@ -448,14 +519,46 @@ function selfTest() {
       rmFail === null && removedNow === res2.clipDel.length && liveStillThere,
       'rmFail=' + rmFail + ' removed=' + removedNow + '/' + res2.clipDel.length + ' 活的那枚还在=' + liveStillThere);
 
+    // ---- ⑫~⑮ 受保护落点那一族（批次 523 / 队列 #333，裁定「只加出声」）----
+    var pOk = 'protected-ok';
+    touch(pOk + '/Default/History', 'x');
+    touch(pOk + '/Default/Network/Cookies', 'chaoxing');   // 故意摆成登录态的形状：只出声的射程里它也只是读数
+    var wOk = walkProtected(path.join(scratch, pOk));
+    var wAbsent = walkProtected(path.join(scratch, 'protected-nope'));
+    var fakeFs = {
+      existsSync: function () { return true; },
+      readdirSync: function () { var e = new Error('boom'); e.code = 'EPERM'; throw e; }
+    };
+    var wLock = walkProtected(path.join(scratch, pOk), fakeFs);
+    expect('⑫ 量得到那一形三样都有（体积／枚数／最新时刻），且跑完盘上还在 —— 只出声不改删除腿',
+      wOk.state === 'ok' && wOk.bytes > 0 && wOk.files === 2 && wOk.newestMs > 0 && fs.existsSync(path.join(scratch, pOk)),
+      JSON.stringify({ state: wOk.state, bytes: wOk.bytes, files: wOk.files, dirs: wOk.dirs }));
+    expect('⑬ 落点不在盘上必须落 absent、bytes 保持 -1，⛔ 塌进「0 MB／0 枚」（§2 第 12 条）',
+      wAbsent.state === 'absent' && wAbsent.bytes === -1 && wAbsent.files === -1,
+      JSON.stringify(wAbsent));
+    expect('⑭ 顶层读不动（注入 EPERM 那一形）单独落 unreadable 且带成因，⛔ 读成「没有」',
+      wLock.state === 'unreadable' && wLock.bytes === -1 && /EPERM/.test(wLock.why), JSON.stringify(wLock));
+    var wLine = protReadout([{ label: 'ok台', r: wOk }, { label: 'no台', r: wAbsent }, { label: 'lock台', r: wLock }]);
+    var wSegs = wLine.split(' ； ');
+    expect('⑮ 三格共用同一串印法，且只有量到那一格印得出读数 —— absent／unreadable 两格一个 MB 字样都不许带（⛔ 印成 0.0 MB 就是"没量到"冒充"量到很小"）',
+      wSegs.length === 3 && /MB/.test(wSegs[0]) && /最新 \d{4}-\d{2}-\d{2}T/.test(wSegs[0]) &&
+      /盘上没有/.test(wSegs[1]) && !/MB/.test(wSegs[1]) && /零字节/.test(wSegs[1]) &&
+      /读不出/.test(wSegs[2]) && !/MB/.test(wSegs[2]) && /EPERM/.test(wSegs[2]),
+      JSON.stringify(wSegs));
     // 机器可读那一行（口径同名单自证的 PS1-SELFTEST）：第 33 号闸读这一行，不抄散文。
     console.log('CLIP-SELFTEST del=' + res2.clipDel.length + ' alive=' + res2.clipAlive +
       ' unknown=' + res2.clipUnknown + ' shape=' + res2.clipShape +
       ' removed=' + removedNow + ' keptalive=' + (liveStillThere ? 1 : 0) + ' realalive=' + res.clipAlive);
+    console.log('PROT-SELFTEST state=' + wOk.state + ' bytes=' + wOk.bytes + ' files=' + wOk.files +
+      ' newestiso=' + (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(localIso(wOk.newestMs)) ? 1 : 0) +
+      ' absentbytes=' + wAbsent.bytes + ' lockwhy=' + (/EPERM/.test(wLock.why) ? 1 : 0) +
+      ' stillThere=' + (fs.existsSync(path.join(scratch, pOk)) ? 1 : 0) +
+      ' linecells=' + (protReadout([{ label: 'ok台', r: wOk }, { label: 'no台', r: wAbsent }, { label: 'lock台', r: wLock }]).split(' ； ').length));
+
 
     var bad = results.filter(function (r) { return !r.ok; });
     console.log('自检：' + (results.length - bad.length) + ' / ' + results.length +
-      ' 格通过（假 profile 六枚 + 剪贴板残片五枚，逐闸对照，闸 1 的两半各一格）');
+      ' 格通过（假 profile 六枚 + 剪贴板残片五枚 + 受保护落点三枚，逐闸对照，闸 1 的两半各一格）');
     if (bad.length) {
       bad.forEach(function (b) { console.log('  未通过：' + b.label + ' —— ' + b.detail); });
       selfBad = true;

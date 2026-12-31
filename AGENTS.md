@@ -33,7 +33,7 @@ npm run e2e       # 真实 Edge 功能交叉检验（178 个场景 / 1950 项）
 
 开工前先跑 `node tools/check-concurrency.js --session=<本会话号>`（加 `--task=#NN` 问归属、`--recheck` 复跑对账）。**EXIT=0 才继续；EXIT≠0 这一轮绝不改文件、绝不跑套件**，只读监测并简短汇报后结束。
 
-- **腿 1 —— 自报条**：`.workbuddy/main-active.stamp` 新鲜，格式写死 `<ISO 带时区>  session=<会话号>  mode=write  note=<一句话>`。那枚 ISO 是**手敲的**，必须有盘证：文本比条子 `mtime` 新出容差以上、或 mtime 量不到 ⇒ 落 `writing / stamp-uncorroborated` **撤回放行**（容差与七态现读 `grep -n "没有盘证" docs/AGENTS-why.md`）；`claimedAt=` 只挪标签不参与新鲜。窗口默认 **12 分钟**，`--window=<秒>` 与 `--window-min=<分>` 都能换，条子里那句**只能放宽不能收窄**、**封顶 180 分钟**。⚠️ **只读轮一个字都不许 touch**；要写才认领，认领完**立即回一句「已认领，预计 N 分钟内推提交」**；**收尾那一发同样不许 touch**。交回走 `--done --session=`：只删自己那一发，读不出／没带 session／登记的是别家三种一律不删。
+- **腿 1 —— 自报条**：`.workbuddy/main-active.stamp` 新鲜，格式写死 `<ISO 带时区>  session=<会话号>  mode=write  note=<一句话>`。那枚 ISO 是**手敲的**，必须有盘证：文本比条子 `mtime` 新出容差以上、或 mtime 量不到 ⇒ 落 `writing / stamp-uncorroborated` **撤回放行**（容差与七态现读 `grep -n "没有盘证" docs/AGENTS-why.md`）；`claimedAt=` 只挪标签不参与新鲜。窗口默认 **12 分钟**，`--window-min=<分>` 能换，条子里那句**只能放宽不能收窄**、**封顶 180 分钟**。⚠️ **只读轮一个字都不许 touch**；`--done` 只删自己那一发 —— 认领回话与收尾那一发逐字现读 `grep -n "条子只在真要写的时候填" docs/AGENTS-why.md`。
 - **腿 2 —— 盘上的证据**：`git status --porcelain` 当下**有脏** **且** 那些脏文件 mtime **也在窗口内**，两个同时成立才算有人在写。它只认「与 HEAD 不一致」，**别人已提交的改动量不到**。用 `--mine=<文件,…>` 把每一份点名（名单手敲，提交只 `git add` 那几份，**不许 `git add -A`**）。
 
 判定分**七格**，不许压成两态：`quiet` / `restored-not-writing` / `self-claimed` 放行；`other-reading` 放行但**单独说话不许静音**；`orphan-dirty` **只禁"把别人那份改动一起提交"**；`writing` 才是 1；`unreadable` **最保守，当有人在写**才是 2。
@@ -176,3 +176,5 @@ git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT08
 ⚠️ 反过来，**出口句自己也会烂**：`grep -n "串" <文件>` 只返回空、不报错，落笔前要真跑一发。⛔ 别拿 JS 正则读 grep，方言与 CR 口径现读 `grep -n "出口句自己也会烂" docs/AGENTS-why.md`。
 
 ### 7.12 「还原」要复量 CR 与 LF 两枚（尺restore-hygiene.js）
+
+### 7.13 台账时刻一律由脚本从 mtime 量回来、同一次钉住：⛔ 手敲、⛔ 拿 UTC 串冒充本地（尺＝第 56 项）

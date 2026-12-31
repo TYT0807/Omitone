@@ -74,6 +74,7 @@
 | `audit-ctrl-chars.js` | `node tools/audit-ctrl-chars.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 53 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**跟踪文件的文本面里有没有落进 C0 控制字符**（0x08 退格／裸 0x0D／NUL／0x1A／其余 0x00–0x1F）：批次 408 用 Python **非 raw 字符串**写反斜杠 b，转义被吃成 0x08 落进本页与 `HANDOVER.md`；批次 407 同族是一枚裸回车。这一族的特征是**所有现成的尺都读不到它** —— 编辑器看不见、grep 照旧命中那一行、`--selftest`／`--exits`／`node tools/check.js` 三道全绿。射程按文本面限定（⛔ 不限定则上岗当天点红一百多份 .png，批次 390 那一课）：白名单优先命中即照判，**NUL 嗅探只在白名单外兜底** —— 拿「含 NUL ⇒ 这是二进制」当唯一判据等于让缺陷自己给自己开豁免，往 `.md` 写进一枚 NUL 正好躲过这把尺。恒不判 TAB 与 LF，CR **只在后面不跟 LF 时**判：本仓一万八千行台账全是 CRLF，判「CR」而不是「裸 CR」会一夜之间点红全仓。红名单恰 8 格 `nul`／`backspace`／`bare-cr`／`sub`／`other-c0`／`unreadable`／`empty-face`／`git-unknown`：逐字节命中的那些给到行与列与字节偏移，读不出与空尺各占一格，谁都不许塌进「通过」或「没有这种东西」 |
 | `audit-build-claims.js` | `node tools/audit-build-claims.js`（`--json` 出机器形 / `--selftest` 逐格对照）；被 `check.js` 第 54 项调用，格数由它自己打印那一行读回来、本页不抄数 | 核**`tools/build.js` 收尾那两句「已排除 …」与「文件数 …」是不是从名单与实物拼回来的**：批次 413 那份构建日志印「以及**全部 .md**」而包里躺着 4 枚 `README.md` 共 8828 字节，改前 `grep -c "\.md" tools/build.js` 恒为 **1**、那一枚命中就是打印本身（承诺比过滤器宽）；同一趟还印「解压目录共 **136** 个」而实测 135 —— 那是剔除**之前**的累加器。判据拆**三面**，因为一面红说不出哪一头分家：**面单**读源码（那句必须引用 `EXCLUDE_EXT`、枚数必须来自从盘上走回来的那枚，`handwritten-promise`／`promise-not-from-list`／`no-print`／`no-count-print`／`count-not-from-disk`／`unreadable` 各占一格，手写承诺的扫描吃整份源码与那一块的字符串字面量两处，因为改前那形跨三条 `console.log` 链出去）；**面行**当场 `require('./build.js')` 调导出的 `isExcluded` 跑 13 例夹具（大写 `.MD`、带点的目录名、无扩展名各钉一格）—— ⛔ 尺里不许再抄一份名单，抄的那份迟早与真源分家（§2 #18）；**面物**拿现读的 zip 条目与 `dist/omitone-<version>/` 走回来的清单对名单量（`no-zip`／`no-stage-dir`／`empty-artifact`／`no-spec`／`promise-not-kept`／`two-faces-differ` 各占一格）。剥注释薄委托 `strip-comments.js` 真源，zip 解析薄委托 `audit-readme-size.js` 的 `readZipEntries`（第三份解析器就是第三个真相）。⚠️ 缺 `dist/` 时**红而不跳**：没有包就没有"用户下载到的字节"这份真源，口径同体积账本。**刻意不核**白名单该不该多一枚（打包口径由人裁）、zip 体积数字（体积账本的活）、`dist/` 新鲜度（`github-release.js` 的 `distFreshness` 在发版链上量） |
 | `audit-e2e-payload.js` | `node tools/audit-e2e-payload.js`（`--json` 出机器形 / `--selftest` 逐格对照 / `--list` 逐枚点名 / `--bare-max=N` 刀与反证用）；挂在 `check.js` 工程自检里（项号在下方专节，格数与无 payload 枚数都由它自己打印那几行读回来、本页不抄数） | 普查 e2e 里「打红时带不出 payload」的 `check(`：两把口径（跳／不跳正则字面量）各数一遍并把差集逐枚点名，地板只降不升 |
+| `audit-ledger-clock.js` | `node tools/audit-ledger-clock.js`（`--json` 出机器形 / `--selftest` 逐格对照 / `--face=<文件>` 只跑一面 / `--tolerance=MS` 换容差）；挂在 `check.js` 工程自检第 56 项，格数与面数都由它自己打印那几行读回来、本页不抄数 | 台账正文里那枚带年份带时分的时刻**不许比盘上 mtime 还新**（射程＝本轮新写的行，旧段落按史实不判）；UTC 错标、无偏移、无冒号偏移、空格分隔四种写法都归一 |
 
 `npm test` = `check` + `bench` + `itest` + `bgtest` + 下面那张表里**除沙盒与产物验收驱动之外**的全部秒级独立套件；`npm run test:all` 再加上 `e2e`。
 留在链外的只有两个 —— `sandbox`（约 297 秒的伞形件，内部另跑 baseline 与 browser-e2e 场景）
@@ -2795,6 +2796,17 @@ zip 的压缩率与体积数字（`audit-readme-size.js` 的活）；`dist/` 是
 
 **刻意不核什么**：补进去的那枚 payload 有没有诊断价值 —— 尺只保证「带得出来」，读不读得懂由人逐枚看；⛔ 拿「地板到了」当「这一维闭合」。已知边界另有两条：场景名是从 `name: '…'` 现读的近似值（运行期是 `section(scenario.name + …)` 拼的），只作定位；口径 B 的盲区是**刻意保留**的，它存在的意义只是让差集说话。
 
+## audit-ledger-clock.js
+
+**项号**：`check.js` 工程自检第 56 项（这一尺的登记面就是本页；格数与面数都由它自己打印那几行读回来、本页不抄数）。
+
+**现场来历**（2026-12-31，批次 523 / 队列 #334，裁定 C）：同一会话被咬两回 —— 第一回归属表正文里手敲的 `20:24` 与两枚 `20:38`，而板面 mtime 量回来停在 `2026-12-31T20:11:11+08:00`，**最多超前 26 分 49 秒**；第二回躺在 `#333` 那一行：收口时刻手敲成 `20:46:01`，比同轮 `utimesSync` 钉住的 `20:44:18` 还新 **1 分 43 秒**。⚠️ 本页第一版把这两回记成了「`20:46` vs `20:18`，超前 27 分钟」—— 一对没跑回来的数，正是本尺要咬的那一维，批次 523 收尾换成上面量回来的两发。历轮两把尺都问不到这一维：`check-concurrency.js` 只盯 `.workbuddy/main-active.stamp` 那一枚条子，`audit-live-pointers.js` 的 mtime 轴只到天且只出声。为什么新开一项而不是再写一枚一次性件：批次 494 那条教训同样适用于这一族 —— 普查件没有常驻尺就必然「数过一次就算收口」（§5 判据自指＝永远绿的空尺）。
+
+**射程**：只判**本轮新写的行**。跟踪文件走 `git diff HEAD -U0` 的 `+` 行，工作区干净时退 `git show HEAD --format= -U0` 取最近那一发；`.workbuddy/partners/board.md` 是 gitignore 的，取**最后一个** `^## ` 节。旧段落按史实留着不判 —— 拿今天的口径去追认上个月写下的时刻，只会逼下一轮把历史改掉（同 `AGENTS.md` 顶部那句「只追加不回改」）。
+
+**四个出口各占一格**：`clean` / `ahead`（exit 1）/ `empty-scan`（本轮没写时刻，单独出声，⛔ 塌进「查过且干净」）/ `unreadable`（面全读不出，exit 2）。只有带年份带时分的字面量参与判定；无年份短形与只有日期的那一枚**只报不判**，各占自己的数。偏移认 `Z`、`+08:00`、`+0800`、空格分隔形，无偏移按本机时区 —— 所以「本地墙上时钟错标成 `Z`」那一形会超前整整一枚时区差，当场咬。
+
+**刻意不核什么**：时刻与真实事件的先后（尺只保证正文不许比盘新，不保证那一发真在那一刻发生）；`--tolerance=` 默认 2000ms 只为兜秒级舍入，⛔ 拿它当「迟到几分钟也算数」；⛔ 用摘掉第 56 项或放宽容差绕开这一格。现行做法是**由脚本从本地 getter 与 `statSync().mtime` 量回来再拼进正文、并用同一次 `utimesSync` 钉住**（AGENTS §1.05），不是改判据。
 ## fix-bom.js
 
 默认只报告，`--write` 才落盘。
