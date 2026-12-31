@@ -3501,6 +3501,10 @@ function checkSafedocGuard() {
 // （`tools/README.md` 现场躺着那样一发，54 行不再渲染）。这一族**同一条尺**（`audit-md-tables.js`
 // 里那台跳表格用的围栏状态机），不新开自检项 —— 口径同批次 148 / 151 / 157 / 168 / 184 / 191。
 //
+// 批次 524 / 队列 #335 起，**同一条尺**还管「bullet 粘在上一行句末后面」那一族（`CHANGELOG.md` 批次 522
+// 那一节的发布腿就是这么躺了九个批次：GitHub 只渲染出前一条 `<li>`、那半条在页面上不存在，而台账那一族
+// 的行首锚点对它恒不可见）。仍然**不新开自检项** —— 口径同上。
+//
 // ⚠️ 期望数字在**这里**各写一份，不照抄 `audit.SELF_TEST[].want`（同第 24 项的规矩：
 // 照抄的话，把 want 改成实际值就能让自检永远绿）。而**要报与不报各几格**不在这里手抄 ——
 // 由审计自己的 `cellCensus()` 现场读回，并且「期望表的名单」与「审计的格子」**逐名对账**，
@@ -3536,7 +3540,15 @@ function checkMarkdownTables() {
     // 围栏配对那一族（批次 296 / 队列 #105）：两格各钉一半 —— 摘掉"文末还开着就报"红前一格，
     // 摘掉"同种符才算闭合"（闭合那一支）红后一格。
     '围栏开了到文末没关 → 要报': 1,
-    '围栏成对且末行就是闭合 → 不报': 0
+    '围栏成对且末行就是闭合 → 不报': 0,
+    // 粘连 bullet 那一族（批次 524 / 队列 #335）：**四格阴性各钉自己那道闸**（行内代码打码、表格行不参与、
+    // 围栏跳过、判据不许放宽成「任何 `-` 都要在行首」），两格阳性分别钉「逐处报」与「至少抓到一处」。
+    'bullet 粘在上一行句末后面 → 要报': 1,
+    '同一枚 bullet 写在行首 → 不报': 0,
+    '那一形只出现在行内代码里 → 不报': 0,
+    '那一形在围栏代码块里 → 不报': 0,
+    '那一形在表格行里 → 不报': 0,
+    '同一行粘连两处 → 要报两条': 2
   };
 
   var cells = audit.SELF_TEST || [];
@@ -3618,8 +3630,9 @@ function checkMarkdownTables() {
   // 报出来的是「反向验证没过」，人得自己反推到底哪儿坏了。
   if (res.problems.length) {
     fail('公开文档里有 ' + res.problems.length +
-      ' 处表格列数与表头不一致，或有围栏到文末没闭合（GitHub 把前者渲染成溢出的多列、把后者后面的整篇渲染成代码；' +
-      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、多余的围栏删掉）：\n      ' +
+      ' 处表格列数与表头不一致、有围栏到文末没闭合、或把一枚 bullet 粘在上一句的句末后面' +
+      '（GitHub 把前者渲染成溢出的多列、把后者后面的整篇渲染成代码、把第三者压进前一条 `<li>` 里）；' +
+      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、多余的围栏删掉、粘着的 bullet 在句末断开让它回到行首）：\n      ' +
       audit.summarize(res).join('\n      '));
     return;
   }
@@ -3722,6 +3735,46 @@ function checkMarkdownTables() {
     return;
   }
 
+  // 第五刀：**把一枚真 bullet 粘到上一句正文的句末后面**（批次 524 / 队列 #335）。
+  // 与前面四刀同一条规矩：拿**整份 README** 注入、判据是**增量恰好 1 条**且**点名 kind=glued 落在粘住那一行** ——
+  // 只拿合成夹具自证的话，"扫描器只对短文本有效"这一类坏法照样绿（§5 判据自指那一族）。
+  var outside = [];
+  var gFence = null;
+  for (var q = 0; q < rlines.length; q++) {
+    var qm = /^\s*(`{3,}|~{3,})/.exec(rlines[q]);
+    if (qm) {
+      var qk = qm[1].charAt(0);
+      if (!gFence) gFence = qk; else if (gFence === qk) gFence = null;
+      outside[q] = false;
+      continue;
+    }
+    outside[q] = !gFence;
+  }
+  var gluedAt = -1, gluedBullet = -1;
+  for (var w = 1; w < rlines.length; w++) {
+    if (!outside[w] || !/^- \*\*./.test(rlines[w])) continue;
+    var v = w - 1;
+    // 往回找最近的一行**散文**：空行、表格行、别的列表项、编号项、标题都不当"上一句"
+    while (v >= 0 && (rlines[v].trim() === '' || /^\s*(\||[-*+]|\d+\.|#)/.test(rlines[v]))) v--;
+    if (v >= 0 && outside[v]) { gluedAt = v; gluedBullet = w; break; }
+  }
+  if (gluedAt < 0) {
+    fail('反向验证第五刀要一枚「前面有一行散文、自己是 `- **` 起头」的 README 真 bullet，正文（围栏之外）里找不出 —— ' +
+      '那一刀不能省，省了「bullet 粘在上一句句末」这一族就没人自证（真源现在 ' + cen.total + ' 格对照全过，但对照夹具证明不了真文档）');
+    return;
+  }
+  var gluedRows = rlines.slice(0);
+  gluedRows[gluedAt] = gluedRows[gluedAt].replace(/\s+$/, '') + '。' + gluedRows[gluedBullet];
+  var gluedRes = audit.scanText(gluedRows.join("\n"));
+  var gluedOnRow = gluedRes.filter(function (p) { return p.kind === 'glued' && p.line === gluedAt + 1; }).length;
+  if (gluedRes.length !== before + 1 || gluedOnRow !== 1) {
+    fail('文档表格审计对「bullet 粘在上一句句末后面」这一族没抓到：把 README.md:' + (gluedBullet + 1) +
+      ' 那一枚行首 bullet 粘到第 ' + (gluedAt + 1) + ' 行那句正文的句末后面，应恰好在原本 ' + before +
+      ' 条之上多报 1 条并点名粘住的那一行，实际共报 ' + gluedRes.length + ' 条、落在该行 ' + gluedOnRow + ' 条 —— ' +
+      '批次 522 那一节的发布腿就是这个形状，在 HEAD 里躺了九个批次，而它在页面上从来没有成为过一条');
+    return;
+  }
+
   // ---- 文档里那句手抄的格数要对着 cellCensus() 比 ----
   // 这一族的历史形状是「文档写 11 格、审计实际 12 格」活了很久（批次 142 同族：
   // 数格子的尺只比代码里的下限，量不到散文里手抄的那个数）。真源由 `cellCensus()` 交出，
@@ -3761,10 +3814,11 @@ function checkMarkdownTables() {
     return;
   }
 
-  pass('公开文档表格列数一致、围栏成对（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；' +
-    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文真表下四刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
+  pass('公开文档表格列数一致、围栏成对、bullet 都在行首（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；' +
+    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文的真表与真 bullet 下五刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
     '行尾竖线外续句子）落在 README.md:' + (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' +
-    (twoRow + 3) + '，第四刀（文末孤围栏）报在第 ' + fenceLine + ' 行；' +
+    (twoRow + 3) + '，第四刀（文末孤围栏）报在第 ' + fenceLine + ' 行，第五刀（把 README.md:' + (gluedBullet + 1) +
+    ' 那枚 bullet 粘到上一句句末）报在第 ' + (gluedAt + 1) + ' 行；' +
     'tools/README.md 那 ' + claims.length + ' 处手抄格数与 cellCensus 逐字对上）');
 }
 

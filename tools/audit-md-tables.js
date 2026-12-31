@@ -38,6 +38,16 @@
  * 判据要"夹着的那一行本身正好是表头格数 **且** 表在它后面真的接着写"两条同时成立，
  * 单一条会把散文里的竖线成片报红。
  *
+ * ⚠️ **「bullet 粘在上一行行中间」那一族（批次 524 / 队列 #335）**：`CHANGELOG.md` 批次 522 那一节里
+ * 「`- **发布腿（六件套⑥，收口后同轮补记）**`」整枚粘在上一枚 bullet 的句末后面（登记时磁盘第 43 行偏移 112，
+ * 全篇唯一一枚，从批次 522 那一发提交起就带在 HEAD 里）。**渲染那一维是拿 GitHub 自己的接口证的**
+ * （`POST /markdown`，只发合成形状、没发台账正文）：同样两句拆开写回 **2 枚 `<li>`**，粘着写只有 **1 枚**、
+ * 那个 `。- ` 留成字面 —— 也就是后半条在用户读到的那一页上**不存在**。这一族与表格那一族同形：
+ * 不进任何测试、只在网页上看得见。它还**躲得过台账那一族的行首锚点**（出口句 `grep -n "I4D_MARK_RE = " tools/check.js`
+ * 现读到的那一枚以 `^` 起头，粘在行中间的写法对它恒不可见）。
+ * 落点仍然**不新开自检项**：复用 `scanText` 里那台围栏状态机，另加两条防误报的闸（行内代码先打码、表格行不参与），
+ * 每道闸各有一格对照钉着。
+ *
  * ⚠️ **口径比 GFM 窄，是有意的**：GFM 也认「不以竖线开头的表头行」（只要下一行是分隔行），
  * 这种写法本审计**不报**。放宽到那一步就会把 README 里的 ASCII 图与正文里的竖线成片报红，
  * 而假红的代价不是多一行输出，是人开始忽略这条守卫。**宁窄勿宽**：
@@ -99,6 +109,24 @@ function isSeparator(line) {
 }
 
 /**
+ * 一枚 bullet「粘在上一句的句末后面」的所有落点，返回 `[{at}]`；`at` 是**剥掉行内代码之后**那一串里 `-` 的偏移。
+ *
+ * 判据刻意做窄，三条同时成立才算：① 前面紧挨着的是**句末标点**（`。：；！？`，允许一枚右引号／右括号与空格、制表）；
+ * ② 跟着的是 `-`（可多枚）再一个空格；③ 空格后面还有非空、非 `-` 的东西（`- ` 后面什么都没有就是行尾的破折号尾巴）。
+ * ⚠️ **行内代码先打码**：本仓库写「现场原话」的规矩是反引号包住，而粘连形自己就常被引用在台账与工具页里
+ * （本轮 CHANGELOG 与本文件都在引用它）—— 不打码的话，一条描述这个 bug 的文档会把自己的守卫点红。
+ * ⛔ 因此 `at` 是剥码后的口径，只用来指位置，不当原文偏移用。
+ */
+function glueHits(line) {
+  var masked = String(line).replace(/`[^`]*`/g, ' \u00b7 ');
+  var hits = [];
+  var re = /([。：；！？][”’』）」]?)([ \t]*)(-+ )([^ \t-])/g;
+  var m;
+  while ((m = re.exec(masked))) hits.push({ at: m.index + m[1].length + m[2].length });
+  return hits;
+}
+
+/**
  * 扫一份 markdown 文本，返回「列数和表头不一致」「表被一行截断」「围栏到文末没闭合」的行说明
  * （带**这份文本里的**行号）。
  * @param {string} text
@@ -119,7 +147,23 @@ function scanText(text) {
       continue;
     }
     if (fence) { i++; continue; }
-    if (!/^\s*\|/.test(lines[i])) { i++; continue; }
+    if (!/^\s*\|/.test(lines[i])) {
+      // 粘连 bullet 那一族（批次 524 / 队列 #335）：走到这里说明这一行**不是**表格行、也不在围栏里（上面两道已过滤），
+      // 那它就是正文 —— 正文里任何「句末标点 + `- `」都是把一枚列表项塞进了前一句的段落里。
+      glueHits(lines[i]).forEach(function (g) {
+        out.push({
+          line: i + 1,
+          cells: 0,
+          headCells: 0,
+          headLine: 0,
+          kind: 'glued',
+          tail: '句末后第 ' + g.at + ' 字（剥行内代码后的口径）',
+          text: String(lines[i]).trim().slice(Math.max(0, g.at - 22), g.at + 46)
+        });
+      });
+      i++;
+      continue;
+    }
 
     var start = i;
     var rows = [];
@@ -244,7 +288,23 @@ var SELF_TEST = [
   { name: '围栏开了到文末没关 → 要报', want: 1,
     text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n```bash\nnode tools/x.js\n' },
   { name: '围栏成对且末行就是闭合 → 不报', want: 0,
-    text: '```bash\nnode tools/x.js\n```' }
+    text: '```bash\nnode tools/x.js\n```' },
+  // 粘连 bullet 那一族（批次 524 / 队列 #335）：**四格阴性各钉一道闸，少一格那道闸就没人管** ——
+  // 摘掉「行内代码先打码」红「那一形只出现在行内代码里」；摘掉「表格行不参与」红「那一形在表格行里」；
+  // 摘掉围栏跳过红「那一形在围栏代码块里」（复用上面**同一台**状态机）；把判据放宽成「任何 `- ` 都得在行首」
+  // 红「同一枚 bullet 写在行首」；把「逐处报」写成「每行只报一条」红「同一行粘连两处」。
+  { name: 'bullet 粘在上一行句末后面 → 要报', want: 1,
+    text: '- **甲**：一句。\n这行是正文，收尾一句。- **乙**：另一句。\n' },
+  { name: '同一枚 bullet 写在行首 → 不报', want: 0,
+    text: '- **甲**：一句。\n- **乙**：另一句。\n' },
+  { name: '那一形只出现在行内代码里 → 不报', want: 0,
+    text: '台账里写成 `。- **乙**` 那种形就是坏了。\n' },
+  { name: '那一形在围栏代码块里 → 不报', want: 0,
+    text: '```\n说明一句。- **乙**：反例演示\n```\n' },
+  { name: '那一形在表格行里 → 不报', want: 0,
+    text: '| a | b |\n| --- | --- |\n| 甲。- **乙** | 2 |\n' },
+  { name: '同一行粘连两处 → 要报两条', want: 2,
+    text: '一句。- **甲**：正文；二句：- **乙**：正文。\n' }
 ];
 
 /** 跑逐格对照，返回不合格的那些（空数组 = 自证通过）。 */
@@ -312,6 +372,11 @@ function summarize(r) {
       return p.file + ':' + p.line + ' —— 这一行开的围栏（' + p.text + '）**到文末都没有闭合**（' +
         p.tail + '）：GitHub 把后面整篇渲染成一坨代码，标题、表格、列表全都不再是 markup。';
     }
+    if (p.kind === 'glued') {
+      return p.file + ':' + p.line + ' —— 这一行把一枚 bullet **粘在上一句的句末后面**（' + p.tail +
+        '）：GitHub 只渲染出前一条列表项，那个 `-` 是字面字符，后半条在页面上**不存在**（在句末断开、让它回到行首）：' + p.text;
+    }
+
     if (p.kind === 'broken') {
       return p.file + ':' + p.line + ' —— 这一行**缺行首竖线**，表在这里断开（' + p.tail +
         '），表头在第 ' + p.headLine + ' 行：' + p.text;
@@ -350,13 +415,14 @@ if (require.main === module) {
     process.exit(2);
   }
   console.log('  ✅ ' + cen.total + ' 格对照全过（' + cen.red + ' 格要报、' + cen.green + ' 格不报：' +
-    '未转义竖线、行尾外溢、断表、围栏没闭合要报；转义、围栏代码块内的表样行、无分隔行的正文、' +
-    '合法省略行尾竖线、散文里的竖线、格数对得上但表没接着写、围栏成对都不报）');
+    '未转义竖线、行尾外溢、断表、围栏没闭合、bullet 粘在上一句句末后面要报；转义、围栏代码块内的表样行、无分隔行的正文、' +
+    '合法省略行尾竖线、散文里的竖线、格数对得上但表没接着写、围栏成对都不报；粘连形写在行内代码／围栏／表格行里、' +
+    '以及 bullet 本来就在行首，也都不报）');
   if (asJson) {
     console.log(JSON.stringify({ files: res.files, problems: summarize(res) }, null, 2));
   } else if (res.problems.length) {
     console.log('');
-    console.log('⚠️ ' + res.problems.length + ' 处的表格列数或围栏配对不对（GitHub 会把整行渲染成溢出的多列，' +
+    console.log('⚠️ ' + res.problems.length + ' 处的表格列数、围栏配对或 bullet 行首不对（GitHub 会把整行渲染成溢出的多列，' +
       '或把孤围栏后面到文末整篇渲染成代码）：');
     summarize(res).forEach(function (x) { console.log('   ' + x); });
     console.log('');
@@ -367,9 +433,10 @@ if (require.main === module) {
     }
     if (kinds.broken) { console.log('   改法：给那一行补回**行首竖线**（缺了它 GFM 当场收表，后面整段不再是表）。'); }
     if (kinds.fence) { console.log('   改法：删掉那一行多余的围栏符，或在正文末尾补上闭合的那一发 ```。'); }
+    if (kinds.glued) { console.log('   改法：在句末那个标点后面断开，让 `- **…` 独占一行、回到行首（粘着的写法在页面上不成列表项）。'); }
     process.exit(1);
   } else {
-    console.log('  ✅ 全部表格每行的列数都与表头一致，且每一块围栏都在文末之前关上了');
+    console.log('  ✅ 全部表格每行的列数都与表头一致、每一块围栏都在文末之前关上了，且没有一枚 bullet 粘在上一句的句末后面');
   }
   process.exit(0);
 }
