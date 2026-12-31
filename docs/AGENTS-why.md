@@ -4182,3 +4182,18 @@ SW 里 `fetch(chrome.runtime.getURL('background.js'))` → 切出函数原文 �
 
 **为什么下沉**：§7.4 的**标题**已经把拦线口径写满了 —— 「令牌经**环境变量**传入在本机不可靠 —— 走文件」，动手的人照标题执行即可；正文那句是**当年踩坑的现场记录**（含「别去查为什么是空的」这条省工提示），属于本文件反复定义的那类"现场叙述"。实测：把这一行换成指针后 `node tools/check.js` 退出码 0，第 44 项令牌跨页对账不受影响（对账要的是同页那句现行口径，标题与 §7.5 那两条都在原位）。原位写成 `令牌经环境变量读空是本机特性，原文见存档 §7.4。`。**现读**：`grep -n "读到空值" docs/AGENTS-why.md` 命中本节。
 
+### 原第 161 行（§7.8）：落点名单只有三台，仓库根那台 1.1G 的持久 profile 没人写下来 —— 搬出前的 §7.8 正文完整原文
+
+搬出前 §7.8 正文的完整原文是：
+
+> **`.workbuddy/real-edge-profile`** = CDP 9334 现场浏览器，带登录态，**跑着时整个不许动**；`probe-profile`、`miniwin-profile` 与 `%LOCALAPPDATA%\Temp\omitone-e2e-*` = 一次性台，只删组件缓存、留 `Default/`（身份只在 `Default/Network/Cookies`，不许碰）。
+
+**为什么下沉**：这一轮要塞进 §7.8 的那半句说的是「第四台」，而门面当时的余量只有 **22 字**（体量尺现跑印「含 CR=…，余 22」，数字每轮复量）—— 规矩写死不许靠删判据或改写措辞腾位，只许靠下沉。搬走的是括号里那句**身份写在哪儿**：它在本节上方已经逐字写过一份 ——「唯一的身份在 `Default/Network/Cookies`，那个不许碰」，留在门面就是同一件事两本账（§2 第 18 条）。原位留下的拦线口径是两句：那一台是**持久台**、**不许自动清**，外加一条指得到路的存档指针。
+
+**批次 522 落进来的那一维**（全部现读于 2026-12-31 那一发只读排查轮，⛔ 抄旧数）：
+
+- 仓库根躺着第四台 Edge profile —— **`.debug-profile`**，体量 **1.1G**（`Default/` 618M／`component_crx_cache` 202M／`ProvenanceData` 169M／其余零头），newest 文件 **2026-11-30 22:22**，也就是**一个多月没人动**。
+- 用它的那扇门是 `tools/debug-live.js`（出口句 `grep -n "PROFILE = path.join" tools/debug-live.js`），远程调试端口 **9333**、`OMITONE_DEBUG_PORT` 可覆盖（出口句 `grep -n "OMITONE_DEBUG_PORT" tools/debug-live.js`）—— **不是** §1.06 那台 9334 实战浏览器。`package.json` 里没有任何脚本指向那扇门（`grep -n "debug-live" package.json` 现读 **0** 枚，这一格是"没有"，不是"没查到"），那扇门自己最后一次改动是建仓那一发（`git log -1 -- tools/debug-live.js` 现读 **2026-09-16**）。
+- ⚠️ **最坏的组合在这儿**：它已经被一把闸要求**在册** —— `tools/scratch-dirs.js` 的 `REQUIRED` 名单里有 `.debug-profile`（出口句 `grep -n "REQUIRED = " tools/scratch-dirs.js`），意思是「递归走查的尺必须跳过它」。名单认它、门面名单不认它 ⇒ 它既不进任何体检读数，又正好落在「看起来像残留」的形状上。
+- ⛔ **动作腿不许默认删**：`.debug-profile/Default/Network/Cookies` 在场，那是扫码登录态。§7.9 那三层（跑完自动清／手工入口／第 33 号闸）的射程是 `%LOCALAPPDATA%\Temp\omitone-e2e-*` 与 `.workbuddy/` 那三台命名 profile，**结构上碰不到仓库根这一台** —— 所以缺的从来不是「再清一次」，是「名单少一枚」这件事没人说出口。
+- 留（当持久登录态）还是收（拿回 1.1G）归用户裁；本轮只把**别把它当残留**这一维写上门面，⛔ 替用户删。

@@ -158,7 +158,7 @@ git -c credential.helper= push "https://x-access-token:${TOKEN}@github.com/TYT08
 `new Function` 必死。正解是**换证法不是换判据**：SW 里用 `crypto.subtle.digest('SHA-256', …)` 与磁盘那份比。尺落在 `npm run sw-rev`（真源 `tools/sw-loaded-rev.js`，只读）：八格，**读不出永远不许读成 `stale`**。
 
 ### 7.8 沙盒／探针多开的 Edge 会把盘吃光 —— 清理前先分清「组件缓存」与「登录态」
-**`.workbuddy/real-edge-profile`** = CDP 9334 现场浏览器，带登录态，**跑着时整个不许动**；`probe-profile`、`miniwin-profile` 与 `%LOCALAPPDATA%\Temp\omitone-e2e-*` = 一次性台，只删组件缓存、留 `Default/`（身份只在 `Default/Network/Cookies`，不许碰）。
+**`.workbuddy/real-edge-profile`** = CDP 9334 现场浏览器，带登录态，**跑着时整个不许动**；仓库根 `.debug-profile` = 第四台，**不许自动清**；`probe-profile`、`miniwin-profile` 与 `%LOCALAPPDATA%\Temp\omitone-e2e-*` = 一次性台，只删组件缓存、留 `Default/`。
 
 ### 7.9 临时测试浏览器跑完就清 ——「可手动删除」已经变成一条命令加一道闸
 三层缺一层就回到「没人删」：**跑完自动清**（runner 收尾 → `tools/clean-e2e-profiles.js --apply --quiet`，不抛、自带超时）；**手工入口** `npm run clean:profiles`（真删，另有 `:dry` / `:selftest`）；**闸**是第 33 号闸。⛔ 不许扩成 `.workbuddy/` 那三台命名 profile。⚠️ 「没动」三种成因分开印（#12)。
