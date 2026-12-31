@@ -1,4 +1,4 @@
-var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
+var OMITONE_CODE_REV_BRIDGE = '6eff5d9b76';
 /**
  * Content bridge for Omitone.
  * Injects the bundled page runtime and proxies extension APIs into page context.
@@ -1193,6 +1193,8 @@ var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
     const questions = payload && payload.questions ? payload.questions : [];
     const kind = String((payload && payload.kind) || '');
     const paperKind = String((payload && payload.paperKind) || '');
+    // §2 #18：「这一趟是不是章节测验的整卷」下面两处 await 都要问，只在这里算一次。
+    const isQuizPaperRequest = kind === 'paper' && paperKind === 'quiz';
     const config = await loadConfig();
     // 把这次请求归进三个场景之一（刷课 / 测试 / 考试），再把它那段区间**临时挂**到 effConfig 上。
     // 为什么要挂住而不是就地算参数：下游三处（参数映射 / max_tokens 抬升 / 日志 describe）
@@ -1418,7 +1420,14 @@ var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
     // ⚠️ 只对 `truncated` 拆 —— 普通解析失败/网络失败拆了也是白拆，还多花钱。
     const requestChunkWithSplit = async (entries, depth, labelOverride) => {
       if (permanentFailure) return false;
-      const result = await requestAnswersWithRetry(effConfig, entries.map((entry) => entry.question));
+      quizPaperFlightEnter(isQuizPaperRequest);
+      let result = null;
+      try {
+        result = await requestAnswersWithRetry(effConfig, entries.map((entry) => entry.question));
+      } finally {
+        // 抛错也要落回：飞着的数挂住 = 窗从此每 120 秒才说一次真话（§2 #13 同族）
+        quizPaperFlightLeave(isQuizPaperRequest);
+      }
       if (result && result.permanentError) permanentFailure = result;
       if (result && result.success && Array.isArray(result.data)) {
         sawResponse = true;   // 有应答（即使随后因长度不符被整批丢弃）
@@ -1517,7 +1526,13 @@ var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
             count: unfilled.length,
             total: questions.length
           });
-          const refill = await requestAnswersWithRetry(effConfig, unfilled.map((entry) => entry.question));
+          quizPaperFlightEnter(isQuizPaperRequest);
+          let refill = null;
+          try {
+            refill = await requestAnswersWithRetry(effConfig, unfilled.map((entry) => entry.question));
+          } finally {
+            quizPaperFlightLeave(isQuizPaperRequest);
+          }
           if (refill && refill.permanentError) permanentFailure = refill;
           if (refill && refill.success && Array.isArray(refill.data)) {
             mergeAnswers(unfilled, refill, 'refill');
@@ -1837,6 +1852,16 @@ var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
   const PAPER_PANEL_HOLD_MS = 60000;
   let paperPanelLiveUntil = 0;
   let paperQuizJobLiveUntil = 0;
+  // 批次 519（队列 #307 的 B 型）：窄窗原来只有两枚来源，而它们**都在请求发出之前**
+  // —— `llm_request direct` 开闸，`llm request chunk` 在 `await` 前一行续期。一题一批
+  // 单趟最坏 240 秒（页面那一发 `bridgeSend(..., 240000)` 写死在 `70-quiz-flow.js`），
+  // 于是慢批必然走到「模型还在答、窗先到点」。本轮盘测把页面侧测验链去重后 104 发日志逐喂面板
+  // （判据已转正进 `tools/integration-test.js` 的 519-F 那一格，复现跑 `npm run itest`）：**续期一枚都没有**。
+  // 所以补第三枚来源：这一卷的请求**正在飞**这件事本身。⛔ 不是把 `PAPER_PANEL_HOLD_MS` 拉长 ——
+  // 那会把 344-E 钉的「真卡住的卷子到点仍把话说回来」一起废掉。这里只多给**一个窗长**，到点照样说话。
+  let quizPaperFlight = 0;
+  function quizPaperFlightEnter(isQuizPaper) { if (isQuizPaper) quizPaperFlight += 1; }
+  function quizPaperFlightLeave(isQuizPaper) { quizPaperFlight = isQuizPaper && quizPaperFlight > 0 ? quizPaperFlight - 1 : quizPaperFlight; }
   // 批次 291（队列 #99）：「这一会儿挑不出可跑的任务点」那一族，**面板分支与静音判据共用同一把尺** ——
   // 两处各写一份正则的话，一旦漂移症状与没改之前一模一样、且没有任何一条测试会红（§2 #18）。
   // 生产那五句的出处：`src/page/62-tasks-run.js:730`（warn）、`src/page/60-tasks-detect.js:1916/2434/2570/2576`。
@@ -1861,6 +1886,13 @@ var OMITONE_CODE_REV_BRIDGE = 'db0e7722d9';
     }
     // 窄窗（章节测验的卷子）：**只**按住「暂时没活」那一族，进度那四句照旧点名面板。
     if (Number(paperQuizJobLiveUntil) > Date.now()) return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
+    // 批次 519：窗到点、可这一卷的请求还在飞 —— 这一格仍是「卷子在路上」，不是「没活干」。
+    // 三个约束：① 只多给一个窗长（⛔ 无限期按住 = 永久静音，344-E 那格会红）；
+    // ② 必须**曾经开过窗**（`paperQuizJobLiveUntil > 0`）—— 交卷关窗把它归零，之后主循环
+    //    说「扫描任务点」是真话，不许被一枚还在飞的补问请求复活（344-F 钉的就是这一格）；
+    // ③ 只窄窗吃这一格，宽窗（作业/考试）照旧 —— 本轮用户裁的是 B 型，A 型与宽窗不动。
+    if (quizPaperFlight > 0 && Number(paperQuizJobLiveUntil) > 0 &&
+      Date.now() <= Number(paperQuizJobLiveUntil) + PAPER_PANEL_HOLD_MS) return NO_RUNNABLE_JOB_RE.test(String(msg || ''));
     return false;
   }
   // 批次 291（队列 #99）：窗口活着时，「暂时没活」这一族**连 warn 都不许点名面板**。

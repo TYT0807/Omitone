@@ -508,7 +508,11 @@ function extractPanelClassifier(text) {
     return { fn: null, at: at, err: '' };
   }
   try {
-    return { fn: new Function(text.slice(at.clsStart, at.fnEnd + 4) + '\n  return runtimeLogToStatus;')(), at: at, err: '' };
+    // 批次 519：把「这一卷还在飞」那枚开关随函数一起交回测试台 —— 它是同一个闭包里的可变状态，
+    // 与两枚窗同一规矩（测试不许自己另造一份窗）。挂不上（有人改了函数名）时 519 一族
+    // 当场点名：⛔ 不许让「没挂上」读成「这一格没测」。
+    return { fn: new Function(text.slice(at.clsStart, at.fnEnd + 4) +
+      '\n  runtimeLogToStatus.paperFlight = { enter: quizPaperFlightEnter, leave: quizPaperFlightLeave };\n  return runtimeLogToStatus;')(), at: at, err: '' };
   } catch (e) {
     return { fn: null, at: at, err: String(e && e.message) };
   }
@@ -16018,6 +16022,185 @@ async function testQuizSubmitRecoveryWiring() {
     JSON.stringify({ regex: reLit496, scanned: scanned496, hits: hit496,
       info: infoHits496.map(function (h) { return h.msg; }),
       unreadable: miss496, dynamicArgs: dynArgs496, stripper: !!strip496 }));
+
+  /* ---- 批次 519（队列 #307 的 B 型）：一题一页的测验页上，那枚窄窗**续不续得上** ----
+   * 板上原话要量的那一发：「窄窗开得到但只续 60 秒，要量换页那一拍续不续得上」。盘上量回来的形状：
+   *   ① 开闸只 `llm_request direct`（测验档），续期只 `llm request chunk` —— 而这两发**都在 await 之前**
+   *      （`content.js` 里那句 chunk 日志写在 `await requestChunkWithSplit(...)` 上一行）；
+   *   ② 一题一批单趟最坏 240 秒（页面那一发 `bridgeSend(..., 240000)`，`70-quiz-flow.js` 里写死），
+   *      于是「模型还在答、窗先到点」是结构必然，不是偶发；
+   *   ③ 页面侧测验链去重后一百余发**没有一枚**能把这枚窗往后推（519-F 钉住这件事）。
+   * 所以补第三枚来源：请求**正在飞**。⛔ 修法不是把 `PAPER_PANEL_HOLD_MS` 拉长 —— 那会把 344-E
+   * 钉的「真卡住的卷子到点仍把话说回来」一起废掉；这里只多给一个窗长，519-C 就是那枚尽头。
+   * ⚠️ 本轮⛔ 没动 A 型（`kind:'popup'`）与宽窗：用户裁的是 B 型，519-E 钉住宽窗没被牵连。
+   * ⚠️ 现场那一格是 `needs-live-session`（本轮收尾那一发 `npm run field-bridge` = `verdict=port-down`，
+   *    本轮交的是**盘上量得到的那一半**：「换页那一拍是不是顶层导航」要扫码之后再量（那枚窗跨导航会归零，是另一件事、另一个代价）。 */
+  var realNow519 = Date.now;
+  var T519 = 1791000000000;
+  var clk519 = T519;
+  Date.now = function () { return clk519; };
+  var k519 = null;
+  try {
+    var fly = function (p) { return p && p.paperFlight ? p.paperFlight : null; };
+    // A：到点仍在飞 —— 那一族不点名，非族那句与 error 级照旧说话
+    clk519 = T519;
+    var pA = mkPanel(); var fA = fly(pA);
+    pA('info', 'llm_request direct', { questionCount: 1, kind: 'paper', paperKind: 'quiz' });
+    clk519 = T519 + HOLD_MS;
+    if (fA) fA.enter(true);
+    var aJob = sayTo(pA, 'warn', 'study no runnable job', { attachments: 0 });
+    var aOther = sayTo(pA, 'warn', 'quiz submit alert', { text: 'x' });
+    var aErr = sayTo(pA, 'error', 'quiz submit call threw', { error: 'x' });
+    // B：飞行一结束，同一句立刻说话（静音不是永久的）
+    clk519 = T519;
+    var pB = mkPanel(); var fB = fly(pB);
+    pB('info', 'llm_request direct', { questionCount: 1, kind: 'paper', paperKind: 'quiz' });
+    clk519 = T519 + HOLD_MS;
+    if (fB) { fB.enter(true); fB.leave(true); }
+    var bJob = sayTo(pB, 'warn', 'study no runnable job', { attachments: 0 });
+    // C：尽头 —— 在飞也不能拖过「窗到期 + 一个窗长」
+    clk519 = T519;
+    var pC = mkPanel(); var fC = fly(pC);
+    pC('info', 'llm_request direct', { questionCount: 1, kind: 'paper', paperKind: 'quiz' });
+    if (fC) fC.enter(true);
+    // 边界两侧都钉：`<= 窗到期 + 一个窗长` 改成 `<` 就要在这里红
+    clk519 = T519 + 2 * HOLD_MS;
+    var cEdge = sayTo(pC, 'warn', 'study no runnable job', { attachments: 0 });
+    clk519 = T519 + 2 * HOLD_MS + 1;
+    var cJob = sayTo(pC, 'warn', 'study no runnable job', { attachments: 0 });
+    // D：从没开过窗 / 交卷关窗之后 —— 在飞都不许把窗复活
+    var pD = mkPanel(); var fD = fly(pD);
+    if (fD) fD.enter(true);
+    var dNever = sayTo(pD, 'warn', 'study no runnable job', { attachments: 0 });
+    clk519 = T519;
+    var pD2 = mkPanel(); var fD2 = fly(pD2);
+    pD2('info', 'llm_request direct', { questionCount: 1, kind: 'paper', paperKind: 'quiz' });
+    pD2('info', 'quiz submit network', { ok: true, status: 200 });
+    clk519 = T519 + 5000;
+    if (fD2) fD2.enter(true);
+    var dClosed = sayTo(pD2, 'warn', 'study no runnable job', { attachments: 0 });
+    // E：宽窗不被这一格牵连 —— 到点后非族那句照旧点名
+    clk519 = T519;
+    var pE = mkPanel(); var fE = fly(pE);
+    pE('info', 'llm_request direct', { questionCount: 19, kind: 'paper', paperKind: 'exam' });
+    clk519 = T519 + HOLD_MS;
+    if (fE) fE.enter(true);
+    var eOther = sayTo(pE, 'warn', 'quiz submit alert', { text: 'x' });
+    // ⚠️ 必须问族内那句：非族那句永远不该被按住，拿它当判据是一把红不了的空尺（§5 判据自指）。
+    var eFamily = sayTo(pE, 'warn', 'study no runnable job', { attachments: 0 });
+    k519 = { noHandle: !(fA && fB && fC && fD && fD2 && fE), aJob: aJob, aOther: aOther, aErr: aErr,
+      bJob: bJob, cEdge: cEdge, cJob: cJob, dNever: dNever, dClosed: dClosed, eOther: eOther, eFamily: eFamily };
+  } catch (e519) {
+    k519 = { threw: String(e519 && e519.message) };
+  } finally {
+    Date.now = realNow519;
+  }
+
+  check('519-A 窗到点而这一卷还在飞：「暂时没活」那一族不点名面板，非族那句与 error 级照旧说话（静音≠吞声）',
+    !!k519 && !k519.threw && !k519.noHandle &&
+    !!k519.aJob && k519.aJob.named === false &&
+    !!k519.aOther && k519.aOther.named === true &&
+    !!k519.aErr && k519.aErr.named === true,
+    JSON.stringify({ threw: (k519 && k519.threw) || '', noHandle: !!(k519 && k519.noHandle),
+      job: k519 && k519.aJob, other: k519 && k519.aOther, err: k519 && k519.aErr }));
+
+  check('519-B 请求一落地（抛错那一支走 finally）：同一句立刻重新点名 —— 在飞不是永久静音',
+    !!k519 && !k519.threw && !!k519.bJob && k519.bJob.named === true && k519.bJob.task === '等待任务识别',
+    JSON.stringify({ bJob: k519 && k519.bJob, threw: (k519 && k519.threw) || '' }));
+
+  check('519-C 在飞那一格有尽头：拖不过「窗到期 + 一个窗长」（⛔ 把常数拉长就守不住这一格）',
+    !!k519 && !k519.threw && !!k519.cEdge && k519.cEdge.named === false &&
+    !!k519.cJob && k519.cJob.named === true && k519.cJob.task === '等待任务识别',
+    JSON.stringify({ edge: k519 && k519.cEdge, past: k519 && k519.cJob, holdMs: HOLD_MS }));
+
+  check('519-D 从没开过窗、以及交卷关窗之后：请求在飞都不许把窄窗复活（344-F 那格不回收）',
+    !!k519 && !k519.threw && !!k519.dNever && k519.dNever.named === true &&
+    !!k519.dClosed && k519.dClosed.named === true,
+    JSON.stringify({ never: k519 && k519.dNever, afterClose: k519 && k519.dClosed }));
+
+  check('519-E 宽窗照旧：测验档在飞不许替宽窗续命，作业/考试的窗到点后非族那句照旧点名',
+    !!k519 && !k519.threw && !!k519.eOther && k519.eOther.named === true &&
+    !!k519.eFamily && k519.eFamily.named === true && k519.eFamily.task === '等待任务识别',
+    JSON.stringify({ eOther: k519 && k519.eOther, eFamily: k519 && k519.eFamily,
+      noHandle: !!(k519 && k519.noHandle) }));
+
+  // 519-F 形状尺（本轮盘测那一枚结论）：页面侧测验链没有一发能把窄窗往后推。
+  // ⚠️ 一枚都没扫到 = 扫描面缺角，单独红（§5「只打印不落判据」不算通过）；
+  // ⚠️ 万金油那一族自己的句子先剔出去并计数，否则这一格测的是「它按住自己」（口径同 §2 #18）。
+  var f519 = { scanned: 0, inFamily: 0, renewed: [], errs: [] };
+  var files519 = ['70-quiz-flow.js', '72-quiz-answers.js', '74-quiz-vision.js', '75-quiz-dom.js'];
+  var fam519 = re496 instanceof RegExp ? new RegExp(re496.source, String(re496.flags || '').replace(/[gy]/g, '')) : null;
+  if (fam519 && !!strip496 && typeof strip496.strip === 'function') {
+    var msgs519 = [];
+    files519.forEach(function (fn519) {
+      var abs519 = path.join(ROOT, 'src', 'page', fn519);
+      if (!fs.existsSync(abs519)) { f519.errs.push(fn519 + ' 读不到'); return; }
+      var code519 = strip496.strip(fs.readFileSync(abs519, 'utf8').replace(/\r\n/g, '\n'));
+      var reEmit = /emitRuntimeLog\(\s*'(?:info|warn|error)'\s*,\s*'([^']+)'/g, mm519;
+      while ((mm519 = reEmit.exec(code519))) {
+        if (msgs519.indexOf(mm519[1]) < 0) msgs519.push(mm519[1]);
+      }
+    });
+    var realNowF = Date.now, clkF = 0;
+    Date.now = function () { return clkF; };
+    try {
+      msgs519.forEach(function (msg519) {
+        f519.scanned++;
+        if (fam519.test(msg519)) { f519.inFamily++; return; }
+        var pf = mkPanel();
+        if (typeof pf !== 'function') { f519.errs.push('面板抽不出来'); return; }
+        clkF = T344;
+        pf('info', 'llm_request direct', { questionCount: 1, kind: 'paper', paperKind: 'quiz' });
+        clkF = T344 + HOLD_MS;
+        try {
+          pf('info', msg519, {});
+          var after519 = pf('warn', 'study no runnable job', { attachments: 0 });
+          if (after519 && after519.named === false) f519.renewed.push(msg519);
+        } catch (eP) { f519.errs.push(msg519 + ' 喂进去就抛错：' + String(eP && eP.message)); }
+      });
+    } finally { Date.now = realNowF; }
+  }
+  check('519-F 形状：页面侧测验链那一百余发没有一枚能续窄窗（续期来源全在内容侧），扫描面缺一角就点名',
+    !!fam519 && !!strip496 && f519.errs.length === 0 && f519.scanned > 0 && f519.renewed.length === 0,
+    JSON.stringify({ scanned: f519.scanned, inFamily: f519.inFamily, renewed: f519.renewed,
+      errs: f519.errs, files: files519.length }));
+
+  // 519-G 接线尺（形状）：两枚 await 都得被「飞进／飞出」夹住，且飞出那一发必须落在 `finally` 的第一发 ——
+  // 写在 `try` 尾巴上的话，请求抛错那一支就把飞行数挂住了，窄窗从此每 120 秒才说一次真话（§2 #13 同族）。
+  // ⚠️ 数的是剥注释后的代码行（`code291`，批次 291 同一把尺），枚数读不回来（0 枚）本身就是红，
+  //    不许塌进「形状没问题」；每一处不合格都带着行偏移点名（AGENTS §4：断言里不抄行号当判据）。
+  var g519 = { enterAt: [], leaveAt: [], decl: 0, declShape: false, bad: [] };
+  var firstNonBlank519 = function (from) {
+    for (var q = from; q < code291.length; q++) {
+      var tv = String(code291[q] || '').trim();
+      if (tv !== '') return tv;
+    }
+    return '(往后没有了)';
+  };
+  code291.forEach(function (l, i) {
+    var t = String(l || '').trim();
+    if (t.indexOf('const isQuizPaperRequest =') === 0) g519.decl++;
+    if (t === 'quizPaperFlightEnter(isQuizPaperRequest);') g519.enterAt.push(i);
+    if (t === 'quizPaperFlightLeave(isQuizPaperRequest);') g519.leaveAt.push(i);
+  });
+  g519.declShape = g519.decl === 1 && /const isQuizPaperRequest = kind === 'paper' && paperKind === 'quiz';/.test(code291.join('\n'));
+  g519.enterAt.forEach(function (i) {
+    var nx = String(code291[i + 1] || '').trim(), ty = String(code291[i + 2] || '').trim(), aw = String(code291[i + 3] || '').trim();
+    if (!/^let \w+ = null;$/.test(nx)) g519.bad.push('第 ' + i + ' 行下一发不是「let … = null;」');
+    if (ty !== 'try {') g519.bad.push('第 ' + i + ' 行第二发不是 try {');
+    if (aw.indexOf('await requestAnswersWithRetry(') < 0) g519.bad.push('第 ' + i + ' 行第三发不是那枚 await');
+    var fin = -1;
+    for (var j = i + 4; j <= i + 9 && j < code291.length; j++) {
+      if (String(code291[j] || '').trim() === '} finally {') { fin = j; break; }
+    }
+    if (fin < 0) g519.bad.push('第 ' + i + ' 行往后 6 发里没有 finally（漏 finally = 抛错那一支挂着不放）');
+    else if (firstNonBlank519(fin + 1) !== 'quizPaperFlightLeave(isQuizPaperRequest);') g519.bad.push('第 ' + fin + ' 行 finally 之后第一发不是飞出');
+  });
+  check('519-G 接线：整卷那两枚 await 各自被飞进/飞出夹住、飞出排在 finally 第一发、档位口径只算一次',
+    g519.declShape && g519.enterAt.length === 2 && g519.leaveAt.length === 2 && g519.bad.length === 0,
+    JSON.stringify({ decl: g519.decl, declShape: g519.declShape, enters: g519.enterAt.length,
+      leaves: g519.leaveAt.length, bad: g519.bad }));
+
 
   /* ---- 批次 272：视频那一格要播报进度，「等视频播完」与「播放器还没挂上」要分家 ----
    * 用户原话（2026-12-02）：「有些时候甚至显示正在等待视频播放，给人摸不着头脑的感觉，
