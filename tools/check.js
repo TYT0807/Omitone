@@ -5801,8 +5801,9 @@ function checkProfileSweep() {
   var ps1Cells = null;
 
   // ---- a. 逐闸自证 ----
-  // 实测 8 格（闸 1 的两半各一格），**钉到实跑**：删对照格要响，加格不回来钉也要响（批次 458 把这一族收成一形）
-  var CELLS_MIN = 8;
+  // 实测 13 格（闸 1 的两半各一格；批次 517 / 队列 #328 起，剪贴板残片那一族另占五格），**钉到实跑**：
+  // 删对照格要响，加格不回来钉也要响（批次 458 把这一族收成一形）
+  var CELLS_MIN = 13;
   var script = path.join(__dirname, 'clean-e2e-profiles.js');
   if (!exists('tools/clean-e2e-profiles.js')) {
     fail('临时 profile 清理的真源不存在：tools/clean-e2e-profiles.js');
@@ -5837,6 +5838,105 @@ function checkProfileSweep() {
         '四道闸里少一格对照，闸坏了也照样绿');
     } else {
       cells = Number(m[2]);
+    }
+
+    // ---- a2. 剪贴板残片那一族（批次 517 / 队列 #328）—— 同一项不新开项号，口径同批次 273/334 ----
+    //   上面的格数地板只钉"对照格没被人删"；这一格钉"文件形状真的走了一遍删除腿"。
+    //   为什么以前盯不到：classify() 那句「不是目录就跳」让 `%TEMP%\omitone-e2e-clip-<pid>-<ts>.txt`
+    //   **结构性进不了候选** —— 于是这一族既没人清、也没有一格尺，正是 AGENTS §7.9 那句「可手动删除」的翻版。
+    //   判据写成**关系**（该删的删了 / 该留的还在 / 三格各有数），⛔ 抄夹具枚数：加一枚残片不该回头改这里。
+    var clip = stOut.match(/CLIP-SELFTEST\s+del=(\d+)\s+alive=(\d+)\s+unknown=(\d+)\s+shape=(\d+)\s+removed=(\d+)\s+keptalive=(\d+)\s+realalive=(\d+)/);
+    if (!clip) {
+      bad.push('清理工具的自证没打印那行 `CLIP-SELFTEST del=… keptalive=… realalive=…`（末行=' +
+        JSON.stringify(stOut.trim().split(/\r?\n/).pop()) + '）—— 剪贴板残片那一族又回到"只有 helper 自己那一发 unlink"，' +
+        '进程被强杀就永久留在临时目录，而一条测试都不红');
+    } else {
+      var cv = [+clip[1], +clip[2], +clip[3], +clip[4], +clip[5], +clip[6], +clip[7]];
+      if (cv[0] < 1) {
+        bad.push('自证里剪贴板残片可删名单是 ' + cv[0] + ' 枚 —— 手工入口还是不认文件形状，那一族压根进不了候选');
+      } else if (cv[4] !== cv[0]) {
+        bad.push('残片列进可删 ' + cv[0] + ' 枚、盘上真少了 ' + cv[4] + ' 枚 —— 删除腿与名单反着说，' +
+          '"跑完自动清"那句就只是名单好看（自证走的是 main 同一枚 removeOne）');
+      } else if (cv[5] !== 1) {
+        bad.push('自证里"写它的进程还活着"那一枚没在删除腿之后留在盘上（keptalive=' + cv[5] + '）—— ' +
+          '这一族的闸 1 替身失效，下一发清理就能把**正在跑的那轮 e2e** 的读数文件抽掉');
+      } else if (cv[1] < 1 || cv[6] < 1) {
+        bad.push('活进程那一格注入探针读到 ' + cv[1] + ' 枚、真探针读到 ' + cv[6] + ' 枚（都要 ≥1）—— ' +
+          '其中一半没跑到：注入那半管路由，真探针那半管"process.kill 在这台机器上认不认得自己"');
+      } else if (cv[2] < 1) {
+        bad.push('探针问不到（EPERM 那一形）那一格是 ' + cv[2] + ' 枚 —— 「不知道死活」塌进「可以删」，' +
+          '就是 §2 第 12 条那一格在本族的现场形状');
+      } else if (cv[3] < 2) {
+        bad.push('形状不认只报那一格读到 ' + cv[3] + ' 枚（要 ≥2：假 pid 一枚 + 根本不是剪贴板件一枚）—— ' +
+          '少了任何一枚，"放宽到任何普通文件"都没人拦（第二枚正是那一步的负控）');
+      }
+    }
+
+    // ---- a3. 拿**真入口**再量一遍（批次 517 / 队列 #328）----
+    //   a2 证的是 classify 与自证夹具；这里证的是 `npm run clean:profiles` 那一发真把手：
+    //   把 TMP 指到一枚只装着我们夹具的隔离目录，先干跑（一枚都不许动）再 --apply（该删的盘上真没了、
+    //   活的那枚还在）。⛔ 拿 selftest 的绿当"入口能用"—— 上一轮这一族的两层恰好都住在入口那一边。
+    var cTmp = null;
+    try {
+      cTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'omitone-check517-'));
+    } catch (eMk) {
+      warn('a3 造不出隔离的临时目录（' + (eMk.code || eMk.message) + '）—— 真入口这一发没能量到，别读成通过');
+    }
+    if (cTmp) {
+      try {
+        var cDead = 'omitone-e2e-clip-999999-1700000000000.txt';   // 奇数 = Windows 上不可能是活 pid
+        var cLive = 'omitone-e2e-clip-' + process.pid + '-1700000000001.txt';
+        var cStray = 'omitone-e2e-stray.txt';
+        [cDead, cLive, cStray].forEach(function (n) {
+          fs.writeFileSync(path.join(cTmp, n), '517 的入口夹具，跑完自己收');
+        });
+        var cEnv = {};
+        Object.keys(process.env).forEach(function (k) { cEnv[k] = process.env[k]; });
+        cEnv.TMP = cTmp; cEnv.TMPDIR = cTmp; cEnv.TEMP = cTmp;
+        var dry = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 90000, env: cEnv });
+        // 干跑跑完**立刻**复量：等 --apply 之后再问「删没删」已经问不出来了（两发共用同一枚夹具目录）
+        var deadAfterDry = fs.existsSync(path.join(cTmp, cDead));
+        var ap = spawnSync(process.execPath, [script, '--apply', '--quiet'], { encoding: 'utf8', timeout: 90000, env: cEnv });
+        var apLine = String(ap.stdout || '').trim().split(/\r?\n/).pop();
+        var dryOut = String(dry.stdout || '');
+        if (/FATAL/.test(dryOut) || /FATAL/.test(apLine)) {
+          // 问不到"哪台在跑"= 这一族的结构后果：读不到就当没量到，⛔ 顺手读成"通过"也⛔ 读成"干净"
+          warn('a3 这一发被闸 1 的"读不到进程列表"挡住了（末行=' + JSON.stringify(apLine).slice(0, 120) +
+            '）—— 真入口没能量到，别读成通过');
+        } else {
+          if (ap.status !== 0) {
+            bad.push('真入口 --apply 退出码 ' + ap.status + '（末行=' + JSON.stringify(apLine) + '）—— ' +
+              '清理失败还是被当成"跑过了"，这一族从此只在自证里绿');
+          }
+          if (!/剪贴板残片/.test(apLine)) {
+            bad.push('--apply --quiet 的结论行里没有「剪贴板残片」那一串（末行=' + JSON.stringify(apLine) + '）—— ' +
+              'quiet 的口径是"只印一行结论"，那一行必须带齐每一格；e2e 收尾与台账引用的就是这一行');
+          }
+          if (fs.existsSync(path.join(cTmp, cLive))) {
+            if (fs.existsSync(path.join(cTmp, cDead))) {
+              bad.push('真入口跑完，死进程那枚残片还在盘上（末行=' + JSON.stringify(apLine) + '）—— ' +
+                '自证的名单绿、入口那一腿却没接上，正是 §7.9 那句「可手动删除」的形状');
+            }
+            if (!fs.existsSync(path.join(cTmp, cStray))) {
+              bad.push('真入口把「形状不认」那一枚也删了 —— 射程从剪贴板残片扩到了"任何带我们前缀的文件"');
+            }
+          } else {
+            bad.push('真入口把**活进程**那一枚残片删掉了（自证的 pid 就是这一发自己）—— ' +
+              '下一轮并发的 e2e 会被这一手抽掉读数文件');
+          }
+          if (!deadAfterDry) {
+            bad.push('不带 --apply 那一发把死进程那枚残片删了 —— 干跑与真删读成同一件事，现场就没法"先看名单"');
+          } else if (!/干跑（没删任何东西）/.test(dryOut)) {
+            bad.push('干跑那一发没打印「干跑（没删任何东西）」那一行（输出末行=' +
+              JSON.stringify(dryOut.trim().split(/\r?\n/).pop()) + '）—— 名单可以空，"这是干跑"那句话不许没有');
+          }
+        }
+      } catch (eA3) {
+        bad.push('a3 这一发没跑成（' + (eA3.code || eA3.message) + '）—— 读不出当失败，不当通过');
+      } finally {
+        try { fs.rmSync(cTmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); }
+        catch (eCl) { console.log('  ⚠️ a3 的夹具目录没收掉：' + cTmp + '（' + eCl.code + '）'); }
+      }
     }
   }
 
