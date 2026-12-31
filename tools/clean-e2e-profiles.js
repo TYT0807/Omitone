@@ -329,7 +329,7 @@ function clipReadout(res, verb, deleted, failed) {
  * ⚠️ 每一枚只破一道闸：少任何一格对照，就说不清是哪道闸在承重（AGENTS §5）。
  */
 function selfTest() {
-  var scratchRaw = path.join(os.tmpdir(), 'omitone-selftest-' + process.pid);
+  var scratchRaw = path.join(os.tmpdir(), 'omitone-e2e-selftest-' + process.pid);
   fs.mkdirSync(scratchRaw, { recursive: true });
   // realpath 要在建好之后：对不存在的目录调它会 ENOENT（而建它本来就是这一步的第一件事）
   var scratch = fs.realpathSync(scratchRaw);

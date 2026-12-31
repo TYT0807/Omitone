@@ -5878,7 +5878,7 @@ function checkProfileSweep() {
     //   活的那枚还在）。⛔ 拿 selftest 的绿当"入口能用"—— 上一轮这一族的两层恰好都住在入口那一边。
     var cTmp = null;
     try {
-      cTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'omitone-check517-'));
+      cTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'omitone-e2e-check-'));
     } catch (eMk) {
       warn('a3 造不出隔离的临时目录（' + (eMk.code || eMk.message) + '）—— 真入口这一发没能量到，别读成通过');
     }
@@ -5937,6 +5937,51 @@ function checkProfileSweep() {
         try { fs.rmSync(cTmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); }
         catch (eCl) { console.log('  ⚠️ a3 的夹具目录没收掉：' + cTmp + '（' + eCl.code + '）'); }
       }
+    }
+  }
+
+  // ---- a4. 台架落点必须落在**有人认领**的那一族里（批次 518 / 队列 #329）----
+  //   a3 量的是"入口认不认这一族"，这一格量的是另一头：生产方每造一枚建在临时目录里的台架，
+  //   它的前缀都得被真源名单认下来 —— 不然"跑完自动清"这一层永远看不见它，`finally` 被掐那一发就变盘上的债。
+  //   ⛔ presence 尺：只比"字符串在不在"抓不住"新造了一族没登记"；这里逐枚拿生产方的前缀去问名单。
+  //   ⚠️ 射程只到 tools/*.js：根目录与 tests/ 目前没有临时目录落点（现跑 grep -rn "tmpdir()" tools/*.js 那一枚数），
+  //      哪天别处开始造台架，这一格的扫描面要跟着扩，⛔ 把"扫不到"读成"干净"。
+  var ownList = null;
+  try { ownList = require('./clean-e2e-profiles.js').PREFIXES; } catch (eOwn) { ownList = null; }
+  if (!Array.isArray(ownList) || !ownList.length) {
+    bad.push('认领名单（clean-e2e-profiles.js 的 PREFIXES）读不出 —— a4 一格都没比成，别读成通过');
+  } else {
+    var reScratch = /tmpdir\s*\(\s*\)\s*,\s*'([^']*)'/g;
+    var scratchSeen = 0, scratchUnowned = [], scratchUnread = [];
+    var toolJs = [];
+    try { toolJs = fs.readdirSync(__dirname).filter(function (f) { return /\.js$/.test(f); }); }
+    catch (eDir) { scratchUnread.push('tools/ 目录本身（' + (eDir.code || eDir.message) + '）'); }
+    for (var tf = 0; tf < toolJs.length; tf++) {
+      var srcTxt;
+      try { srcTxt = fs.readFileSync(path.join(__dirname, toolJs[tf]), 'utf8'); }
+      catch (eRd) { scratchUnread.push(toolJs[tf] + '（' + (eRd.code || eRd.message) + '）'); continue; }
+      var mSc, codeTxt = stripComments(srcTxt);
+      reScratch.lastIndex = 0;
+      while ((mSc = reScratch.exec(codeTxt))) {
+        if (!mSc[1]) continue;
+        scratchSeen++;
+        var ownedHere = false;
+        for (var op = 0; op < ownList.length; op++) if (mSc[1].indexOf(ownList[op]) === 0) { ownedHere = true; break; }
+        if (!ownedHere) scratchUnowned.push(toolJs[tf] + ' → ' + JSON.stringify(mSc[1]));
+      }
+    }
+    if (scratchSeen === 0) {
+      bad.push('a4 一枚临时目录落点都没扫到（扫了 ' + toolJs.length + ' 份 tools/*.js）—— 要么探针空了，要么落点换了写法；' +
+        '这一格空转=没有尺，⛔ 读成"都认领了"');
+    }
+    if (scratchUnowned.length) {
+      bad.push(scratchUnowned.length + ' 枚台架落点没人认领（共扫到 ' + scratchSeen + ' 枚）：' +
+        scratchUnowned.slice(0, 4).join('、') + ' —— 清理器的三枚前缀都不认它，' +
+        '`finally` 被掐那一发就永久留在盘上（队列 #329 那一族 4 枚就是这么攒的）');
+    }
+    if (scratchUnread.length) {
+      warn('a4 有 ' + scratchUnread.length + ' 份没读进来（' + scratchUnread.slice(0, 2).join('、') +
+        '）—— 扫描面缺这一角，本轮的"都认领了"只覆盖读到的那些');
     }
   }
 

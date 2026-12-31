@@ -927,7 +927,7 @@ async function cmdPushBranchSelftest() {
       return { ok: false, status: 404, text: async function () { return '{"message":"selftest stop"}'; } };
     };
     console.error = function () { errLines.push(Array.prototype.slice.call(arguments).join(' ')); };
-    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-push-'));
+    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-e2e-push-'));
     var msgFile = path.join(tmpDir, 'msg.txt');
     fs.writeFileSync(msgFile, '自测用的提交主题\n', 'utf8');
     var cur = currentRef();
@@ -1227,7 +1227,7 @@ async function cmdPushAlignSelftest() {
         return '';
       };
     }
-    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-align-'));
+    tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'omitone-e2e-align-'));
     var msgFile = path.join(tmpDir, 'msg.txt');
     fs.writeFileSync(msgFile, '两本账把远端写成与本地对齐分开报\n', 'utf8');
 
