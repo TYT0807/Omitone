@@ -47,7 +47,7 @@
 | `field-shape.expr` | `npm run field-shape` | 同一条 CDP 通道上的**形状测绘**表达式：逐文档打印任务盒 class、`#isFinished` 原值、讨论卡所在层级、投票覆盖层的出厂状态、`window.attachments` 与 `_kindFromAttachment` 的实跑结果。**用来定"夹具 vs 现场谁对"**（AGENTS §5）；只读，不点、不写、不读 `chrome.storage` |
 | `field-space-index.expr` | `npm run field-space` | **用户中心那一页**（`space/index`）的形状测绘：课程卡片挂在哪一份文档（实测在 `visit/interaction` 那个**可读** iframe 里，外层 `body` 只有 91 字）、一张卡的 `id=c_课程号` 与 class 里的 `stu_班级号`、写着 `任务点进度: 0/88` 的那一格在哪个元素上、进课那一跳的 `stucoursemiddle?courseid=…&clazzid=…&cpi=…` 原样 href，以及插件在这一页能不能认出任务点（`plugin.jobNow`）。批次 82「跑完一门回中心挑还有没完成的课」的**唯一实地依据**；只读，不点、不写、不读 `chrome.storage` |
 | `field-logs.js` | `npm run field-logs` | 直读**现场**（调试浏览器里扩展的 service worker）`chrome.storage.local` 里**那一个键** `runtimeLogs` —— 不用人去点「复制日志」就能看到插件当场怎么判的。`--grep=` / `--level=` / `--tail=` / `--watch=秒` / `--width=字`（默认 240；放宽它才打得开被拒帧的 `sig`，同时会一起松深度闸 —— 二者原本错开一层，签名会被打成省略号；截断时行尾会明说掉了多少字）；**`--json` 只交一行** `{ringTotal,hits,echoed,tail,truncated,filtered,newestHitAgeS,ok,…}`，那一行**故意不含筛选词本身**，于是脚本再 `grep -c` 也数不出"回显自己那一行"（队列 #109；散文那句改成永远带「打印 E/H 条（--tail=N）」，两个出口同一份数）；**读环之前先认牌**（批次 330 / 队列 #132）—— 现场那台浏览器同时挂着好几枚扩展的 SW，而它们的 `url` **都以 `background.js` 结尾**（微软那枚也是），按文件名认等于猜：现在**逐枚**问 `chrome.runtime.getManifest().name`，只连自报 Omitone 的那一枚，**没认到牌子就不连名单第 1 枚**并把逐枚台账（`#序号 自报名=(空) → no-api/no-name/ours/other`）整份印出来；六格 `ours / other / no-name / no-api / no-answer / attach-error` 各占一格，**单枚问牌报错不许把整轮顶死**（记 `attach-error` 继续问下一枚）；`--json` 那一行与头部那句都带 `swName` / `swScan`，"这一发连的是哪一枚"从此是读回来的而不是推的；只读，键名撞上 key/token/secret 一类一律打码，**绝不整份 dump 存储**（同一份存储里躺着 API Key）|
-| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒）；另有**第二根轴** `rev` 说「那一页跑的 `content.js` 是哪一枚」（批次 345 / 队列 #143，见下方那一节） |
+| `field-bridge.js` | `npm run field-bridge` | **现场那枚桥的判定层**（`tools/field-logs.js` 问不到后台时靠它说话，见下方专节）。`--selftest` 逐格对照、`--json` 机器读、`--wake` 才多发那**一条** `ping`、`--url-match=` 换页、`--console-wait-ms=` 有界等新控制台证据（默认 0，最多 30 秒）；另有**第二根轴** `rev` 说「那一页跑的 `content.js` 是哪一枚」（批次 345 / 队列 #143，见下方那一节）；**第三根轴** `--panel-state` 答「翻那一题到底是不是顶层导航」（批次 520 / 队列 #330，见下面那一节） |
 | `sw-loaded-rev.js` | `npm run sw-rev` | **跑着的那份 `background.js` 到底是哪一份** —— 只读 CDP `Debugger.getScriptSource` 把现场后台里的正文取回来，与磁盘那份比**归一换行后的 sha256**，再交「只数真代码行」的双向差分（注释与空行不算证据）。八格 `match`／`stale`／`no-target`／`not-ours`／`id-unknown`／`id-unasked`／`no-script`／`unreadable`（出口 0／1／2／2／2／2／2／2，**`background.js` 这个名字不是身份，认不到牌子就不比字节**，**读不出永远不等于"这份过期了"**），见下方专节。`--selftest` 逐格对照（格数以它自己打印那一行为准，不抄进文档）、`--json` 机器读（拿不到交 -1，不交 0）、`--port=` 换台、`--samples=N` 多打几行缺的 |
 | `check-concurrency.js` | `npm run concurrency` | **起手问两道**：腿 1 自报条新鲜 ∧ 腿 2（盘上有脏 ∧ 脏文件 mtime 也新鲜）；七种 verdict 各占一格（外部条子写 `mode=read` → `other-reading` 放行但单独说话；无 `mode=` 按 `write` 保守阻塞，认不出的值也按 `write` 并点名；自己这一轮的脏走 `self-claimed`，见下方专节）、`git` 读不出当有人在写，EXIT 0／1／2 分家；`--selftest` 纯内存逐格对照、`--quiet` 只看码、`--window=<秒>` / `--window-min=<分>` 换窗口（条子里 `window=<分>` **只放宽不收窄**、封顶 180 分钟；见下方专节）、`--session=` 让条子认出是不是自己、`--mine=<路径,路径>` 把本轮自己改的那几份点名（漏一份都不放行；基准取条子里那句 `claimedAt=`、没写才退回行首那次 touch，早于认领的照旧放行但逐份点名；见下方专节）、`--task=#NN` 再问第三道「这一枚条目归谁」（十一型 state 各占一格，**只有 `other`／`conflict` 挡线**，`bad-task`／`self-unknown` 走 2、余下一律放行并各说各的话；与文件那一维是**两根**、`blockedFiles` 单独占一格；**只接起手这一发，`--done` 那一路不读板**；见下方专节）、`--recheck` 连问两发对账（盘证＝条子文本 × 盘上 `mtime` 七态：文本比文件被写的那一刻还新、或 mtime 量不到 ⇒ `stamp-uncorroborated` **撤回放行**；两发**不同判定＝没放行**、只跑到一发＝2；见下方专节）、起手**第三腿**默认现读远端那一发（匿名 `git ls-remote --heads` 问当前分支在远端的 sha 与本机 `HEAD` 比，远端九态各占一格、`unreadable` 的七枚成因各占一格（`REMOTE_WHYS` 名单加一枚不落夹具当场红，批次 479 立的普查格），同一发回包里再问**第二道「门面对账」**（本机 `main` 对上现问回来的线上 `main`，门面八态各占一格：五态的句子逐字交回 `tools/audit-facade-ref.js` 的 `judge(…, source:'live-remote')`，本件只补那把尺离线看不见形状的三格，⛔ 抄第二本措辞、⛔ 自动 fetch、⛔ 替用户同步 `main`；见下方专节），**只打印、永不改 verdict 与 EXIT**，`--no-remote` 让这一腿少打一行；见下方专节）、收尾交回走 `--done --session=`（**只删自己认领的那一发**，归因不到一律不删；见下方专节）|
 | `restore-hygiene.js` | `node tools/restore-hygiene.js --audit=<路径或目录>` / `--compare=<基线> --against=<盘上>` / `npm run restore:selftest`（跑十四格纯内存对照）；`npm run restore:audit` 直接审计 `tools/` 那一族 | **「我还原了」这句话的复量尺**（队列 #159 / 批次 360）：`core.autocrlf=true` 且仓库**没有 `.gitattributes`**，于是 `git checkout --` 会把纯 LF 的 blob 按 CRLF 落盘 —— 现场 `tools/audit-doc-selftest-counts.js` 40,746 → 41,377 字节、CR 0 → 631，而 `git status` 一个字都没报（**git 没意见 ≠ 盘上没变**）。审计那七格、比较那四态各占一格，退码 0/1/2 三态不压两态；⚠️ 只看字节数（等长的换行被换成回车看不出）或只看"文件在不在"都不能当还原成功，正控在自测 ⑥。另一发不在工具里：`checkout` 之后手写过盘，`git status` 会因**索引 stat 缓存过期**报 ` M` 而 `git diff --stat` 是空的 —— 要认 `git hash-object` 与 `git rev-parse HEAD:<路径>` 两枚。 |
@@ -1553,6 +1553,61 @@ N6 把拒绝话改成中性 prose 红 1 条、N7 复活裸取红 3 条（接线�
 只读那一发里还问得到 `OMITONE_CODE_REV_BRIDGE`、戳的形状仍从 `concat-page.js` 读、判定层里落格那一发
 **恰好 1 处**、CLI 那一行按「问没问」决定打不打；外加旧调用方（`tools/field-logs.js` 那三条读取路）
 拿判定层真跑一遍必须落 `not-asked` 且出口码照旧读得回来。
+
+#### 第三根轴：翻那一题到底是不是顶层导航（真源同上，批次 520 / 队列 #330）
+
+批次 519 给「一题一页」的章节测验页补了一枚「请求正在飞」的宽限（`quizPaperFlight`），可它接得住的前提是
+**那一拍没换文档** —— 而 `manifest.json` 的 `content_scripts` 没开 `all_frames`，面板与那两枚窗（
+`paperPanelLiveUntil`／`paperQuizJobLiveUntil`）都只住在顶层帧的脚本作用域里，顶层一导航就随文档一起没了。
+那一拍到底是导航还是换内容，当时**只有目视能答**，所以排进了队尾。本轮把它变成问得到的：
+
+```bash
+npm run field-bridge -- --panel-state          # ⛔ 只读：两发 Runtime.evaluate，中间只等、不点、不导航
+npm run field-bridge -- --panel-state --gap=12000   # 给人一次「点下一题」的时间（默认 8000ms、封顶 30000ms）
+```
+
+判据是 `performance.timeOrigin` —— **每份文档一个常数**：同一份文档里换 URL、换文案都不改它，顶层导航必然改它。
+面板本体（`#omitone-status-panel-host` 那枚 open shadow root 里的 `.card[data-state]` 与两行
+`data-role="task"`／`data-role="detail"`）同时读回来，专门用来挡「拿文案变没变冒充文档身份」那一格；
+两枚样本**各开一次 CDP 会话** —— 复用同一枚 `contextId` 时，中间真换了文档会让旧上下文被销毁、那一发报成
+「读不出」，而事实恰恰是要问的那一格（探针自己把信号吃掉了）。
+
+| 读数 | `verdict` | 出口码 | 这一句**不**等于 | 处置 |
+| --- | --- | --- | --- | --- |
+| 端口问不到 CDP | `port-down` | 2 | 不等于「没在刷」，只说量不到 | 先把现场调试浏览器起来（`tools/field-browser.js`） |
+| 目标列表回得不对 | `list-unreadable` | 2 | 读不出，重试即可 | 重跑；仍如此先看桥那一维 |
+| 没有命中的页面目标 | `no-page` | 2 | 不等于桥断、也不等于没在刷 | 把人领进有章节测验的课，或 `--url-match=` 换页 |
+| 页面找到了可那两发求值没成 | `attach-err` | 2 | 读不出 ≠ 坏了 | 重试一发，仍如此换一枚页量 |
+| 前一枚读到、再列目标时那一页没了 | `page-vanished` | 2 | **两种成因这一发分不开**：顶层导航去了匹配串之外，还是那一枚标签页被关了 | 人工确认标签页还在不在；⛔ 当「窗被导航清零已坐实」 |
+| 会话开成却认不出可求值上下文 | `no-context` | 2 | 不等于页面是空的，也不等于没注入 | 先看 `npm run field-bridge` 的世界枚数 |
+| 两枚样本都没读到 | `no-sample` | 2 | ⛔ 读成「面板没说话」 | 换一枚确定开着的课程页重问 |
+| 只读到一枚样本 | `one-sample` | 2 | **说不出**「同一份文档」还是「换了文档」 | 加大 `--gap` 重跑；⛔ 单枚样本当结论 |
+| 两枚都读到可面板一枚都没挂上 | `panel-absent` | 2 | 不等于面板说了「等待任务识别」那句 —— 那是它在位时的文案 | 确认这是学习通页面且扩展已注入 |
+| 前后一枚在位一枚不在 | `panel-flaky` | 2 | 不许并进「同一文档」也不许并进「换了文档」 | 加大 `--gap`，或先确认这一页没被人手动刷新 |
+| 面板在位可 `timeOrigin` 读不出有限数 | `timeorigin-unreadable` | 2 | ⛔ 拿文案变没变冒充文档身份 | 换一枚正常的课程页重问 |
+| 两枚 `timeOrigin` 不同 | `doc-replaced` | 0 | **那一拍是顶层导航**：两枚窗与面板连同文档一起清零，批次 519 的宽限活不过它 | 要治症状得让窗跨导航活下来（AGENTS §2 第 25 条）—— 那是另一轮的事 |
+| 同一份文档、面板那两行一字未动 | `no-change-seen` | 1 | 不等于「窗跨页存活」，只说明这两 N 毫秒里页面没变 | 在 `--gap` 之内点一次「下一题」（人工）再读 |
+| 同一份文档、面板那两行换了内容 | `doc-same-text-changed` | 0 | —— 文档没换，窗就还在，宽联接得住 | —— |
+
+三条口径：① 这一根**不改桥的 `verdict`、也不与它共用出口码** —— 桥能用与那一拍换没换文档是两件事，
+压成一根会把「页面自己跳了」读成「桥断了」。② 默认 `url-match` 认的是学习页那一串，测验页常在别的子域名上，
+所以命中值（`exact`／`fallback`／`none`）与**只留主机名**的读数行各印一处 —— 学习通地址里
+`courseid`／`clazzid`／`enc` 成对在，取证面一个字都不许带上（AGENTS §2 第 19 条同族）。
+③ `--gap` 归一化与 `--console-wait-ms` 同一口径：读不出走默认、负数归 0、超长封顶，⛔ 让一枚错参数把巡检挂住。
+
+判据层同样是**纯函数**（`classifyPanel(读数) → 格子`），现场那一发与 `node tools/field-bridge.js --selftest`
+的合成读数走同一把尺；格数以它自己打印的那一行「对照格数: N」为准，**本页不抄数**（口径同上面桥那一节
+那句「格数以它自己打印的那一行为准，不抄进文档」，手抄的格数正是批次 142 那一族）。
+`npm run check` 第 37 项对这一族的射程只有**双向一枚**：实跑格数比地板松或比地板掉都红（加格没回来钉也响）。
+另三格自证住在 selftest 自己身上，不在闸门里 —— **接线**（`--panel-state` 那一支真的调 `probePanel` 并把
+读数交给 `classifyPanel`；只把函数写绿、调用点摘掉，selftest 照样全绿，是批次 330 那七刀的同一族）、
+**只读承诺**（样本射程里不许出现 `Page.navigate`／`Page.reload`／`Input.dispatch`／`Target.createTarget`
+任何一手 —— 探针自己把窗改了，量的就不是换题那一拍了）、**取证面卫生**（`hostOf` 只留协议+主机名、
+缺样本与 `timeOrigin` 读不出各印各的格）。
+
+⚠️ **这一轮的账只到「尺造好了」**：`doc-replaced` 还是 `doc-same-text-changed` 取决于现场，而现场需要
+那台带调试端口的浏览器开着一门有章节测验的课（登录由人做，⛔ 拿探针代人导航）。桥那一维读到 `port-down`
+时，本工具说的永远只有「量不到」。
 
 #### 现场那份后台是哪一份，从此有一把尺（真源 `tools/sw-loaded-rev.js`，批次 323 / 队列 #123）
 

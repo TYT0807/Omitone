@@ -5,6 +5,20 @@
 
 ## 1.3.4 — 实验版（2026-12-18 起，开轮）
 
+### 批次 520 · 2026-12-31 · 队列 #330 可推的那一半：「翻那一题到底是不是顶层导航」不再只能目视 —— 尺造出来了，答案仍压在没开的现场浏览器上
+
+- 尺面 **14948 行／地板总和 634／26 枚**（现读 `node tools/audit-floor-series.js`，`结论：ok`；换行符 **14947** 枚，与切开口径差 1 是尾部空元素，⛔ 混用）。射程外那一族 **13 枚／总和 368** —— 本轮把 `tools/check.js` 的 `MIN.bridge` 从 39 钉到 61 正落在这条**只报不判**的线上，⛔ 并入上面那枚总和（批次 502 起的口径）。
+- **卡在哪（承接批次 519 排进队尾那一格）**：519 那枚「请求正在飞」的宽限（`quizPaperFlight`）住在顶层帧的脚本作用域里，它接不接得住下一拍，取决于「答完一题、翻到下一题」那一拍是不是**顶层导航** —— `manifest.json` 的 `content_scripts` 没开 `all_frames`，面板与那两枚窗都在顶层，导航即随文档清零。上一轮那一格只能写「目视才知道」，因为**盘上没有一把尺问得到这一维**（`npm run field-bridge` = `verdict=port-down`）。
+- **为什么原先问不到（不是懒得问）**：面板变量全在 IIFE 里（`content.js` 整份包在一枚 IIFE 里，起始那一行现读 `grep -n "^(function" content.js`），CDP 按名字读不到 `paperQuizJobLiveUntil`；按名字探 `quizPaperFlight` 那条路当场否掉。能读的只有 DOM —— 所以判据换成 `performance.timeOrigin`：**每份文档一个常数**，同一份文档里换 URL、换文案都不改它，顶层导航必然改它。面板那两行（`data-role="task"`／`data-role="detail"`）同时读回来，专门用来挡住「拿文案变没变冒充文档身份」那一格（§2 第 12 条）。
+- **⛔ 探针自己不许把要问的信号吃掉**：第一版两枚样本复用同一枚 CDP 会话 —— 中间真换了文档时旧上下文被销毁，那一发只会报「读不出」，而事实恰恰是要答的那一格。现在**每枚样本各开一次会话**，并给「只读到一枚样本」单占一格（note 里明说这一格**说不出**"同一份文档"还是"换了文档"）。
+- **改了什么**（`git diff --numstat` 逐份点名，提交只 `git add` 那 3 份）：`tools/field-bridge.js` **+584／−16**（`--panel-state` 那一支：只读表达式 `READ_PANEL`、`classifyPanel` 十四格、`pickStudyPage` 提出与主探针共用、`readPanelSample`／`probePanel`、CLI 那一支、新增 22 枚对照格）、`tools/check.js` **+1／−1**（`MIN.bridge` 39→61，钉到实跑）、`tools/README.md` **+56／−1**（索引表行加第三根轴 + 专节那张 14 行读数表；**格数一个字没抄**）。
+- **只读承诺钉在尺上**：样本求值只发 `Runtime.evaluate`；`Page.navigate`／`Page.reload`／`Input.dispatch`／`Target.createTarget`／`chrome.runtime.sendMessage` 任何一手出现在那段射程里自证当场红 —— 探针自己把窗改了，量的就不是换题那一拍了。取证面同样：`hostOf` 只留协议+主机名（学习通地址里 `courseid`／`clazzid`／`enc` 成对在），缺样本印 `(没读到)`、面板没挂上印另一格，⛔ 三样压成一句。
+- **套件腿（六件套②；每一枚现读自 `.workbuddy/test520-1fd1c8df.log` 与 `.workbuddy/fbself520-1fd1c8df.log`，⛔ 手敲）**：`node tools/field-bridge.js --selftest` 打 **61 / 61 格通过**，面板那一维 **14**（`classifyPanel` 落得出的每一格都有对照）；`npm test` **EXIT=0**（链上 `集成测试通过：1404 / 1404 项`）。本轮**没跑 `npm run e2e`** —— 改动全在 `tools/` 的自测与闸，答题链路／抠题／媒体／任务点调度一字未动（§3.1）。三本计数账一字未动：`LOOSE_FILES` 那 5 份构建输入不在名单上（`git status --porcelain` 现读 3 份 `tools/`）。
+- **反向验证（六件套③；驱动 `.workbuddy/knife520-1fd1c8df.js`，证人 `.workbuddy/knife520-1fd1c8df.log`，串行 4 刀，**四刀里红得对的：4 / 4（skip 与"红了但没点到名"都不算）**；每刀还原后复量内容 sha `47c3b3c8aa40`→`47c3b3c8aa40`、盘上 sha256 前后同为 `839c723ab9e96dff`、CR=1445／LF=1445／裸LF=0）**：K1 把 `if (p.pageGone)` 改成认不出的名字 → 只红「期望 verdict=page-vanished，实际 no-sample」；K2 把 CLI 那一支的 `probePanel({` 改名 → 只红接线格（判定层写绿、调用点摘掉照样全绿 —— 批次 330 那七刀的同一族）；K3 往样本射程里塞一枚 `Page.reload` 字面量 → 只红只读承诺格；K4 删掉 `attach-err` 那一格 → `node tools/check.js` 红在「对照格数从下限 61 掉到 60 —— 删掉的那一格不会自己喊」。四刀各红各的格，越界 0、缺席 0。
+- **立尺时踩到自己那枚针脚（教训，不是结论）**：接线格要读自己的源文件找 CLI 那一支，第一版写 `src.indexOf('if (require.main === module)')` —— 命中的是**这条断言自己的正文**（它写在 CELLS 里，CELLS 在 CLI 之前），切出来的"分支"就是这条断言本身，三条读数看着像通过其实全在照镜子。修法是那一枚锚改取**最后一枚**（CLI 永远在文件底部），而 `= classifyPanel(p)`／`expression: READ_PANEL` 两枚相反、取**第一枚**（真身在前、针脚在后），并把两种方向各写在注释上。**判据自指不只发生在测试里，写"读自己代码"的自证时最容易中招**（§5 空尺禁令同族）。
+- **仍未收口的那一格（§2 #12）**：这一轮只把「目视才知道」变成「问得到」，⛔ 顺手把答案写成结论。`doc-replaced` 还是 `doc-same-text-changed` 取决于现场 —— 需要那台带调试端口的浏览器开着一门**有章节测验的课**、且登录由人做（§1.06 主会话独占实战浏览器，本轮不代人导航）。收尾前那一发 `npm run field-bridge` 仍是 `verdict=port-down`；板上 #330 保持未结、`owner` 交回 `none`。
+- **门面**：不用补（本轮 3 份改动全在 `tools/`，打包白名单不收 `tools/`，用户装到的那一版行为一字未改；说明页仍是批次 517 那一版，本轮照 §3.8 发预览包、⛔ 拿"进包 0 份"当豁免）。
+
 ### 批次 519 · 2026-12-31 · 队列 #307 的 B 型：窄窗开得到却只续 60 秒，模型一趟最坏飞 240 秒 —— 板上问「换页那一拍续不续得上」，盘上量回来的是**一枚都续不上**
 
 - 尺面 **14948 行／地板总和 634／26 枚**（现读 `node tools/audit-floor-series.js`，`结论：ok`；换行符 **14947** 枚，与切开口径差 1 是尾部空元素，⛔ 混用）。射程外那一族 **13 枚／总和 368** 与批次 518 逐字同一发 —— 本轮没动任何一枚地板，是量回来的、不是推的。
