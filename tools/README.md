@@ -177,8 +177,13 @@
 8. **编码损坏探测**（告警级）—— 非注释行里的 GBK 乱码残留字符，如 `閫夐」`
 9. **幽灵调用** —— 调用了但没定义的方法（剥注释后比对 `this._x(` 与定义）
 10. **死方法**（告警级）—— 定义了但全项目无人调用的下划线方法
-11. **死代码探测** —— 认出四条加载途径（`content_scripts` / `service_worker` /
-    `web_accessible_resources` / HTML 的 `<script src>`），都不沾的 `.js` 会告警
+11. **死代码探测** —— 认出五条加载途径（`content_scripts` / `service_worker` /
+    `web_accessible_resources` / HTML 的 `<script src>` / 生产 JS 里 `chrome.runtime.getURL("x.js")` 那种
+    **动态注入**），都不沾的 `.js` 会告警。第五路只认**写全的字面量** —— `getURL("popup/" + f)` 拼接的
+    认不出就不进名单（⛔ 猜），代价是那一枚仍会被点名，由人去判。
+    ⚠️ 批次 521 / 队列 #331 之前只有四路：`popup/visual-debug.js` 靠 `?visualDebug=1` 懒加载，
+    于是**每一轮自检都把它喊成死代码**，而同一份 `check.js` 里另一处判据又在钉它那枚接线 ——
+    那条"历轮就在的告警"不是背景噪声，是尺瞎了一路。第五路扫到 0 枚时**单独出声**（§5 空尺禁令）
 12. **配置接线守卫** —— 每个配置项必须"默认值 + 界面绑定 + 读取 + 保存"四件齐全，
     拦"开关做出来了但没接上"这种配好了却不生效的情况
 13. **测试数字守卫** —— 六页门面（AGENTS / README / tools/README / HANDOVER / CHANGELOG 最新段 / `docs/DEVELOPER.md`，批次 376 接进来）里写的场景数 / e2e 断言总数 / 集成条数 / 自检项数

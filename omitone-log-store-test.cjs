@@ -282,7 +282,40 @@ function dependencyGuardTests() {
   check('complete build whitelist passes check', included.problems.length === 0);
   included.collectHtmlScriptRefs = () => [];
   included.checkDeadFiles(['background.js', 'runtime-log-store.js'], { background: { service_worker: 'background.js' } });
-  check('worker-only script is not mislabeled as a dead file', included.warnings.length === 0);
+  // 批次 521 之后这一发只问「有没有被误判成死代码」，不问「一条告警都没有」—— 第五路扫不到引用时
+  // 自己那一格会出声（§5 空尺禁令），那一串不是本格的靶（口径同批次 315 不许把两件事压成一根）。
+  check('worker-only script is not mislabeled as a dead file', !included.warnings.some(message => message.includes('死代码')));
+  // ---- 第五路装载（批次 521 / 队列 #331）：JS 自己 createElement('script') + getURL 字面量 ----
+  function deadOf(files, jsFiles) {
+    const h = harness(files);
+    h.collectHtmlScriptRefs = () => [];
+    h.warnings.length = 0;
+    h.checkDeadFiles(jsFiles, {});
+    return h.warnings.slice();
+  }
+  const lazy = deadOf({
+    'popup/popup.js': 'const s = document.createElement("script"); s.src = chrome.runtime.getURL("popup/visual-debug.js"); document.head.appendChild(s);',
+    'popup/visual-debug.js': "if (new URLSearchParams(location.search).get('visualDebug') !== '1') return;",
+    'content.js': "pagePet.els.img.setAttribute('src', chrome.runtime.getURL('popup/' + role.file));",
+    'popup/mystery.js': ''
+  }, ['popup/popup.js', 'popup/visual-debug.js', 'content.js', 'popup/mystery.js']);
+  const lazyDead = lazy.filter(message => message.includes('死代码')).join(' / ');
+  check('fifth route: a lazily injected script literal counts as a load path', !lazyDead.includes('popup/visual-debug.js'));
+  check('fifth route: a computed getURL path is never guessed, that file stays flagged', lazyDead.includes('popup/mystery.js'));
+  check('fifth route: the dead-file line reports how many dynamic literals it saw', lazyDead.includes('扫到 1 枚'));
+  const noLit = deadOf({ 'content.js': "im.src = chrome.runtime.getURL('popup/pet.png');", 'libs/keep.js': '' },
+    ['content.js', 'libs/keep.js']);
+  const noLitLine = noLit.filter(message => message.includes('死代码')).join(' / ');
+  check('fifth route: a non-js literal is not counted as a dynamic load and that file stays flagged',
+    /扫到 0 枚/.test(noLitLine) && noLitLine.includes('libs/keep.js'));
+  check('fifth route: zero dynamic literals speaks up instead of hiding behind the pass line',
+    noLit.some(message => message.includes('一枚字面量引用都没扫到')));
+  const fromTool = deadOf({ 'tools/build.js': "var u = chrome.runtime.getURL('libs/from-tool.js');", 'libs/from-tool.js': '' },
+    ['tools/build.js', 'libs/from-tool.js']);
+  check('fifth route: a dev-tool reference never loads a runtime file', fromTool.join(' / ').includes('libs/from-tool.js'));
+  const noScan = deadOf({ 'libs/orphan.js': '' }, ['tools/build.js', 'libs/orphan.js']);
+  check('fifth route: a scan set holding only tools/ speaks up rather than reporting a clean sweep',
+    noScan.some(message => message.includes('一枚字面量引用都没扫到')));
   assert.equal(hash(fs.readFileSync(checkFile)), hash(text), 'Check source changed during tests');
   return count;
 }

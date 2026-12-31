@@ -1032,11 +1032,15 @@ function checkUserEntryPoints() {
 // ---------------------------------------------------------------------------
 // 6. 死代码探测：没人引用的 .js
 //
-// 一个 JS 文件可以通过四种途径被加载，四种都要认，否则会误报：
+// 一个 JS 文件可以通过五种途径被加载，五种都要认，否则会误报（批次 521 / 队列 #331 补上第五路）：
 //   1. manifest.content_scripts[].js —— content.js 及其依赖
 //   2. manifest.background.service_worker —— background.js
 //   3. manifest.web_accessible_resources —— page.js（运行时动态插入 <script src>）
 //   4. 任意 .html 里的 <script src="...">
+//   5. 生产 JS 自己拼出来的 <script>：`document.createElement("script")` 之后把
+//      `chrome.runtime.getURL("x.js")` 挂到 `.src` 上（懒加载，弹窗只为调试多付那一枚脚本走的就是这一路）。
+//      ⚠️ 这一路**只认写全的字符串字面量**：`getURL("popup/" + role.file)` 那种拼接认不出，
+//      认不出就**不进装载名单**（§2 #18 绝不猜），代价是那一枚仍会被点名成游离 —— 由人去判，不由尺猜。
 // ---------------------------------------------------------------------------
 function collectHtmlScriptRefs() {
   var refs = [];
@@ -1058,6 +1062,24 @@ function collectHtmlScriptRefs() {
     });
   }
   walk('');
+  return refs;
+}
+
+// 第五路的取证面：扫生产 JS 里 `getURL('...js')` 那枚**字面量**。
+// ⛔ 扫 tools/ 与 legacy/ —— 开发期脚本引用运行时文件不等于运行时装载它（§2 #22：命中行数 ≠ 装载次数）。
+// ⛔ 拼出来的路径（`getURL("popup/" + f)`）不进名单：认不出交空、绝不猜（§2 #18）。
+function collectDynamicScriptRefs(jsFiles) {
+  var refs = [];
+  (jsFiles || []).forEach(function (file) {
+    if (file.indexOf('tools/') === 0 || file.indexOf('legacy/') === 0) return;
+    var src = read(file).replace(/^\uFEFF/, '');
+    var re = /getURL\(\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)\s*\)/g, m;
+    while ((m = re.exec(src))) {
+      var p = m[1] || m[2] || m[3] || '';
+      if (!/\.js$/.test(p) || p.charAt(0) === '/' || p.indexOf('..') !== -1) continue;
+      refs.push(path.posix.normalize(p));
+    }
+  });
   return refs;
 }
 
@@ -2037,6 +2059,8 @@ function checkDeadFiles(jsFiles, manifest) {
     });
   }
   collectHtmlScriptRefs().forEach(function (f) { loaded.push(f); });
+  var dyn = collectDynamicScriptRefs(jsFiles);
+  dyn.forEach(function (f) { loaded.push(f); });
 
   var dead = jsFiles.filter(function (file) {
     if (file.indexOf('tools/') === 0) return false;
@@ -2045,10 +2069,16 @@ function checkDeadFiles(jsFiles, manifest) {
   });
 
   if (dead.length) {
-    warn('以下 JS 文件未通过任何途径加载，确认是否为死代码: ' + dead.join(', '));
+    warn('以下 JS 文件未通过五种途径里的任何一种加载，确认是否为死代码: ' + dead.join(', ') +
+      '（动态装载那一路本轮扫到 ' + dyn.length + ' 枚字面量引用）');
   } else {
-    pass('无游离 JS 文件（tools/ 与 legacy/ 为开发期目录，不计入）');
+    pass('无游离 JS 文件（tools/ 与 legacy/ 为开发期目录，不计入；动态装载那一路扫到 ' + dyn.length + ' 枚字面量引用）');
   }
+  // 第五路自己那一格（§5 空尺禁令）：扫得到东西才算这一路在用。扫到 0 枚**单独说话**，
+  // 不许塌进上面那句「无游离 JS 文件」—— 那会把「尺瞎了」读成「这个项目没有懒加载」（§2 #20）。
+  if (!dyn.length) warn('动态装载那一路（第五路）这一轮一枚字面量引用都没扫到 —— 两种成因分不开：' +
+    '项目里真没有懒加载，或者写法换了让尺认不出（`getURL` 改名／字面量不再以 .js 结尾）。' +
+    '⛔ 拿上一句「无游离 JS 文件」当这一路的证人');
 }
 
 // ---------------------------------------------------------------------------
