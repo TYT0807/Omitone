@@ -3505,6 +3505,11 @@ function checkSafedocGuard() {
 // 那一节的发布腿就是这么躺了九个批次：GitHub 只渲染出前一条 `<li>`、那半条在页面上不存在，而台账那一族
 // 的行首锚点对它恒不可见）。仍然**不新开自检项** —— 口径同上。
 //
+// 批次 525 / 队列 #336 起，同一把尺再加两样：① 管「表被空行切成无表头碎片」那一族（GFM 一见空行就收表，
+// 后面照抄表头格数的竖线行没有表头、渲染成裸文本，而旧的表块条件"要连续两枚以上且第二行得分隔行"
+// 对这种碎片恒不可见）；② 射程从 git 跟踪文档扩到**交接面**（`.workbuddy/partners/` 下的板 + `brief-*.md`，
+// 那正是三个会话唯一认的交接物，却因为被 gitignore 而一直没尺管）。仍然**不新开自检项**。
+//
 // ⚠️ 期望数字在**这里**各写一份，不照抄 `audit.SELF_TEST[].want`（同第 24 项的规矩：
 // 照抄的话，把 want 改成实际值就能让自检永远绿）。而**要报与不报各几格**不在这里手抄 ——
 // 由审计自己的 `cellCensus()` 现场读回，并且「期望表的名单」与「审计的格子」**逐名对账**，
@@ -3548,7 +3553,13 @@ function checkMarkdownTables() {
     '那一形只出现在行内代码里 → 不报': 0,
     '那一形在围栏代码块里 → 不报': 0,
     '那一形在表格行里 → 不报': 0,
-    '同一行粘连两处 → 要报两条': 2
+    '同一行粘连两处 → 要报两条': 2,
+    // 无表头碎片那一族（批次 525 / 队列 #336）：三格阴性各钉一条窄闸 —— 摘掉「下一行是分隔行就算新表」
+    // 红第二格、摘掉「格数须与表头相等」红第三格、把这一族接在围栏状态机外面红第四格。
+    '表被空行切成无表头碎片 → 要报': 1,
+    '空行后另起一张带表头的表 → 不报': 0,
+    '碎片格数与表头不等 → 不报': 0,
+    '碎片那一形在围栏代码块里 → 不报': 0
   };
 
   var cells = audit.SELF_TEST || [];
@@ -3626,13 +3637,42 @@ function checkMarkdownTables() {
       ' 份 .md —— 有文件读不到，「没有不一致」是假的');
     return;
   }
+  // ---- 交接面那一维（批次 525 / 队列 #336）：它不在 git 清单里，只能由审计自己按目录读盘 ----
+  // 三格必须分开（§2 #12）：目录不在盘上 / 在盘上有份读不到 / 逐份读过。**目录在盘上却一份都没认出**
+  // 也单独判红 —— 那正是"筛选式静默变 0 命中"的形状（§5 判据自指那一族：0 条与没干活同形）。
+  var hv = res.handover;
+  if (!hv) {
+    fail('文档表格审计交不出 handover 读数 —— 交接面（.workbuddy/partners 下的板与 brief）这一维没有量过，' +
+      '不许把公开面那 ' + res.files + ' 份的绿灯当成"表格都核过了"');
+    return;
+  }
+  if (hv.exists && hv.total === 0) {
+    fail('交接面目录 ' + hv.dir + ' 在盘上，却一份都没认出（板 + brief-*.md 全为 0）—— ' +
+      '要么清单口径坏了，要么交接物被挪走了，「交接面 0 处不符」是假的');
+    return;
+  }
+  if (hv.exists && hv.read !== hv.total) {
+    fail('交接面共 ' + hv.total + ' 份只读到 ' + hv.read + ' 份（读不到：[' + hv.unreadable.join('、') + ']）—— ' +
+      '有交接文件没被扫，「没有不一致」是假的');
+    return;
+  }
+  if (hv.exists && hv.files.indexOf('board.md') < 0) {
+    fail('交接面清单里没有 board.md（现读 ' + hv.files.length + ' 份）—— 三个会话唯一认的交接物不在射程里，' +
+      '这一轮的「交接面干净」不成立');
+    return;
+  }
+  var hvBrief = hv.files.filter(function (f) { return /^brief-.*\.md$/.test(f); }).length;
+  // 明细只在"真的逐份读过"那一格后面接：不在盘上那一格后面跟一句「板 1 枚独占」就是在编读数（§2 #12）
+  var hvLine = (typeof audit.handoverLine === 'function' ? audit.handoverLine(hv)
+    : '交接面：审计交不出 handoverLine()（⛔ 当成没有量过）') +
+    (hv.exists ? '（板 1 枚独占 + brief ' + hvBrief + ' 枚）' : '');
   // 先点名坏行，再谈自证：否则真坏的那一行会被下面的反向验证抢掉，
   // 报出来的是「反向验证没过」，人得自己反推到底哪儿坏了。
   if (res.problems.length) {
-    fail('公开文档里有 ' + res.problems.length +
-      ' 处表格列数与表头不一致、有围栏到文末没闭合、或把一枚 bullet 粘在上一句的句末后面' +
-      '（GitHub 把前者渲染成溢出的多列、把后者后面的整篇渲染成代码、把第三者压进前一条 `<li>` 里）；' +
-      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、多余的围栏删掉、粘着的 bullet 在句末断开让它回到行首）：\n      ' +
+    fail('文档（git 跟踪 ' + res.files + ' 份 + ' + hvLine + '）里有 ' + res.problems.length +
+      ' 处表格列数与表头不一致、有一张表被空行切成无表头碎片、有围栏到文末没闭合、或把一枚 bullet 粘在上一句的句末后面' +
+      '（GitHub 把前者渲染成溢出的多列、把碎片渲染成一段裸文本、把后者后面的整篇渲染成代码、把粘着的 bullet 压进前一条 `<li>` 里）；' +
+      '竖线写成 `\\|`、并成一条的补回换行、缺行首竖线的补回竖线、表中间那枚空行删掉、多余的围栏删掉、粘着的 bullet 在句末断开让它回到行首）：\n      ' +
       audit.summarize(res).join('\n      '));
     return;
   }
@@ -3775,6 +3815,24 @@ function checkMarkdownTables() {
     return;
   }
 
+  // 第六刀：**在一张真表中间插一枚空行**（批次 525 / 队列 #336 —— GFM 一见空行就收表，
+  // 后面的行没有表头，在页面上渲染成一段裸文本，而旧口径的表块条件对这种碎片恒不可见）。
+  // 规矩同前五刀：拿**整份 README** 注入、判据是**增量恰好 1 条**且**点名 kind=split 落在碎片第一行**。
+  // 用 `twoRow` 那张（至少两行数据）而不是 `firstTable`：一刀下去要有"后面还接着写"的碎片，
+  // 单行数据的表插完空行就只剩孤行，注入会合法地不报 —— 那一刀等于没测（口径同第三刀）。
+  var splitRows = rlines.slice(0);
+  splitRows.splice(twoRow + 3, 0, '');
+  var splitRes = audit.scanText(splitRows.join('\n'));
+  var splitOnRow = splitRes.filter(function (p) { return p.kind === 'split' && p.line === twoRow + 5; }).length;
+  if (splitRes.length !== before + 1 || splitOnRow !== 1) {
+    fail('文档表格审计对「表被空行切成无表头碎片」这一族没抓到：在 README.md:' + (twoRow + 4) +
+      ' 那张真表（表头在第 ' + (twoRow + 1) + ' 行）的第 2 行数据之前插一枚空行，应恰好在原本 ' + before +
+      ' 条之上多报 1 条并点名碎片第一行（第 ' + (twoRow + 5) + ' 行），实际共报 ' + splitRes.length +
+      ' 条、落在该行 ' + splitOnRow + ' 条 —— 板上「条目归属」表被两枚空行切成 195／6／1 三段时，' +
+      '旧口径连"有几段"都数不出来');
+    return;
+  }
+
   // ---- 文档里那句手抄的格数要对着 cellCensus() 比 ----
   // 这一族的历史形状是「文档写 11 格、审计实际 12 格」活了很久（批次 142 同族：
   // 数格子的尺只比代码里的下限，量不到散文里手抄的那个数）。真源由 `cellCensus()` 交出，
@@ -3814,11 +3872,13 @@ function checkMarkdownTables() {
     return;
   }
 
-  pass('公开文档表格列数一致、围栏成对、bullet 都在行首（' + res.files + ' 份 .md 逐行按 GFM 切法与表头同格；' +
-    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文的真表与真 bullet 下五刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
+  pass('公开文档表格列数一致、没有一张表被空行切成无表头碎片、围栏成对、bullet 都在行首（git 跟踪 ' + res.files +
+    ' 份 .md + ' + hvLine + '，逐行按 GFM 切法与表头同格；' +
+    cen.total + ' 格阴性对照按名字逐格复算 + 拿 README 正文的真表与真 bullet 下六刀，每刀各恰好多报 1 条：第一/二刀（多加一格、' +
     '行尾竖线外续句子）落在 README.md:' + (firstTable + 3) + '，第三刀（摘掉行首竖线）落在 README.md:' +
     (twoRow + 3) + '，第四刀（文末孤围栏）报在第 ' + fenceLine + ' 行，第五刀（把 README.md:' + (gluedBullet + 1) +
-    ' 那枚 bullet 粘到上一句句末）报在第 ' + (gluedAt + 1) + ' 行；' +
+    ' 那枚 bullet 粘到上一句句末）报在第 ' + (gluedAt + 1) + ' 行，第六刀（在 README.md:' + (twoRow + 4) +
+    ' 那张表中间插一枚空行）报在第 ' + (twoRow + 5) + ' 行；' +
     'tools/README.md 那 ' + claims.length + ' 处手抄格数与 cellCensus 逐字对上）');
 }
 
@@ -8016,7 +8076,8 @@ function checkChannelGate() {
     if (ownRow.d5.length) {
       bad.push('条目归属表有 ' + ownRow.d5.length + ' 行的格子数不是 3：' + ownRow.d5.join('；') + ' —— ' +
         '按 §2 #9，格子里那枚竖线必须写成转义那一族，否则 GitHub 把这一行向右溢成多余的列，而这张表正是' +
-        '`--task=#NN` 读归属的地方。第 25 项管不到 board.md（它在 gitignore 区），只有这一格管（批次 340 现场补）');
+        '`--task=#NN` 读归属的地方（批次 525 起第 25 项也把交接面接进了射程，两把尺各数各的：' +
+        '那一格管整张表的列数连续性，这一格管归属读不读得出来）');
     }
     if (ownRow.d1.length) {
       bad.push('条目归属表有 ' + ownRow.d1.length + ' 行把「已收口」写在句子中间而不是行首：' + ownRow.d1.join('；') +

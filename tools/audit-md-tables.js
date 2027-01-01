@@ -10,7 +10,7 @@
  *
  * 这类损坏**不会让任何测试变红**，只在网页上看得见，而那一页是用户与接手的人第一眼读的东西。
  *
- *   node tools/audit-md-tables.js            # 先自证（逐格对照），再扫全部跟踪中的 .md
+ *   node tools/audit-md-tables.js            # 先自证（逐格对照），再扫全部跟踪中的 .md + 交接面（板与 brief）
  *   node tools/audit-md-tables.js --json     # 机器可读，给 check.js 的失败信息用
  *
  * ⚠️ **只数「没被反斜杠转义的竖线」，并且跳过 ``` 围栏代码块。**
@@ -127,8 +127,8 @@ function glueHits(line) {
 }
 
 /**
- * 扫一份 markdown 文本，返回「列数和表头不一致」「表被一行截断」「围栏到文末没闭合」的行说明
- * （带**这份文本里的**行号）。
+ * 扫一份 markdown 文本，返回「列数和表头不一致」「表被一行截断」「表被空行切成无表头碎片」
+ * 「bullet 粘在上一句句末后面」「围栏到文末没闭合」的行说明（带**这份文本里的**行号）。
  * @param {string} text
  */
 function scanText(text) {
@@ -213,6 +213,38 @@ function scanText(text) {
         tail: '后面 ' + resumed + ' 行也不再是表',
         text: String(lines[gap]).trim().slice(0, 70)
       });
+    }
+
+    // 「表被空行切成无表头碎片」那一族（批次 525 / 队列 #336）：GFM 一见空行就收表，后面那些
+    // **照抄上面表头格数**的竖线行没有自己的表头，在页面上渲染成一段裸文本 —— 与 `broken` 同一类伤害，
+    // 区别只在断它的东西：那一族是「缺行首竖线」，这一族是「多一枚空行」，而旧口径的表块条件
+    // （要连续两枚以上、且第二行得分隔行）对这种碎片**恒不可见**，`.workbuddy/partners/board.md`
+    // 的「条目归属」表因此被盘上两枚空行切成 195／6／1 三段而后两段一直在裸着渲染。
+    // 判据做窄，三条同时成立才算：① 空行 **1~2 枚**（再多就是另起一节，不是被切）；
+    // ② 那一行本身不是分隔行、**下一行也不是分隔行**（否则那是另一张带表头的合法新表）；
+    // ③ 它的格数与上面那张表的表头**逐字相等** —— 认不出来就交不报，⛔ 拿形状猜。
+    // ⚠️ 同一张表后面还有第二枚碎片（板现场就是三段）由这个 `for(;;)` 链式接着判、**每枚各报一行**：
+    //    只报第一枚的话，"修掉第一枚空行"会让剩下那枚重新隐身。
+    for (var j = i; ;) {
+      var s = j, blanks = 0;
+      while (s < lines.length && String(lines[s]).trim() === '') { s++; blanks++; }
+      if (blanks < 1 || blanks > 2) break;
+      if (s >= lines.length || !/^\s*\|/.test(lines[s]) || isSeparator(lines[s]) || rowCells(lines[s]) !== head) break;
+      if (isSeparator(lines[s + 1])) break;
+      var k3 = s;
+      while (k3 < lines.length && /^\s*\|/.test(lines[k3])) k3++;
+      out.push({
+        line: s + 1,
+        cells: rowCells(lines[s]),
+        headCells: head,
+        headLine: start + 1,
+        kind: 'split',
+        fragRows: k3 - s,
+        blanks: blanks,
+        tail: '空 ' + blanks + ' 行后还有 ' + (k3 - s) + ' 行接着写表',
+        text: String(lines[s]).trim().slice(0, 70)
+      });
+      j = k3;
     }
   }
   if (fence) {
@@ -304,7 +336,19 @@ var SELF_TEST = [
   { name: '那一形在表格行里 → 不报', want: 0,
     text: '| a | b |\n| --- | --- |\n| 甲。- **乙** | 2 |\n' },
   { name: '同一行粘连两处 → 要报两条', want: 2,
-    text: '一句。- **甲**：正文；二句：- **乙**：正文。\n' }
+    text: '一句。- **甲**：正文；二句：- **乙**：正文。\n' },
+  // 「表被空行切成无表头碎片」那一族（批次 525 / 队列 #336）：**三格阴性各钉一道闸，少一格那道闸就没人管** ——
+  // 摘掉「下一行是分隔行就算另一张合法新表」红「空行后另起一张带表头的表」；摘掉「格数须与表头相等」
+  // 红「碎片格数与表头不等」；把碎片判据接在围栏状态机外面红「碎片那一形在围栏代码块里」；
+  // 阳性那一格还另钉一条「必须真的接着写竖线行」（空行后面什么都没有就是表的正常结尾）。
+  { name: '表被空行切成无表头碎片 → 要报', want: 1,
+    text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| 3 | 4 |\n' },
+  { name: '空行后另起一张带表头的表 → 不报', want: 0,
+    text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| c | d |\n| --- | --- |\n| 3 | 4 |\n' },
+  { name: '碎片格数与表头不等 → 不报', want: 0,
+    text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| 3 | 4 | 5 |\n' },
+  { name: '碎片那一形在围栏代码块里 → 不报', want: 0,
+    text: '```md\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| 3 | 4 |\n```\n' }
 ];
 
 /** 跑逐格对照，返回不合格的那些（空数组 = 自证通过）。 */
@@ -348,8 +392,58 @@ function markdownFiles() {
   return out;
 }
 
-/** 全量扫描。返回 {files, problems:[{file,line,cells,headCells,headLine,text}], selfFails} */
-function scanAll() {
+/**
+ * 交接面（批次 525 / 队列 #336）：`.workbuddy/partners/` 下的板 + `brief-*.md`。
+ * 这一面**不在 git 跟踪清单里**（`.workbuddy/` 被 gitignore），所以 `markdownFiles()` 恒扫不到它 ——
+ * 而它是三个会话唯一认的交接物，板上那两处结构伤害正是躲在"公开面才有尺"这个射程差里。
+ * ⚠️ 只按目录读盘、⛔ 不许回退去 `git ls-files`：读不到目录要单独交 `exists=false`，
+ * 把"这一面压根没量过"与"量过且干净"分成两格（§2 #12）。
+ * @param {string} [rootOverride] 只给反向验证用的夹具根目录（真源默认仍是仓库根，⛔ 拿它绕开真实射程）
+ */
+function handoverFiles(rootOverride) {
+  var dir = path.join(rootOverride || ROOT, '.workbuddy', 'partners');
+  var st = { dir: '.workbuddy/partners', exists: false, files: [], total: 0, read: 0, unreadable: [] };
+  var names;
+  try {
+    names = fs.readdirSync(dir);
+    st.exists = true;
+  } catch (e) {
+    return st;
+  }
+  st.files = names.filter(function (n) { return n === 'board.md' || /^brief-.*\.md$/.test(n); }).sort();
+  st.total = st.files.length;
+  st.files.forEach(function (f) {
+    try {
+      var text = fs.readFileSync(path.join(dir, f), 'utf8');
+      st.read++;
+      st.content = st.content || {};
+      st.content[f] = text;
+    } catch (e2) {
+      st.unreadable.push(f);
+    }
+  });
+  return st;
+}
+
+/**
+ * 交接面那一维**只有一处口径**（`check.js` 第 25 项与命令行都调这一枚，⛔ 各写一份副本）：
+ * 四格分开 —— 目录不在盘上 / 在盘上却一份都没认出 / 有份读不到 / 逐份读过。
+ * 前三格都不许被读成"干净"（夹具现场第一版把第二格印成「0 份逐份读过」—— 那正是"没量过"装作"量过且干净"）。
+ */
+function handoverLine(hv) {
+  if (!hv) return '交接面：没读到 handover 读数（⛔ 当成没有这一维）';
+  if (!hv.exists) return '交接面：' + hv.dir + ' 不在盘上（这一维**没量过**，⛔ 读不到 ≠ 干净）';
+  if (!hv.total) return '交接面：' + hv.dir + ' 在盘上，却一份都没认出（板 + brief-*.md 全为 0）—— 0 份 ≠ 干净';
+  if (hv.unreadable.length) {
+    return '交接面：共 ' + hv.total + ' 份，读不到 ' + hv.unreadable.length + ' 份 [' +
+      hv.unreadable.join('、') + ']';
+  }
+  return '交接面：' + hv.read + ' 份逐份读过';
+}
+
+/** 全量扫描。返回 {files, problems:[{file,line,cells,headCells,headLine,text}], selfFails, handover}
+ *  @param {object} [opts] 只给反向验证用：`{root}` 把交接面那一维指到夹具目录（公开面仍走仓库根） */
+function scanAll(opts) {
   var selfFails = selfCheck();
   var files = markdownFiles();
   var problems = [];
@@ -363,7 +457,16 @@ function scanAll() {
       problems.push(p);
     });
   });
-  return { files: scanned, total: files.length, problems: problems, selfFails: selfFails };
+  var handover = handoverFiles(opts && opts.root);
+  handover.files.forEach(function (f) {
+    var text = handover.content && handover.content[f];
+    if (typeof text !== 'string') return;
+    scanText(text).forEach(function (p) {
+      p.file = handover.dir + '/' + f;
+      problems.push(p);
+    });
+  });
+  return { files: scanned, total: files.length, problems: problems, selfFails: selfFails, handover: handover };
 }
 
 function summarize(r) {
@@ -380,6 +483,11 @@ function summarize(r) {
     if (p.kind === 'broken') {
       return p.file + ':' + p.line + ' —— 这一行**缺行首竖线**，表在这里断开（' + p.tail +
         '），表头在第 ' + p.headLine + ' 行：' + p.text;
+    }
+    if (p.kind === 'split') {
+      return p.file + ':' + p.line + ' —— 上面那张表在这里被 **空 ' + p.blanks + ' 行** 切断，从这里起的 ' +
+        p.fragRows + ' 行没有自己的表头（表头在第 ' + p.headLine +
+        ' 行）：GitHub 把它们渲染成一段裸文本而不是表格行（删掉那枚空行让它们接回原表，或补一份表头＋分隔行）：' + p.text;
     }
     if (p.kind === 'tail') {
       return p.file + ':' + p.line + ' —— ' + p.cells + ' 格，表头（' + p.headLine + ' 行）是 ' +
@@ -399,6 +507,8 @@ module.exports = {
   selfCheck: selfCheck,
   cellCensus: cellCensus,
   markdownFiles: markdownFiles,
+  handoverFiles: handoverFiles,
+  handoverLine: handoverLine,
   scanAll: scanAll,
   summarize: summarize
 };
@@ -407,7 +517,8 @@ if (require.main === module) {
   var asJson = process.argv.indexOf('--json') >= 0;
   var res = scanAll();
   var cen = cellCensus();
-  console.log('文档表格审计 —— 扫了 ' + res.files + ' 份 .md（清单共 ' + res.total + ' 份）');
+  console.log('文档表格审计 —— 扫了 ' + res.files + ' 份 git 跟踪 .md（清单共 ' + res.total + ' 份）+ ' +
+    handoverLine(res.handover));
   if (res.selfFails.length) {
     console.log('');
     console.log('❌ ' + cen.total + ' 格对照没过，上面与下面的计数都不可信：');
@@ -415,15 +526,16 @@ if (require.main === module) {
     process.exit(2);
   }
   console.log('  ✅ ' + cen.total + ' 格对照全过（' + cen.red + ' 格要报、' + cen.green + ' 格不报：' +
-    '未转义竖线、行尾外溢、断表、围栏没闭合、bullet 粘在上一句句末后面要报；转义、围栏代码块内的表样行、无分隔行的正文、' +
-    '合法省略行尾竖线、散文里的竖线、格数对得上但表没接着写、围栏成对都不报；粘连形写在行内代码／围栏／表格行里、' +
+    '未转义竖线、行尾外溢、断表、表被空行切成无表头碎片、围栏没闭合、bullet 粘在上一句句末后面要报；转义、围栏代码块内的表样行、无分隔行的正文、' +
+    '合法省略行尾竖线、散文里的竖线、格数对得上但表没接着写、围栏成对、空行后另起一张带表头的表、碎片格数与表头不等都不报；' +
+    '粘连形写在行内代码／围栏／表格行里、' +
     '以及 bullet 本来就在行首，也都不报）');
   if (asJson) {
     console.log(JSON.stringify({ files: res.files, problems: summarize(res) }, null, 2));
   } else if (res.problems.length) {
     console.log('');
-    console.log('⚠️ ' + res.problems.length + ' 处的表格列数、围栏配对或 bullet 行首不对（GitHub 会把整行渲染成溢出的多列，' +
-      '或把孤围栏后面到文末整篇渲染成代码）：');
+    console.log('⚠️ ' + res.problems.length + ' 处的表格列数、表块连续性、围栏配对或 bullet 行首不对（GitHub 会把整行渲染成溢出的多列、' +
+      '把被切断的碎片渲染成裸文本、或把孤围栏后面到文末整篇渲染成代码）：');
     summarize(res).forEach(function (x) { console.log('   ' + x); });
     console.log('');
     var kinds = {};
@@ -432,11 +544,12 @@ if (require.main === module) {
       console.log('   改法：把那一格里的竖线写成 `\\|`；若是两条被并成了一条，补回换行。');
     }
     if (kinds.broken) { console.log('   改法：给那一行补回**行首竖线**（缺了它 GFM 当场收表，后面整段不再是表）。'); }
+    if (kinds.split) { console.log('   改法：删掉表中间那枚空行让碎片接回原表，或给碎片自己补一份表头＋分隔行（没有表头的竖线行在页面上不是表）。'); }
     if (kinds.fence) { console.log('   改法：删掉那一行多余的围栏符，或在正文末尾补上闭合的那一发 ```。'); }
     if (kinds.glued) { console.log('   改法：在句末那个标点后面断开，让 `- **…` 独占一行、回到行首（粘着的写法在页面上不成列表项）。'); }
     process.exit(1);
   } else {
-    console.log('  ✅ 全部表格每行的列数都与表头一致、每一块围栏都在文末之前关上了，且没有一枚 bullet 粘在上一句的句末后面');
+    console.log('  ✅ 全部表格每行的列数都与表头一致、没有一张表被空行切成无表头碎片、每一块围栏都在文末之前关上了，且没有一枚 bullet 粘在上一句的句末后面');
   }
   process.exit(0);
 }
