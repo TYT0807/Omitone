@@ -1285,6 +1285,262 @@ function auditEvidence(opts) {
   };
 }
 
+/* ------------------------------------------------------------------ 加粗读数那一维 */
+
+/** 台账写「证人 `x.txt`，读数 **N**」时，那枚 N 常常**压根不在 x 里**。
+ *
+ *  批次 526（队列 #337）立这一把的来由：登记腿自己当场中了两枚 ——
+ *  ① `CHANGELOG.md` 批次 525 段「这把尺自己的尺面」写 problems **0**，而它点名的那份证人
+ *     全文 **853 字节／3 行**、一个字符 `0` 都没有；② 交接板 #337 行写表行数 **241**，
+ *     真数 **202**，那枚 241 是 `execSync` 经 cmd.exe 把 `grep -c '^| #'` 的模式当管道切开后
+ *     **成功返回**的读数。两枚都躺在「套件全绿」的那一轮里（`npm test` 各 EXIT=0）。
+ *  三族在册尺都不比这件事：第 43 项比**出口句跑不跑得到**、取证件那一维比**件名在不在盘上**、
+ *  第 25 项比**表格结构**（`grep -ln "证人" tools/*.js` 现读 26 份，逐份看完 —— 全域命中清单见
+ *  `--boldnum` 那一发打印的整档名册）。
+ *  ⚠️ 射程边界（写出来才不算又一把空尺）：本尺只证「这枚数在证人字面里找不找得到」，
+ *     **不证「数取自证人的哪一行」**。登记腿那枚 **11**（真值 17）在证人里确实找得到（它是
+ *     CHANGELOG 那一面的分账数），本尺认它「对上」—— 「锚点吃到了第一个命中而不是汇总」那一形
+ *     今天仍没有尺盯着，已在 #337 行里单独留名。
+ *  ⛔ 判据不许压成两态（§2 #12）：`对上-硬`／`对上-薄`／`嵌在长数字里`／`0 命中-有口径`／
+ *     `0 命中-裸说`／`证人不在盘`／`句段抽不出数` 各占一格。落尺那一发整档名册可比对 346 枚，
+ *     「对上」298 枚里 **187 枚是一位数**（`**0**`／`**2**` 在任意证人里几乎必然出现）——
+ *     把它们与硬对上并成一格，这把尺就是自己造出来的那枚假绿；两枚数都现读 `node tools/audit-live-pointers.js --boldnum`。
+ */
+var BN_BOLD = /\*\*([^*]{1,24}?)\*\*/g;
+var BN_CITE = /证人|取证|出处/;
+// 取数口径：句子里写明「这枚数是数／量／读／印回来的」，或写明单位（字节／行数／枚／次…），
+// 或写明「现读」（§7.11 的出口句那一族 —— 作者当场把口径交出去，只是没落件名）。
+// 这类 0 命中**只报不判** —— 数是从证人里算出来的（证人印的是 `2535679`，台账写的是 `2 535 679`；
+// 证人印的是逐行，台账写的是「共 1504 行」），口径换了数就变，判红等于逼作者改史。
+// ⚠️ `现读` 必须在册：`上限 **12000** 字，尺现读 \`grep -n …\`` 那一形说的是**常量**，
+//    证人（一份 .txt 取证件）里天然没有它，缺这一项就会把合规写法判成裸说。
+var BN_KOU = /数[出来]?|行数|列数|字数|字节|命中|枚|项|次|计数|统计|测得|量到|量过|量回|读[回来到]|印了|扫到|逐份|逐枚|逐行|现读|对账|窗口|长度|退出码|EXIT/;
+var BN_EXT = /\.(?:txt|log|md|js|json|py|cjs|out|csv|html|pdf)$/i;
+
+function bnNorm(s) { return String(s).replace(/\s+/g, ''); }
+function bnDigits(s) { return String(s).replace(/\D/g, '').length; }
+function bnIsNum(s) { return /^\d[\d\s,.]{0,12}$/.test(s) && /\d/.test(s); }
+/** 独立成词那一形：`**182**` 不许靠证人里的 `201820` 算对上（自测 ⑧ 钉这一手）。 */
+function bnRx(num) {
+  return new RegExp('(^|\\D)' + String(num).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|\\D)');
+}
+
+/** 一批行 → 七格各占一格。件名那一族**复用 `evFlatNames`／`evBareNames`**（§2 #18：取数只许有一份），
+ *  只有「读正文」这一手是本维新加的。
+ *  @param {string[]} lines @param {(rel:string)=>string|null} bodyOf 注入式读正文（自测不落盘） */
+function scanBoldNums(lines, bodyOf) {
+  var r = { lines: lines.length, cited: 0, names: 0, live: 0, absent: 0, checked: 0,
+    hard: 0, thin: 0, embedded: 0, missKou: 0, missBare: 0, missMask: 0, noSeg: 0, noWitness: 0, hits: [] };
+  for (var i = 0; i < lines.length; i++) {
+    var ln = String(lines[i]);
+    if (!BN_CITE.test(ln)) continue;
+    r.cited++;
+    var names = [], k;
+    var pre = evFlatNames(ln);
+    for (k = 0; k < pre.length; k++) if (pre[k].name && !EV_TAIL.test(pre[k].name)) names.push(pre[k].name);
+    var bare = evBareNames(ln);
+    for (k = 0; k < bare.length; k++) if (names.indexOf(bare[k]) < 0) names.push(bare[k]);
+    names = names.filter(function (n) { return BN_EXT.test(n); });
+    var live = [];
+    names.forEach(function (n) {
+      r.names++;
+      var body = bodyOf(n);
+      if (typeof body !== 'string' || !body) { r.absent++; return; }
+      r.live++;
+      live.push({ p: n, body: bnNorm(body) });
+    });
+    var segs = ln.split(/[；。]/), got = 0;
+    for (k = 0; k < segs.length; k++) {
+      var s = segs[k];
+      if (!BN_CITE.test(s)) continue;
+      var nums = [];
+      BN_BOLD.lastIndex = 0;
+      var m;
+      while ((m = BN_BOLD.exec(s))) if (bnIsNum(m[1])) nums.push(m[1]);
+      if (!nums.length) continue;
+      got++;
+      if (!live.length) { r.noWitness++; continue; }
+      for (var j = 0; j < nums.length; j++) {
+        var nn = bnNorm(nums[j]), d = bnDigits(nn);
+        r.checked++;
+        var loose = live.some(function (w) { return w.body.indexOf(nn) >= 0; });
+        var stand = live.some(function (w) { return bnRx(nn).test(w.body); });
+        var kou = BN_KOU.test(s), masked = EXIT_HISTORY.test(s);
+        var cell;
+        // ⚠️ 位数只削弱**对上**那一侧的证据力（`**0**` 在任何证人里几乎必然出现），
+        //    它不改变**盘上没有**这个事实 —— 本维立案那枚 `problems **0**` 正是一位数，
+        //    拿位数把它降级成「算不上没对上」，等于把尺的靶子自己擦掉。
+        if (!loose) cell = kou ? 'miss-kou' : (masked ? 'miss-masked' : 'miss-bare');
+        else if (!stand) cell = 'embedded';
+        else if (d <= 1) cell = 'thin';
+        else cell = 'hard';
+        // ⚠️ 每一格都要有人记账，⛔ 让 masked 那一格掉进「谁都不数」——
+        //    第一发就犯过：板 #337 行那枚 `**17**`（写在历史句里）分类成 miss-masked 后整枚蒸发，
+        //    读数从 7 枚缩成 6 枚而尺面一句没说（§2 #12 的机器版）。
+        if (cell === 'hard') r.hard++;
+        else if (cell === 'thin') r.thin++;
+        else if (cell === 'embedded') r.embedded++;
+        else if (cell === 'miss-kou') r.missKou++;
+        else if (cell === 'miss-bare') r.missBare++;
+        else if (cell === 'miss-masked') r.missMask++;
+        if (cell !== 'hard' && cell !== 'thin') {
+          r.hits.push({ line: i + 1, cell: cell, num: nums[j], digits: d, kou: kou, masked: masked,
+            seg: bnCtx(s), witnesses: live.map(function (w) { return w.p; }) });
+        }
+      }
+    }
+    if (!got) r.noSeg++;
+  }
+  return r;
+}
+
+/** 打印用的句段摘录：掐头去尾只留 96 字，⛔ 把整行抄进红名（台账一行两千字，红名读不动就等于没报）。 */
+function bnCtx(s) { return String(s).replace(/\s+/g, ' ').trim().slice(0, 96); }
+
+/** 交接板「本轮新写的那一行」= 号最大的那一枚 `^| #NNN |`。⛔ 另起一把方向尺 —— 表结构归第 25 项／i3。
+ *  @returns {{line:string,id:number,n:number}|null} 读不出交 null，由调用方单列一格（不许塌进「板干净」） */
+function bnBoardRow(text) {
+  var best = null;
+  String(text == null ? '' : text).split(/\r?\n/).forEach(function (s, i) {
+    var m = /^\|\s*#(\d{2,4})\s*\|/.exec(s);
+    if (!m) return;
+    var id = parseInt(m[1], 10);
+    if (!best || id > best.id) best = { line: s, id: id, n: i + 1 };
+  });
+  return best;
+}
+
+/** 真跑那一面：两页台账的**最新段**（与 `auditEvidence` 同一把段锚）+ 交接板**最新那一行**。
+ *  ⚠️ 判红只吃这一小片（同第 56 项「只判本轮新写行」）—— 整档那 17 枚 0 命中全在历史面，
+ *     拿它判红等于逼每一轮回头改史（批次 390 走过一次，不再走）；整档只出名册（`--boldnum`）。
+ *  @param {{readOf?:Function, bodyOf?:Function, boardOf?:Function}} opts 全可注入，自测不落盘。 */
+function boldNumberFace(opts) {
+  opts = opts || {};
+  var readOf = opts.readOf || function (rel) {
+    try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+  };
+  var bodyOf = opts.bodyOf || function (name) {
+    try { return fs.readFileSync(path.join(ROOT, EV_PREFIX + name), 'utf8'); } catch (e) { return null; }
+  };
+  var boardOf = opts.boardOf || function () { return readOf('.workbuddy/partners/board.md'); };
+  var scopes = [], problems = [], warnings = [], stats = [];
+  var sum = { cited: 0, names: 0, live: 0, absent: 0, checked: 0, hard: 0, thin: 0, embedded: 0,
+    missKou: 0, missBare: 0, missMask: 0, noSeg: 0, noWitness: 0 };
+  LEDGER_SECTIONS.forEach(function (spec) {
+    var text = readOf(spec.page);
+    if (text == null) {
+      problems.push('加粗读数档这一页**没跑**：' + spec.page + ' 整页读不出来 —— 不许读成「这一段没有裸说的数」（§2 #21 最坏的绿）');
+      return;
+    }
+    var sec = latestBatchSection(text, spec.anchor);
+    if (!sec) {
+      problems.push('加粗读数档这一页**没跑**：段锚 ' + spec.anchor + ' 在 ' + spec.page + ' 一段都没命中 —— 认不出最新段时不许退回整页、也不许读成干净');
+      return;
+    }
+    var lines = String(text).split(/\r?\n/).slice(sec.start, sec.end);
+    var r = scanBoldNums(lines, bodyOf);
+    Object.keys(sum).forEach(function (kk) { sum[kk] += r[kk]; });
+    scopes.push({ page: spec.page, kind: 'ledger', title: sec.title, from: sec.start + 1, to: sec.end, r: r });
+    r.hits.forEach(function (h) {
+      if (h.cell !== 'miss-bare') return;
+      problems.push('加粗读数 ' + spec.page + ':' + (sec.start + h.line) + ' 写 **' + h.num + '** —— 同一句点名的证人（'
+        + h.witnesses.map(function (w) { return EV_PREFIX + w; }).join('／')
+        + '）全文里独立成词扫不到这枚数，而句子里既没写**取数口径**（数／行数／字节／命中／读回…）也不是历史句（当时／按史实）。\n      '
+        + '句段：…' + h.seg + '…\n      改法三选一：①把证人里那枚真数抄上（现读那一发，⛔ 手敲）；②写明它是**算出来的**（「证人全文 **3 行**、数出来 **17** 枚」）；'
+        + '③写成历史句（带「当时／按史实」，同一份 `EXIT_HISTORY`，⛔ 另起第二份掩码）。⛔ 把证人名删掉灭红 —— 那是把出处换成没有出处');
+    });
+  });
+  var boardText = boardOf();
+  if (boardText == null) {
+    warnings.push('交接板读不出来（state=absent）—— 板那一行整段没量，只出声不判红（这一面是 gitignore 的本地交接区），但「没量」不许读成「干净」');
+    scopes.push({ page: '.workbuddy/partners/board.md', kind: 'board', unreadable: true });
+  } else {
+    var row = bnBoardRow(boardText);
+    if (!row) {
+      warnings.push('交接板认不出一枚 `^| #NNN |` 行 —— 板那一档**没跑**，单独占一格，⛔ 读成「板没有裸数的行」');
+      scopes.push({ page: '.workbuddy/partners/board.md', kind: 'board', unreadable: true });
+    } else {
+      var rb = scanBoldNums([row.line], bodyOf);
+      Object.keys(sum).forEach(function (kk) { sum[kk] += rb[kk]; });
+      scopes.push({ page: '.workbuddy/partners/board.md', kind: 'board', from: row.n, to: row.n, id: row.id, r: rb });
+      rb.hits.forEach(function (h) {
+        if (h.cell !== 'miss-bare') return;
+        problems.push('加粗读数 板#' + row.id + ':' + row.n + ' 写 **' + h.num + '** —— 同一句点名的证人（'
+          + h.witnesses.map(function (w) { return EV_PREFIX + w; }).join('／')
+          + '）全文里独立成词扫不到这枚数，句子里既没写取数口径也不是历史句 —— 这一格正是**登记腿最爱踩的那一处**（本轮 #337 的 **241** 就长这样：`execSync` 走 cmd.exe 把模式当管道切开，命令成功、数却是错的）。\n      '
+          + '改法同台账那一发；⛔ 拿 `execSync` 的读数当盘证，取数一律走纯 Node 现数或 bash 现读');
+      });
+    }
+  }
+  if (!scopes.length) {
+    problems.push('加粗读数档这一轮**一枚靶子都没判到**（' + LEDGER_SECTIONS.length + ' 页台账段 + 板一行全没跑成）—— 两把接缝都漂时不许打印通过');
+  }
+  if (sum.checked) {
+    if (sum.thin > sum.hard) {
+      warnings.push('可比对 ' + sum.checked + ' 枚里「对上」靠一位数撞上的有 ' + sum.thin + ' 枚、硬对上只有 ' + sum.hard
+        + ' 枚 —— 这一档的「对上」当不得真（`**0**` 在任何证人里几乎必然出现），⛔ 拿它读成「读数都有盘证」');
+    }
+    if (sum.absent) {
+      warnings.push('有 ' + sum.absent + ' 枚证人不在盘上（件被后续轮清掉了）—— 那些行的数**无从比对**，只出声（历史面常态）');
+    }
+  }
+  stats.push('加粗读数档 ' + scopes.length + ' 档判了本轮面（台账 ' + LEDGER_SECTIONS.length + ' 页最新段 + 板最新一行）');
+  stats.push('可比对 ' + sum.checked + ' 枚 → 硬对上 ' + sum.hard + '／薄对上(1 位数) ' + sum.thin + '／嵌在长数字里 ' + sum.embedded
+    + '／0 命中有口径 ' + sum.missKou + '／0 命中历史句 ' + sum.missMask + '／0 命中裸说（会红） ' + sum.missBare);
+  stats.push('证人：件名 ' + sum.names + ' 枚／在盘 ' + sum.live + '／不在盘 ' + sum.absent
+    + '／带证人的行里抽不出一枚数 ' + sum.noSeg + ' 行／句段有数而证人全不在盘 ' + sum.noWitness + ' 枚');
+  if (!sum.checked) {
+    warnings.push('加粗读数这一轮**一枚可比对的数都没扫到**（提到证人 ' + sum.cited + ' 行／句段里抽不出加粗数 '
+      + sum.noSeg + ' 行／句段有数而证人全不在盘 ' + sum.noWitness + ' 枚）—— 判据在跑但靶子为空，'
+      + '⛔ 不许把这轮的绿读成「台账里的数都有盘证」（§5 判据自指＝永远绿的空尺）');
+  }
+  return {
+    ok: problems.length === 0, problems: problems, warnings: warnings, stats: stats,
+    scopes: scopes, sum: sum, cells: { hard: sum.hard, thin: sum.thin, embedded: sum.embedded,
+      missKou: sum.missKou, missBare: sum.missBare }
+  };
+}
+
+/** 整档那一名册：把三档台账**全文**（不是最新段）跑一遍，只出数，⛔ 永不进退出码。
+ *  这一发存在的理由：判据只吃本轮面，历史面那 19 枚就一直没人印过；「没有尺盯着」这句话
+ *  要能被证伪，得先有一张全量的清单躺在盘上（§1.0 登记队列任务的规矩）。
+ *  ⚠️ 三态各占一格：名册有枚／一枚都没有／整页读不回 —— 后两态措辞不同，⛔ 读不回塌进「名册 0 枚」。 */
+function boldNumRoster(opts) {
+  opts = opts || {};
+  var readOf = opts.readOf || function (rel) {
+    try { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch (e) { return null; }
+  };
+  var bodyOf = opts.bodyOf || function (name) {
+    try { return fs.readFileSync(path.join(ROOT, EV_PREFIX + name), 'utf8'); } catch (e) { return null; }
+  };
+  var pages = ['CHANGELOG.md', 'HANDOVER.md', '.workbuddy/partners/board.md'];
+  var rows = [], unreadable = [], perFile = {};
+  pages.forEach(function (p) {
+    var text = readOf(p);
+    if (text == null) { unreadable.push(p); return; }
+    var r = scanBoldNums(String(text).split(/\r?\n/), bodyOf);
+    perFile[p] = r;
+    r.hits.forEach(function (h) { rows.push({ page: p, line: h.line, cell: h.cell, num: h.num, digits: h.digits, seg: h.seg }); });
+  });
+  var lines = [];
+  if (unreadable.length) {
+    lines.push('读不回：' + unreadable.join('／') + ' —— 单独占一格，⛔ 不许读成「那一页没有裸说的数」（§2 #12）');
+  }
+  if (!rows.length) {
+    lines.push('名册 0 枚 —— 只说明这一档今天没量到「证人对不上的加粗数」，'
+      + '⛔ 不说明名册在跑，更不许读成「台账里的数都有盘证」（§5 判据自指＝永远绿的空尺）');
+  } else {
+    var t = { 'miss-bare': 0, 'miss-kou': 0, 'miss-masked': 0, embedded: 0 };
+    rows.forEach(function (x) { if (t[x.cell] != null) t[x.cell]++; });
+    lines.push('名册 ' + rows.length + ' 枚（本轮会红 ' + t['miss-bare'] + ' 枚／有口径只报 ' + t['miss-kou']
+      + ' 枚／历史句掩码 ' + t['miss-masked'] + ' 枚／嵌在长数字里 ' + t.embedded
+      + ' 枚）—— 除「会红」那一格外，其余' + (rows.length - t['miss-bare']) + ' 枚**都不进退出码**，逐轮回改只会逼人改史');
+  }
+  return { rows: rows, unreadable: unreadable, perFile: perFile, lines: lines };
+}
+
+
+
 /* ------------------------------------------------------------------ 自测 */
 
 /** 干净夹具：一枚带出口句的代码指针、一枚历史句的代码指针、一枚文档指针（越界也不判）、
@@ -2320,6 +2576,117 @@ function runSelfTest() {
       && idR.problems.filter(function (p) { return /盘上没有/.test(p); }).length === 1,
     '红=' + idR.problems.length + ' 条：' + idR.problems.map(function (p) { return p.slice(0, 22); }).join(' ｜ '));
 
+  // ---- 68～74（批次 526／队列 #337）：证人**句段里的加粗读数**在场对账 ----
+  // ⚠️ 正文里每个数都自带非数字边界 —— `bnNorm` 会把换行删掉，两行数字贴在一起就会毁掉「独立成词」那一维
+  //    （第一发就踩过：`2535679` 紧跟在 `201820` 后面时前面是数字，硬对上会被读成嵌字）。
+  var BN_A = 'bnA-1fd1c8df.txt', BN_GONE = 'bnGone-1fd1c8df.txt', BN_W = EV_PREFIX + 'bnA-1fd1c8df.txt';
+  var BN_BODY = 'problems 无\nrows 若干\n量得 2535679 字节\n共 0 条\n嵌字 201820 一枚\n';
+  var BN_BODY_NOD = 'problems 无\nrows 十二\n量得 2535679 字节\n嵌字 251825 一枚\n';      // 抹掉那枚独立的 0
+  var BN_BODY_STD = BN_BODY + '另有 182 单独一行\n';                                      // 182 有了独立那一形
+  var BN_PAGE = [
+    '### 批次 526 · 今天',
+    '',
+    '- 量到 **' + '2535679' + '** 字节（证人 `' + BN_W + '`）',
+    '- 尺面 problems **' + '0' + '** 条（证人 `' + BN_W + '`）',
+    '- 证人 `' + BN_W + '` 里那枚 **182** 只在长数字里出现过',
+    '- 数出来 **77** 枚（证人 `' + BN_W + '`）',
+    '- 当时证人 `' + BN_W + '` 记的是 **88**',
+    '- 证人 `' + BN_W + '` 说的是 **99**，没写它怎么来的',
+    '- 证人 `' + EV_PREFIX + BN_GONE + '` 说的 **123456** 早不清了',
+    '- 这一行只提名证人 `' + BN_W + '`，一个加粗数都没写',
+    '',
+    '### 批次 525 · 昨天',
+    '',
+    '- 历史段里也有一条：证人 `' + BN_W + '` 说的是 **444444**，没写它怎么来的',
+    ''
+  ].join('\n');
+  var BN_PAGE_H2 = ['### 1.155 · 今天', '', '- 这一节没有可比对的读数', ''].join('\n');
+  // 历史段那一枚搬进最新段（只挪位置、不改判据）—— 用来证「段锚真在射程上」
+  var BN_PAGE_MOVED = BN_PAGE
+    .replace('- 历史段里也有一条：证人 `' + BN_W + '` 说的是 **444444**，没写它怎么来的\n', '')
+    .replace('- 这一行只提名证人', '- 最新段也来一条：证人 `' + BN_W + '` 说的是 **444444**，没写它怎么来的\n- 这一行只提名证人');
+  var BN_BOARD = '| #337 | owner=1fd1c8df | 证人 `' + BN_W + '` 量到 **2535679** 字节 |';
+  var BN_BOARD_NOROW = '# 交接板\n\n- 这一版没有编号行\n';
+  var BN_KOU_PAGE = [
+    '### 批次 526 · 今天', '',
+    '- 证人 `' + BN_W + '` 说的是 **5150**，现读那一份就在盘上',
+    '- 证人 `' + BN_W + '` 说的是 **5250**，没写它怎么来的',
+    ''
+  ].join('\n');
+  var BN_MASK_PAGE = [
+    '### 批次 526 · 今天', '',
+    '- 当时证人 `' + BN_W + '` 说的是 **6160**',
+    '- 按史实证人 `' + BN_W + '` 说的是 **6260**',
+    '- 证人 `' + BN_W + '` 说的是 **6360**，没写它怎么来的',
+    ''
+  ].join('\n');
+  var BN_EMPTY_PAGE = ['### 批次 526 · 今天', '', '- 证人 `' + BN_W + '` 在盘上，本段一个加粗数都没写', ''].join('\n');
+  function bnStrip(s, w) { return s.split(w).join(''); }
+  function bnFace(o) {
+    o = o || {};
+    var docs = {};
+    docs['CHANGELOG.md'] = o.page == null ? BN_PAGE : o.page;
+    docs['HANDOVER.md'] = o.pageH2 == null ? BN_PAGE_H2 : o.pageH2;
+    var body = o.body == null ? BN_BODY : o.body;
+    return boldNumberFace({
+      readOf: function (p) { return Object.prototype.hasOwnProperty.call(docs, p) ? docs[p] : null; },
+      bodyOf: function (n) { return n === BN_GONE ? null : body; },
+      boardOf: function () { return o.board == null ? BN_BOARD : o.board; }
+    });
+  }
+  var bnA = bnFace();
+  record('68七格各自落位（⛔ 压成两态）：硬对上／薄对上(1 位数)／嵌在长数字里／0 命中有口径／0 命中历史句／0 命中裸说／句段有数而证人全不在盘，各占一格、只有裸说那格会红，红名带段内绝对号与件名',
+    bnA.sum.checked === 7 && bnA.sum.hard === 2 && bnA.sum.thin === 1 && bnA.sum.embedded === 1
+      && bnA.sum.missKou === 1 && bnA.sum.missMask === 1 && bnA.sum.missBare === 1 && bnA.sum.noWitness === 1
+      && bnA.sum.noSeg === 1 && bnA.sum.cited === 9 && bnA.sum.names === 9 && bnA.sum.live === 8 && bnA.sum.absent === 1
+      && bnA.problems.length === 1 && /CHANGELOG\.md:8/.test(bnA.problems[0]) && /\*\*99\*\*/.test(bnA.problems[0])
+      && bnA.problems[0].indexOf(BN_W) >= 0 && /改法三选一/.test(bnA.problems[0]),
+    '可比对=' + bnA.sum.checked + ' 硬=' + bnA.sum.hard + ' 薄=' + bnA.sum.thin + ' 嵌=' + bnA.sum.embedded
+      + ' 口径=' + bnA.sum.missKou + ' 掩码=' + bnA.sum.missMask + ' 裸说=' + bnA.sum.missBare
+      + ' 无证人=' + bnA.sum.noWitness + ' 抽不出数=' + bnA.sum.noSeg + ' 会红=' + bnA.problems.length);
+  record('69位数只削弱**对上**那一侧：把证人里那枚独立的 `0` 抹掉（改成汉字），`**0**` 立刻从薄对上掉进裸说并加一条红 —— 这一格在承重，⛔ 拿「它就一位数」当豁免（本维立案那枚 `problems **0**` 正是一位数）',
+    (function () { var b = bnFace({ body: BN_BODY_NOD });
+      return b.sum.thin === 0 && b.sum.missBare === 2 && b.problems.length === 2
+        && b.problems.join(' ').indexOf('**0**') >= 0 && b.sum.checked === bnA.sum.checked; })(),
+    '换正文后 薄=' + bnFace({ body: BN_BODY_NOD }).sum.thin + ' 裸说=' + bnFace({ body: BN_BODY_NOD }).sum.missBare
+      + ' 会红=' + bnFace({ body: BN_BODY_NOD }).problems.length + '（原面 薄=' + bnA.sum.thin + ' 裸说=' + bnA.sum.missBare + '）');
+  record('70「独立成词」在承重：证人只有 `201820` 时 `**182**` 落嵌字（不算对上），正文里补一枚独立的 `182` 后同一句立刻变硬对上 —— 反控证明那把边界表达式没有形同虚设',
+    (function () { var c = bnFace({ body: BN_BODY_STD });
+      return bnA.sum.embedded === 1 && c.sum.embedded === 0 && c.sum.hard === bnA.sum.hard + 1 && c.problems.length === 1; })(),
+    '仅长数字 嵌=' + bnA.sum.embedded + ' 硬=' + bnA.sum.hard + '／补独立一枚后 嵌=' + bnFace({ body: BN_BODY_STD }).sum.embedded
+      + ' 硬=' + bnFace({ body: BN_BODY_STD }).sum.hard);
+  record('71取数口径那一维把「只报」与「会红」切开，且 `现读` 真在表上：同一枚裸数，句子写「现读」落口径只报、什么都不写落裸说会红 —— 摘掉 `现读` 那一项，合规写法立刻变红',
+    BN_KOU.test('现读') && !BN_KOU.test('说的是') && (function () { var k = bnFace({ page: BN_KOU_PAGE });
+      return k.sum.missKou === 1 && k.sum.missBare === 1 && k.problems.length === 1
+        && k.problems[0].indexOf('**5250**') >= 0; })(),
+    '口径面 有口径=' + bnFace({ page: BN_KOU_PAGE }).sum.missKou + ' 裸说=' + bnFace({ page: BN_KOU_PAGE }).sum.missBare
+      + ' 会红=' + bnFace({ page: BN_KOU_PAGE }).problems.length + '／BN_KOU 含现读=' + BN_KOU.test('现读'));
+  record('72历史句掩码复用**同一份** `EXIT_HISTORY`（⛔ 本维不起第二份）：「当时」与「按史实」都落掩码只报；反控 —— 只摘掉这两个掩码词，同一枚数立刻变两枚裸说',
+    (function () { var m = bnFace({ page: BN_MASK_PAGE }), u = bnFace({ page: bnStrip(bnStrip(BN_MASK_PAGE, '当时'), '按史实') });
+      return m.sum.missMask === 2 && m.sum.missBare === 1 && m.problems.length === 1
+        && u.sum.missMask === 0 && u.sum.missBare === 3 && u.problems.length === 3; })(),
+    '带掩码 掩码=' + bnFace({ page: BN_MASK_PAGE }).sum.missMask + ' 裸说=' + bnFace({ page: BN_MASK_PAGE }).sum.missBare
+      + ' 会红=' + bnFace({ page: BN_MASK_PAGE }).problems.length + '／摘掩码后 掩码='
+      + bnFace({ page: bnStrip(bnStrip(BN_MASK_PAGE, '当时'), '按史实') }).sum.missMask
+      + ' 裸说=' + bnFace({ page: bnStrip(bnStrip(BN_MASK_PAGE, '当时'), '按史实') }).sum.missBare);
+  record('73段锚真在射程上：同一枚裸数留在历史段不判红（台账 append-only，历史面一枚都不回改）、把它挪进最新段立刻多出那条红；板认不出 `^| #NNN |` 行时单独占一格出声，⛔ 读成「板干净」',
+    (function () { var h = bnFace({ page: BN_PAGE.replace('- 证人 `' + BN_W + '` 说的是 **99**，没写它怎么来的', '- 这一枚已挪走') });
+      var mv = bnFace({ page: BN_PAGE_MOVED });
+      var nb = bnFace({ board: BN_BOARD_NOROW });
+      return h.problems.length === 0 && h.sum.checked === 6
+        && mv.problems.length === 2 && mv.problems.some(function (p) { return p.indexOf('**444444**') >= 0; })
+        && nb.warnings.join(' ').indexOf('认不出') >= 0 && nb.problems.length === 1
+        && nb.scopes.some(function (s) { return s.unreadable === true; }); })(),
+    '裸数在历史段 会红=' + bnFace({ page: BN_PAGE.replace('- 证人 `' + BN_W + '` 说的是 **99**，没写它怎么来的', '- 这一枚已挪走') }).problems.length
+      + '／挪进最新段 会红=' + bnFace({ page: BN_PAGE_MOVED }).problems.length
+      + '／板无编号行 告警=' + bnFace({ board: BN_BOARD_NOROW }).warnings.length);
+  record('74靶子为空那一格会出声：最新段与板都读回来了、却一枚可比对的数都没扫到时必带「判据在跑但靶子为空」那句告警，⛔ 把这轮的绿读成「台账里的数都有盘证」（§5 空尺那一格）',
+    (function () { var e = bnFace({ page: BN_EMPTY_PAGE, pageH2: BN_PAGE_H2, board: '# 交接板\n\n| #337 | owner=none | 没有数字 |\n' });
+      return e.sum.checked === 0 && e.ok === true
+        && e.warnings.filter(function (w) { return /靶子为空/.test(w); }).length === 1; })(),
+    (function () { var e = bnFace({ page: BN_EMPTY_PAGE, board: '# 交接板\n\n| #337 | owner=none | 没有数字 |\n' });
+      return '可比对=' + e.sum.checked + ' 告警=' + e.warnings.length + ' 会红=' + e.problems.length; })());
+
   var n = cases.length;
   cases.forEach(function (c) {
     console.log((c.pass ? '  [ok]   ' : '  [FAIL] ') + c.label + (c.detail ? '  —— ' + c.detail : ''));
@@ -2580,6 +2947,37 @@ function main() {
     process.exit(0);                                    // ⛔ 组数永不进退出码
   }
 
+  if (argv.indexOf('--boldnum') >= 0) {
+    // 两件事各印各的：**本轮面**判红（退出码只看它），**整档名册**只出数（⛔ 不进退出码）。
+    var bf = boldNumberFace({});
+    console.log('== 加粗读数在场对账（本轮面：台账最新段 + 交接板最新一行）==');
+    bf.stats.forEach(function (s) { console.log('  · ' + s); });
+    bf.scopes.forEach(function (s) {
+      console.log('  · ' + s.page + (s.unreadable ? ' 读不出（单独一格，⛔ 当干净）'
+        : ' 认到行 ' + s.from + '…' + s.to + '（提到证人 ' + s.r.cited + ' 行／可比对 ' + s.r.checked + ' 枚）'));
+    });
+    bf.warnings.forEach(function (w) { console.log('  [warn] ' + w); });
+    var zs = boldNumRoster({});
+    console.log('== 整档加粗读数 · 只读名册（⛔ 不判红）==');
+    Object.keys(zs.perFile).forEach(function (p) {
+      var q = zs.perFile[p];
+      console.log('  · ' + p + '：全文提到证人 ' + q.cited + ' 行／可比对 ' + q.checked + ' 枚 → 硬 ' + q.hard
+        + '／薄 ' + q.thin + '／嵌 ' + q.embedded + '／0 命中（口径 ' + q.missKou + '／掩码 ' + q.missMask
+        + '／裸说 ' + q.missBare + '）／证人不在盘 ' + q.absent + ' 枚件名');
+    });
+    zs.rows.slice(0, 60).forEach(function (x, i) {
+      console.log('  ' + (i + 1) + '. [' + x.cell + '] ' + x.page + ':' + x.line + ' **' + x.num + '** —— …' + x.seg + '…');
+    });
+    if (zs.rows.length > 60) console.log('  …另有 ' + (zs.rows.length - 60) + ' 枚（截到 60 枚，⛔ 拿这份当全量清单）');
+    zs.lines.forEach(function (l) { console.log('  · ' + l); });
+    if (bf.problems.length) {
+      bf.problems.forEach(function (p) { console.log('  [FAIL] ' + p); });
+      console.log('加粗读数对账未通过：' + bf.problems.length + ' 条');
+      process.exit(1);
+    }
+    console.log('加粗读数对账：本轮面 ' + bf.sum.checked + ' 枚可比对，裸说那格 0 条（名册 ' + zs.rows.length + ' 枚只出数）');
+    process.exit(0);
+  }
   if (argv.indexOf('--ledger') >= 0) {
     var lr = auditLedger({});
     lr.stats.forEach(function (s) { console.log('  · ' + s); });
@@ -2652,6 +3050,8 @@ module.exports = {
   trackedPool: trackedPool, srcFromDisk: srcFromDisk,
   latestBatchSection: latestBatchSection, auditLedger: auditLedger,
   evidenceFace: evidenceFace, scanEvidence: scanEvidence, auditEvidence: auditEvidence,
+  scanBoldNums: scanBoldNums, boldNumberFace: boldNumberFace, boldNumRoster: boldNumRoster,
+  bnBoardRow: bnBoardRow, bnRx: bnRx, BN_KOU: BN_KOU,
   evFlatNames: evFlatNames, evBareNames: evBareNames, evBatchToken: evBatchToken,
   evCtx: evCtx, evOtherNames: evOtherNames, evDateIndex: evDateIndex,
   lineCountFromDisk: lineCountFromDisk, trackedFromGit: trackedFromGit,
